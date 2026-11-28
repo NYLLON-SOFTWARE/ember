@@ -321,16 +321,19 @@ test("opens again a window the app's quit reaches only after someone stays, as a
   await page.evaluate(() => addEventListener("beforeunload", (event) => event.preventDefault()));
   await page.getByRole("heading").click();
   await app.answer("Stay");
-  const closeWindow = (title: string) =>
-    app.electron.evaluate(({ BrowserWindow }, title) => BrowserWindow.getAllWindows().find((window) => window.getTitle() === title)!.close(), title);
 
   // A quit closes the windows one after another, and a Mac can answer one's page before it closes the
   // next: as here, where Fernwood's page asks, and is stayed on, before the quit reaches Birchwood's window.
   await app.electron.evaluate(({ app }) => app.emit("before-quit"));
-  await closeWindow("general · Fernwood");
-  await page.waitForTimeout(500);
+  await app.electron.evaluate(({ BrowserWindow }) => {
+    const window = BrowserWindow.getAllWindows().find((window) => window.getTitle() === "general · Fernwood")!;
+    // Heard once the app has asked, and stayed, as its own listener comes first.
+    const asked = new Promise<void>((resolve) => window.webContents.once("will-prevent-unload", () => resolve()));
+    window.close();
+    return asked;
+  });
   expect(page.isClosed()).toBe(false);
-  await closeWindow("general · Birchwood");
+  await app.electron.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find((window) => window.getTitle() === "general · Birchwood")!.close());
   await expect.poll(() => atBirchwood.isClosed()).toBe(true);
   await expect.poll(() => app.titles("showing")).toEqual(["general · Birchwood", "general · Fernwood"]);
 
