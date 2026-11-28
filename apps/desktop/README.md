@@ -144,13 +144,17 @@ in it is.
 Setting it up takes NYLLON LLC's Apple Developer account, whose Account Holder alone can make a
 Developer ID certificate:
 
-1. **Join the Apple Developer Program** as an organization, at
+1. **Join the Apple Developer Program** as an organization, unless NYLLON LLC has already, at
    [developer.apple.com/programs/enroll](https://developer.apple.com/programs/enroll/), for $99 a year.
    It takes the company's D-U-N-S number, which [Apple's lookup](https://developer.apple.com/enroll/duns-lookup/)
    finds, or requests from Dun & Bradstreet for free, which can take a week; a website at the company's
    own domain; and the Apple Account, with two-factor authentication, of someone who may sign for the
-   company, which Apple may call to check.
-2. **Make a Developer ID Application certificate.** On a Mac, in Keychain Access, choose **Keychain
+   company, which Apple may call to check. A person's own membership signs with their name instead.
+   Apple turns one into a company's [on request](https://developer.apple.com/help/account/manage-your-team/update-your-account-information/),
+   which takes the same, and Apple's support says it keeps its team: do it before the first publish all
+   the same, as a copy installs only the updates its own team signed ([below](#publishing-the-mac-app)).
+2. **Make a Developer ID Application certificate** for Ember alone, even where the account signs another
+   app, so that either can be revoked without the other. On a Mac, in Keychain Access, choose **Keychain
    Access → Certificate Assistant → Request a Certificate From a Certificate Authority**, give an email
    address and a name, and save the request to disk. In the account's
    [Certificates](https://developer.apple.com/account/resources/certificates/add), add a **Developer ID
@@ -201,7 +205,12 @@ serves it. A version can't be taken back from the copies that have it, so a mist
 later one. A publish that stops partway is finished with a later version too: caches keep a version's
 files as they first were, so the workflow never replaces them.
 
-Setting it up takes NYLLON LLC's Cloudflare account, the one that holds the domain:
+Setting it up takes NYLLON LLC's Cloudflare account, the one that holds the domain. A bucket that
+already serves other downloads will do as well, as Ember keeps to `ember/mac/` in it: start at step 3,
+or at step 2 to give it an address of Ember's own too, since a bucket can have several. Ember's token
+can write the whole bucket, though, as no R2 API token is limited to a folder. And should a Cache Rule
+on the address keep files longer than they ask, leave `ember/` out of it: the feed and the disk images
+whose names don't change have to be fresh.
 
 1. **Make the bucket.** In the [Cloudflare dashboard](https://dash.cloudflare.com/), under **R2 Object
    Storage**, create a bucket, such as `nyllon-downloads`.
@@ -222,4 +231,5 @@ Setting it up takes NYLLON LLC's Cloudflare account, the one that holds the doma
 
    Then run the workflow with **Publish** ticked, which publishes the version in `package.json`.
 
-Choose the address once: each copy goes on updating from the address it was packaged with.
+Choose the address and the Apple team once: each copy goes on updating from the address it was
+packaged with, and installs only the versions its own team signed.
