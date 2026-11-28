@@ -6,9 +6,11 @@ unread, wherever the site is hosted. The
 app holds no Ember of its own: each site serves its pages as it does to a browser, so the app shows
 each site as up to date as the site is.
 
-**It isn't released yet.** Until it's signed and notarized there's no download of it, and the builds
-GitHub Actions makes are for trying a change. Its releases will be its own, never on this repository's
-Releases page, which is Ember's ([Releasing](../../docs/development.md#releasing)).
+**It isn't released yet.** Once NYLLON LLC sets them up, its Mac app is downloaded, signed and
+notarized, from Ember's downloads, and updates itself from there ([Publishing the Mac app](#publishing-the-mac-app)).
+Windows' and Linux's aren't signed yet, so there's no download of them, and the builds GitHub Actions
+makes of them are for trying a change. None is released on this repository's Releases page, which is
+Ember's ([Releasing](../../docs/development.md#releasing)).
 
 ## Using it
 
@@ -47,9 +49,12 @@ removes the one in front, which forgets its address and your sign-in there.
 - Ember's icon follows your system's appearance: macOS 26 draws it light, dark or tinted, as it does
   its own apps' icons, and on Windows and Linux the icon of each of the app's windows turns dark with
   the system while the app runs. Older macOS, and the Start menu, desktop and installer, show it light.
+- The Mac app from Ember's downloads keeps itself up to date. It looks for a new version a little after
+  it starts and every four hours while it runs, downloads it, and installs it as it quits, or as soon
+  as you click the notification that says it's ready. **Check for Updates…** in the Ember menu looks
+  now, and turns into **Restart to Update** once a version is ready. Other builds are updated by hand.
 
-Not yet: sharing a screen in a huddle; links that open the app; and updates, which come with the app's
-releases. Until then, a new version is downloaded and installed by hand.
+Not yet: sharing a screen in a huddle, and links that open the app.
 
 ## Opening a build that isn't signed
 
@@ -111,15 +116,16 @@ what Ember's workspace socket says a push would show, since no push service reac
 many conversations are unread, through `preload/site.cts` and `site-bridge.ts`, which match Ember's
 `apps/web/src/lib/desktop-app.ts`; `site-notifications.ts` shows the notifications, `app-badge.ts`
 counts the unread on the app's icon (drawn by `badge-image.ts` on Windows), `tray.ts` keeps the
-tray's icon, and `app-icon.ts` gives the windows the app's icon in the system's appearance on Windows
-and Linux. Electron's security checklist holds throughout: every window is sandboxed with context
+tray's icon, `app-icon.ts` gives the windows the app's icon in the system's appearance on Windows
+and Linux, and `app-updates.ts` keeps the app up to date where it was packaged with a feed to update
+from, as the Mac app published to Ember's downloads is. Electron's security checklist holds throughout: every window is sandboxed with context
 isolation and no Node, and only two kinds of page have a preload: Add Site's, which exposes one
 function, and the sites' windows', whose bridge the app heeds only from the site's own pages.
 
 GitHub Actions' **Desktop** workflow type-checks, tests and packages the app on macOS, Windows and
 Linux whenever a pull request changes it, checks that the Mac app starts, and keeps each system's
 packages for a week, to try, never attached to a release. On main, it signs and notarizes the Mac app
-too (below). The **Label** workflow labels a pull request that changes the app alone
+too, and publishes it when it's asked to (below). The **Label** workflow labels a pull request that changes the app alone
 `desktop`, which keeps it out of Ember's release notes.
 
 ## Signing the Mac app
@@ -171,3 +177,48 @@ Developer ID certificate:
 Notarizing stops whenever the account has a new agreement to accept, which developer.apple.com shows on
 signing in, until the Account Holder accepts it. A Developer ID certificate lasts five years: apps
 signed with it still open after, and a new one goes in `MAC_CERTIFICATE` as the first did.
+
+## Publishing the Mac app
+
+The Mac app is published to Ember's downloads: a Cloudflare R2 bucket of NYLLON LLC's, served at an
+address of its own, such as `https://downloads.nyllon.com`, never on this repository's Releases page.
+The Desktop workflow publishes main's, signed and notarized as above, when it's run from the Actions tab
+(**Desktop**, then **Run workflow**) with **Publish** ticked. Under `ember/mac/`, it puts
+
+- each chip's zip and disk image, named with the version, such as `Ember-1.0.0-mac-arm64.zip`, with their
+  block maps, which let an update download only what's changed;
+- the disk images again as `Ember-mac-arm64.dmg`, for Apple silicon, and `Ember-mac-x64.dmg`, for Intel,
+  whose addresses don't change, for a download page to link to;
+- and last the feed, `latest-mac.yml`, which offers the version to every copy of the app.
+
+Every signed build updates itself from the downloads once the workflow has their address, the ones kept
+to try as well as the ones published.
+
+To publish a version, raise `version` in `apps/desktop/package.json` past the one published, such as
+from 1.0.0 to 1.0.1, merge it, and run the workflow with **Publish** ticked. Before it packages anything,
+the run checks that the bucket takes the version, and once it's published, that the downloads' address
+serves it. A version can't be taken back from the copies that have it, so a mistake is mended with a
+later one.
+
+Setting it up takes NYLLON LLC's Cloudflare account, the one that holds the domain:
+
+1. **Make the bucket.** In the [Cloudflare dashboard](https://dash.cloudflare.com/), under **R2 Object
+   Storage**, create a bucket, such as `nyllon-downloads`.
+2. **Give it its address.** In the bucket's **Settings**, under **Custom Domains**, choose **Add**, enter
+   `downloads.nyllon.com` or another name in one of the account's domains, choose **Continue**, then
+   **Connect Domain**, and wait for it to be **Active**. Leave the bucket's **Public Development URL**
+   off, as Cloudflare advises, since it's rate-limited and only for development.
+3. **Make an upload token.** On R2's overview, choose **Manage** beside **API Tokens**, then **Create
+   Account API token**, since a user's stops working should the user leave the account. Give it **Object
+   Read & Write** permission for that bucket alone. Cloudflare then shows its **Access Key ID** and
+   **Secret Access Key**, the secret only this once, and the S3 endpoint to use, such as
+   `https://<account ID>.r2.cloudflarestorage.com`.
+4. **Give them to the workflow,** in the `desktop-signing` environment ([above](#signing-the-mac-app)):
+   - secrets `R2_ACCESS_KEY_ID` and `R2_SECRET_ACCESS_KEY`, the token's, and `R2_ENDPOINT`, the S3
+     endpoint, kept secret since it names the account
+   - variables `R2_BUCKET`, the bucket's name, and `DESKTOP_DOWNLOADS_URL`, its address, with no `/` at
+     its end, such as `https://downloads.nyllon.com`
+
+   Then run the workflow with **Publish** ticked, which publishes the version in `package.json`.
+
+Choose the address once: each copy goes on updating from the address it was packaged with.

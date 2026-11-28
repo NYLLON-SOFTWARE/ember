@@ -28,6 +28,9 @@
     "package": "node scripts/build.ts && electron-builder --publish never",
     "check:mac": "node scripts/check-mac-app.ts"
   },
+  "dependencies": {
+    "electron-updater": "6.8.12"
+  },
   "devDependencies": {
     "@playwright/test": "1.64.0",
     "@types/node": "^24.19.2",

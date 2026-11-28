@@ -1,4 +1,4 @@
-import { BrowserWindow, Menu, shell, type BaseWindow, type MenuItemConstructorOptions } from "electron";
+import { app, BrowserWindow, Menu, shell, type BaseWindow, type MenuItemConstructorOptions } from "electron";
 import type { Site } from "./sites.ts";
 
 /** What the app's menus do that's its own. */
@@ -14,11 +14,12 @@ const isMac = process.platform === "darwin";
 
 /**
  * The app's menus: a desktop app's own, for a browser's Reload, zoom, Back and Forward, and Sites, which
- * lists `sites` with ⌘1 to ⌘9, or Ctrl, `shown` being the one whose window is in front.
+ * lists `sites` with ⌘1 to ⌘9, or Ctrl, `shown` being the one whose window is in front. `updates` is the
+ * item for updating the app, where it updates itself, in the app's menu on a Mac and in Help elsewhere.
  */
-export function applicationMenu(sites: readonly Site[], shown: Site | undefined, actions: MenuActions): Menu {
+export function applicationMenu(sites: readonly Site[], shown: Site | undefined, actions: MenuActions, updates?: MenuItemConstructorOptions): Menu {
   const template: MenuItemConstructorOptions[] = [
-    ...(isMac ? [{ role: "appMenu" as const }] : []),
+    ...(isMac ? [appMenu(updates)] : []),
     { label: "File", submenu: [{ role: "close" }, ...(isMac ? [] : [{ type: "separator" as const }, { role: "quit" as const }])] },
     { role: "editMenu" },
     {
@@ -58,9 +59,31 @@ export function applicationMenu(sites: readonly Site[], shown: Site | undefined,
       ],
     },
     { role: "windowMenu" },
-    { role: "help", submenu: [{ label: "Ember Desktop Help", click: () => void shell.openExternal(HELP) }] },
+    {
+      role: "help",
+      submenu: [{ label: "Ember Desktop Help", click: () => void shell.openExternal(HELP) }, ...(updates && !isMac ? [{ type: "separator" as const }, updates] : [])],
+    },
   ];
   return Menu.buildFromTemplate(template);
+}
+
+/** A Mac's app menu, as Electron's own is, with `updates` after About. */
+function appMenu(updates: MenuItemConstructorOptions | undefined): MenuItemConstructorOptions {
+  return {
+    label: app.name,
+    submenu: [
+      { role: "about" },
+      ...(updates ? [{ type: "separator" as const }, updates] : []),
+      { type: "separator" },
+      { role: "services" },
+      { type: "separator" },
+      { role: "hide" },
+      { role: "hideOthers" },
+      { role: "unhide" },
+      { type: "separator" },
+      { role: "quit" },
+    ],
+  };
 }
 
 /** `site`'s name, with its address where another of `sites` has the same name. */
