@@ -38,6 +38,14 @@ export class Bucket {
     if (!response.ok) throw new Error(`Putting ${key} in ${this.#access.bucket} failed: ${response.status} ${await response.text()}`);
   }
 
+  /** Whether the bucket has an object at `key`. */
+  async has(key: string): Promise<boolean> {
+    const response = await this.#send("HEAD", key, new Uint8Array(), {});
+    if (response.status === 404) return false;
+    if (!response.ok) throw new Error(`Looking for ${key} in ${this.#access.bucket} failed: ${response.status}`);
+    return true;
+  }
+
   /** The object at `key`, as text, or null where there's none. */
   async get(key: string): Promise<string | null> {
     const response = await this.#send("GET", key, new Uint8Array(), {});
@@ -49,7 +57,7 @@ export class Bucket {
   }
 
   /** Sends the request, and again should the network or R2 fail it, or R2 ask it to slow down. */
-  async #send(method: "GET" | "PUT", key: string, body: Uint8Array<ArrayBuffer>, headers: Record<string, string>): Promise<Response> {
+  async #send(method: "GET" | "HEAD" | "PUT", key: string, body: Uint8Array<ArrayBuffer>, headers: Record<string, string>): Promise<Response> {
     if (!KEY.test(key)) throw new Error(`${key} isn't named as the app's files are`);
     // The bucket in the path, as R2 takes it.
     const url = new URL(`${this.#access.endpoint}/${this.#access.bucket}/${key}`);

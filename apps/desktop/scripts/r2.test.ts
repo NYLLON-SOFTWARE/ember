@@ -86,6 +86,14 @@ describe("Bucket", () => {
     expect(fetched.mock.calls[0]![1]?.method).toBe("GET");
   });
 
+  it("says whether the bucket has a file, asking only for its headers", async () => {
+    stubFetch(new Response(null, { status: 200 }), new Response(null, { status: 404 }), new Response(null, { status: 403 }));
+    expect(await bucket.has("ember/mac/Ember-0.2.0-mac-arm64.zip")).toBe(true);
+    expect(fetched.mock.calls[0]![1]?.method).toBe("HEAD");
+    expect(await bucket.has("ember/mac/Ember-0.2.0-mac-x64.zip")).toBe(false);
+    await expect(bucket.has("ember/mac/latest-mac.yml")).rejects.toThrow("Looking for ember/mac/latest-mac.yml in nyllon-downloads failed: 403");
+  });
+
   it("reads nothing where the bucket has no such file", async () => {
     stubFetch(new Response('<?xml version="1.0" encoding="UTF-8"?><Error><Code>NoSuchKey</Code><Message>The specified key does not exist.</Message></Error>', { status: 404 }));
     expect(await bucket.get("ember/mac/latest-mac.yml")).toBeNull();

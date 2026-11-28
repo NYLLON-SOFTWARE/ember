@@ -5,7 +5,7 @@
 // already. With --check, it only checks that before the app is packaged, which takes a while.
 import fs from "node:fs";
 import path from "node:path";
-import { CHIPS, FEED, feedOf, isLater, latestDiskImageOf, uploadsOf, versionOf } from "./mac-feed.ts";
+import { CHIPS, FEED, feedOf, filesOfVersion, isLater, latestDiskImageOf, uploadsOf, versionOf } from "./mac-feed.ts";
 import { Bucket } from "./r2.ts";
 
 const DESKTOP = path.join(import.meta.dirname, "..");
@@ -26,6 +26,12 @@ const published = await bucket.get(`${FOLDER}/${FEED}`);
 const publishedVersion = published === null ? null : versionOf(published);
 if (!isLater(version, publishedVersion)) {
   throw new Error(`Ember ${publishedVersion} is published already: raise version in apps/desktop/package.json past it to publish another.`);
+}
+// Caches keep a version's files as they first were, so none is replaced, as publishing again after a
+// publish that didn't finish would: a later version finishes it.
+const left = await inBucket(filesOfVersion(version).flatMap((name) => [name, `${name}.blockmap`]));
+if (left.length > 0) {
+  throw new Error(`The bucket has ${left.join(", ")} already, from a publish of Ember ${version} that didn't finish: raise version in apps/desktop/package.json past ${version} to publish another.`);
 }
 if (process.argv.includes("--check")) console.log(`Ember's downloads can take Ember ${version} for Mac, after ${publishedVersion ?? "none"}.`);
 else await publish();
@@ -59,6 +65,12 @@ async function publish(): Promise<void> {
     const links = images.map(({ name, url }) => `[${name}](${url})`).join(" and ");
     fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `Published Ember ${version} for Mac, for ${links} Macs, and offered it to every copy of the app as an update.\n`);
   }
+}
+
+/** Which of `names` the bucket has in the Mac app's folder. */
+async function inBucket(names: string[]): Promise<string[]> {
+  const found = await Promise.all(names.map((name) => bucket.has(`${FOLDER}/${name}`)));
+  return names.filter((_name, index) => found[index]);
 }
 
 /** What `url` serves, or why it doesn't. */

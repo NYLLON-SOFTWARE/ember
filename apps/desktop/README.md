@@ -198,7 +198,8 @@ To publish a version, raise `version` in `apps/desktop/package.json` past the on
 from 1.0.0 to 1.0.1, merge it, and run the workflow with **Publish** ticked. Before it packages anything,
 the run checks that the bucket takes the version, and once it's published, that the downloads' address
 serves it. A version can't be taken back from the copies that have it, so a mistake is mended with a
-later one.
+later one. A publish that stops partway is finished with a later version too: caches keep a version's
+files as they first were, so the workflow never replaces them.
 
 Setting it up takes NYLLON LLC's Cloudflare account, the one that holds the domain:
 

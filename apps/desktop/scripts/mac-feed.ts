@@ -44,6 +44,11 @@ export function filesOf(feed: string): string[] {
   return [...feed.matchAll(/^\s*- url: (\S+)$/gm)].map((match) => match[1]!);
 }
 
+/** The files of `version` for each chip: its zip, which an update installs, and its disk image. */
+export function filesOfVersion(version: string): string[] {
+  return ARCHES.flatMap((arch) => ["zip", "dmg"].map((kind) => `Ember-${version}-mac-${arch}.${kind}`));
+}
+
 /** Whether `version` comes after `published`, each like 1.2.3, as any does where none is published. */
 export function isLater(version: string, published: string | null): boolean {
   const ours = numbersOf(version);
@@ -74,7 +79,7 @@ export function latestDiskImageOf(arch: string): string {
 export function uploadsOf(feed: string, names: readonly string[]): Upload[] {
   const version = versionOf(feed);
   const offered = filesOf(feed);
-  const versioned = ARCHES.flatMap((arch) => ["zip", "dmg"].map((kind) => `Ember-${version}-mac-${arch}.${kind}`));
+  const versioned = filesOfVersion(version);
   for (const name of versioned) if (!names.includes(name)) throw new Error(`release/ has no ${name}`);
   for (const name of offered) if (!versioned.includes(name)) throw new Error(`The feed offers ${name}, which isn't published`);
   for (const [arch, { name }] of Object.entries(CHIPS)) {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { feedOf, filesOf, isLater, uploadsOf, versionOf } from "./mac-feed.ts";
+import { feedOf, filesOf, filesOfVersion, isLater, uploadsOf, versionOf } from "./mac-feed.ts";
 
 /** A feed as electron-builder writes it for the Mac app, made for both chips. */
 const FEED = `version: 0.2.0
@@ -55,6 +55,12 @@ describe("versionOf", () => {
 describe("filesOf", () => {
   it("lists the files the feed offers", () => {
     expect(filesOf(FEED)).toEqual(["Ember-0.2.0-mac-x64.zip", "Ember-0.2.0-mac-arm64.zip", "Ember-0.2.0-mac-x64.dmg", "Ember-0.2.0-mac-arm64.dmg"]);
+  });
+});
+
+describe("filesOfVersion", () => {
+  it("names each chip's zip and disk image of the version", () => {
+    expect(filesOfVersion("0.2.0")).toEqual(["Ember-0.2.0-mac-arm64.zip", "Ember-0.2.0-mac-arm64.dmg", "Ember-0.2.0-mac-x64.zip", "Ember-0.2.0-mac-x64.dmg"]);
   });
 });
 
