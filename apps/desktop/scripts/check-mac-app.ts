@@ -1,27 +1,33 @@
 // Checks the Mac app that `pnpm package` made in release/: that each chip's app has a signature that
 // holds, and that the one for this Mac's chip starts and shows Add Site, as it would on a first start.
-// With --signed, also that each, and the one in each disk image, is signed with a Developer ID, with the
-// hardened runtime, and notarized, its ticket stapled to it, so that macOS opens it as any app from the
-// internet. The disk images themselves aren't signed, as electron-builder advises.
+// With --signed, also that each, and the one in each disk image and zip, is signed with a Developer ID,
+// with the hardened runtime, and notarized, its ticket stapled to it, so that macOS opens it as any app
+// from the internet, and installs it as an update. The disk images themselves aren't signed, as
+// electron-builder advises. With --feed and an address, also that each updates itself from there.
 import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { CHIPS, feedOf } from "./mac-feed.ts";
 
 const RELEASE = path.join(import.meta.dirname, "..", "release");
-/** Where electron-builder puts each chip's app: Apple silicon's in mac-arm64/, Intel's in mac/. */
-const APPS: Record<string, string> = {
-  arm64: path.join(RELEASE, "mac-arm64", "Ember.app"),
-  x64: path.join(RELEASE, "mac", "Ember.app"),
-};
+/** Each chip's app, by electron-builder's name for the chip. */
+const APPS: Record<string, string> = Object.fromEntries(Object.entries(CHIPS).map(([arch, { app }]) => [arch, path.join(RELEASE, app)]));
 /** Add Site's page, as add-site-window.ts opens it, with the title it has once it's loaded. */
 const ADD_SITE = { url: "ember-app://pages/add-site.html", title: "Add a Site" };
 /** How long the app may take to show Add Site: a first start waits on macOS checking the new app. */
 const START_TIME = 90_000;
 
 const signed = process.argv.includes("--signed");
-for (const app of Object.values(APPS)) checkSignature(app, signed);
-if (signed) for (const image of fs.readdirSync(RELEASE).filter((name) => name.endsWith(".dmg"))) checkDiskImage(path.join(RELEASE, image));
+const feed = process.argv.includes("--feed") ? process.argv[process.argv.indexOf("--feed") + 1] : undefined;
+for (const app of Object.values(APPS)) {
+  checkSignature(app, signed);
+  if (feed !== undefined) checkFeed(app, feed);
+}
+if (signed) {
+  for (const image of releaseFiles(".dmg")) checkDiskImage(image);
+  for (const zip of releaseFiles(".zip")) checkZip(zip);
+}
 const ours = APPS[process.arch];
 if (ours === undefined) throw new Error(`No Mac app is made for ${process.arch}`);
 await checkStarts(ours);
@@ -50,6 +56,25 @@ function checkDiskImage(image: string): void {
   } finally {
     run("hdiutil", ["detach", mounted]);
   }
+}
+
+/** Checks the app in the zip at `zip`, which is what an update installs, is signed, notarized and stapled. */
+function checkZip(zip: string): void {
+  const unzipped = fs.mkdtempSync(path.join(os.tmpdir(), "ember-zip-"));
+  try {
+    // As macOS's own Archive Utility does, ditto keeps what the signature covers, such as files' attributes.
+    run("ditto", ["-x", "-k", zip, unzipped]);
+    checkSignature(path.join(unzipped, "Ember.app"), true);
+  } finally {
+    fs.rmSync(unzipped, { recursive: true, force: true });
+  }
+}
+
+/** Checks `app` updates itself from the feed at `feed`, as electron-builder writes it into the app. */
+function checkFeed(app: string, feed: string): void {
+  const config = fs.readFileSync(path.join(app, "Contents", "Resources", "app-update.yml"), "utf8");
+  if (feedOf(config) !== feed) throw new Error(`${app} doesn't update itself from ${feed}:\n${config}`);
+  console.log(`${app} updates itself from ${feed}.`);
 }
 
 /** Starts `app` with a folder of its own, as on a person's first start, and waits until it shows Add Site. */
@@ -105,6 +130,14 @@ async function showsAddSite(userData: string): Promise<boolean> {
   } catch {
     return false;
   }
+}
+
+/** The files in release/ whose names end with `ending`. */
+function releaseFiles(ending: string): string[] {
+  return fs
+    .readdirSync(RELEASE)
+    .filter((name) => name.endsWith(ending))
+    .map((name) => path.join(RELEASE, name));
 }
 
 /** Runs `command`, returning what it printed, or failing with it. codesign and spctl print to stderr. */

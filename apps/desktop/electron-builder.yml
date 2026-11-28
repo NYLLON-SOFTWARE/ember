@@ -1,7 +1,6 @@
 # How `pnpm package` packages the app for the system it runs on, into release/. A Mac's is signed with a
 # Developer ID and notarized by Apple where it's given them, as the Desktop workflow gives main's NYLLON
-# LLC's (README.md#signing-the-mac-app); pull requests' are signed ad hoc. Windows' isn't signed yet,
-# and the app doesn't update itself yet.
+# LLC's (README.md#signing-the-mac-app); pull requests' are signed ad hoc. Windows' isn't signed yet.
 
 appId: com.nyllon.ember
 productName: Ember
@@ -10,9 +9,10 @@ artifactName: ${productName}-${version}-${os}-${arch}.${ext}
 directories:
   output: release
   buildResources: build
-# Nothing is published, and the app doesn't update itself yet, so no package carries the files an
-# updater reads. Left unset, electron-builder would guess at GitHub releases whenever a GitHub token is
-# about.
+# Nothing is published from here, so no package carries the feed an updater reads, nor updates itself:
+# the Desktop workflow gives main's signed Mac app Ember's downloads to update from as it packages it,
+# and publishes it there itself (README.md#publishing-the-mac-app). Left unset, electron-builder would
+# guess at GitHub releases whenever a GitHub token is about.
 publish: null
 files:
   - dist/**

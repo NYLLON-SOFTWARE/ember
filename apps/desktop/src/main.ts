@@ -1,10 +1,13 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu } from "electron";
+import { app, autoUpdater, BrowserWindow, dialog, ipcMain, Menu } from "electron";
+// Its updater is read from the module as a whole, as Node's ESM doesn't see it among the module's names.
+import electronUpdater from "electron-updater";
 import path from "node:path";
 import type { AddSiteOutcome } from "./add-site-bridge.ts";
 import { AddSiteWindow } from "./add-site-window.ts";
 import { AppBadge } from "./app-badge.ts";
 import { followAppearance } from "./app-icon.ts";
 import { registerPagesScheme } from "./app-pages.ts";
+import { AppUpdates, updatesItself } from "./app-updates.ts";
 import { applicationMenu } from "./menu.ts";
 import { siteAddressOf } from "./site-address.ts";
 import { countOf, notificationOf, NOTIFY, SET_BADGE } from "./site-bridge.ts";
@@ -43,6 +46,7 @@ function start(): void {
     if (site) windows.show(site, path);
   });
   const badge = new AppBadge();
+  const updates = updatesItself() ? new AppUpdates(electronUpdater.autoUpdater) : null;
   // A Mac's app keeps running in the Dock instead.
   const tray = process.platform === "darwin" ? null : new AppTray({ showApp, showSite: (site) => windows.show(site), addSite: () => addSiteWindow.show() });
 
@@ -116,10 +120,11 @@ function start(): void {
 
   const showMenu = () => {
     const actions = { addSite: () => addSiteWindow.show(), showSite: (site: Site) => windows.show(site), removeSite: (site: Site) => void removeSite(site) };
-    Menu.setApplicationMenu(applicationMenu(sites.list(), windows.siteOf(BrowserWindow.getFocusedWindow()), actions));
+    Menu.setApplicationMenu(applicationMenu(sites.list(), windows.siteOf(BrowserWindow.getFocusedWindow()), actions, updates?.menuItem()));
   };
   sites.onChange(showMenu);
   windows.onChange(showMenu);
+  updates?.onChange(showMenu);
   if (tray) {
     tray.list(sites.list());
     sites.onChange(() => tray.list(sites.list()));
@@ -134,6 +139,8 @@ function start(): void {
     if (!hasVisibleWindows) showApp();
   });
   app.on("before-quit", () => windows.quitting());
+  // A restart to install a new version closes the windows before it quits, with no before-quit first.
+  autoUpdater.on("before-quit-for-update", () => windows.quitting());
   app.on("will-quit", (event) => {
     // A site just removed is forgotten before the app quits, rather than left half forgotten.
     const forgetting = stillForgetting();
@@ -146,4 +153,5 @@ function start(): void {
     if (process.platform !== "darwin") app.quit();
   });
   startSites();
+  updates?.start();
 }
