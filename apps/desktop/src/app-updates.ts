@@ -31,7 +31,6 @@ export function updatesItself(): boolean {
  */
 export class AppUpdates {
   readonly #updater: Updater;
-  readonly #beforeRestart: () => void;
   readonly #listeners = new Set<() => void>();
   #state: UpdateState = "idle";
   /** Whether the person asked to look, so that what's found is told in a message box rather than a notification. */
@@ -39,10 +38,8 @@ export class AppUpdates {
   /** The notification that a version is ready, kept from the garbage collector, which would take its click with it. */
   #notification: Notification | null = null;
 
-  /** `beforeRestart` lets the app's windows close, as a quit does, ahead of a restart to install. */
-  constructor(updater: Updater, beforeRestart: () => void) {
+  constructor(updater: Updater) {
     this.#updater = updater;
-    this.#beforeRestart = beforeRestart;
     updater.autoDownload = true;
     updater.autoInstallOnAppQuit = true;
     updater.on("checking-for-update", () => this.#set("looking"));
@@ -61,8 +58,9 @@ export class AppUpdates {
     });
     updater.on("error", (error) => {
       const downloading = this.#state === "downloading";
-      // Should looking again go wrong, the version downloaded already is still there to install.
-      if (this.#state !== "ready") this.#set("idle");
+      // Once a version's ready, it's only on a Mac that an error can come, from Squirrel, which takes the
+      // version from electron-updater to install it: then there's none to install, so the app looks again.
+      this.#set("idle");
       if (this.#answered()) void tell(downloading ? "Ember couldn't download the new version" : "Ember couldn't check for updates", `Try again later. ${firstLineOf(error)}`, "warning");
     });
   }
@@ -98,7 +96,6 @@ export class AppUpdates {
 
   /** Quits the app, installs the version downloaded, and opens the app again. */
   restart(): void {
-    this.#beforeRestart();
     this.#updater.quitAndInstall();
   }
 

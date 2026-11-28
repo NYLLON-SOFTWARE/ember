@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu } from "electron";
+import { app, autoUpdater, BrowserWindow, dialog, ipcMain, Menu } from "electron";
 // Its updater is read from the module as a whole, as Node's ESM doesn't see it among the module's names.
 import electronUpdater from "electron-updater";
 import path from "node:path";
@@ -46,8 +46,7 @@ function start(): void {
     if (site) windows.show(site, path);
   });
   const badge = new AppBadge();
-  // A restart to install a new version lets each site's window close first, as a quit does.
-  const updates = updatesItself() ? new AppUpdates(electronUpdater.autoUpdater, () => windows.quitting()) : null;
+  const updates = updatesItself() ? new AppUpdates(electronUpdater.autoUpdater) : null;
   // A Mac's app keeps running in the Dock instead.
   const tray = process.platform === "darwin" ? null : new AppTray({ showApp, showSite: (site) => windows.show(site), addSite: () => addSiteWindow.show() });
 
@@ -140,6 +139,8 @@ function start(): void {
     if (!hasVisibleWindows) showApp();
   });
   app.on("before-quit", () => windows.quitting());
+  // A restart to install a new version closes the windows before it quits, with no before-quit first.
+  autoUpdater.on("before-quit-for-update", () => windows.quitting());
   app.on("will-quit", (event) => {
     // A site just removed is forgotten before the app quits, rather than left half forgotten.
     const forgetting = stillForgetting();

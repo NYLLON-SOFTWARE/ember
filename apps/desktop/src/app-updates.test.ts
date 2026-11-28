@@ -56,7 +56,6 @@ function fakeUpdater() {
 }
 
 let updater: ReturnType<typeof fakeUpdater>;
-let restarting: string[];
 let updates: InstanceType<typeof AppUpdates>;
 
 beforeEach(() => {
@@ -64,9 +63,7 @@ beforeEach(() => {
   electron.boxes.length = 0;
   electron.picked = 0;
   updater = fakeUpdater();
-  restarting = [];
-  updater.quitAndInstall.mockImplementation(() => restarting.push("installing"));
-  updates = new AppUpdates(updater as unknown as Updater, () => restarting.push("windows closing"));
+  updates = new AppUpdates(updater as unknown as Updater);
 });
 
 afterEach(() => {
@@ -123,12 +120,12 @@ describe("AppUpdates", () => {
     expect(electron.boxes).toEqual([]);
   });
 
-  it("restarts to install, from the notification or the menu, once the windows may close", () => {
+  it("restarts to install, from the notification or the menu", () => {
     updater.emit("update-downloaded", VERSION);
     electron.notifications[0]!.emit("click");
-    expect(restarting).toEqual(["windows closing", "installing"]);
+    expect(updater.quitAndInstall).toHaveBeenCalledTimes(1);
     updates.menuItem().click?.({} as never, undefined, {} as never);
-    expect(restarting).toEqual(["windows closing", "installing", "windows closing", "installing"]);
+    expect(updater.quitAndInstall).toHaveBeenCalledTimes(2);
   });
 
   it("calls its listeners as what the menu shows changes", () => {
@@ -162,7 +159,7 @@ describe("AppUpdates", () => {
       { message: "Ember 0.3.0 is ready to install", buttons: ["Restart Now", "Later"] },
     ]);
     expect(electron.notifications).toEqual([]);
-    expect(restarting).toEqual(["windows closing", "installing"]);
+    expect(updater.quitAndInstall).toHaveBeenCalledTimes(1);
   });
 
   it("leaves the version to install as the app quits when the person says later", async () => {
@@ -171,7 +168,7 @@ describe("AppUpdates", () => {
     updater.emit("update-available", VERSION);
     updater.emit("update-downloaded", VERSION);
     await settle();
-    expect(restarting).toEqual([]);
+    expect(updater.quitAndInstall).not.toHaveBeenCalled();
     expect(item().label).toBe("Restart to Update");
   });
 
@@ -188,11 +185,25 @@ describe("AppUpdates", () => {
     expect(electron.boxes.at(-1)).toMatchObject({ message: "Ember couldn't download the new version", detail: "Try again later. sha512 checksum mismatch" });
   });
 
-  it("says nothing of an error from a look it took itself, and keeps a version it's downloaded already", () => {
-    updater.emit("update-downloaded", VERSION);
+  it("says nothing of an error from a look it took itself", () => {
+    updater.emit("checking-for-update");
     updater.emit("error", new Error("offline"));
     expect(electron.boxes).toEqual([]);
-    expect(item().label).toBe("Restart to Update");
+    expect(item().label).toBe("Check for Updates…");
+  });
+
+  it("looks again where a version it's downloaded can't be installed, as when Squirrel can't take it on a Mac", async () => {
+    vi.useFakeTimers();
+    updates.start();
+    await vi.advanceTimersByTimeAsync(30_000);
+    updater.emit("checking-for-update");
+    updater.emit("update-available", VERSION);
+    updater.emit("update-downloaded", VERSION);
+    updater.emit("error", new Error("Could not get code signature for running application"));
+    expect(electron.boxes).toEqual([]);
+    expect(item()).toEqual({ label: "Check for Updates…", enabled: true });
+    await vi.advanceTimersByTimeAsync(4 * 60 * 60_000);
+    expect(updater.checkForUpdates).toHaveBeenCalledTimes(2);
   });
 
   it("leaves no failed look or download unhandled, as the error event tells of each", async () => {
