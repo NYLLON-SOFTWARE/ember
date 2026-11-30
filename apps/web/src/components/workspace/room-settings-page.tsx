@@ -1,7 +1,8 @@
 import { useCallback, useContext, useEffect, useRef, useState } from "react";
-import type { Me, RoomChanges, RoomIconName, RoomId, RoomSettings, SectionChoice, UserId } from "@ember/protocol";
+import { ASSISTANT_ID, ASSISTANT_NAME, type Me, type RoomChanges, type RoomIconName, type RoomId, type RoomSettings, type SectionChoice, type User, type UserId } from "@ember/protocol";
 import { Button } from "@/components/ui/button";
 import { useAccount } from "@/hooks/use-account";
+import { PeopleContext } from "@/hooks/use-directory";
 import { useMounted } from "@/hooks/use-mounted";
 import { navigate, roomPath, roomSettingsPath, type Access } from "@/hooks/use-route";
 import { useTitle } from "@/hooks/use-title";
@@ -29,6 +30,9 @@ const allowsHuddles = (settings: RoomSettings) => settings.room.huddles !== fals
 
 /** Whether a room's settings let @channel, @here and @everyone notify it, which they do until they say not. */
 const allowsChannelMentions = (settings: RoomSettings) => settings.room.channelMentions !== false;
+
+/** The AI agent in a room's conversation, by id, or null for none. */
+const listenerOf = (settings: RoomSettings) => settings.room.listener ?? null;
 
 /** Whether two choices of section are the same: the same section, none, or a new one of the same name. */
 const sameSection = (a: SectionChoice, b: SectionChoice) => (typeof a === "object" && a !== null && typeof b === "object" && b !== null ? a.name === b.name : a === b);
@@ -60,7 +64,9 @@ interface Props {
  * change the room picks its sidebar section too, and an administrator can make one there. Everyone else
  * sees the room's name and people, in the form for its kind, and can leave a private room, and whoever
  * has no Huddles switch, or no Room-wide mentions switch, the room's creator among them, reads that the
- * room has no huddles, or that those mentions notify nobody there, when that's so. The server refuses the
+ * room has no huddles, or that those mentions notify nobody there, when that's so. While Ember AI is on,
+ * an administrator picks the AI agent in the room's conversation, which reads every message there and
+ * joins in when it can help, and anyone else reads which it is, while there's one. The server refuses the
  * last of its people who could open it, saying why: the page can't tell who they are, as it lists
  * active people, bots among them, and none who are suspended.
  */
@@ -76,6 +82,9 @@ export function RoomSettingsPage({ roomId, access, me, askForRoom, onMissing, on
   // Whether the Huddles and Room-wide mentions switches are on, starting as the room's settings have them.
   const [huddles, setHuddles] = useState(true);
   const [channelMentions, setChannelMentions] = useState(true);
+  // The AI agent picked for the room's conversation, starting with the one in it.
+  const [listener, setListener] = useState<UserId | null>(null);
+  const people = useContext(PeopleContext);
   const huddlesOn = useAccount().huddles;
   // Whether a huddle is going on in the room, which turning huddles off there would end.
   const live = useContext(HuddlesContext).live[roomId] !== undefined;
@@ -104,6 +113,7 @@ export function RoomSettingsPage({ roomId, access, me, askForRoom, onMissing, on
         setChosen(membersOf(settings));
         setHuddles(allowsHuddles(settings));
         setChannelMentions(allowsChannelMentions(settings));
+        setListener(listenerOf(settings));
       },
       (error: unknown) => {
         // A page left before its settings load only reports a session that's ended, which goes to sign in.
@@ -141,8 +151,9 @@ export function RoomSettingsPage({ roomId, access, me, askForRoom, onMissing, on
       name,
       icon: icon ?? "",
       ...(huddlesOn && settings?.canChangeHuddles && { huddles }),
-      // The Room-wide mentions switch is sent only once it's moved, as the section is.
+      // The Room-wide mentions switch is sent only once it's moved, as the section is, and the agent in the conversation once another is picked.
       ...(settings?.canChangeChannelMentions && channelMentions !== allowsChannelMentions(settings) && { channelMentions }),
+      ...(settings?.listeners && listener !== listenerOf(settings) && { listener }),
       // The section is sent only once another is picked, so one deleted since the page loaded isn't refused.
       ...(!sameSection(section, savedSection) && { section }),
     } satisfies RoomChanges;
@@ -226,6 +237,7 @@ export function RoomSettingsPage({ roomId, access, me, askForRoom, onMissing, on
       access !== opened ||
       (huddlesOn && huddles !== allowsHuddles(settings)) ||
       channelMentions !== allowsChannelMentions(settings) ||
+      listener !== listenerOf(settings) ||
       (!open && !sameMembers(chosen, membersOf(settings))));
   // The Huddles row is there while huddles are on: with its switch for an administrator, and for anyone
   // else, the room's creator too, only where the room has none, to say so.
@@ -239,6 +251,17 @@ export function RoomSettingsPage({ roomId, access, me, askForRoom, onMissing, on
       : allowsChannelMentions(settings)
         ? null
         : { allowed: false };
+  // The AI in the conversation field picks the agent for an administrator while Ember AI is on, and
+  // otherwise says which it is, while there's one, as the people directory names it.
+  const listed = (id: UserId | null): User | null => {
+    if (id === null) return null;
+    const found = settings?.listeners?.find((listener) => listener.id === id) ?? people.get(id);
+    return found ? { id, name: found.name } : id === ASSISTANT_ID ? { id, name: ASSISTANT_NAME } : null;
+  };
+  const shownListener = settings && !settings.listeners ? listed(listenerOf(settings)) : null;
+  const listenerField = settings?.listeners
+    ? { listeners: settings.listeners, value: listed(listener), onChange: setListener }
+    : shownListener && { listeners: null, value: shownListener, onChange: () => {} };
   // The Everyone switch moves between the room's two forms, keeping the draft.
   const stays = useCallback((path: string) => path === roomSettingsPath("open", roomId) || path === roomSettingsPath("closed", roomId), [roomId]);
   return (
@@ -268,6 +291,7 @@ export function RoomSettingsPage({ roomId, access, me, askForRoom, onMissing, on
             }
             huddles={huddlesRow}
             channelMentions={channelMentionsRow}
+            listener={listenerField}
             saving={busy}
             onSave={save}
             ref={roomForm}

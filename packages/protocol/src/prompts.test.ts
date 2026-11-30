@@ -6,11 +6,13 @@ import {
   CARDS_PROMPT,
   EMBER_TEMPLATE,
   INSTRUCTIONS_PLACE_NEEDED,
+  isQuiet,
   MAX_TEMPLATE_LENGTH,
   NAMES_AS_TYPED,
   ownTemplateFor,
   parseTemplate,
   promptAround,
+  QUIET,
   TEMPLATE_REFUSED,
   TEMPLATE_TOO_LONG,
   templateRefusal,
@@ -106,6 +108,32 @@ describe("What @ember and the agents are told", () => {
       `You can't search the web or open links. When someone asks you to, say so, and that an administrator can turn on Search the web under ${AI_SETTINGS}.`,
     );
     expect(webPromptFor("Ada Lovelace", [], true)).toMatch(/^You can't search the web or open links with the model "Ada Lovelace" picked for your answers to them\./);
+  });
+});
+
+describe("What the AI agent in a room's conversation is told", () => {
+  const listening = { ...IN_LAUNCH, listening: true as const };
+
+  it("is told last that nobody asked it anything, when to join in, briefly, and to write the quiet mark otherwise", () => {
+    const prompt = promptAround(ASSISTANT_ID, "Ember", "Ada Lovelace", listening, 400, "WEB", NOW);
+    const asked = promptAround(ASSISTANT_ID, "Ember", "Ada Lovelace", IN_LAUNCH, 400, "WEB", NOW);
+    expect(prompt.before).toBe(asked.before);
+    const told = prompt.after.slice(asked.after.length);
+    expect(prompt.after.startsWith(asked.after)).toBe(true);
+    expect(told).toMatch(/^\n\nNobody asked you anything this time\. You're part of the conversation in a thread in the room "Launch": you read every message people write there, and join in as a teammate would\./);
+    expect(told).toContain("in at most about 400 words.");
+    expect(told).toMatch(/write \[quiet\] and nothing else\. Never repeat what you or anyone else has said already\.$/);
+  });
+
+  it("is told so after an administrator's template, whatever it leaves out", () => {
+    const prompt = promptAround("0mgk3x2a9b4c5e", "Scout", "Ada Lovelace", listening, 150, "WEB", NOW, "You are {{name}}.\n\n{{instructions}}");
+    expect(prompt.before).toBe("You are Scout.\n\n");
+    expect(prompt.after).toMatch(/^\n\nNobody asked you anything this time\. .* in at most about 150 words\. /);
+  });
+
+  it("says nothing when its answer is the quiet mark, alone, or with why, or nothing at all", () => {
+    expect([QUIET, ` ${QUIET}\n`, "[Quiet]", `Nothing to add. ${QUIET}`, "", "  \n"].filter((answer) => !isQuiet(answer))).toEqual([]);
+    expect(isQuiet("Thursday at 2 works for everyone.")).toBe(false);
   });
 });
 

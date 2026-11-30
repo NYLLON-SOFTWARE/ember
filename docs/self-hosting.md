@@ -1110,6 +1110,35 @@ room, and a button that starts a DM with it. People who aren't administrators ar
 agents anyone can ask. Administrators are listed the ones kept for them too, marked Admins only or
 Admin DMs only, with a link to each agent's page and to New agent.
 
+#### In a room's conversation
+
+While Ember AI is on, an administrator can make @ember, or an agent, part of a room's conversation,
+under AI in the conversation in the room's settings: one a room, of those in the room that anyone can
+ask, so not one kept for administrators. It then reads every message people write there, in the
+room's timeline and in its threads, and joins in when it can help, as a teammate would, without anyone
+mentioning it. Everyone in the room sees which it is, after the room's name in its header and in the
+room's settings. Only administrators pick it or take it out, as they turn Huddles and Room-wide mentions
+on or off.
+
+It doesn't answer every message. Once the room has been quiet for 3 seconds, with nobody typing, it
+reads what's new there in one question to its model, which is told that nobody asked it anything: to
+reply when someone talks to it, by name or not, asks something it can help with, or has something
+useful to add to, and otherwise to stay quiet, which posts nothing. A busy room is read at least every
+15 seconds, however much people write. A thread is a conversation of its own, answered in the thread.
+While it's answering there it reads nothing more, and once it's done it reads what came meanwhile. A
+mention still answers at once, as ever, and a turn it was taking as someone mentioned it posts nothing,
+since the answer reads the same messages. What a room has heard and not yet read is kept in memory
+only, so a turn lost to the room's object restarting is made up by the next message.
+
+It never hears a bot's message, @ember's and the agents' among them, nor its own answers, so nothing
+can keep it talking. Nobody asked it to do anything, so it calls no app's tools and no room's tools in
+its turns, and shows nobody it's typing while its model decides whether to say anything. @ember answers
+there with its own model and dials, not those of whoever wrote last, and an agent with its own. In a
+private room, AI Gateway's logs keep nothing of what it reads, as for a question asked there. The room
+keeps the one picked while it can't be in the conversation, while Ember AI is off, or it's taken out of
+the room or kept for administrators, and it takes part again once it can. Deleting the agent takes it
+out for good.
+
 #### What Ember adds around the instructions
 
 Ember writes the rest of @ember's and each agent's system prompt around their instructions: who they are
@@ -1911,7 +1940,10 @@ pages had them in October 2026:
   High and Long. Picking a model asks it a test question, then again at each Thinking level, each at
   most 2,000 tokens out. Each person's questions cost what the model they pick does, so add to the
   Models list only the models you're happy to pay for, and each [agent's](#ai-agents) what its own
-  model does at its own dials, whose most its page says. While Search the web is on, an answer can also
+  model does at its own dials, whose most its page says. An AI agent in a
+  [room's conversation](#in-a-rooms-conversation) asks its model once each time the room goes quiet
+  after people write there, which in a busy room can be a few times a minute, each with the room's
+  latest messages, though it writes nothing back when it has nothing to add. While Search the web is on, an answer can also
   search up to 5 times, which Anthropic charges $10 per 1,000 searches for and OpenAI
   its own price per search, and Cloudflare's Web Search API, for Grok and Workers AI's models, $0.25 per 1,000
   with its default provider, Ceramic.ai, paid with AI Gateway's credits. The results and pages it reads

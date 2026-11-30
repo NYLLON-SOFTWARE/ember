@@ -9,6 +9,7 @@ import { leave, navigate, useRoute } from "@/hooks/use-route";
 import { ApiError, CONFIRM_LEAVE } from "@/lib/api";
 import type { RoomAnswer } from "@/lib/room-list";
 import { HuddlesContext, type Huddles } from "./huddle-button";
+import { listensIn, NOBODY_LISTENS, NOBODY_TO_PICK } from "./listener-field";
 import { CHANNEL_MENTIONS_ALLOWED, CHANNEL_MENTIONS_NOT_ALLOWED, HUDDLE_ENDS, HUDDLES_ALLOWED, HUDDLES_NOT_ALLOWED } from "./room-form";
 import { CONFIRM_DELETE, RoomSettingsPage } from "./room-settings-page";
 
@@ -751,6 +752,96 @@ describe("Allow @channel, @here and @everyone in a room", () => {
     expect(await screen.findByRole("heading", { level: 2, name: "Design" })).toBeInTheDocument();
     expect(names()).toEqual(["Everyone", "Ada Lovelace", "Grace Hopper", "Linus Torvalds"]);
     expect(screen.queryByText(CHANNEL_MENTIONS_ALLOWED)).not.toBeInTheDocument();
+  });
+});
+
+describe("Pick the AI agent in a room's conversation", () => {
+  const ember = { id: "ember", name: "Ember" };
+  const recap = { id: "u9", name: "Recap" };
+  /** Design's settings for an administrator while Ember AI is on, with @ember and Recap to pick, and `listener` in its conversation, if anyone. */
+  const withListeners = (listener?: string): RoomSettings => ({ ...openSettings(), room: { ...design, ...(listener && { listener }) }, listeners: [ember, recap] });
+  const field = () => screen.getByRole("button", { name: "AI in the conversation" });
+
+  it("offers an administrator Nobody and each agent that can be in the room's conversation, with what the one picked does there", async () => {
+    serve(withListeners());
+    const { user } = showPage(design);
+    await roomName();
+    expect(field()).toHaveTextContent(/^Nobody$/);
+    expect(field()).toHaveAccessibleDescription(NOBODY_LISTENS);
+    await user.click(field());
+    expect(screen.getAllByRole("menuitemradio").map((item) => item.textContent)).toEqual(["Nobody", "Ember", "Recap"]);
+    expect(screen.getByRole("menuitemradio", { name: "Nobody" })).toHaveAttribute("aria-checked", "true");
+    await user.click(screen.getByRole("menuitemradio", { name: "Recap" }));
+    expect(field()).toHaveTextContent(/^Recap$/);
+    expect(field()).toHaveAccessibleDescription(listensIn("Recap"));
+  });
+
+  it("saves the one picked, sending it only once another is picked, and counts it as a change to ask about", async () => {
+    const saved: Room = { ...design, listener: ember.id };
+    serve(withListeners(), { saved });
+    const { onSaved, user } = showPage(design);
+    await roomName();
+    await user.click(field());
+    await user.click(screen.getByRole("menuitemradio", { name: "Ember" }));
+    act(() => navigate("/rooms/general"));
+    expect(await screen.findByRole("dialog", { name: "Unsaved Changes" })).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Keep editing" }));
+
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(onSaved).toHaveBeenCalledWith(saved));
+    expect(sent()).toEqual({ name: "Design", icon: "", listener: ember.id, kind: "open" });
+  });
+
+  it("takes it out of the conversation with Nobody, and sends nothing of it while it stays", async () => {
+    serve(withListeners(ember.id), { saved: design });
+    const kept = showPage(design);
+    await roomName();
+    expect(field()).toHaveTextContent(/^Ember$/);
+    await kept.user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(kept.onSaved).toHaveBeenCalledOnce());
+    expect(sent()).toEqual({ name: "Design", icon: "", kind: "open" });
+    kept.unmount();
+
+    vi.restoreAllMocks();
+    serve(withListeners(ember.id), { saved: design });
+    const { onSaved, user } = showPage(design);
+    await roomName();
+    await user.click(field());
+    await user.click(screen.getByRole("menuitemradio", { name: "Nobody" }));
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(onSaved).toHaveBeenCalledWith(design));
+    expect(sent()).toEqual({ name: "Design", icon: "", listener: null, kind: "open" });
+  });
+
+  it("says how to have an agent to pick when the room has none", async () => {
+    serve({ ...withListeners(), listeners: [] });
+    showPage(design);
+    await roomName();
+    expect(field()).toHaveAccessibleDescription(NOBODY_TO_PICK);
+  });
+
+  it("shows anyone else which agent is in the conversation, and nothing while there's none, nor while Ember AI is off", async () => {
+    serve({ ...openSettings(false), room: { ...design, listener: ember.id } });
+    const member = showPage(design);
+    const shown = await screen.findByRole("group", { name: "AI in the conversation" });
+    expect(shown).toHaveTextContent(/^Ember$/);
+    expect(shown).toHaveAccessibleDescription(listensIn("Ember"));
+    expect(screen.queryByRole("button", { name: "AI in the conversation" })).not.toBeInTheDocument();
+    member.unmount();
+
+    vi.restoreAllMocks();
+    serve(openSettings(false));
+    const nobody = showPage(design);
+    expect(await screen.findByRole("heading", { level: 2, name: "Design" })).toBeInTheDocument();
+    expect(screen.queryByText("AI in the conversation")).not.toBeInTheDocument();
+    nobody.unmount();
+
+    // An administrator's settings list no agents to pick while Ember AI is off.
+    vi.restoreAllMocks();
+    serve(openSettings());
+    showPage(design);
+    await roomName();
+    expect(screen.queryByText("AI in the conversation")).not.toBeInTheDocument();
   });
 });
 

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { BLOCKED_WORDS_NOT_A_LIST, blockedWordUnmatchable } from "./blocked-words";
 import {
+  ASSISTANT_ID,
   ASSISTANT_NAME,
   canBeCustomDomain,
   CUSTOM_DOMAIN_NOT_A_HOST,
@@ -33,6 +34,7 @@ import {
   mailboxOf,
   mailboxText,
   mailboxUnder,
+  LISTENER_REFUSED,
   MAX_ACCOUNT_NAME_LENGTH,
   MAX_BIO_LENGTH,
   MAX_BOOST_LENGTH,
@@ -535,6 +537,24 @@ describe("Allow huddles in a room", () => {
 
   it("takes nothing of huddles for a new room, which starts with them allowed", () => {
     expect(parseNewRoom({ kind: "open", name: "Design", huddles: false })).not.toHaveProperty("huddles");
+  });
+});
+
+describe("Pick the AI agent in a room's conversation", () => {
+  it("takes the id of the agent to pick, alone or with the room's other changes, null for none, or nothing to change", () => {
+    expect(parseRoomChanges({ listener: ASSISTANT_ID })).toEqual({ listener: ASSISTANT_ID });
+    expect(parseRoomChanges({ name: "Design", listener: null })).toEqual({ name: "Design", listener: null });
+    expect(parseRoomChanges({ name: "Design" })).toHaveProperty("listener", undefined);
+  });
+
+  it("refuses anything but an id or null", () => {
+    for (const listener of ["", 0, true, "x".repeat(65), [ASSISTANT_ID], { id: ASSISTANT_ID }]) {
+      expect(parseRoomChanges({ name: "Design", listener }), JSON.stringify(listener)).toBe(LISTENER_REFUSED);
+    }
+  });
+
+  it("takes no agent for a new room, which starts with none in its conversation", () => {
+    expect(parseNewRoom({ kind: "open", name: "Design", listener: ASSISTANT_ID })).not.toHaveProperty("listener");
   });
 });
 

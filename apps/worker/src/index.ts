@@ -38,6 +38,7 @@ import {
   isRoomId,
   isSectionId,
   MAX_SECTIONS,
+  NOT_A_LISTENER,
   notTakingDirects,
   OPEN_WITH_MEMBERFUL,
   parseAccountChanges,
@@ -1440,8 +1441,8 @@ async function roomSettings(request: Request, env: Env, roomId: RoomId): Promise
 
 /**
  * Changes a room, as its settings page saves it. Someone who can't change it hears so before anything
- * they sent is checked, and whoever would turn huddles, or @channel, @here and @everyone, on or off in it
- * hears that only an administrator can, unless they're one.
+ * they sent is checked, and whoever would turn huddles, or @channel, @here and @everyone, on or off in it,
+ * or pick the AI agent in its conversation, hears that only an administrator can, unless they're one.
  */
 async function changeRoom(request: Request, env: Env, roomId: RoomId): Promise<Response> {
   const credentials = await credentialsOf(request, env);
@@ -1454,6 +1455,8 @@ async function changeRoom(request: Request, env: Env, roomId: RoomId): Promise<R
   if (room === "forbidden") return problem(403, "Only administrators and the room's creator can change it");
   if (room === "administrators only") return problem(403, "Only administrators can turn huddles on or off in a room");
   if (room === "mentions administrators only") return problem(403, "Only administrators can turn @channel, @here and @everyone on or off in a room");
+  if (room === "listener administrators only") return problem(403, "Only administrators can pick the agent in a room's conversation");
+  if (room === "not a listener") return problem(422, NOT_A_LISTENER);
   if (room === "blocked words") return problem(422, BLOCKED_WORDS_REFUSED);
   if (typeof room === "string") return sectionRefused(room);
   return typeof changes === "string" ? problem(422, changes) : json({ room });
