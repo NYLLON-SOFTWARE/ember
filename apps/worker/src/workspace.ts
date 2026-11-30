@@ -181,7 +181,7 @@ import { reportedMessage, ReportStore, subjectOf, type OpenReports, type ReportT
 import type { Key } from "./apps/mcp";
 import { isDue, type SignIn } from "./apps/oauth";
 import { scopesWith } from "./apps/scopes";
-import type { PickedTool } from "./apps/tools";
+import type { PickedTool, SetAsidePick } from "./apps/tools";
 import { seal, unseal } from "./sealed";
 import { isToken } from "./secrets";
 import { SessionCache } from "./session-cache";
@@ -814,6 +814,8 @@ export interface AssistantAccess extends BotAccess {
   inPrivate: boolean;
   /** The connected apps' tools picked for it, each as its server described it when it was picked, and as it calls them in the room. */
   appTools: PickedTool[];
+  /** Those picked for it that it can't use now, as their apps have changed them since, or no longer have them, which it's told of all the same. */
+  appToolsSetAside: SetAsidePick[];
 }
 
 /**
@@ -5306,36 +5308,49 @@ export class Workspace extends DurableObject<Env> {
   }
 
   /**
-   * The connected apps' tools `agentId`, @ember or an agent, may use: those picked for it that its app
-   * still has as they were picked, by their fingerprints, and none that's set aside, each with whether
-   * its calls of it are always allowed.
+   * The connected apps' tools picked for `agentId`, @ember or an agent: those it may use, `picked`, which
+   * their apps still have as they were picked, by their fingerprints, and aren't set aside, each with
+   * whether its calls of it are always allowed, and those it may not, `setAside`, as the app's page
+   * lists them (`setAsideTools`): each its app describes another way, or that was set aside for that
+   * before, and each its app no longer has.
    */
-  private async pickedTools(agentId: UserId): Promise<PickedTool[]> {
-    const picks = (await this.store.toolPicks(agentId)).filter(({ setAside }) => !setAside);
+  private async toolPicksOf(agentId: UserId): Promise<{ picked: PickedTool[]; setAside: SetAsidePick[] }> {
+    const picks = await this.store.toolPicks(agentId);
     const apps = picks.length === 0 ? [] : await this.store.apps();
-    return picks.flatMap(({ appId, name, fingerprint, alwaysAllowed }) => {
-      const app = apps.find((app) => app.id === appId);
-      const tool = app?.tools.find((tool) => tool.name === name && tool.fingerprint === fingerprint);
-      if (!app || !tool) return [];
-      return [{ appId, appName: app.name, name, title: tool.title, description: tool.description, takes: JSON.stringify(tool.takes), fingerprint, alwaysAllowed: alwaysAllowed === true }];
-    });
+    const picked: PickedTool[] = [];
+    const setAside: SetAsidePick[] = [];
+    for (const pick of picks) {
+      const app = apps.find((app) => app.id === pick.appId);
+      if (!app) continue;
+      const tool = pick.setAside ? undefined : app.tools.find(({ name, fingerprint }) => name === pick.name && fingerprint === pick.fingerprint);
+      if (!tool) setAside.push({ appId: app.id, appName: app.name, name: pick.name, gone: !app.tools.some(({ name }) => name === pick.name) });
+      else picked.push({ appId: app.id, appName: app.name, name: tool.name, title: tool.title, description: tool.description, takes: JSON.stringify(tool.takes), fingerprint: tool.fingerprint, alwaysAllowed: pick.alwaysAllowed === true });
+    }
+    return { picked, setAside };
+  }
+
+  /** The connected apps' tools `agentId`, @ember or an agent, may use (`toolPicksOf`). */
+  private async pickedTools(agentId: UserId): Promise<PickedTool[]> {
+    return (await this.toolPicksOf(agentId)).picked;
   }
 
   /**
-   * The connected apps' tools `agentId` may use (`pickedTools`) answering `askerId` in room `roomId`.
-   * In a DM or a private room, `inPrivate`, every call asks first, whatever is always allowed, as what's
-   * said there goes to an app only when someone there allows it. In their direct conversation, the two
-   * of them alone, a tool of an app `askerId` has signed in to themselves is theirs, `own`, as a call of
-   * it there goes as them. One whose sign-in has ended stays theirs until they sign out, so that nothing
-   * goes with Ember's that was to go with their own.
+   * The connected apps' tools `agentId` may use answering `askerId` in room `roomId`, and those picked
+   * for it that it may not, which it's told of (`toolPicksOf`). In a DM or a private room, `inPrivate`,
+   * every call asks first, whatever is always allowed, as what's said there goes to an app only when
+   * someone there allows it. In their direct conversation, the two of them alone, a tool of an app
+   * `askerId` has signed in to themselves is theirs, `own`, as a call of it there goes as them. One whose
+   * sign-in has ended stays theirs until they sign out, so that nothing goes with Ember's that was to go
+   * with their own.
    */
-  private async toolsFor(agentId: UserId, roomId: RoomId, askerId: UserId, inPrivate: boolean): Promise<PickedTool[]> {
-    const picked = await this.pickedTools(agentId);
-    if (picked.length === 0 || !inPrivate) return picked;
+  private async toolsFor(agentId: UserId, roomId: RoomId, askerId: UserId, inPrivate: boolean): Promise<Pick<AssistantAccess, "appTools" | "appToolsSetAside">> {
+    const { picked, setAside } = await this.toolPicksOf(agentId);
+    const given = (appTools: PickedTool[]) => ({ appTools, appToolsSetAside: setAside });
+    if (picked.length === 0 || !inPrivate) return given(picked);
     const asked = picked.map((tool) => ({ ...tool, alwaysAllowed: false }));
-    if (!(await this.store.isBetween(roomId, askerId, agentId))) return asked;
+    if (!(await this.store.isBetween(roomId, askerId, agentId))) return given(asked);
     const own = new Set((await this.store.ownAppSignIns(askerId)).flatMap(({ appId, signedIn }) => (signedIn ? [appId] : [])));
-    return asked.map((tool) => (own.has(tool.appId) ? { ...tool, own: true } : tool));
+    return given(asked.map((tool) => (own.has(tool.appId) ? { ...tool, own: true } : tool)));
   }
 
   /**
@@ -5390,11 +5405,12 @@ export class Workspace extends DurableObject<Env> {
    * Keeps what the server of the connected app `appId` answered when a room read its tools again,
    * `read`, as a call had found one no longer as it was picked: the tool is then set aside for every
    * agent that had it, whose pages show how its server describes it now, while it does, and no longer
-   * always allowed (`picksChangedBy`). Kept only while the app is still asked where it was then, `askedAt`.
+   * always allowed (`picksChangedBy`). Kept only while the app is still asked where it was then, `askedAt`:
+   * whether it was.
    */
-  async keepAppRead(appId: AppId, read: StoredAppRead, askedAt: AskedAt): Promise<void> {
+  async keepAppRead(appId: AppId, read: StoredAppRead, askedAt: AskedAt): Promise<boolean> {
     const picks = picksChangedBy(appId, read, await this.store.everyAgentsToolPicks());
-    await this.store.keepAppRead(appId, read, picks, askedAt, new Date().toISOString());
+    return this.store.keepAppRead(appId, read, picks, askedAt, new Date().toISOString());
   }
 
   /**
@@ -6340,8 +6356,8 @@ export class Workspace extends DurableObject<Env> {
     const bot = { id: ASSISTANT_ID, name: ASSISTANT_NAME };
     const { assistantInstructions: instructions, assistantPromptTemplate: promptTemplate } = account;
     const inPrivate = isPrivate(kind);
-    const appTools = gateway ? await this.toolsFor(ASSISTANT_ID, roomId, askerId, inPrivate) : [];
-    return { bot, authorizedAt, gateway, picked: picked !== null, instructions, promptTemplate, community: account.name, levels, webTools, webSearchOn, addresses: addressesOf(account), inPrivate, appTools };
+    const tools = gateway ? await this.toolsFor(ASSISTANT_ID, roomId, askerId, inPrivate) : { appTools: [], appToolsSetAside: [] };
+    return { bot, authorizedAt, gateway, picked: picked !== null, instructions, promptTemplate, community: account.name, levels, webTools, webSearchOn, addresses: addressesOf(account), inPrivate, ...tools };
   }
 
   /**
@@ -6363,8 +6379,8 @@ export class Workspace extends DurableObject<Env> {
     const bot = { id: agentId, name: agent.name };
     const { instructions, promptTemplate, levels } = agent;
     const inPrivate = isPrivate(kind);
-    const appTools = gateway ? await this.toolsFor(agentId, roomId, askerId, inPrivate) : [];
-    return { bot, authorizedAt, gateway, picked: false, instructions, promptTemplate, community: account.name, levels, webTools, webSearchOn: webTools.includes("search"), addresses: addressesOf(account), inPrivate, appTools };
+    const tools = gateway ? await this.toolsFor(agentId, roomId, askerId, inPrivate) : { appTools: [], appToolsSetAside: [] };
+    return { bot, authorizedAt, gateway, picked: false, instructions, promptTemplate, community: account.name, levels, webTools, webSearchOn: webTools.includes("search"), addresses: addressesOf(account), inPrivate, ...tools };
   }
 
   /**
