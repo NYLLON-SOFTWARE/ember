@@ -108,6 +108,8 @@
   --scrollbar: #c1c1c1;
   /* What a search matched, marked in its results: a pale yellow, as Slack marks them. */
   --search-match: #fbe7a1;
+  /* A reaction you've added: the link blue at 10% over the canvas, as Slack fills yours, and at 22% in dark mode. */
+  --reacted: color-mix(in srgb, var(--link) 10%, var(--background));
   color-scheme: light;
 }
 
@@ -157,6 +159,7 @@
   --code-inserted: oklch(90.72% 0.112 146.34);
   --code-deleted: oklch(92.23% 0.03967766015913856 27.493308249746637);
   --search-match: #6b5313;
+  --reacted: color-mix(in srgb, var(--link) 22%, var(--background));
   color-scheme: dark;
 }
 
@@ -478,6 +481,7 @@
   --color-drag-shadow: var(--drag-shadow);
   --color-tooltip-shadow: var(--tooltip-shadow);
   --color-search-match: var(--search-match);
+  --color-reacted: var(--reacted);
   /* Workspace geometry: 44px top bar (52px `touch:`, none `no-top-bar:`), 80px rail, 280px sidebar (230px `narrow:`), 60px header. */
   --spacing-top-bar: var(--top-bar-height);
   --spacing-rail: 80px;

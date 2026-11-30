@@ -64,12 +64,22 @@ test("Add a boost and New boost's form fit the phone, and a tap joins or takes b
   await mine.tap();
   await expect(mine).toHaveCount(0);
 
-  // A tap anywhere on someone else's reaction, its avatar too, adds it for you, rather than opening their page.
+  // Holding someone else's reaction names who added it, as Slack's apps do, and adds nothing. The name stays
+  // as the finger lifts, which a phone takes for the finger leaving the reaction.
   await ada.boost(said.id, "🔥");
   const theirs = reactions.getByRole("button", { name: /^🔥, 1 reaction: Ada/ });
-  await theirs.locator("img").tap();
+  const finger = { pointerType: "touch", pointerId: 7, isPrimary: true };
+  await theirs.dispatchEvent("pointerdown", finger);
+  const who = page.getByRole("tooltip").filter({ hasText: "reacted with" });
+  await expect(who).toContainText("Ada reacted with 🔥");
+  for (const lift of ["pointerup", "pointerout", "pointerleave"]) await theirs.dispatchEvent(lift, finger);
+  await expect(theirs).toHaveAttribute("data-state", /open/);
+  await expect(theirs).toHaveAttribute("aria-pressed", "false");
+
+  // And a tap adds it for you.
+  await theirs.tap();
   await expect(reactions.getByRole("button", { name: "🔥, 2 reactions", pressed: true })).toBeVisible();
-  await expect(page).toHaveURL(/\/rooms\//);
+  await expect(who).toHaveCount(0);
   await screenIsFine({ denseTargets: [REACTION_PILLS] });
 });
 
