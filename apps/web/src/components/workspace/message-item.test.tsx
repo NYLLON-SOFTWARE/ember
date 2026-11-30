@@ -1369,7 +1369,7 @@ describe("React to a message", () => {
     await vi.waitFor(() => expect(screen.queryByRole("tooltip")).not.toBeInTheDocument());
   });
 
-  it("names who added a reaction as a finger holds it, without adding it, while a tap still does", () => {
+  it("names who added a reaction as a finger holds it, without adding it, while a tap or the keyboard still does", () => {
     vi.useFakeTimers();
     onTestFinished(() => {
       vi.useRealTimers();
@@ -1391,14 +1391,22 @@ describe("React to a message", () => {
     // It stays as the finger lifts, and the click a phone may end the hold with adds nothing.
     fireEvent.pointerUp(chip, finger);
     fireEvent.pointerLeave(chip, finger);
-    fireEvent.click(chip);
+    fireEvent.click(chip, { detail: 1 });
     expect(screen.getByRole("tooltip")).toBeInTheDocument();
     expect(actions.boost).not.toHaveBeenCalled();
 
+    // A hold a phone ends with no click leaves the keyboard's click, which no pointer makes, adding it.
+    fireEvent.pointerDown(chip, finger);
+    act(() => vi.advanceTimersByTime(HOLD_MS));
+    fireEvent.pointerUp(chip, finger);
+    fireEvent.click(chip, { detail: 0 });
+    expect(actions.boost).toHaveBeenCalledTimes(1);
+
     fireEvent.pointerDown(chip, finger);
     fireEvent.pointerUp(chip, finger);
-    fireEvent.click(chip);
-    expect(actions.boost).toHaveBeenCalledWith("m1", "👍");
+    fireEvent.click(chip, { detail: 1 });
+    expect(actions.boost).toHaveBeenCalledTimes(2);
+    expect(actions.boost).toHaveBeenLastCalledWith("m1", "👍");
   });
 
   it("opens the bar with More reactions from Add a boost, focusing the first, and Escape hands focus back", async () => {

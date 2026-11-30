@@ -176,7 +176,7 @@ function BoostChip({ group, me, onToggle }: { group: BoostGroup; me: Me; onToggl
             {...hold.handlers}
             onClick={(event) => {
               // Where a phone ends a hold with a click, it leaves the reaction be, and the tooltip showing.
-              if (hold.held()) {
+              if (hold.endedBy(event)) {
                 event.preventDefault();
                 return;
               }
@@ -211,7 +211,9 @@ function BoostChip({ group, me, onToggle }: { group: BoostGroup; me: Me; onToggl
 
 /**
  * Opens a tooltip as a finger holds its button still, as one resting under a mouse does, which a tooltip
- * can't on its own on a touch screen. `held` says whether the press now ending opened it.
+ * can't on its own on a touch screen. `endedBy` says whether a click is the one a phone may end a hold
+ * with: a pointer's, after a hold, and never the keyboard's, whose detail is 0, since a phone that ends a
+ * hold with no click leaves it noted until the next press.
  */
 function useHold(onHold: () => void) {
   const press = useRef<{ x: number; y: number; timer: ReturnType<typeof setTimeout> } | null>(null);
@@ -249,7 +251,7 @@ function useHold(onHold: () => void) {
       if (press.current || held.current) event.preventDefault();
     },
   };
-  return { handlers, held: () => held.current };
+  return { handlers, endedBy: (click: MouseEvent) => held.current && click.detail > 0 };
 }
 
 /**
