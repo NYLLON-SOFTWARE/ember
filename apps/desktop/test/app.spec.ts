@@ -313,6 +313,33 @@ test("asks before leaving a page that has changes it hasn't saved, as its window
   await Promise.all([opened.waitForEvent("close"), closeOpened()]);
 });
 
+test("opens again a window the app's quit reaches only after someone stays, as a Mac's quit can", async ({ app }) => {
+  const [fernwood, birchwood] = [await fakeEmber("Fernwood"), await fakeEmber("Birchwood")];
+  const page = await app.add(await app.electron.firstWindow(), fernwood.origin);
+  await app.clickMenu("Sites", "Add Site…");
+  const atBirchwood = await app.add(await app.electron.waitForEvent("window"), birchwood.origin);
+  await page.evaluate(() => addEventListener("beforeunload", (event) => event.preventDefault()));
+  await page.getByRole("heading").click();
+  await app.answer("Stay");
+
+  // A quit closes the windows one after another, and a Mac can answer one's page before it closes the
+  // next: as here, where Fernwood's page asks, and is stayed on, before the quit reaches Birchwood's window.
+  await app.electron.evaluate(({ app }) => app.emit("before-quit"));
+  await app.electron.evaluate(({ BrowserWindow }) => {
+    const window = BrowserWindow.getAllWindows().find((window) => window.getTitle() === "general · Fernwood")!;
+    // Heard once the app has asked, and stayed, as its own listener comes first.
+    const asked = new Promise<void>((resolve) => window.webContents.once("will-prevent-unload", () => resolve()));
+    window.close();
+    return asked;
+  });
+  expect(page.isClosed()).toBe(false);
+  await app.electron.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find((window) => window.getTitle() === "general · Birchwood")!.close());
+  await expect.poll(() => atBirchwood.isClosed()).toBe(true);
+  await expect.poll(() => app.titles("showing")).toEqual(["general · Birchwood", "general · Fernwood"]);
+
+  await app.answer("Leave");
+});
+
 test("says when a site can't be reached, and opens it once it can be", async ({ app }) => {
   const fernwood = await fakeEmber("Fernwood");
   const page = await app.add(await app.electron.firstWindow(), fernwood.origin);

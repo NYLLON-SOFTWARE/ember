@@ -49,6 +49,8 @@ export class SiteWindows {
   #quitting = false;
   /** The ids of the sites whose own windows were showing as the app last began to quit, to show them again should someone stay. */
   #showingAtQuit = new Set<string>();
+  /** The sites' own windows that the app's last quit is to close but hasn't yet. */
+  #closingForQuit = new Set<BrowserWindow>();
 
   constructor(sites: Sites) {
     this.#sites = sites;
@@ -103,6 +105,7 @@ export class SiteWindows {
    */
   quitting(): void {
     this.#quitting = true;
+    this.#closingForQuit = new Set(this.#windows.values());
     this.#showingAtQuit = new Set([...this.#windows].filter(([, window]) => isShowing(window)).map(([id]) => id));
     for (const id of this.#windows.keys()) this.#sites.update(id, { open: this.#showing(id) });
   }
@@ -137,7 +140,10 @@ export class SiteWindows {
     window.on("focus", () => this.#inFront(window, site.id));
     window.on("close", (event) => {
       this.#sites.update(site.id, { bounds: window.getNormalBounds() });
-      if (this.#quitting) return;
+      // A quit closes the windows one after another, and a Mac can answer one's page as it closes the
+      // next, so a window may come to close only after someone's stayed: it closes all the same, to open
+      // again with the rest.
+      if (this.#closingForQuit.delete(window) || this.#quitting) return;
       event.preventDefault();
       // Shown at once, as asked for, it can close before its page is ready to show, and stays out of sight as it is.
       window.off("ready-to-show", showOnceReady);
@@ -149,6 +155,7 @@ export class SiteWindows {
     window.on("session-end", () => this.quitting());
     window.on("closed", () => {
       this.#windows.delete(site.id);
+      this.#closingForQuit.delete(window);
       this.#changed();
       // A quit someone stayed for, on a page with changes it hadn't saved, closed it anyway.
       const stayed = this.#quitting ? undefined : this.#sites.find(site.id);
