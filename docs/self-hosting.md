@@ -1199,7 +1199,11 @@ nothing said there goes to an app unless someone in it allows it.
   it, linked to their pages, and whether the server changed it or no longer has it. Ember also finds
   a change as it goes to call a tool: it then reads the app's tools again, so the tool is set aside
   from that call on, without waiting for an administrator to read them. An app whose server has
-  come to have no tools Ember can use keeps none, which its page and the agents' say.
+  come to have no tools Ember can use keeps none, which its page and the agents' say. An agent is
+  still told of a tool set aside for it, by its name, but not what its server says of it now, and
+  never calls it: asked for what it does, the agent says that its app changed it and an
+  administrator has to pick it again on the agent's page, or that its app no longer has it, rather
+  than only that it can't.
 - **A call** is the model's to ask for and a person's to allow. Claude, GPT and Grok, which can
   search their room, are given an agent's picked tools beside that search, each named for its app and
   described in the app's own words, marked as the app's; Workers AI's models aren't given them. It never has an app's address or token: it names a tool

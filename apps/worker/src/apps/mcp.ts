@@ -60,8 +60,8 @@ export interface CalledTool {
   failed: boolean;
   /** Whether the tool was never called: the server couldn't be asked, or no longer lists the tool as it was picked. */
   unmade?: true;
-  /** Whether the server no longer lists the tool as it was picked, so that its tools want reading again. */
-  changed?: true;
+  /** Whether the server no longer lists the tool as it was picked, so that its tools want reading again: it describes it another way, or doesn't list it at all, "gone". */
+  changed?: "described" | "gone";
   /** The scopes the server asked for, when it refused the call as more than Ember's sign-in to it allows. */
   scope?: string;
   /** The Block Kit blocks the server answered with beside its text, as JSON, for the room to show as the tool's card. */
@@ -125,8 +125,8 @@ export async function callApp(url: string, key: Key | null, tool: Pick<ReadTool,
   try {
     return await connected(address, key, within, held, async (client) => {
       const listed = await toolNamed(client, tool.name, held.deadline);
-      if (!listed) return { ...notRun(`${address.host} no longer has a tool named ${tool.name}.`), changed: true };
-      if (listed.fingerprint !== tool.fingerprint) return { ...notRun(`${tool.name} has changed since an administrator looked at it.`), changed: true };
+      if (!listed) return { ...notRun(`${address.host} no longer has a tool named ${tool.name}.`), changed: "gone" };
+      if (listed.fingerprint !== tool.fingerprint) return { ...notRun(`${tool.name} has changed since an administrator looked at it.`), changed: "described" };
       called = true;
       // The client's own `callTool` reads every page of the server's tools to check a result against its tool's schema, which Ember doesn't keep.
       return resultOf(await client.request({ method: "tools/call", params: { name: tool.name, arguments: input } }, { signal: held.deadline }));
