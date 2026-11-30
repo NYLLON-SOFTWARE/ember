@@ -5323,7 +5323,7 @@ export class Workspace extends DurableObject<Env> {
       const app = apps.find((app) => app.id === pick.appId);
       if (!app) continue;
       const tool = pick.setAside ? undefined : app.tools.find(({ name, fingerprint }) => name === pick.name && fingerprint === pick.fingerprint);
-      if (!tool) setAside.push({ appName: app.name, name: pick.name, gone: !app.tools.some(({ name }) => name === pick.name) });
+      if (!tool) setAside.push({ appId: app.id, appName: app.name, name: pick.name, gone: !app.tools.some(({ name }) => name === pick.name) });
       else picked.push({ appId: app.id, appName: app.name, name: tool.name, title: tool.title, description: tool.description, takes: JSON.stringify(tool.takes), fingerprint: tool.fingerprint, alwaysAllowed: pick.alwaysAllowed === true });
     }
     return { picked, setAside };
@@ -5405,11 +5405,12 @@ export class Workspace extends DurableObject<Env> {
    * Keeps what the server of the connected app `appId` answered when a room read its tools again,
    * `read`, as a call had found one no longer as it was picked: the tool is then set aside for every
    * agent that had it, whose pages show how its server describes it now, while it does, and no longer
-   * always allowed (`picksChangedBy`). Kept only while the app is still asked where it was then, `askedAt`.
+   * always allowed (`picksChangedBy`). Kept only while the app is still asked where it was then, `askedAt`:
+   * whether it was.
    */
-  async keepAppRead(appId: AppId, read: StoredAppRead, askedAt: AskedAt): Promise<void> {
+  async keepAppRead(appId: AppId, read: StoredAppRead, askedAt: AskedAt): Promise<boolean> {
     const picks = picksChangedBy(appId, read, await this.store.everyAgentsToolPicks());
-    await this.store.keepAppRead(appId, read, picks, askedAt, new Date().toISOString());
+    return this.store.keepAppRead(appId, read, picks, askedAt, new Date().toISOString());
   }
 
   /**

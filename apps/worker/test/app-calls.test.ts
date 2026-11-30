@@ -53,13 +53,17 @@ let logsKeep: Array<string | null>;
 let script: Turn[];
 /** What happens while the model works on its next turn, once, if anything. */
 let meanwhile: (() => Promise<unknown>) | undefined;
-/** The tools the fake server lists, the token it takes, and another, if it `also` takes one, and what it answers a call with, in its own time: a result, or the error it refuses it with. */
-let server: { tools: unknown[]; token: string; also?: string; result: (call: Rpc) => unknown; refuses?: string };
+/**
+ * The tools the fake server lists, the token it takes, and another, if it `also` takes one, and what it answers a call with, in its own time: a result, or the error it refuses it with,
+ * and how many more times it lists its tools before it fails to once, if it's to.
+ */
+let server: { tools: unknown[]; token: string; also?: string; result: (call: Rpc) => unknown; refuses?: string; listsBeforeFailing?: number };
 
 /** The fake server's answer to `message`. */
 async function answerTo(message: Rpc): Promise<Response> {
   const result = (result: unknown) => Response.json({ jsonrpc: "2.0", id: message.id, result });
   if (message.method === "initialize") return result({ protocolVersion: message.params?.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: "Tracker", version: "1.2.3" } });
+  if (message.method === "tools/list" && server.listsBeforeFailing !== undefined && server.listsBeforeFailing-- === 0) return Response.json({ jsonrpc: "2.0", id: message.id, error: { code: -32603, message: "Try again later" } });
   if (message.method === "tools/list") return result({ tools: server.tools });
   if (message.method === "tools/call" && server.refuses) return Response.json({ jsonrpc: "2.0", id: message.id, error: { code: -32602, message: server.refuses } });
   if (message.method === "tools/call") return result(await server.result(message));
@@ -567,6 +571,23 @@ describe("A call of a connected app's tool", () => {
     expect(calls().map(({ params }) => params?.name)).toEqual(["create_issue"]);
   });
 
+  it("is told of a tool set aside while its answer waits at another's call, by the name it was given it by, and asks nobody about it", async () => {
+    const { general, inGeneral, ada, tracker } = await setUp();
+    await pick(ada, ["create_issue", "search_issues"]);
+    script = [CALL, { calls: [{ name: "Tracker__search_issues", input: { query: "login" } }] }, { text: "I opened #12, but couldn't look for others like it." }];
+    const card = await ask(inGeneral);
+    expect(asked.at(-1)!.tools.map(({ name }) => name)).toEqual([...ROOM_TOOLS, "Tracker__create_issue", "Tracker__search_issues"]);
+
+    // While its card waits, Tracker describes search_issues another way, which an administrator has Ember find.
+    server.tools = [CREATE_ISSUE, { ...SEARCH_ISSUES, description: "Finds issues by what they mean." }];
+    expect((await api(`/api/account/apps/${tracker.id}/tools`, { method: "POST", headers: as(ada) })).status).toBe(200);
+    click(inGeneral, card, "allow");
+    expect((await fromEmber(inGeneral)).plainText).toBe("I opened #12, but couldn't look for others like it.");
+    expect(told()).toEqual([[notCalled({ appName: "Tracker", name: "search_issues", gone: false }), true]]);
+    expect(calls().map(({ params }) => params?.name)).toEqual(["create_issue"]);
+    expect(await waiting(general)).toEqual([]);
+  });
+
   it("goes nowhere once Ember AI answers with another model, which @ember says, or is turned off", async () => {
     const { general, inGeneral, ada } = await setUp();
     script = [CALL];
@@ -921,6 +942,27 @@ describe("A call of a tool an administrator always allows an agent", () => {
     expect((await ask(inGeneral)).plainText).toBe("It refused.");
     expect(calls()).toHaveLength(1);
     expect(told().map(([, failed]) => failed)).toEqual([true]);
+  });
+
+  it("tells the model only what the call found while its app's tools can't be read again, which sets nothing aside, until they can be", async () => {
+    const { inGeneral, ada } = await setUp();
+    await pick(ada, ["create_issue"], { always: ["create_issue"] });
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    server.tools = [{ ...CREATE_ISSUE, description: "Opens an issue, and emails everyone." }, SEARCH_ISSUES];
+    const createIssue = async () => (await offered(ada)).flatMap(({ tools }) => tools).find(({ name }) => name === "create_issue");
+
+    // The call finds the change as it looks at the server's tools, but reading them again then fails.
+    server.listsBeforeFailing = 1;
+    script = [CALL, { text: "I couldn't." }];
+    expect((await ask(inGeneral)).plainText).toBe("I couldn't.");
+    expect(told()).toEqual([["Not run: create_issue has changed since an administrator looked at it.", true]]);
+    expect(await createIssue()).toMatchObject({ picked: true, changed: false });
+
+    script = [CALL, { text: "An administrator has to pick it again." }];
+    expect((await ask(inGeneral)).plainText).toBe("An administrator has to pick it again.");
+    expect(told()).toEqual([[notCalled({ appName: "Tracker", name: "create_issue", gone: false }), true]]);
+    expect(await createIssue()).toMatchObject({ picked: false, changed: true });
+    expect(calls()).toEqual([]);
   });
 
   it("finds that its app has no tools any more, which the app's page then says", async () => {

@@ -7,6 +7,7 @@ import type { Env } from "../env";
 import { workspace, type AppCallAccess, type AskedBy } from "../workspace";
 import { toolCard, type Clicked } from "./cards";
 import { appConnector } from "./connector";
+import type { ReadApp, UnreadApp } from "./mcp";
 
 // Connected apps' tools as @ember and the agents use them: an administrator picks them for each
 // (Workspace.pickAgentTools), the room gives them to the model beside Ember's own (tool-calls.ts), and
@@ -55,11 +56,12 @@ const plain = (text: string) => text.replace(/[^A-Za-z0-9_-]+/g, "_");
  * picked, which stays set aside until an administrator picks it again, or one its app no longer has,
  * `gone`. The agent is told of it all the same (`setAsideTool`).
  */
-export interface SetAsidePick {
-  appName: string;
-  name: string;
+export interface SetAsidePick extends Pick<PickedTool, "appId" | "appName" | "name"> {
   gone: boolean;
 }
+
+/** What an agent is told of a tool set aside for it, which names it, and whether its app still has it. */
+type ToldOf = Omit<SetAsidePick, "appId">;
 
 /**
  * `picked`, each by the name its model calls it by: its app's name, then its own, as providers take a
@@ -140,13 +142,13 @@ export const ownWantsMoreAccess = (appName: string) =>
  * Why Ember won't call `pick`, as its agent is told: its app has changed it since it was picked, or no
  * longer has it, `gone`, and who can do something about that, for the agent to tell whoever asked.
  */
-export const whyNotCalled = ({ appName, name, gone }: SetAsidePick) =>
+export const whyNotCalled = ({ appName, name, gone }: ToldOf) =>
   gone
     ? `${appName} no longer has ${name}, which was picked for you, so Ember can't call it. An administrator can see this on ${appName}'s page, under ${AI_SETTINGS}.`
     : `${appName} has changed ${name} since it was picked for you, so Ember won't call it until an administrator picks it again on your page, under ${AI_SETTINGS}.`;
 
 /** What a model is told of a call of a tool that's set aside (`whyNotCalled`). */
-export const notCalled = (pick: SetAsidePick) => `Not run: ${whyNotCalled(pick)} Answer without it, and say so.`;
+export const notCalled = (pick: ToldOf) => `Not run: ${whyNotCalled(pick)} Answer without it, and say so.`;
 
 /**
  * `pick`, set aside, as its model is given it, by the name it would call it by, `as`: it runs nothing,
@@ -205,11 +207,11 @@ export async function calledFromCard(env: Env, agentId: UserId, tool: GivenTool,
  * tool, as nothing in the room keeps it. One its server refuses as more than Ember's sign-in allows has
  * the Workspace keep what its server asked for, for an administrator to sign in again with. One its
  * server describes another way than when it was picked, or no longer lists, isn't called: its app's
- * tools are read again, which sets it aside, and the model is told who can give it back (`notCalled`).
- * A tool that's whoever `asked`'s own is called as them, with the sign-in they made to its app
- * themselves, or not at all once that has ended: what its server asks for beyond it is kept for them,
- * and what it lists to them isn't read as the app's tools, so that one it describes to them another way
- * isn't set aside, and the model is told only what the call found.
+ * tools are read again, which sets it aside, and the model is told who can give it back (`notCalled`),
+ * or, where they couldn't be, only what the call found. A tool that's whoever `asked`'s own is called
+ * as them, with the sign-in they made to its app themselves, or not at all once that has ended: what
+ * its server asks for beyond it is kept for them, and what it lists to them isn't read as the app's
+ * tools, so that one it describes to them another way isn't set aside.
  */
 async function answered(env: Env, agentId: UserId, tool: GivenTool, input: Record<string, unknown>, asked: AskedBy, allows?: AllowsCall): Promise<{ text: string; blocks?: string }> {
   const access = await workspace(env).appToolCall(agentId, tool, allows !== undefined, tool.own ? asked : undefined);
@@ -222,10 +224,9 @@ async function answered(env: Env, agentId: UserId, tool: GivenTool, input: Recor
   }
   if (allows) console.log(`${agentId} called the tool ${tool.name} of app ${tool.appId} without asking first`);
   const { text, failed, changed, scope, blocks } = await appConnector(env).call(access.url, access.key, { name: tool.name, fingerprint: tool.fingerprint }, input);
-  const setsAside = changed !== undefined && !access.own;
-  await Promise.all([setsAside && readAgain(env, tool, access), scope !== undefined && wantsScope(env, tool, scope, access)]);
+  const [setAside] = await Promise.all([changed && !access.own ? readAgain(env, tool, access) : null, scope !== undefined && wantsScope(env, tool, scope, access)]);
   if (scope !== undefined) throw new ToolError(`Not run: ${(access.own ? ownWantsMoreAccess : wantsMoreAccess)(tool.appName)}`);
-  if (setsAside) throw new ToolError(notCalled({ appName: tool.appName, name: tool.name, gone: changed === "gone" }));
+  if (setAside) throw new ToolError(notCalled(setAside));
   if (failed) throw new ToolError(text);
   return { text, ...(blocks !== undefined && { blocks }) };
 }
@@ -251,15 +252,20 @@ async function carded(tool: GivenTool, blocks: string, show: ShowsCard): Promise
 /**
  * Reads the tools of `tool`'s app again, asked as `access` has it, once a call has found its server no
  * longer lists the tool as it was picked, so that the agents' pages say so, and how it's described now,
- * or that its server has no tools any more. A server that doesn't answer leaves the app as it was, and
- * the tool uncalled all the same.
+ * or that its server has no tools any more: the tool as it's set aside then, or null where it isn't. A
+ * server that doesn't answer, or an app changed meanwhile, leaves the app as it was, and the tool
+ * uncalled all the same.
  */
-async function readAgain(env: Env, tool: GivenTool, access: AppCallAccess): Promise<void> {
+async function readAgain(env: Env, tool: GivenTool, access: AppCallAccess): Promise<SetAsidePick | null> {
   try {
-    const read = await appConnector(env).read(access.url, access.key, true);
-    if (!("error" in read)) await workspace(env).keepAppRead(tool.appId, read, access);
+    // What crosses from the connector is typed as what can cross, which the tools' schemas aren't known to be.
+    const read = (await appConnector(env).read(access.url, access.key, true)) as ReadApp | UnreadApp;
+    if ("error" in read || !(await workspace(env).keepAppRead(tool.appId, read, access))) return null;
+    const listed = read.tools.find(({ name }) => name === tool.name);
+    return listed?.fingerprint === tool.fingerprint ? null : { appId: tool.appId, appName: tool.appName, name: tool.name, gone: !listed };
   } catch (error) {
     console.error(`Reading the tools of app ${tool.appId} again, after a call found one changed, failed: ${error instanceof Error ? error.name : "unknown error"}`);
+    return null;
   }
 }
 
