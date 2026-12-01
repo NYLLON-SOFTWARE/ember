@@ -69,7 +69,7 @@ import {
   type Conversation,
 } from "./assistant/answers";
 import { askWaiting, goOn, type Answered, type Asking, type GatewayRefusal, type Question } from "./assistant/gateway";
-import { Listening, type Turn } from "./assistant/listening";
+import { Listening, TURN_MESSAGES_READ, type Turn } from "./assistant/listening";
 import { takesEmbersTools } from "./assistant/offered";
 import { nothingRead, roomTools, type RoomRead, type RoomReader } from "./assistant/room-tools";
 import { ToolError, type EmberTool } from "./assistant/tool-calls";
@@ -2251,7 +2251,7 @@ export class ChatRoom extends DurableObject<Env> {
         const { ask, message } = left;
         const access = await workspace(this.env).answererIn(roomId, ask.botId, ask.author.id, true);
         if (!access) throw new AnswerError(LISTENER_GONE);
-        const said = await this.saidInTurn(roomId, access, ask, message);
+        const said = await this.saidInTurn(roomId, access, ask, message, turn.heard[0]!.messageId);
         if (said === null) return console.log(`${job} had nothing to add`);
         const refused = await this.postAnswer(roomId, access.bot, said, message, access.addresses, turn);
         if (refused) throw new AnswerError(`it wasn't posted: ${refused}`);
@@ -2274,14 +2274,14 @@ export class ChatRoom extends DurableObject<Env> {
 
   /**
    * What the AI agent in the room's conversation, as `access` finds it, says in its turn there, `ask`'s,
-   * reading the conversation up to `message`, the latest it heard: as `saidTo` answers a question, but
-   * with no tools of the room's or the apps', as nobody asked it to do anything, or null when it has
-   * nothing to add (`isQuiet`).
+   * reading the conversation up to `message`, the latest it heard, from `firstId`, the first
+   * (`turnsConversationOf`): as `saidTo` answers a question, but with no tools of the room's or the apps',
+   * as nobody asked it to do anything, or null when it has nothing to add (`isQuiet`).
    */
-  private async saidInTurn(roomId: RoomId, access: AssistantAccess, { author, roomName }: AssistantAsk, message: Message): Promise<Said | null> {
+  private async saidInTurn(roomId: RoomId, access: AssistantAccess, { author, roomName }: AssistantAsk, message: Message, firstId: string): Promise<Said | null> {
     const { bot, gateway, instructions, promptTemplate, community, levels, webTools, webSearchOn } = access;
     if (!gateway) throw new AnswerError("Ember AI's API token no longer opens");
-    const conversation = await this.conversationOf(this.storeFor(roomId), message);
+    const conversation = await this.turnsConversationOf(this.storeFor(roomId), message, firstId);
     const where = { community, roomName, inThread: message.parentId !== undefined, listening: true as const };
     const asked = loggedIn({ ...questionFor({ ...bot, instructions, promptTemplate }, conversation, author, where, levels, new Date(), webTools, webSearchOn), tools: [] }, access);
     const [answered, people] = await Promise.all([askWaiting(this.env, gateway, asked, waitFor(asked)), this.peopleWhoWrote(allOf(conversation))]);
@@ -2668,6 +2668,21 @@ export class ChatRoom extends DurableObject<Env> {
       store.page(ROOM_MESSAGES_READ_BEFORE_THREAD, message.parentId),
     ]);
     return { messages: [...(parent ? [parent] : []), ...replies.messages, message], before: before.messages };
+  }
+
+  /**
+   * The conversation a turn reads up to `message`: as a question's (`conversationOf`), but in the room's
+   * timeline back to `firstId`, the first message the turn heard, where that's further back than a
+   * question reads, up to `TURN_MESSAGES_READ`, so that it reads a busy room's burst whole. A thread's
+   * replies are read as far back as that already.
+   */
+  private async turnsConversationOf(store: MessageStore, message: Message, firstId: string): Promise<Conversation<Message>> {
+    if (message.parentId !== undefined) return this.conversationOf(store, message);
+    const { messages } = await store.page(TURN_MESSAGES_READ - 1, message.id);
+    // The page is in the order of the messages' ids, which is the order they were written in.
+    const first = messages.findIndex(({ id }) => id >= firstId);
+    const read = Math.max(ROOM_MESSAGES_READ - 1, first === -1 ? 0 : messages.length - first);
+    return { messages: [...messages.slice(-read), message] };
   }
 
   /**

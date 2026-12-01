@@ -19,14 +19,18 @@ export interface ListeningWaits {
 /** The waits rooms take turns by. */
 export const LISTENING_WAITS: ListeningWaits = { lullMs: 3_000, longestMs: 15_000 };
 
-/** How many of the messages it heard a turn keeps, the latest, as many as it reads of the room's own timeline. */
-export const HEARD_KEPT = 20;
+/**
+ * How many of the room's latest messages a turn in its timeline reads at most: back to the first it
+ * hasn't read, so that a busy room's burst is read whole, but never fewer than a question reads. A
+ * conversation keeps as many of the messages it heard there.
+ */
+export const TURN_MESSAGES_READ = 50;
 
 /**
  * A turn the listener takes in a conversation: reading it up to the latest message there that it
  * `heard` since it last read it, which it answers only if it can help, or, once that's deleted, the
- * latest of the others that's left, which `heard` keeps too, oldest first. It's `outrun` once someone
- * asks it something there, whose answer it then leaves to say what it would have.
+ * latest of the others that's left, which `heard` keeps too, oldest first, back to the first. It's
+ * `outrun` once someone asks it something there, whose answer it then leaves to say what it would have.
  */
 export interface Turn {
   heard: AssistantAsk[];
@@ -39,7 +43,7 @@ interface Conversation {
   answering: number;
   /** The turn it's taking there, if it is. */
   turn: Turn | null;
-  /** The messages it heard there that it hasn't read, the latest `HEARD_KEPT` of them, oldest first. */
+  /** The messages it heard there that it hasn't read, the latest `TURN_MESSAGES_READ` of them, oldest first. */
   heard: AssistantAsk[];
   /** When the first of those came, which the longest wait counts from. */
   since: number;
@@ -84,7 +88,7 @@ export class Listening {
     const conversation = this.conversationOf(key);
     if (conversation.heard.length === 0) conversation.since = Date.now();
     conversation.heard.push(ask);
-    if (conversation.heard.length > HEARD_KEPT) conversation.heard.shift();
+    if (conversation.heard.length > TURN_MESSAGES_READ) conversation.heard.shift();
     this.waitForLull(key, conversation);
   }
 

@@ -839,6 +839,23 @@ describe("Pick the AI agent in a room's conversation", () => {
     expect(sent()).toEqual({ name: "Design", icon: "", listener: null, kind: "open" });
   });
 
+  it("compares the form with Nobody once the dialog saved it in place of the one that can't join in, should the page stay", async () => {
+    serve({ ...withListeners(), unavailableListener: { id: "u10", name: "Auditor" } }, { saved: design });
+    const { user } = showPage(design);
+    await roomName();
+    await user.click(field());
+    await user.click(screen.getByRole("menuitemradio", { name: "Nobody" }));
+    const signOut = vi.fn(async () => false);
+    act(() => leave(signOut));
+    await user.click(await screen.findByRole("button", { name: "Save" }));
+    await waitFor(() => expect(signOut).toHaveBeenCalledOnce());
+    expect(sent()).toEqual({ name: "Design", icon: "", listener: null, kind: "open" });
+
+    act(() => leave(signOut));
+    expect(signOut).toHaveBeenCalledTimes(2);
+    expect(asking()).not.toBeInTheDocument();
+  });
+
   it("says how to have an agent to pick when the room has none", async () => {
     serve({ ...withListeners(), listeners: [] });
     showPage(design);

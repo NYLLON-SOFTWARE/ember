@@ -455,6 +455,22 @@ describe("The AI agent in a room's conversation", () => {
     client.close();
   });
 
+  it("reads a busy room's burst whole, back to the first message it hadn't read, past what a question reads", async () => {
+    const { ada, grace, general } = await setUp();
+    await pick(general, ada, EMBER);
+    const client = await connect(general, grace);
+    // Long enough for the burst to go in before the room goes quiet.
+    Object.assign(LISTENING_WAITS, { lullMs: 2_000, longestMs: 10_000 });
+    const burst = Array.from({ length: 30 }, (_, index) => `Point ${index + 1}`);
+
+    for (const point of burst) await post(client, `<p>${point}</p>`);
+    await nextFrom(client, EMBER);
+    expect(asked).toHaveLength(1);
+    expect(isTurn(asked[0]!)).toBe(true);
+    expect(asked[0]!.messages).toEqual([{ role: "user", content: burst.map((point) => `Grace Hopper: ${point}`).join("\n\n") }]);
+    client.close();
+  });
+
   it("leaves a message that asks another agent something to that agent, and doesn't hear it", async () => {
     const { ada, grace, general } = await setUp();
     const recap = await makeAgent(ada, RECAP);

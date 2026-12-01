@@ -1129,11 +1129,11 @@ While it's answering there it reads nothing more, and once it's done it reads wh
 mention still answers at once, as ever, and a turn it was taking as someone mentioned it posts nothing,
 since the answer reads the same messages. A message that mentions another agent, or @ember while an
 agent is the one in the conversation, is left to the one it asks, so the two don't both answer it. Each
-turn reads as much of the conversation as a mention does, the room's latest 20 messages, or a thread's
-latest 50 replies, so in a room busier than that it reads only the latest of what's new. Should the
-last message before a lull be deleted first, it reads up to the latest that's left. What a room has
-heard and not yet read is kept in memory only, so a turn lost to the room's object restarting is made
-up by the next message.
+turn reads what's new, back to the first message it hadn't read, and what came before as a mention
+does: the room's latest 20 messages at least and 50 at most, or a thread's latest 50 replies, within the
+40,000 or so characters an answer reads. Should the last message before a lull be deleted first, it
+reads up to the latest that's left. What a room has heard and not yet read is kept
+in memory only, so a turn lost to the room's object restarting is made up by the next message.
 
 It never hears a bot's message, @ember's and the agents' among them, nor its own answers, so nothing
 can keep it talking. Nobody asked it to do anything, so it calls no app's tools and no room's tools in

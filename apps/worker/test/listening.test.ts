@@ -1,6 +1,6 @@
 import type { UserId } from "@ember/protocol";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { HEARD_KEPT, Listening, type Turn } from "../src/assistant/listening";
+import { Listening, TURN_MESSAGES_READ, type Turn } from "../src/assistant/listening";
 import type { AssistantAsk } from "../src/workspace-store";
 
 // When the AI agent in a room's conversation takes its turn there: once the conversation goes quiet, and
@@ -84,9 +84,9 @@ describe("The AI agent in a room's conversation", () => {
     expect(turns.map(({ heard }) => heard)).toEqual([[ask("1"), ask("2")], [ask("3")]]);
 
     // A turn reads no further back than the room's latest messages, so it keeps no more of them.
-    for (let message = 1; message <= HEARD_KEPT + 5; message++) room.heard(ask(`busy ${message}`));
+    for (let message = 1; message <= TURN_MESSAGES_READ + 5; message++) room.heard(ask(`busy ${message}`));
     await vi.advanceTimersByTimeAsync(WAITS.lullMs);
-    expect(turns.at(-1)!.heard.map(({ messageId }) => messageId)).toEqual(Array.from({ length: HEARD_KEPT }, (_, index) => `busy ${index + 6}`));
+    expect(turns.at(-1)!.heard.map(({ messageId }) => messageId)).toEqual(Array.from({ length: TURN_MESSAGES_READ }, (_, index) => `busy ${index + 6}`));
   });
 
   it("takes its turn in a busy conversation once the longest wait is up, however often people write", async () => {

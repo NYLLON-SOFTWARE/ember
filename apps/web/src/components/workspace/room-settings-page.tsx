@@ -34,6 +34,9 @@ const allowsChannelMentions = (settings: RoomSettings) => settings.room.channelM
 /** The AI agent picked for a room's conversation, by id, even one that can't be in it now, or null for none. */
 const listenerOf = (settings: RoomSettings) => settings.room.listener ?? settings.unavailableListener?.id ?? null;
 
+/** `settings` without the agent picked that can't be in the room's conversation now, once another pick, or Nobody, is saved. */
+const withoutUnavailableListener = ({ unavailableListener: _, ...settings }: RoomSettings): RoomSettings => settings;
+
 /** Whether two choices of section are the same: the same section, none, or a new one of the same name. */
 const sameSection = (a: SectionChoice, b: SectionChoice) => (typeof a === "object" && a !== null && typeof b === "object" && b !== null ? a.name === b.name : a === b);
 
@@ -163,8 +166,15 @@ export function RoomSettingsPage({ roomId, access, me, askForRoom, onMissing, on
     changesStarted.current++;
     return changeRoom(roomId, changes).then((room) => {
       answered(leaving ? { type: "gone", roomId: room.id } : { type: "saved", room });
-      // An open room takes in everyone.
-      setSettings((settings) => settings && { ...settings, room, people: settings.people.map((person) => ({ ...person, member: access === "open" || chosen.has(person.id) })) });
+      // An open room takes in everyone, and the agent picked for its conversation is the one saved.
+      setSettings(
+        (settings) =>
+          settings && {
+            ...(kept.listener === undefined ? settings : withoutUnavailableListener(settings)),
+            room,
+            people: settings.people.map((person) => ({ ...person, member: access === "open" || chosen.has(person.id) })),
+          },
+      );
       setOpened(access);
       setSavedSection(section);
       return leaving;
