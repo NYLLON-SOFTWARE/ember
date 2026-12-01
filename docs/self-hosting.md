@@ -1123,8 +1123,9 @@ on or off.
 It doesn't answer every message. Once the room has been quiet for 3 seconds, with nobody typing, it
 reads what's new there in one question to its model, which is told that nobody asked it anything: to
 reply when someone talks to it, by name or not, asks something it can help with, or has something
-useful to add to, and otherwise to stay quiet, which posts nothing. A busy room is read at least every
-15 seconds, however much people write. A thread is a conversation of its own, answered in the thread.
+useful to add to, and otherwise to stay quiet, which posts nothing. Someone counts as typing until
+their app has said nothing of it for 5 seconds, as the apps show it, so a draft left unsent doesn't
+hold it back. A busy room is read at least every 15 seconds, however much people write. A thread is a conversation of its own, answered in the thread.
 While it's answering there it reads nothing more, and once it's done it reads what came meanwhile. A
 mention still answers at once, as ever, and a turn it was taking as someone mentioned it posts nothing,
 since the answer reads the same messages. A message that mentions another agent, or @ember while an

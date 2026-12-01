@@ -486,6 +486,12 @@ export class ChatRoom extends DurableObject<Env> {
   private listening: Listening | null = null;
   /** The tools' cards a click's call is being made for, by their messages' ids: one at a time each, as what it answers takes the card's place. */
   private readonly calling = new Set<string>();
+  /**
+   * When each of the room's tabs last said it's typing, as far as this object has heard, for how long its
+   * typing holds the AI agent in the room's conversation back. A socket's own attachment says whether it
+   * still is, which isn't written each time it says so again.
+   */
+  private readonly typedAt = new WeakMap<WebSocket, number>();
   /** How many jobs each bot is typing for, by its id and the thread it's typing in, if it's in one. */
   private readonly typists = new Map<string, number>();
   /**
@@ -1294,6 +1300,7 @@ export class ChatRoom extends DurableObject<Env> {
       case "typing.stop": {
         const typing = frame.type === "typing.start";
         markTyping(ws, typing);
+        if (typing) this.typedAt.set(ws, Date.now());
         return this.broadcast({ type: "typing", user, typing }, ws);
       }
       case "history.before": {
@@ -2223,13 +2230,17 @@ export class ChatRoom extends DurableObject<Env> {
     return (this.listening ??= new Listening(
       (turn) => this.takeTurn(roomId, turn),
       (question) => this.answer(roomId, question),
-      () => this.someoneTyping(),
+      (since) => this.someoneTyping(since),
     ));
   }
 
-  /** Whether someone's typing in the room, or in one of its threads, as a tab of theirs said. */
-  private someoneTyping(): boolean {
-    return this.roomSockets().some((socket) => (socket.deserializeAttachment() as Attachment).typing === true);
+  /**
+   * Whether someone's typing in the room, or in one of its threads: whether a tab of theirs has said so
+   * since `since`, and not stopped since. A tab says so again as what's written changes, and stops only
+   * once it's blank, so a draft left unsent stops counting, as apps stop showing it.
+   */
+  private someoneTyping(since: number): boolean {
+    return this.roomSockets().some((socket) => (socket.deserializeAttachment() as Attachment).typing === true && (this.typedAt.get(socket) ?? -Infinity) >= since);
   }
 
   /**

@@ -1,5 +1,5 @@
 import { useCallback, useContext, useEffect, useRef, useState } from "react";
-import { ASSISTANT_ID, ASSISTANT_NAME, type Me, type RoomChanges, type RoomIconName, type RoomId, type RoomSettings, type SectionChoice, type User, type UserId } from "@ember/protocol";
+import { ASSISTANT_ID, ASSISTANT_NAME, type Me, type RoomChanges, type RoomIconName, type RoomId, type RoomSettings, type SectionChoice, type SharedRoom, type User, type UserId } from "@ember/protocol";
 import { Button } from "@/components/ui/button";
 import { useAccount } from "@/hooks/use-account";
 import { PeopleContext } from "@/hooks/use-directory";
@@ -34,8 +34,17 @@ const allowsChannelMentions = (settings: RoomSettings) => settings.room.channelM
 /** The AI agent picked for a room's conversation, by id, even one that can't be in it now, or null for none. */
 const listenerOf = (settings: RoomSettings) => settings.room.listener ?? settings.unavailableListener?.id ?? null;
 
-/** `settings` without the agent picked that can't be in the room's conversation now, once another pick, or Nobody, is saved. */
-const withoutUnavailableListener = ({ unavailableListener: _, ...settings }: RoomSettings): RoomSettings => settings;
+/**
+ * `settings` once `room` is saved with `picked`, by id, as the AI agent picked for its conversation: one
+ * that can't be in it then, as when the change took it out of the room, which `room` leaves out, still
+ * shows as picked, as it does once the page loads again, until another is picked, or nobody.
+ */
+const savedWith = (settings: RoomSettings, room: SharedRoom, picked: UserId | null): RoomSettings => {
+  const { unavailableListener, ...saved } = settings;
+  if (picked === null || room.listener === picked) return { ...saved, room };
+  const agent = [unavailableListener, ...(settings.listeners ?? []), ...settings.people].find((user) => user?.id === picked);
+  return { ...saved, room, ...(agent && { unavailableListener: { id: agent.id, name: agent.name } }) };
+};
 
 /** Whether two choices of section are the same: the same section, none, or a new one of the same name. */
 const sameSection = (a: SectionChoice, b: SectionChoice) => (typeof a === "object" && a !== null && typeof b === "object" && b !== null ? a.name === b.name : a === b);
@@ -166,12 +175,11 @@ export function RoomSettingsPage({ roomId, access, me, askForRoom, onMissing, on
     changesStarted.current++;
     return changeRoom(roomId, changes).then((room) => {
       answered(leaving ? { type: "gone", roomId: room.id } : { type: "saved", room });
-      // An open room takes in everyone, and the agent picked for its conversation is the one saved.
+      // An open room takes in everyone, and the agent picked for its conversation is the one sent, or else the one it had.
       setSettings(
         (settings) =>
           settings && {
-            ...(kept.listener === undefined ? settings : withoutUnavailableListener(settings)),
-            room,
+            ...savedWith(settings, room, kept.listener === undefined ? listenerOf(settings) : kept.listener),
             people: settings.people.map((person) => ({ ...person, member: access === "open" || chosen.has(person.id) })),
           },
       );

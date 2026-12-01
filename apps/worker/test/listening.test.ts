@@ -7,7 +7,7 @@ import type { AssistantAsk } from "../src/workspace-store";
 // once for a burst of messages, never while it's answering there, and never after someone asked it
 // something its answer covers.
 
-const WAITS = { lullMs: 3_000, longestMs: 15_000 };
+const WAITS = { lullMs: 3_000, longestMs: 15_000, typingMs: 5_000 };
 const SCOUT = "scout" as UserId;
 
 /** A message by Ada that `bot` hears or is asked, in thread `threadId` if it's given. */
@@ -29,12 +29,13 @@ function settling() {
 
 /**
  * A room's `Listening`, with the turns it takes and the questions it answers, which settle at once unless
- * `taking` or `answering` says otherwise, and whether someone's `typing`.
+ * `taking` or `answering` says otherwise, and when someone's tab last said they're `typing`, if they haven't
+ * stopped since.
  */
 function listening({ taking = async () => {}, answering = Promise.resolve() }: { taking?: () => Promise<void>; answering?: Promise<void> } = {}) {
   const turns: Turn[] = [];
   const answered: string[] = [];
-  const typing = { now: false };
+  const typing: { saidAt: number | null } = { saidAt: null };
   const room = new Listening(
     async (turn) => {
       turns.push(turn);
@@ -44,7 +45,7 @@ function listening({ taking = async () => {}, answering = Promise.resolve() }: {
       answered.push(question.messageId);
       await answering;
     },
-    () => typing.now,
+    (since) => typing.saidAt !== null && typing.saidAt >= since,
     WAITS,
   );
   /** The messages each turn read up to, the latest it heard, in the order they were taken. */
@@ -104,7 +105,9 @@ describe("The AI agent in a room's conversation", () => {
 
   it("waits while someone's typing, up to the longest wait", async () => {
     const { room, typing, readUpTo } = listening();
-    typing.now = true;
+    // Their tab says so again each second, as what they've written changes.
+    typing.saidAt = Date.now();
+    const typist = setInterval(() => (typing.saidAt = Date.now()), 1_000);
 
     room.heard(ask("1"));
     await vi.advanceTimersByTimeAsync(WAITS.longestMs - 1);
@@ -114,9 +117,24 @@ describe("The AI agent in a room's conversation", () => {
 
     room.heard(ask("2"));
     await vi.advanceTimersByTimeAsync(WAITS.lullMs * 2);
-    typing.now = false;
+    clearInterval(typist);
+    typing.saidAt = null;
     await vi.advanceTimersByTimeAsync(WAITS.lullMs);
     expect(readUpTo()).toEqual(["1", "2"]);
+  });
+
+  it("waits for a draft left unsent only as long as apps show its typing, rather than the longest wait", async () => {
+    const { room, typing, readUpTo } = listening();
+    // Their tab said they're typing once, and nothing more, as a draft left unsent says.
+    typing.saidAt = Date.now();
+
+    room.heard(ask("1"));
+    await vi.advanceTimersByTimeAsync(WAITS.lullMs);
+    expect(readUpTo()).toEqual([]);
+    // It looks again once the conversation could have gone quiet again, by when their typing no longer counts.
+    await vi.advanceTimersByTimeAsync(WAITS.lullMs);
+    expect(readUpTo()).toEqual(["1"]);
+    expect(WAITS.lullMs * 2).toBeLessThan(WAITS.longestMs);
   });
 
   it("reads nothing more while it takes its turn, then what came meanwhile, once it's quiet again", async () => {

@@ -471,6 +471,30 @@ describe("The AI agent in a room's conversation", () => {
     client.close();
   });
 
+  it("waits while someone's typing there, but not on for a draft they left unsent", async () => {
+    const { ada, grace, general } = await setUp();
+    await pick(general, ada, EMBER);
+    const client = await connect(general, grace);
+    const typist = await connect(general, ada);
+    says = ["Thursday at 2 works for the whole team."];
+    // Long enough apart to tell waiting on someone's typing from the longest wait.
+    Object.assign(LISTENING_WAITS, { typingMs: 1_000, longestMs: 10_000 });
+
+    // Ada's tab says she's typing as what she writes changes, then says nothing more, her draft unsent.
+    typist.send({ type: "typing.start" });
+    await post(client, "<p>When should we hold the launch review?</p>");
+    const writing = setInterval(() => typist.send({ type: "typing.start" }), QUICK.lullMs);
+    await sleep(1_500);
+    expect(asked).toHaveLength(0);
+    clearInterval(writing);
+    const stopped = Date.now();
+    expect(await nextFrom(client, EMBER)).toMatchObject({ plainText: "Thursday at 2 works for the whole team." });
+    expect(Date.now() - stopped).toBeLessThan(5_000);
+    expect(asked).toHaveLength(1);
+    typist.close();
+    client.close();
+  });
+
   it("leaves a message that asks another agent something to that agent, and doesn't hear it", async () => {
     const { ada, grace, general } = await setUp();
     const recap = await makeAgent(ada, RECAP);

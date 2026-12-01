@@ -14,10 +14,15 @@ export interface ListeningWaits {
   lullMs: number;
   /** The longest it waits for that, from the first message it hasn't read, so that a busy room is read too. */
   longestMs: number;
+  /**
+   * How long someone's typing holds it after their tab last said they're typing, as apps stop showing
+   * typing they haven't heard of for 5 seconds, so that a draft left unsent doesn't hold every turn.
+   */
+  typingMs: number;
 }
 
 /** The waits rooms take turns by. */
-export const LISTENING_WAITS: ListeningWaits = { lullMs: 3_000, longestMs: 15_000 };
+export const LISTENING_WAITS: ListeningWaits = { lullMs: 3_000, longestMs: 15_000, typingMs: 5_000 };
 
 /**
  * How many of the room's latest messages a turn in its timeline reads at most: back to the first it
@@ -57,7 +62,7 @@ const keyOf = ({ botId, threadId }: AssistantAsk) => `${botId} ${threadId ?? ""}
 /**
  * The turns @ember and the agents take in a room's conversations, and the questions they're asked
  * there: each turn is `take`n, and each question `answer`ed, as the room does them, and a conversation
- * someone's `typing` in isn't quiet yet.
+ * someone's said they're `typing` in since a moment ago isn't quiet yet.
  */
 export class Listening {
   private readonly conversations = new Map<string, Conversation>();
@@ -65,7 +70,7 @@ export class Listening {
   constructor(
     private readonly take: (turn: Turn) => Promise<void>,
     private readonly answer: (ask: AssistantAsk) => Promise<void>,
-    private readonly typing: () => boolean,
+    private readonly typing: (since: number) => boolean,
     private readonly waits: ListeningWaits = LISTENING_WAITS,
   ) {}
 
@@ -115,7 +120,7 @@ export class Listening {
   private lull(key: string, conversation: Conversation): void {
     conversation.timer = null;
     const left = conversation.since + this.waits.longestMs - Date.now();
-    if (this.typing() && left > 0) {
+    if (this.typing(Date.now() - this.waits.typingMs) && left > 0) {
       conversation.timer = setTimeout(() => this.lull(key, conversation), Math.min(this.waits.lullMs, left));
       return;
     }

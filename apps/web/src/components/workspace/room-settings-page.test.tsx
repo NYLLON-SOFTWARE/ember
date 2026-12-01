@@ -856,6 +856,35 @@ describe("Pick the AI agent in a room's conversation", () => {
     expect(asking()).not.toBeInTheDocument();
   });
 
+  it("still shows the one picked once the dialog saved the room without it in, should the page stay, until Nobody takes it out", async () => {
+    const auditor = { id: "u10", name: "Auditor" };
+    const inLeads: RoomSettings = { ...closedSettings, room: { ...leads, listener: auditor.id }, listeners: [ember, auditor], people: [...closedSettings.people, { ...auditor, member: true }] };
+    // Saved without Auditor in it, the room has nobody in its conversation, though Auditor's still picked.
+    serve(inLeads, { saved: leads });
+    const { user } = showPage(leads);
+    await roomName();
+    expect(field()).toHaveAccessibleDescription(listensIn("Auditor"));
+    await user.click(accessSwitch(auditor));
+    const signOut = vi.fn(async () => false);
+    act(() => leave(signOut));
+    await user.click(await screen.findByRole("button", { name: "Save" }));
+    await waitFor(() => expect(signOut).toHaveBeenCalledOnce());
+    expect(sent()).toEqual({ name: "Leads", icon: "lock", kind: "closed", memberIds: [ada.id, linus.id] });
+    expect(field()).toHaveTextContent(/^Auditor$/);
+    expect(field()).toHaveAccessibleDescription(cantListenIn("Auditor"));
+    act(() => leave(signOut));
+    expect(signOut).toHaveBeenCalledTimes(2);
+    expect(asking()).not.toBeInTheDocument();
+
+    await user.click(field());
+    await user.click(screen.getByRole("menuitemradio", { name: "Nobody" }));
+    act(() => leave(signOut));
+    await user.click(await screen.findByRole("button", { name: "Save" }));
+    await waitFor(() => expect(signOut).toHaveBeenCalledTimes(3));
+    const [, last] = vi.mocked(fetch).mock.calls.filter(([, init]) => init?.method === "PATCH").at(-1)!;
+    expect(JSON.parse(last!.body as string)).toEqual({ name: "Leads", icon: "lock", listener: null, kind: "closed", memberIds: [ada.id, linus.id] });
+  });
+
   it("says how to have an agent to pick when the room has none", async () => {
     serve({ ...withListeners(), listeners: [] });
     showPage(design);
