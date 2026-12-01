@@ -6,13 +6,14 @@ import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { cn } from "@/lib/utils";
 import { IconPicker } from "./icon-picker";
+import { ListenerField, type ListenerFieldProps } from "./listener-field";
 import { ListRow, ListSeparator } from "./list-row";
 import { SectionField, type SectionFieldProps } from "./section-field";
 import { AvatarLink } from "./user-avatar";
 
 // The room forms, which New room and a room's settings share: the room's name, icon and sidebar section,
 // who it's for, and Save. A room's settings have whether huddles are allowed in it too, where huddles are on,
-// and whether @channel, @here and @everyone notify it.
+// whether @channel, @here and @everyone notify it, and the AI agent in its conversation.
 
 /** How many people a form lists before it gets a filter. */
 const FILTER_ABOVE = 20;
@@ -58,6 +59,8 @@ interface Props<Person extends User> {
    * notify it, with a switch if `onChange` is given; none without it.
    */
   channelMentions?: { allowed: boolean; onChange?: (allowed: boolean) => void } | null;
+  /** The AI in the conversation field, which picks the AI agent that reads every message there, or says who does; none without it. */
+  listener?: Omit<ListenerFieldProps, "disabled"> | null;
   saving: boolean;
   onSave: () => void;
   /** The form, which the unsaved-changes guard checks before saving from its dialog. */
@@ -76,6 +79,7 @@ export function RoomForm<Person extends User>({
   mark,
   huddles,
   channelMentions,
+  listener,
   saving,
   onSave,
   ref,
@@ -124,6 +128,8 @@ export function RoomForm<Person extends User>({
           <ChannelMentions {...channelMentions} />
         </fieldset>
       )}
+
+      {listener && <ListenerField {...listener} disabled={saving} />}
 
       {canAdminister && <SubmitButton disabled={saving}>Save</SubmitButton>}
     </form>

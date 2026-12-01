@@ -126,6 +126,10 @@ the tools you pick for it, once the person who asked allows each call, unless yo
 in open rooms. **Available Agents**, in everyone's sidebar, lists the agents they can ask, with what
 each does and the rooms it's in, and administrators can keep an agent for themselves.
 
+Or make @ember, or an agent, part of a room's conversation, in the room's settings: it reads every
+message there, and once the room goes quiet, joins in when it can help, without anyone mentioning it,
+and stays quiet when it can't.
+
 It works the other way round too: turn on Outside AI, and an AI app such as Claude or ChatGPT can
 connect to Ember as one of its people, to read and search the rooms they're in, and to send messages
 as them if they let it, in their DMs and private rooms only if they let it in there as well.

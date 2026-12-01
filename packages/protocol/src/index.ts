@@ -300,6 +300,13 @@ export interface SharedRoom {
    * can: they notify nobody there. Left out otherwise, which is how every room starts.
    */
   channelMentions?: false;
+  /**
+   * The AI agent in the room's conversation, by id, @ember or one an administrator made, as its settings
+   * pick it: it reads every message people write there, and joins in when it can help. Left out while
+   * there's none, which is how every room starts, and while the one picked can't be, as when Ember AI is
+   * off or it's no longer in the room.
+   */
+  listener?: UserId;
 }
 
 /**
@@ -522,6 +529,19 @@ export interface RoomSettings {
   canChangeHuddles: boolean;
   /** Whether you can allow @channel, @here and @everyone in it or not, as only administrators can, as huddles. */
   canChangeChannelMentions: boolean;
+  /**
+   * For an administrator while Ember AI is on, the AI agents that can be in the room's conversation, by
+   * name: @ember and those an administrator made that are in the room and that anyone can ask. Left out
+   * for anyone else, and while Ember AI is off, as only administrators pick one, as they turn huddles on.
+   */
+  listeners?: User[];
+  /**
+   * For an administrator while Ember AI is on, the AI agent the room's settings picked for its
+   * conversation, by name, while it can't be in it, which `room` leaves out then: as when it's no longer in
+   * the room, or only administrators can ask it. It joins in again once it can, unless they pick another,
+   * or nobody. Left out otherwise.
+   */
+  unavailableListener?: User;
   /** Everyone active who can be put in a room, by name: all but the AI agents only administrators' direct messages reach. */
   people: RoomPerson[];
   /** The room's sidebar section, or null for none. */
@@ -532,11 +552,11 @@ export interface RoomSettings {
 
 /**
  * What `PATCH /api/rooms/<id>` changes in a room, as its settings save it: its name, its icon, whether
- * huddles are allowed in it, and @channel, @here and @everyone, which are an administrator's to change,
- * its sidebar section, and who it's for, everyone or just the people `memberIds` names, which takes
- * anyone else out of it.
+ * huddles are allowed in it, and @channel, @here and @everyone, and which AI agent is in its
+ * conversation, by id, or null for none, which are an administrator's to change, its sidebar section, and
+ * who it's for, everyone or just the people `memberIds` names, which takes anyone else out of it.
  */
-export type RoomChanges = { name?: string; icon?: RoomIconChoice; huddles?: boolean; channelMentions?: boolean; section?: SectionChoice } & (
+export type RoomChanges = { name?: string; icon?: RoomIconChoice; huddles?: boolean; channelMentions?: boolean; listener?: UserId | null; section?: SectionChoice } & (
   | { kind?: "open" }
   | { kind: "closed"; memberIds: UserId[] }
 );
@@ -2717,6 +2737,15 @@ export function parseNewRoom(data: unknown): NewRoom | string {
   return userIds(memberIds) ? { kind: r.kind, name, icon, ...section, memberIds } : `Members must be a list of at most ${MAX_LISTED_USERS} user ids`;
 }
 
+/** Why a change to a room is refused when it names its listener as neither an agent's id nor null. */
+export const LISTENER_REFUSED = "The agent in the conversation must be an agent's id, or null for none";
+
+/** Why a room's settings can't pick an agent for its conversation that isn't one that can be in it. */
+export const NOT_A_LISTENER = "That agent can't be in this room's conversation: it has to be in the room, and anyone has to be able to ask it";
+
+/** An untrusted choice of the AI agent in a room's conversation: its id, null for none, undefined to leave it, or false for anything else. */
+const listenerChoice = (v: unknown): UserId | null | undefined | false => (v === undefined || v === null || id(v) ? v : false);
+
 /**
  * Parses an untrusted change to a room. Returns why it's refused instead of the changes. Making a
  * room private needs its members listed, even if that's nobody, since everyone left out is taken out.
@@ -2731,9 +2760,11 @@ export function parseRoomChanges(data: unknown): RoomChanges | string {
   const { huddles, channelMentions } = r;
   if (huddles !== undefined && typeof huddles !== "boolean") return "Huddles must be true or false";
   if (channelMentions !== undefined && typeof channelMentions !== "boolean") return "Room-wide mentions must be true or false";
+  const listener = listenerChoice(r.listener);
+  if (listener === false) return LISTENER_REFUSED;
   const section = sectionChoice(r.section);
   if (typeof section === "string") return section;
-  const changes = { name, icon, huddles, channelMentions, ...section };
+  const changes = { name, icon, huddles, channelMentions, listener, ...section };
   if (r.kind === undefined) return changes;
   if (r.kind === "open") return { ...changes, kind: r.kind };
   if (r.kind !== "closed") return 'Kind must be "open" or "closed"';

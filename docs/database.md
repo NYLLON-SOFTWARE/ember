@@ -273,6 +273,19 @@ Objects, D1 or speed call for something else.
   the room holds and how many each mention would notify (`GET /api/rooms/<id>/notified`), to ask its
   writer first in a room of six or more, as Slack does: one batch of two counts over the room's
   memberships, @here's of those whose tabs are in use, which it binds as one JSON list, as the pushes do.
+- **A room keeps the AI agent in its conversation.** `rooms.listener_id` (workspace migration 0092) is
+  the agent, @ember or one an administrator made, that an administrator picked to read every message
+  people write in a room and join in when it can help, or null for none. It's kept as picked, and read
+  through `LISTENER` alone, which answers it only while it can be in the conversation: while it's an
+  active bot, as @ember and the agents are while Ember AI is on, in the room, and one anyone can ask. So
+  turning Ember AI off, taking the agent out of the room or keeping it for administrators stops it
+  without a write, and undoing that brings it back. Few rooms have one, so the rest read nothing more,
+  and the one there is is found by its keys, as `MESSAGE_BOTS` finds it for each message people write,
+  which it then only hears (`listening`), waiting in the room's memory for a lull before its model reads
+  what's new, unless the message asks @ember or an agent something, which the one asked answers. The
+  few rooms that picked one have a partial index of their own (`index_rooms_on_listener_id`), which finds
+  them as Ember AI goes on or off, or an agent changes, to tell everyone in them of the room as it is
+  then, and as an agent is deleted, which sets them back to none in the batch that deletes it.
 - **Sessions keep a digest of their token.** Campfire stores each session's token as it is and signs
   the cookie that carries it. We store an HMAC of the token, keyed by `SESSION_SECRET`, so a leaked
   database or backup holds no live sessions; changing the secret still signs everyone out, as

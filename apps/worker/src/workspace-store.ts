@@ -752,7 +752,7 @@ export interface ReportedHuddle {
 
 /** What changing a room changed, and who's in it then. */
 export interface SavedRoomChange {
-  /** Whether its name, kind or icon changed, or whether it allows huddles. */
+  /** Whether its name, kind or icon changed, whether it allows huddles, or the AI agent its settings picked for its conversation. */
   roomChanged: boolean;
   /** Whether it moved to another section, or out of one. */
   sectionChanged: boolean;
@@ -765,6 +765,8 @@ export interface SavedRoomChange {
   madePrivate: boolean;
   /** Whether the shared order ranks the room, which the sidebars of the people it put in have left out. */
   ranked: boolean;
+  /** The AI agent in its conversation once it's changed, while it can be (`LISTENER`), as who's in it says too, or null. */
+  listener: UserId | null;
 }
 
 /** What applying events from a room's log changed. */
@@ -854,9 +856,14 @@ export interface MessageWebhook {
 
 /**
  * A new message @ember or an agent, `botId`, is to answer, as `MESSAGE_BOTS` finds it: the message, its
- * author and the room's name, or null for a DM.
+ * author, the room's name, or null for a DM, and the thread it's in, if it's in one. One the agent in the
+ * room's conversation only hears, which nobody asked it, is `listening`: it answers that only when it can
+ * help (`Listening`).
  */
-export type AssistantAsk = MessageWebhook;
+export interface AssistantAsk extends MessageWebhook {
+  threadId?: string;
+  listening?: true;
+}
 
 /**
  * A bot's webhook as a delivery to it finds it: the bot, by its name now, with its token, and the URL it
@@ -1845,7 +1852,17 @@ interface ChannelMentionsAllowedRow {
   channel_mentions_allowed: number;
 }
 
-interface RoomToChangeRow extends Omit<SharedRoom, "huddles" | "channelMentions">, HuddlesAllowedRow, ChannelMentionsAllowedRow, RoomSectionRow {
+/** The AI agent in a room's conversation, as `LISTENER` reads it: its id, or null while there's none. */
+interface ListenerRow {
+  listener: UserId | null;
+}
+
+/** A shared room as the statements that read it as everyone in it sees it read it (`sharedRoomOf`). */
+interface SharedRoomRow extends Omit<SharedRoom, "huddles" | "channelMentions" | "listener">, HuddlesAllowedRow, ChannelMentionsAllowedRow, ListenerRow {}
+
+interface RoomToChangeRow extends SharedRoomRow, RoomSectionRow {
+  /** The AI agent its settings picked for its conversation, by id, even while it can't be in it, or null for none. */
+  listener_id: UserId | null;
   /** Its section's name, or null for none. */
   section_name: string | null;
   can_administer: number;
@@ -1871,8 +1888,8 @@ interface StartRow {
   started_at: string;
 }
 
-/** A room someone is in, as `ROOMS_FOR_USER` reads it: a DM's name and icon are null, and it's in no section. */
-interface SidebarRow extends HuddleRow, HuddlesAllowedRow, ChannelMentionsAllowedRow, StartRow, RoomSectionRow {
+/** A room someone is in, as `ROOMS_FOR_USER` reads it: a DM's name and icon are null, and it's in no section or conversation. */
+interface SidebarRow extends HuddleRow, HuddlesAllowedRow, ChannelMentionsAllowedRow, ListenerRow, StartRow, RoomSectionRow {
   id: RoomId;
   kind: SidebarRoom["kind"];
   name: string | null;
@@ -1935,6 +1952,9 @@ function messageNotifications(roomId: RoomId, { message }: RoomEvent, rows: Noti
 /** Whether `ROOM_RANKED` found that the shared order ranks the room. */
 const isRanked = (rows: unknown[]) => (rows as Array<{ ranked: number }>)[0]?.ranked === 1;
 
+/** The AI agent in a room's conversation as `ROOM_LISTENER` found it, or null. */
+const listenerOf = (rows: unknown[]) => (rows as ListenerRow[])[0]?.listener ?? null;
+
 /** A DM's people, as the app has them, from the rows naming them. */
 const membersOf = (rows: DirectMemberRow[]): User[] => rows.map(({ id, name }) => ({ id, name }));
 
@@ -1949,10 +1969,14 @@ const allowsHuddles = ({ huddles_allowed }: HuddlesAllowedRow) => huddles_allowe
 /** What a shared room says of @channel, @here and @everyone in it: that they're off while its settings don't allow them, and nothing otherwise. */
 export const allowingChannelMentions = (allowed: boolean): Pick<SharedRoom, "channelMentions"> => (allowed ? {} : { channelMentions: false });
 
-/** What a shared room says of what its settings allow in it, as `row` reads them. */
-const roomSwitches = (row: HuddlesAllowedRow & ChannelMentionsAllowedRow): Pick<SharedRoom, "huddles" | "channelMentions"> => ({
+/** What a shared room says of the AI agent in its conversation: its id while there's one, and nothing otherwise. */
+export const listenedBy = (listener: UserId | null | undefined): Pick<SharedRoom, "listener"> => (listener ? { listener } : {});
+
+/** What a shared room says of what its settings allow in it, and of the AI agent in its conversation, as `row` reads them. */
+const roomSwitches = (row: HuddlesAllowedRow & ChannelMentionsAllowedRow & ListenerRow): Pick<SharedRoom, "huddles" | "channelMentions" | "listener"> => ({
   ...allowingHuddles(allowsHuddles(row)),
   ...allowingChannelMentions(row.channel_mentions_allowed !== 0),
+  ...listenedBy(row.listener),
 });
 
 /** A DM, `id`, last active at `activeAt`, with the people `members` reads, and who it welcomes, if anyone. */
@@ -1976,11 +2000,17 @@ const sidebarRoom = (row: SidebarRow, members?: DirectMemberRow[]): SidebarRoom 
   involvement: row.involvement,
 });
 
+/** A shared room as everyone in it sees it, as `row` reads it. */
+const sharedRoomOf = (row: SharedRoomRow): SharedRoom => ({ id: row.id, kind: row.kind, name: row.name, icon: row.icon, ...roomSwitches(row) });
+
 const roomToChange = (row: RoomToChangeRow) => ({
-  room: { id: row.id, kind: row.kind, name: row.name, icon: row.icon, ...roomSwitches(row) },
+  room: sharedRoomOf(row),
   canAdminister: row.can_administer === 1,
   canChangeHuddles: row.can_change_huddles === 1,
   canChangeChannelMentions: row.can_change_channel_mentions === 1,
+  // Only administrators pick it, as they turn huddles on or off.
+  canChangeListener: row.can_change_huddles === 1,
+  listenerPicked: row.listener_id,
   section: row.section_id === null || row.section_name === null ? null : { id: row.section_id, name: row.section_name },
 });
 
@@ -1997,6 +2027,54 @@ const ACTIVE_AT = `coalesce(rooms.last_message_at, rooms.created_at) AS active_a
 
 /** Who a room welcomes, for a DM started as they joined, and when it was made (`StartRow`). */
 const START = `rooms.newcomer_id, rooms.created_at AS started_at`;
+
+/**
+ * Whether the user `user` reads can be the AI agent in the conversation of room `room`, both read by
+ * the statement: @ember or an agent an administrator made, while it's active, as it is while Ember AI is
+ * on, and in the room, and anyone can ask it, as nobody asks it there.
+ */
+const canListen = (user: string, room: string) => `${user}.role = ${BOT} AND ${user}.status = ${ACTIVE} AND ${user}.agent_access IS NULL
+    AND (${user}.id = '${ASSISTANT_ID}' OR EXISTS (SELECT 1 FROM agents WHERE agents.user_id = ${user}.id))
+    AND EXISTS (SELECT 1 FROM memberships AS listening WHERE listening.room_id = ${room} AND listening.user_id = ${user}.id)`;
+
+/**
+ * The AI agent in the conversation of the room the statement reads as `rooms`, as its settings picked it,
+ * while it can be (`canListen`), or null (`ListenerRow`). Few rooms have one picked, so the rest read nothing more.
+ */
+const LISTENER = `CASE WHEN rooms.listener_id IS NULL THEN NULL
+    ELSE (SELECT listeners.id FROM users AS listeners WHERE listeners.id = rooms.listener_id AND ${canListen("listeners", "rooms.id")}) END AS listener`;
+
+/**
+ * The AI agents that can be in the conversation of room ?, by name (`canListen`). They're few, so
+ * they're read first, with @ember, each one's user and membership found by their keys.
+ */
+export const ROOM_LISTENERS = `SELECT users.id, users.name FROM (SELECT '${ASSISTANT_ID}' AS id UNION ALL SELECT user_id FROM agents) AS answerers
+    CROSS JOIN users ON users.id = answerers.id
+  WHERE ${canListen("users", "?1")} ORDER BY lower(users.name), users.id`;
+
+/** Whether Ember AI is on, as @ember's user is active only while it is. */
+const ASSISTANT_ON = `SELECT EXISTS (SELECT 1 FROM users WHERE id = '${ASSISTANT_ID}' AND status = ${ACTIVE}) AS found`;
+
+/** Bot ?2, if it's the AI agent in the conversation of room ?1, as the room's settings picked it, while it can be (`canListen`). */
+export const LISTENER_IN = `SELECT users.id FROM rooms JOIN users ON users.id = rooms.listener_id
+  WHERE rooms.id = ?1 AND rooms.kind <> 'direct' AND users.id = ?2 AND ${canListen("users", "rooms.id")}`;
+
+/** The AI agent in the conversation of room ?, while it can be (`LISTENER`). */
+const ROOM_LISTENER = `SELECT ${LISTENER} FROM rooms WHERE rooms.id = ?`;
+
+/** The AI agent the settings of room ? picked for its conversation, by name, whether or not it can be in it now. */
+const PICKED_LISTENER = `SELECT users.id, users.name FROM rooms JOIN users ON users.id = rooms.listener_id WHERE rooms.id = ?`;
+
+/** The shared rooms as everyone in them sees them (`SharedRoomRow`). */
+const SHARED_ROOMS = `SELECT rooms.id, rooms.kind, rooms.name, rooms.icon, rooms.huddles_allowed, rooms.channel_mentions_allowed, ${LISTENER}
+  FROM rooms WHERE rooms.kind <> 'direct'`;
+
+/**
+ * The rooms whose settings picked an AI agent for their conversation, any agent, or bot ?, as everyone in
+ * them sees them, found by the index of the few that picked one.
+ */
+export const ROOMS_LISTENED = `${SHARED_ROOMS} AND rooms.listener_id IS NOT NULL`;
+export const ROOMS_LISTENED_BY = `${SHARED_ROOMS} AND rooms.listener_id = ?`;
 
 /** Someone here, and the DM, `roomId`, that is to welcome a newcomer to them. */
 export interface Welcome {
@@ -2036,7 +2114,7 @@ function welcomedBy({ id, name }: User, welcomes: Welcome[], started: Array<{ id
  */
 export const ROOMS_FOR_USER = `SELECT rooms.id, rooms.kind, rooms.name, rooms.icon, ${ACTIVE_AT}, ${START}, memberships.unread_at IS NOT NULL AS unread,
     memberships.unread_at AS unread_since, memberships.unread_count, memberships.mention_count, memberships.involvement, rooms.shared_position, rooms.huddle_started_at,
-    rooms.huddle_user_ids, rooms.huddles_allowed, rooms.channel_mentions_allowed, rooms.section_id
+    rooms.huddle_user_ids, rooms.huddles_allowed, rooms.channel_mentions_allowed, ${LISTENER}, rooms.section_id
   FROM memberships JOIN rooms ON rooms.id = memberships.room_id
   WHERE memberships.user_id = ? ORDER BY memberships.created_at, rooms.created_at, rooms.id`;
 
@@ -2781,38 +2859,58 @@ const answersTo = (asker: string, room: string) => `(users.agent_access IS NULL 
 
 /**
  * The bots a new message, numbered ?4, by ?2 in room ?1 goes to: in a DM, the active bots in it, and in
- * any other room, the active bots in it whom the message mentions, a JSON list ?3; never its author.
- * They're the bots with webhooks, which it's delivered to, and @ember and the agents, which answer it
- * (`answers` 1) unless a bot wrote it, @ember or an agent among them, so that bots can't keep each other
- * talking, or it's from someone an agent kept for administrators doesn't answer (`answersTo`). Each
- * comes with the room's name, but a DM's, and the author's, and its id: a bot's webhook `BOT_WEBHOOK`
- * reads once the delivery's turn comes. Nothing once the Workspace has applied the message's event.
- * Webhooks and agents are few, so they're read first, with @ember, and each one's bot and membership
- * found by their keys.
+ * any other room, the active bots in it whom the message mentions, a JSON list ?3, and the AI agent in its
+ * conversation, if it has one that can be (`listening` 1); never its author. They're the bots with
+ * webhooks, which it's delivered to, and @ember and the agents, which answer it (`answers` 1) unless a
+ * bot wrote it, @ember or an agent among them, so that bots can't keep each other talking, or it's from
+ * someone an agent kept for administrators doesn't answer (`answersTo`). Each comes with the room's name,
+ * but a DM's, and the author's, and its id: a bot's webhook `BOT_WEBHOOK` reads once the delivery's turn
+ * comes. Nothing once the Workspace has applied the message's event. Webhooks and agents are few, so
+ * they're read first, with @ember, and each one's bot and membership found by their keys.
  */
 export const MESSAGE_BOTS = `SELECT users.id, bots.answers,
+    users.id NOT IN (SELECT value FROM json_each(?3)) AND NOT EXISTS (SELECT 1 FROM rooms WHERE id = ?1 AND kind = 'direct') AS listening,
     (SELECT name FROM rooms WHERE id = ?1 AND kind <> 'direct') AS room_name, (SELECT name FROM users AS authors WHERE authors.id = ?2) AS author_name
   FROM (SELECT user_id, 0 AS answers FROM webhooks UNION ALL SELECT '${ASSISTANT_ID}', 1 UNION ALL SELECT user_id, 1 FROM agents) AS bots
     CROSS JOIN users ON users.id = bots.user_id
   WHERE users.role = ${BOT} AND users.status = ${ACTIVE} AND users.id <> ?2
     AND (bots.answers = 0 OR NOT EXISTS (SELECT 1 FROM users AS authors WHERE authors.id = ?2 AND authors.role = ${BOT}))
     AND EXISTS (SELECT 1 FROM memberships WHERE memberships.room_id = ?1 AND memberships.user_id = users.id)
-    AND (users.id IN (SELECT value FROM json_each(?3)) OR EXISTS (SELECT 1 FROM rooms WHERE id = ?1 AND kind = 'direct'))
+    AND (users.id IN (SELECT value FROM json_each(?3)) OR EXISTS (SELECT 1 FROM rooms WHERE id = ?1 AND kind = 'direct')
+      OR (bots.answers = 1 AND users.agent_access IS NULL AND EXISTS (SELECT 1 FROM rooms WHERE id = ?1 AND kind <> 'direct' AND listener_id = users.id)))
     AND ${answersTo("?2", "?1")}
     AND ?4 > (SELECT applied_seq FROM rooms WHERE id = ?1)
   ORDER BY lower(users.name), users.id`;
 
-/** A bot a new message goes to, as `MESSAGE_BOTS` finds it, and whether it answers it, as @ember and the agents do. */
+/**
+ * A bot a new message goes to, as `MESSAGE_BOTS` finds it, whether it answers it, as @ember and the
+ * agents do, and whether it only hears it, as the AI agent in the room's conversation, which nobody asked.
+ */
 interface MessageBotRow {
   id: UserId;
   answers: number;
+  listening: number;
   room_name: string | null;
   author_name: string;
 }
 
-/** Where a new message goes, from the rows `MESSAGE_BOTS` found for it: to bots' webhooks, and to @ember and the agents to answer. */
-function messageDeliveries({ userId, message }: RoomEvent, rows: MessageBotRow[]): Array<MessageWebhook & { answers: boolean }> {
-  return rows.map((row) => ({ messageId: message!.id, author: { id: userId, name: row.author_name }, roomName: row.room_name, botId: row.id, answers: row.answers === 1 }));
+/**
+ * Where a new message goes, from the rows `MESSAGE_BOTS` found for it: to bots' webhooks, and to @ember
+ * and the agents to answer, or to hear, with the thread it's in, if it's in one. One that asks @ember or
+ * an agent something is theirs to answer, so the AI agent in the room's conversation doesn't hear it.
+ */
+function messageDeliveries({ userId, message }: RoomEvent, rows: MessageBotRow[]): Array<AssistantAsk & { answers: boolean }> {
+  const asks = rows.some((row) => row.answers === 1 && row.listening === 0);
+  const delivered = asks ? rows.filter((row) => row.answers === 0 || row.listening === 0) : rows;
+  return delivered.map((row) => ({
+    messageId: message!.id,
+    author: { id: userId, name: row.author_name },
+    roomName: row.room_name,
+    botId: row.id,
+    answers: row.answers === 1,
+    ...(message!.parentId !== undefined && { threadId: message!.parentId }),
+    ...(row.answers === 1 && row.listening === 1 && { listening: true as const }),
+  }));
 }
 
 /**
@@ -3716,7 +3814,7 @@ const CAN_CHANGE_CHANNEL_MENTIONS = `users.role = ${ADMINISTRATOR} AS can_change
  * A room someone is in, unless it's a DM, whether they can change it, turn huddles on or off in it and
  * allow @channel, @here and @everyone there or not, and its section.
  */
-export const ROOM_TO_CHANGE = `SELECT rooms.id, rooms.kind, rooms.name, rooms.icon, rooms.huddles_allowed, rooms.channel_mentions_allowed, rooms.section_id,
+export const ROOM_TO_CHANGE = `SELECT rooms.id, rooms.kind, rooms.name, rooms.icon, rooms.huddles_allowed, rooms.channel_mentions_allowed, ${LISTENER}, rooms.listener_id, rooms.section_id,
     sections.name AS section_name, ${CAN_ADMINISTER}, ${CAN_CHANGE_HUDDLES}, ${CAN_CHANGE_CHANNEL_MENTIONS}
   FROM memberships JOIN rooms ON rooms.id = memberships.room_id JOIN users ON users.id = memberships.user_id
     LEFT JOIN sections ON sections.id = rooms.section_id
@@ -3793,16 +3891,19 @@ export const ROOM_MEMBERS = `SELECT user_id FROM memberships WHERE room_id = ?`;
 const ROOM_RANKED = `SELECT shared_position IS NOT NULL AS ranked FROM rooms WHERE id = ?`;
 
 /**
- * Renames a room, changes its kind, sets its icon and says whether it allows huddles, and @channel, @here
- * and @everyone, keeping whichever is null as it is, and records when, unless nothing changes. An icon of
- * "" is the default `#`, stored as null.
+ * Renames a room, changes its kind, sets its icon, says whether it allows huddles, and @channel, @here
+ * and @everyone, and picks the AI agent in its conversation, keeping whichever is null as it is, and
+ * records when, unless nothing changes. An icon of "" is the default `#`, stored as null, and a listener
+ * of "" none.
  */
 const UPDATE_ROOM = `UPDATE rooms SET name = coalesce(?1, name), kind = coalesce(?2, kind),
     icon = CASE WHEN ?3 IS NULL THEN icon ELSE nullif(?3, '') END, huddles_allowed = coalesce(?6, huddles_allowed),
-    channel_mentions_allowed = coalesce(?7, channel_mentions_allowed), updated_at = ?4
+    channel_mentions_allowed = coalesce(?7, channel_mentions_allowed), listener_id = CASE WHEN ?8 IS NULL THEN listener_id ELSE nullif(?8, '') END,
+    updated_at = ?4
   WHERE id = ?5 AND (name IS NOT coalesce(?1, name) OR kind IS NOT coalesce(?2, kind)
     OR icon IS NOT CASE WHEN ?3 IS NULL THEN icon ELSE nullif(?3, '') END OR huddles_allowed IS NOT coalesce(?6, huddles_allowed)
-    OR channel_mentions_allowed IS NOT coalesce(?7, channel_mentions_allowed)) RETURNING id`;
+    OR channel_mentions_allowed IS NOT coalesce(?7, channel_mentions_allowed)
+    OR listener_id IS NOT CASE WHEN ?8 IS NULL THEN listener_id ELSE nullif(?8, '') END) RETURNING id`;
 
 /** Of the rooms a JSON list names, those that are neither registered nor deleted. */
 const UNREGISTERED_ROOMS = `SELECT DISTINCT value AS id FROM json_each(?)
@@ -6077,13 +6178,14 @@ export class WorkspaceStore {
 
   /**
    * Deletes agent `agentId`, in one batch: forgets what made it an agent and the tools picked for it,
-   * takes it out of every room but its DMs, and deactivates it, recording when, as deleting a bot does.
-   * Its messages and avatar stay.
+   * and the rooms whose conversation picked it pick nobody, takes it out of every room but its DMs, and
+   * deactivates it, recording when, as deleting a bot does. Its messages and avatar stay.
    */
   async deleteAgent(agentId: UserId, now: string): Promise<void> {
     await this.db.batch([
       statement(`DELETE FROM agents WHERE user_id = ?`, agentId),
       statement(`DELETE FROM agent_tools WHERE agent_id = ?`, agentId),
+      statement(`UPDATE rooms SET listener_id = NULL WHERE listener_id = ?`, agentId),
       statement(LEAVE_SHARED_ROOMS, agentId),
       statement(`UPDATE users SET status = ${DEACTIVATED}, updated_at = ? WHERE id = ? AND status = ${ACTIVE}`, now, agentId),
     ]);
@@ -6541,39 +6643,75 @@ export class WorkspaceStore {
 
   /**
    * Room `roomId`, unless it's a DM or someone isn't in it, whether they can change it, turn huddles on or
-   * off in it and allow @channel, @here and @everyone there or not, and its section.
+   * off in it, allow @channel, @here and @everyone there or not and pick the AI agent in its
+   * conversation, the one its settings picked, even while it can't be in it, or null, and its section.
    */
   async roomToChange(
     roomId: RoomId,
     userId: UserId,
-  ): Promise<{ room: SharedRoom; canAdminister: boolean; canChangeHuddles: boolean; canChangeChannelMentions: boolean; section: Section | null } | null> {
+  ): Promise<{
+    room: SharedRoom;
+    canAdminister: boolean;
+    canChangeHuddles: boolean;
+    canChangeChannelMentions: boolean;
+    canChangeListener: boolean;
+    listenerPicked: UserId | null;
+    section: Section | null;
+  } | null> {
     const [row] = await this.db.all<RoomToChangeRow>(ROOM_TO_CHANGE, roomId, userId);
     return row ? roomToChange(row) : null;
   }
 
   /**
-   * The same, with everyone active who can be put in a room and whether they're in it, and for whoever
-   * can change it, the sections to put it in, read together.
+   * The same, with everyone active who can be put in a room and whether they're in it, for whoever can
+   * change it, the sections to put it in, and for an administrator while Ember AI is on, the AI agents
+   * that can be in its conversation, read together.
    */
   async roomSettings(roomId: RoomId, userId: UserId): Promise<RoomSettings | null> {
-    const [[row], people, sections, rooms] = (await this.db.batch([
+    const [[row], people, sections, rooms, listeners, [picked], [assistant]] = (await this.db.batch([
       statement(ROOM_TO_CHANGE, roomId, userId),
       statement(ACTIVE_PEOPLE_IN_ROOM, roomId),
       statement(SECTIONS),
       statement(ROOM_SECTIONS_FOR_USER, userId),
-    ])) as [RoomToChangeRow[], Array<User & { member: number }>, Section[], RoomSectionRow[]];
+      statement(ROOM_LISTENERS, roomId),
+      statement(PICKED_LISTENER, roomId),
+      statement(ASSISTANT_ON),
+    ])) as [RoomToChangeRow[], Array<User & { member: number }>, Section[], RoomSectionRow[], User[], User[], [{ found: number }]];
     if (!row) return null;
-    const settings = roomToChange(row);
+    const { canChangeListener, listenerPicked: _, ...settings } = roomToChange(row);
+    // The agent picked that can't be in the conversation now, which the room leaves out.
+    const unavailable = picked && settings.room.listener === undefined ? { id: picked.id, name: picked.name } : null;
     return {
       ...settings,
+      ...(canChangeListener && assistant.found === 1 && { listeners, ...(unavailable && { unavailableListener: unavailable }) }),
       people: people.map((person) => ({ ...person, member: person.member === 1 })),
       sections: settings.canAdminister ? sectionOptionsOf(sections, rooms) : [],
     };
   }
 
+  /** Whether `agentId` can be the AI agent in the conversation of room `roomId` (`canListen`). */
+  async canListen(roomId: RoomId, agentId: UserId): Promise<boolean> {
+    return (await this.db.all<User>(ROOM_LISTENERS, roomId)).some(({ id }) => id === agentId);
+  }
+
+  /** Whether the bot `botId` is the AI agent in the conversation of room `roomId`, as its settings picked it, while it can be (`canListen`). */
+  async listensIn(roomId: RoomId, botId: UserId): Promise<boolean> {
+    return (await this.db.all(LISTENER_IN, roomId, botId)).length > 0;
+  }
+
+  /**
+   * The rooms whose settings picked `botId` for their conversation, or any AI agent for null, as everyone
+   * in them sees them now, with the agent in it while it can be (`LISTENER`), and who's in each.
+   */
+  async roomsListened(botId: UserId | null): Promise<Array<{ room: SharedRoom; memberIds: UserId[] }>> {
+    const rows = botId === null ? await this.db.all<SharedRoomRow>(ROOMS_LISTENED) : await this.db.all<SharedRoomRow>(ROOMS_LISTENED_BY, botId);
+    return Promise.all(rows.map(async (row) => ({ room: sharedRoomOf(row), memberIds: userIdsOf(await this.db.all<UserIdRow>(ROOM_MEMBERS, row.id)) })));
+  }
+
   /**
    * Makes `changes` to a room in one transaction: renames it, allows huddles, and @channel, @here and
-   * @everyone, in it or not, puts it in the section `section` chooses, making that first if it's new,
+   * @everyone, in it or not, picks the AI agent in its conversation, or none, puts it in the section
+   * `section` chooses, making that first if it's new,
    * and makes it open to everyone active, or private to just the people `memberIds` names, taking anyone
    * else out but those suspended in a room that was private already, whom its settings don't list, and
    * queueing closing their sockets there with `code`, due at `dueAt`, and telling the search index who
@@ -6590,9 +6728,12 @@ export class WorkspaceStore {
       roomId,
       changes.huddles === undefined ? null : Number(changes.huddles),
       changes.channelMentions === undefined ? null : Number(changes.channelMentions),
+      // "" for none, as for the icon.
+      changes.listener === undefined ? null : (changes.listener ?? ""),
     );
     const members = statement(ROOM_MEMBERS, roomId);
     const ranked = statement(ROOM_RANKED, roomId);
+    const listening = statement(ROOM_LISTENER, roomId);
     // After the rest, so each change reads its answers where it did before sections.
     const sectioning = [...makingSection(section, now), ...(section ? [statement(PUT_ROOM_IN_SECTION, roomId, section.section?.id ?? null)] : [])];
     const changing = async (statements: Statement[]) => {
@@ -6603,23 +6744,32 @@ export class WorkspaceStore {
       const queued = statement(QUEUE_READERS_OF_KIND, roomId, "open");
       const grant = statement(GRANT_ROOM_TO_ACTIVE_USERS, roomId, now, now);
       const {
-        answers: [, updated, added, after, rank],
+        answers: [, updated, added, after, rank, listener],
         sectionChanged,
-      } = await changing([queued, update, grant, members, ranked]);
-      return { roomChanged: updated!.length > 0, sectionChanged, memberIds: userIdsOf(after!), addedIds: userIdsOf(added!), removedIds: [], madePrivate: false, ranked: isRanked(rank!) };
+      } = await changing([queued, update, grant, members, ranked, listening]);
+      return {
+        roomChanged: updated!.length > 0,
+        sectionChanged,
+        memberIds: userIdsOf(after!),
+        addedIds: userIdsOf(added!),
+        removedIds: [],
+        madePrivate: false,
+        ranked: isRanked(rank!),
+        listener: listenerOf(listener!),
+      };
     }
     if (changes.kind !== "closed") {
       const {
-        answers: [updated, after],
+        answers: [updated, after, listener],
         sectionChanged,
-      } = await changing([update, members]);
+      } = await changing([update, members, listening]);
       // Nobody new is in it, so nobody's sidebar has left it out.
-      return { roomChanged: updated!.length > 0, sectionChanged, memberIds: userIdsOf(after!), addedIds: [], removedIds: [], madePrivate: false, ranked: false };
+      return { roomChanged: updated!.length > 0, sectionChanged, memberIds: userIdsOf(after!), addedIds: [], removedIds: [], madePrivate: false, ranked: false, listener: listenerOf(listener!) };
     }
     const memberIds = JSON.stringify(changes.memberIds);
     // Whether it was open, and whom it takes out, are read before the room's kind changes, which says whether anyone suspended stays.
     const {
-      answers: [madePrivate, , removed, , updated, added, after, rank],
+      answers: [madePrivate, , removed, , updated, added, after, rank, listener],
       sectionChanged,
     } = await changing([
       statement(QUEUE_OPEN_ROOMS_ONLY_REVOCATION, OPEN_ROOMS_ONLY, code, dueAt, roomId),
@@ -6630,6 +6780,7 @@ export class WorkspaceStore {
       statement(GRANT_ROOM_TO_USERS, roomId, now, now, memberIds),
       members,
       ranked,
+      listening,
     ]);
     return {
       roomChanged: updated!.length > 0,
@@ -6639,6 +6790,7 @@ export class WorkspaceStore {
       removedIds: userIdsOf(removed!),
       madePrivate: madePrivate!.length > 0,
       ranked: isRanked(rank!),
+      listener: listenerOf(listener!),
     };
   }
 
@@ -6650,14 +6802,24 @@ export class WorkspaceStore {
    */
   async changeMembers(roomId: RoomId, { addedIds, removedIds }: MembersChange, code: CloseCode, dueAt: number, now: string): Promise<SavedRoomChange> {
     const removing = JSON.stringify(removedIds);
-    const [, removed, added, after, rank] = (await this.db.batch([
+    const [, removed, added, after, rank, listener] = (await this.db.batch([
       statement(QUEUE_REVOCATIONS_OF_MEMBERS, code, dueAt, roomId, removing),
       statement(REVOKE_ROOM_FROM_USERS, roomId, removing),
       statement(GRANT_ROOM_TO_USERS, roomId, now, now, JSON.stringify(addedIds)),
       statement(ROOM_MEMBERS, roomId),
       statement(ROOM_RANKED, roomId),
+      statement(ROOM_LISTENER, roomId),
     ])) as UserIdRow[][];
-    return { roomChanged: false, sectionChanged: false, memberIds: userIdsOf(after!), addedIds: userIdsOf(added!), removedIds: userIdsOf(removed!), madePrivate: false, ranked: isRanked(rank!) };
+    return {
+      roomChanged: false,
+      sectionChanged: false,
+      memberIds: userIdsOf(after!),
+      addedIds: userIdsOf(added!),
+      removedIds: userIdsOf(removed!),
+      madePrivate: false,
+      ranked: isRanked(rank!),
+      listener: listenerOf(listener!),
+    };
   }
 
   /** Whether anyone but `userId` who could open room `roomId` is in it. */

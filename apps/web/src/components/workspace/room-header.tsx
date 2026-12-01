@@ -4,7 +4,7 @@ import { ChatBubbleEmpty, MoreHoriz, Search } from "@/components/icons/iconoir";
 import { RoomIcon } from "@/components/icons/room-icon";
 import { PageLink } from "@/components/page-link";
 import { useAccount } from "@/hooks/use-account";
-import { useNameOf } from "@/hooks/use-directory";
+import { PeopleContext, useNameOf } from "@/hooks/use-directory";
 import { roomSettingsPath, SEARCHES_PATH } from "@/hooks/use-route";
 import { hasHuddles } from "@/lib/huddle-people";
 import type { RoomAnswer } from "@/lib/room-list";
@@ -13,6 +13,7 @@ import { cn } from "@/lib/utils";
 import { AgentBadge, useIsWithAgent } from "./agent-badge";
 import { FavoriteButton } from "./favorite-button";
 import { HuddleButton, useJoinsNoHuddle } from "./huddle-button";
+import { listensIn } from "./listener-field";
 import { NotificationBell } from "./notification-bell";
 import { HEADER_BUTTON, PageHeader } from "./page-header";
 import { OpenSearchContext, opensSearch } from "./search-box";
@@ -49,7 +50,7 @@ interface Props {
  * is then your notification level's, and its settings. A DM's has a chat bubble in place of the room's
  * icon, and no star, a huddle button only when it has someone in it to huddle with, which neither a
  * bot nor anyone who can no longer sign in is, and a DM with an AI agent alone the agent badge after its
- * name.
+ * name. A room with an AI agent in its conversation says so after its star.
  */
 export function RoomHeader({ room, name, meId, present, status, offline, favorite, onStarred, involvement, askForRoom, onSessionChanged, onFailed }: Props) {
   const nameOf = useNameOf();
@@ -58,6 +59,7 @@ export function RoomHeader({ room, name, meId, present, status, offline, favorit
   const joinsNone = useJoinsNoHuddle();
   const direct = room.kind === "direct";
   const huddles = useAccount().huddles && hasHuddles(room, meId, joinsNone);
+  const listener = useListenerIn(room);
   return (
     <PageHeader>
       <div className="flex min-w-0 flex-1 items-center gap-2.5 max-md:gap-[7px]">
@@ -77,6 +79,7 @@ export function RoomHeader({ room, name, meId, present, status, offline, favorit
         </h1>
         {isWithAgent(room) && <AgentBadge />}
         {!direct && <FavoriteButton roomId={room.id} favorite={favorite} onSaved={onStarred} onSessionChanged={onSessionChanged} />}
+        {listener && <ListenerPill agent={listener} />}
         {/* The composer's disabled while it's offline; this says why. */}
         {offline && (
           <span role="status" className="shrink-0 rounded-full border px-2 py-0.5 text-xs text-muted-foreground">
@@ -117,5 +120,28 @@ export function RoomHeader({ room, name, meId, present, status, offline, favorit
         </PageLink>
       </div>
     </PageHeader>
+  );
+}
+
+/**
+ * The AI agent in a room's conversation, as the people directory lists it, while it's active and anyone
+ * can ask it, as the server says once that's no longer so, or null.
+ */
+function useListenerIn(room: Room): User | null {
+  const people = useContext(PeopleContext);
+  const listed = room.kind === "direct" || !room.listener ? undefined : people.get(room.listener);
+  return listed?.status === "active" && !listed.adminsOnly ? listed : null;
+}
+
+/**
+ * Says that `agent` is in the room's conversation, reading every message and joining in when it can
+ * help: its picture and "<name> joins in", the words only where the header has room for them.
+ */
+function ListenerPill({ agent }: { agent: User }) {
+  return (
+    <span title={listensIn(agent.name)} className="flex shrink-0 items-center gap-1.5 rounded-full border py-0.5 ps-0.5 pe-2 text-xs text-muted-foreground max-md:pe-0.5">
+      <UserAvatar user={agent} className="size-4" />
+      <span className="max-md:sr-only">{agent.name} joins in</span>
+    </span>
   );
 }

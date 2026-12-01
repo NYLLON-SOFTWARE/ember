@@ -8,6 +8,7 @@ import { AccountContext, useAccount } from "@/hooks/use-account";
 import { PeopleContext } from "@/hooks/use-directory";
 import { PushContext, type Push } from "@/hooks/use-push";
 import { PUSH_ON } from "@/test-push";
+import { listensIn } from "./listener-field";
 import { INVOLVEMENT_NOT_SAVED } from "./notification-bell";
 import { RoomHeader } from "./room-header";
 import { OpenSearchContext, type OpenSearch } from "./search-box";
@@ -381,5 +382,52 @@ describe("Huddles", () => {
   it("has it in a DM with a bot and someone else", () => {
     renderWithHuddles({ ...adaDirect, members: [...adaDirect.members, ember] }, "Ada and Ember");
     expect(screen.getByRole("button", { name: "Start huddle" })).toBeInTheDocument();
+  });
+});
+
+describe("The AI agent in a room's conversation", () => {
+  const listed: DirectoryUser = { ...ember, bio: null, role: "bot", status: "active", avatarUrl: "/users/ember/avatar", agent: true };
+
+  /** The header of `room`, with the people directory listing `people`. */
+  const renderListed = (room: Room, people: DirectoryUser[]) =>
+    render(
+      <PeopleContext value={new Map(people.map((person) => [person.id, person]))}>
+        <Sheet>
+          <RoomHeader
+            room={room}
+            name={room.kind === "direct" ? "Ada" : room.name}
+            meId="linus"
+            present={[]}
+            status="open"
+            offline={false}
+            favorite={false}
+            onStarred={vi.fn()}
+            involvement="mentions"
+            askForRoom={() => vi.fn()}
+            onSessionChanged={vi.fn()}
+            onFailed={vi.fn()}
+          />
+        </Sheet>
+      </PeopleContext>,
+    );
+
+  it("says after the star that it joins in, with its picture, and what it does there, the words only where there's room", () => {
+    renderListed({ ...general, listener: ember.id }, [listed]);
+    const pill = screen.getByTitle(listensIn("Ember"));
+    expect(pill).toHaveTextContent(/^Ember joins in$/);
+    expect(pill.querySelector("img")).toHaveAttribute("src", "/users/ember/avatar");
+    expect(screen.getByText("Ember joins in")).toHaveClass("max-md:sr-only");
+    expect(screen.getByRole("button", { name: "Favorite room" }).parentElement!.nextElementSibling).toBe(pill);
+  });
+
+  it("says nothing of one the directory doesn't list as active, nor of one only administrators can ask, nor in a room without one", () => {
+    renderListed({ ...general, listener: ember.id }, [{ ...listed, status: "deactivated" }]);
+    expect(screen.queryByText(/joins in/)).not.toBeInTheDocument();
+    cleanup();
+    renderListed({ ...general, listener: ember.id }, [{ ...listed, adminsOnly: true }]);
+    expect(screen.queryByText(/joins in/)).not.toBeInTheDocument();
+    cleanup();
+    renderListed(general, [listed]);
+    expect(screen.queryByText(/joins in/)).not.toBeInTheDocument();
   });
 });

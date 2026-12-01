@@ -36,6 +36,7 @@ import {
 } from "@ember/protocol";
 import { BLOCKED_WORDS_REFUSED } from "@ember/protocol/blocked-words";
 import { parseHuddleSocketParams } from "@ember/protocol/huddles";
+import { isQuiet } from "@ember/protocol/prompts";
 import {
   hasPreview,
   prepareBody,
@@ -68,6 +69,7 @@ import {
   type Conversation,
 } from "./assistant/answers";
 import { askWaiting, goOn, type Answered, type Asking, type GatewayRefusal, type Question } from "./assistant/gateway";
+import { Listening, TURN_MESSAGES_READ, type Turn } from "./assistant/listening";
 import { takesEmbersTools } from "./assistant/offered";
 import { nothingRead, roomTools, type RoomRead, type RoomReader } from "./assistant/room-tools";
 import { ToolError, type EmberTool } from "./assistant/tool-calls";
@@ -348,6 +350,11 @@ const AGENT_GONE = "Ember AI has been turned off, or the agent has been deleted 
 /** Why the room posts nothing for a question for the bot `botId`, @ember or an agent, which is no longer there to answer. */
 const answererGone = (botId: UserId) => (botId === ASSISTANT_ID ? ASSISTANT_GONE : AGENT_GONE);
 
+/** Why it posts nothing in a turn of the AI agent in its conversation, which is no longer there to take it. */
+const LISTENER_GONE = "Ember AI has been turned off, or the bot is no longer the agent in the room's conversation";
+/** Why it posts nothing in a turn someone outran, asking the bot something there, whose answer says what the turn would. */
+const OUTRUN = "someone asked it something there meanwhile";
+
 /** Who answers as the bot `botId`, as the room's logs name them: Ember AI, as @ember, or an agent, by its id. */
 const answererOf = (botId: UserId) => (botId === ASSISTANT_ID ? "Ember AI" : `Agent ${botId}`);
 
@@ -365,6 +372,13 @@ const blockedAnswerBody = (): PreparedBody | string => prepareBody(answerOf(BLOC
 interface Said extends Pick<Answered, "text" | "sources"> {
   written?: string[];
 }
+
+/** What an answerer says of `answered`, its model's answer: the answer, ending with an ellipsis when the model was cut short, the pages it came from, and `written`. */
+const saidOf = (answered: Answered, written: string[]): Said => ({
+  text: answered.cut ? `${answered.text}\n\n…` : answered.text,
+  ...(answered.sources && { sources: answered.sources }),
+  written,
+});
 
 /**
  * What a question comes to: what its answerer says, or the call of an app's tool its answer waits at, with
@@ -468,8 +482,16 @@ export class ChatRoom extends DurableObject<Env> {
   /** How many clicks each person has waiting on bots' webhooks. */
   private readonly clicking = new Map<UserId, number>();
   private readonly answers = new JobQueue(ANSWERS_AT_ONCE, ANSWERS_WAITING);
+  /** When @ember and the agents answer what they're asked in the room, and take their turns in its conversations (see `listeningIn`). */
+  private listening: Listening | null = null;
   /** The tools' cards a click's call is being made for, by their messages' ids: one at a time each, as what it answers takes the card's place. */
   private readonly calling = new Set<string>();
+  /**
+   * When each of the room's tabs last said it's typing, as far as this object has heard, for how long its
+   * typing holds the AI agent in the room's conversation back. A socket's own attachment says whether it
+   * still is, which isn't written each time it says so again.
+   */
+  private readonly typedAt = new WeakMap<WebSocket, number>();
   /** How many jobs each bot is typing for, by its id and the thread it's typing in, if it's in one. */
   private readonly typists = new Map<string, number>();
   /**
@@ -1278,6 +1300,7 @@ export class ChatRoom extends DurableObject<Env> {
       case "typing.stop": {
         const typing = frame.type === "typing.start";
         markTyping(ws, typing);
+        if (typing) this.typedAt.set(ws, Date.now());
         return this.broadcast({ type: "typing", user, typing }, ws);
       }
       case "history.before": {
@@ -1870,10 +1893,15 @@ export class ChatRoom extends DurableObject<Env> {
     // Blocked words that have changed since the room heard of them are asked for again before the next check.
     if (this.blockedWords && this.blockedWords.version !== blockedWords) this.blockedWords = outdated(this.blockedWords);
     // The Workspace answers a message's pushes, webhooks and question for @ember once, so they're sent
-    // whatever happens next, and the log's next call doesn't wait on push services, bots or models.
+    // whatever happens next, and the log's next call doesn't wait on push services, bots or models. A
+    // message that the AI agent in the room's conversation only hears waits for the conversation to go quiet.
     if (pushes.length > 0) this.ctx.waitUntil(this.push(pushes));
     for (const webhook of webhooks) this.ctx.waitUntil(this.deliver(roomId, webhook));
-    for (const question of asks) this.ctx.waitUntil(this.answer(roomId, question));
+    const listening = this.listeningIn(roomId);
+    for (const question of asks) {
+      if (question.listening) listening.heard(question);
+      else this.ctx.waitUntil(listening.asked(question));
+    }
     await log.delivered(events.at(-1)!.seq);
     for (const { message } of events) if (message) this.seenBy.delete(message.id);
     return events.length;
@@ -2194,6 +2222,86 @@ export class ChatRoom extends DurableObject<Env> {
   }
 
   /**
+   * What has @ember and the agents answer what people ask them in room `roomId`, and the AI agent in its
+   * conversation take its turns there, each once the conversation has gone quiet, with nobody typing
+   * (`Listening`).
+   */
+  private listeningIn(roomId: RoomId): Listening {
+    return (this.listening ??= new Listening(
+      (turn) => this.takeTurn(roomId, turn),
+      (question) => this.answer(roomId, question),
+      (since) => this.someoneTyping(since),
+    ));
+  }
+
+  /**
+   * Whether someone's typing in the room, or in one of its threads: whether a tab of theirs has said so
+   * since `since`, and not stopped since. A tab says so again as what's written changes, and stops only
+   * once it's blank, so a draft left unsent stops counting, as apps stop showing it.
+   */
+  private someoneTyping(since: number): boolean {
+    return this.roomSockets().some((socket) => (socket.deserializeAttachment() as Attachment).typing === true && (this.typedAt.get(socket) ?? -Infinity) >= since);
+  }
+
+  /**
+   * Takes `turn`, the AI agent in the room's conversation's, @ember or an agent, in its turn among the
+   * questions: reads the conversation up to the latest message it heard there that's left, as it is by
+   * then, and posts what its model says only when it has something to add, while it's still the agent in
+   * the conversation and nobody asked it something there meanwhile, as the answer says what it would.
+   * Unlike an answer, it isn't typing while its model reads, as it may say nothing, and says nothing of
+   * why its model didn't answer, which the room logs.
+   */
+  private async takeTurn(roomId: RoomId, turn: Turn): Promise<void> {
+    const latest = turn.heard.at(-1)!;
+    const job = `${answererOf(latest.botId)}'s turn in the conversation at message ${latest.messageId}`;
+    const ran = await this.answers.run(async () => {
+      try {
+        if (turn.outrun) throw new AnswerError(OUTRUN);
+        const left = (await this.isDeleted()) ? null : await this.latestLeft(this.storeFor(roomId), turn.heard);
+        if (!left) throw new AnswerError("the messages are gone");
+        const { ask, message } = left;
+        const access = await workspace(this.env).answererIn(roomId, ask.botId, ask.author.id, true);
+        if (!access) throw new AnswerError(LISTENER_GONE);
+        const said = await this.saidInTurn(roomId, access, ask, message, turn.heard[0]!.messageId);
+        if (said === null) return console.log(`${job} had nothing to add`);
+        const refused = await this.postAnswer(roomId, access.bot, said, message, access.addresses, turn);
+        if (refused) throw new AnswerError(`it wasn't posted: ${refused}`);
+        console.log(`${job} posted`);
+      } catch (error) {
+        console.error(`${job} failed:`, error instanceof AnswerError ? error.message : error);
+      }
+    });
+    if (!ran) console.error(`${job} dropped: the room's queue of questions for @ember and the agents is full`);
+  }
+
+  /** The latest of the messages `heard` that's left, as it is now, with how it was heard, or null once they're all deleted. */
+  private async latestLeft(store: MessageStore, heard: readonly AssistantAsk[]): Promise<{ ask: AssistantAsk; message: Message } | null> {
+    for (const ask of heard.toReversed()) {
+      const message = await this.findUndeleted(store, ask.messageId);
+      if (message) return { ask, message };
+    }
+    return null;
+  }
+
+  /**
+   * What the AI agent in the room's conversation, as `access` finds it, says in its turn there, `ask`'s,
+   * reading the conversation up to `message`, the latest it heard, from `firstId`, the first
+   * (`turnsConversationOf`): as `saidTo` answers a question, but with no tools of the room's or the apps',
+   * as nobody asked it to do anything, or null when it has nothing to add (`isQuiet`).
+   */
+  private async saidInTurn(roomId: RoomId, access: AssistantAccess, { author, roomName }: AssistantAsk, message: Message, firstId: string): Promise<Said | null> {
+    const { bot, gateway, instructions, promptTemplate, community, levels, webTools, webSearchOn } = access;
+    if (!gateway) throw new AnswerError("Ember AI's API token no longer opens");
+    const conversation = await this.turnsConversationOf(this.storeFor(roomId), message, firstId);
+    const where = { community, roomName, inThread: message.parentId !== undefined, listening: true as const };
+    const asked = loggedIn({ ...questionFor({ ...bot, instructions, promptTemplate }, conversation, author, where, levels, new Date(), webTools, webSearchOn), tools: [] }, access);
+    const [answered, people] = await Promise.all([askWaiting(this.env, gateway, asked, waitFor(asked)), this.peopleWhoWrote(allOf(conversation))]);
+    if ("asks" in answered) throw new AnswerError(`its model called ${answered.asks.name}, which it wasn't given`);
+    if ("refusal" in answered) throw new AnswerError(`its model ${gateway.model} didn't answer: ${answered.refusal}`);
+    return isQuiet(answered.text) ? null : saidOf(answered, writtenBy(people, conversation, where.inThread));
+  }
+
+  /**
    * What the bot `access` finds, @ember or an agent, says to `message`, `question`'s message, with what
    * it reads of the conversation, as its instructions say, using the web as Search the web lets it, and
    * searching and reading the room past that, and the connected apps' tools picked for it, where its
@@ -2316,10 +2424,7 @@ export class ChatRoom extends DurableObject<Env> {
   private outcomeOf(access: AssistantAccess, message: Message, answered: Answered | GatewayRefusal | Asking, written: string[], given: GivenTool[], read: RoomRead): Outcome {
     const { bot, gateway, picked } = access;
     if ("asks" in answered) return { asking: answered, given, read };
-    if (!("refusal" in answered)) {
-      const text = answered.cut ? `${answered.text}\n\n…` : answered.text;
-      return { text, ...(answered.sources && { sources: answered.sources }), written };
-    }
+    if (!("refusal" in answered)) return saidOf(answered, written);
     console.error(`${answererOf(bot.id)}'s model ${gateway?.model} didn't answer message ${message.id}: ${answered.refusal}`);
     const agent = bot.id !== ASSISTANT_ID;
     return { text: (picked && PICKED_MODEL_NOTES[answered.reason]) || (agent && AGENT_NOTES[answered.reason]) || NOTES[answered.reason] };
@@ -2577,6 +2682,21 @@ export class ChatRoom extends DurableObject<Env> {
   }
 
   /**
+   * The conversation a turn reads up to `message`: as a question's (`conversationOf`), but in the room's
+   * timeline back to `firstId`, the first message the turn heard, where that's further back than a
+   * question reads, up to `TURN_MESSAGES_READ`, so that it reads a busy room's burst whole. A thread's
+   * replies are read as far back as that already.
+   */
+  private async turnsConversationOf(store: MessageStore, message: Message, firstId: string): Promise<Conversation<Message>> {
+    if (message.parentId !== undefined) return this.conversationOf(store, message);
+    const { messages } = await store.page(TURN_MESSAGES_READ - 1, message.id);
+    // The page is in the order of the messages' ids, which is the order they were written in.
+    const first = messages.findIndex(({ id }) => id >= firstId);
+    const read = Math.max(ROOM_MESSAGES_READ - 1, first === -1 ? 0 : messages.length - first);
+    return { messages: [...messages.slice(-read), message] };
+  }
+
+  /**
    * Posts what `bot`, @ember or an agent, `said` to `message`, its answer in Markdown, as its reply: in
    * `message`'s thread when it's in one, only there, with the pictures it shows in a card under it and
    * the cards of the Slack payloads it writes after that, the pages it came from after it, and a preview
@@ -2586,15 +2706,18 @@ export class ChatRoom extends DurableObject<Env> {
    * message does, but goes to no bot, @ember and the agents among them. It's posted only while Ember AI
    * is on and the bot in the room, and `message` still there, so that turning Ember AI off, deleting the
    * agent, taking the bot out of the room or deleting the question while the model answers posts
-   * nothing. Answers why the room keeps nothing of it, if it doesn't.
+   * nothing. What it says in its `turn` in the room's conversation is posted only while it's still the
+   * agent there, too, and nobody asked it something there meanwhile (`Turn.outrun`). Answers why the
+   * room keeps nothing of it, if it doesn't.
    */
-  private async postAnswer(roomId: RoomId, bot: User, said: Said, message: Message, addresses: readonly string[]): Promise<string | null> {
+  private async postAnswer(roomId: RoomId, bot: User, said: Said, message: Message, addresses: readonly string[], turn?: Turn): Promise<string | null> {
     const answer = answerOf(said.text, said.sources, said.written, addresses, bot.name);
     const preview = answer.firstLink === null ? null : await this.previewOf(answer.firstLink);
-    const access = await workspace(this.env).answererIn(roomId, bot.id, message.creator.id);
+    const access = await workspace(this.env).answererIn(roomId, bot.id, message.creator.id, turn !== undefined);
     return this.serially(async () => {
       if (await this.isDeleted()) return "the room is gone";
-      if (!access || (await this.revocationsFor(roomId).refuse([access.bot.id], access.authorizedAt))) return answererGone(bot.id);
+      if (!access || (await this.revocationsFor(roomId).refuse([access.bot.id], access.authorizedAt))) return turn ? LISTENER_GONE : answererGone(bot.id);
+      if (turn?.outrun) return OUTRUN;
       const store = this.storeFor(roomId);
       if (!(await this.findUndeleted(store, message.id))) return "the message is gone";
       const inThread = message.parentId === undefined ? undefined : await this.inThread(store, message.parentId, false);
