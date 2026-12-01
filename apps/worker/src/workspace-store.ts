@@ -6399,7 +6399,7 @@ export class WorkspaceStore {
   /**
    * Keeps what was read from the server of the app `appId` again, with the agents' `picks` that
    * changes, in one batch, while it's still asked at `url` with `sealedToken`, signed in to when it
-   * was, if it was, changing nothing else of it.
+   * was, if it was, changing nothing else of it: whether it was kept.
    */
   async keepAppRead(
     appId: AppId,
@@ -6407,11 +6407,11 @@ export class WorkspaceStore {
     picks: ChangedPicks[],
     { url, sealedToken, signedInAt }: { url: string; sealedToken: string | null; signedInAt: string | null },
     now: string,
-  ): Promise<void> {
+  ): Promise<boolean> {
     const asked = [appId, url, sealedToken, signedInAt];
-    await this.db.batch([
+    const [kept] = await this.db.batch([
       statement(
-        `UPDATE apps SET server_name = ?, tools = ?, tools_left_out = ?, tools_read_at = ? WHERE id = ? AND url = ? AND token IS ? AND signed_in_at IS ?`,
+        `UPDATE apps SET server_name = ?, tools = ?, tools_left_out = ?, tools_read_at = ? WHERE id = ? AND url = ? AND token IS ? AND signed_in_at IS ? RETURNING id`,
         ...[serverName, JSON.stringify(tools), toolsLeftOut, now, ...asked],
       ),
       ...picks.map(({ agentId, stored, picks: changed }) =>
@@ -6421,6 +6421,7 @@ export class WorkspaceStore {
         ),
       ),
     ]);
+    return kept!.length > 0;
   }
 
   /**

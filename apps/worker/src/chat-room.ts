@@ -82,10 +82,12 @@ import {
   calledFromCard,
   givenAs,
   givenTools,
+  setAsideTool,
   ToolGone,
   type AllowsCall,
   type GivenTool,
   type PickedTool,
+  type SetAsidePick,
   type ShowsCard,
 } from "./apps/tools";
 import { CALL_WAITS_MS, fits, WaitingCalls, type WaitingCall } from "./apps/waiting-calls";
@@ -403,6 +405,23 @@ const toldOf = (why: string) => {
 
 /** The names of the tools of the app `appId` among `picked`, an answerer's. */
 const toolsOf = (picked: readonly PickedTool[], appId: string) => new Set(picked.filter((tool) => tool.appId === appId).map(({ name }) => name));
+
+/**
+ * The apps' tools picked for the bot `access` finds that it can't use now, as its model is given them
+ * beside those it can, `given`, so that asked for what one did, or calling it, it's told who can give
+ * it back (`setAsideTool`): each by the name it was given by, where it's one of those, as when it was
+ * set aside while an answer waited at a call, and else by a name none of those has.
+ */
+function setAsideTools({ appToolsSetAside }: AssistantAccess, given: readonly GivenTool[]): EmberTool[] {
+  const givenOf = (pick: SetAsidePick) => given.find(({ appId, name }) => appId === pick.appId && name === pick.name);
+  const named = appToolsSetAside.flatMap((pick) => {
+    const tool = givenOf(pick);
+    return tool ? [{ ...pick, as: tool.as }] : [];
+  });
+  const unnamed = givenTools(appToolsSetAside.filter((pick) => !givenOf(pick)), given.map(({ as }) => as));
+  return [...named, ...unnamed].map(setAsideTool);
+}
+
 /** Whether `picked`, an answerer's tools in a room, have its calls of `tool`, as its model was given it, made without asking first there. */
 const isAlwaysAllowed = (picked: readonly PickedTool[], tool: GivenTool) =>
   picked.some(({ appId, name, fingerprint, alwaysAllowed }) => alwaysAllowed && appId === tool.appId && name === tool.name && fingerprint === tool.fingerprint);
@@ -2290,7 +2309,7 @@ export class ChatRoom extends DurableObject<Env> {
       this.sayingWhile(bot, message, usingApp(tool), appTool(this.env, bot.id, tool, askedBy, { described: tool, allows: this.allowsCallsOf(roomId, access, message, tool), cards: this.showsCardsOf(roomId, bot, message, tool) })),
     );
     const roomRead = nothingRead();
-    const tools = takesTools ? [...this.roomToolsFor(roomId, bot, message, author.id, read, roomRead), ...appTools] : [];
+    const tools = takesTools ? [...this.roomToolsFor(roomId, bot, message, author.id, read, roomRead), ...appTools, ...setAsideTools(access, given)] : [];
     const asked = loggedIn({ ...questionFor({ ...bot, instructions, promptTemplate }, conversation, author, where, levels, new Date(), webTools, webSearchOn), tools }, access);
     const [answered, people] = await Promise.all([askWaiting(this.env, gateway, asked, waitFor(asked)), this.peopleWhoWrote(allOf(conversation))]);
     return this.outcomeOf(access, message, answered, writtenBy(people, conversation, where.inThread), given.map(givenAs), roomRead);
@@ -2301,7 +2320,8 @@ export class ChatRoom extends DurableObject<Env> {
    * `allowed` or isn't: as `saidTo` answers, going on from where its model stopped, with the room's
    * tools, reading what was left for them to read, and the apps' tools the model was given then, each
    * called only while it's still picked for the bot, and without asking first where its calls of it are
-   * always allowed by now. A model changed since can't go on from another's answer, which the bot says.
+   * always allowed by now. One set aside meanwhile asks nobody, but tells the model who can give it back
+   * (`setAsideTools`). A model changed since can't go on from another's answer, which the bot says.
    */
   private async wentOn(roomId: RoomId, access: AssistantAccess, message: Message, call: WaitingCall, allowed: boolean): Promise<Outcome> {
     const { bot, gateway } = access;
@@ -2311,12 +2331,15 @@ export class ChatRoom extends DurableObject<Env> {
     const inThread = message.parentId !== undefined;
     const read = allOf(readable(conversation, inThread));
     const asked = { roomId, askerId: call.asker.id };
-    const appTools = call.tools.map((tool) =>
-      this.sayingWhile(bot, message, usingApp(tool), appTool(this.env, bot.id, tool, asked, { allows: this.allowsCallsOf(roomId, access, message, tool), cards: this.showsCardsOf(roomId, bot, message, tool) })),
-    );
+    const setAside = setAsideTools(access, call.tools);
+    const appTools = call.tools
+      .filter(({ as }) => !setAside.some(({ name }) => name === as))
+      .map((tool) =>
+        this.sayingWhile(bot, message, usingApp(tool), appTool(this.env, bot.id, tool, asked, { allows: this.allowsCallsOf(roomId, access, message, tool), cards: this.showsCardsOf(roomId, bot, message, tool) })),
+      );
     // A call that began to wait before the room's tools shared what they read has all of it left.
     const roomRead = call.read ?? nothingRead();
-    const tools = [...this.roomToolsFor(roomId, bot, message, call.asker.id, read, roomRead), ...appTools];
+    const tools = [...this.roomToolsFor(roomId, bot, message, call.asker.id, read, roomRead), ...appTools, ...setAside];
     const paused = { ...call.paused, question: loggedIn(call.paused.question, access) };
     const [answered, people] = await Promise.all([goOn(this.env, gateway, tools, paused, allowed, waitFor(paused.question)), this.peopleWhoWrote(allOf(conversation))]);
     return this.outcomeOf(access, message, answered, writtenBy(people, conversation, inThread), call.tools, roomRead);
