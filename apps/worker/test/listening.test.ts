@@ -1,6 +1,6 @@
 import type { UserId } from "@ember/protocol";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { Listening, type Turn } from "../src/assistant/listening";
+import { HEARD_KEPT, Listening, type Turn } from "../src/assistant/listening";
 import type { AssistantAsk } from "../src/workspace-store";
 
 // When the AI agent in a room's conversation takes its turn there: once the conversation goes quiet, and
@@ -47,8 +47,8 @@ function listening({ taking = async () => {}, answering = Promise.resolve() }: {
     () => typing.now,
     WAITS,
   );
-  /** The messages each turn read up to, in the order they were taken. */
-  const readUpTo = () => turns.map(({ ask }) => ask.messageId);
+  /** The messages each turn read up to, the latest it heard, in the order they were taken. */
+  const readUpTo = () => turns.map(({ heard }) => heard.at(-1)!.messageId);
   return { room, turns, answered, typing, readUpTo };
 }
 
@@ -71,6 +71,22 @@ describe("The AI agent in a room's conversation", () => {
     expect(readUpTo()).toEqual(["3"]);
     await vi.advanceTimersByTimeAsync(WAITS.longestMs);
     expect(readUpTo()).toEqual(["3"]);
+  });
+
+  it("keeps the messages it heard for its turn, oldest first, the latest it reads up to, and the others to read up to once that's deleted", async () => {
+    const { room, turns } = listening();
+
+    room.heard(ask("1"));
+    room.heard(ask("2"));
+    await vi.advanceTimersByTimeAsync(WAITS.lullMs);
+    room.heard(ask("3"));
+    await vi.advanceTimersByTimeAsync(WAITS.lullMs);
+    expect(turns.map(({ heard }) => heard)).toEqual([[ask("1"), ask("2")], [ask("3")]]);
+
+    // A turn reads no further back than the room's latest messages, so it keeps no more of them.
+    for (let message = 1; message <= HEARD_KEPT + 5; message++) room.heard(ask(`busy ${message}`));
+    await vi.advanceTimersByTimeAsync(WAITS.lullMs);
+    expect(turns.at(-1)!.heard.map(({ messageId }) => messageId)).toEqual(Array.from({ length: HEARD_KEPT }, (_, index) => `busy ${index + 6}`));
   });
 
   it("takes its turn in a busy conversation once the longest wait is up, however often people write", async () => {
@@ -125,7 +141,7 @@ describe("The AI agent in a room's conversation", () => {
 
     room.heard(ask("1"));
     await vi.advanceTimersByTimeAsync(WAITS.lullMs);
-    expect(turns).toEqual([{ ask: ask("1"), outrun: false }]);
+    expect(turns).toEqual([{ heard: [ask("1")], outrun: false }]);
     const asked = room.asked({ ...ask("2"), listening: undefined });
     expect(answered).toEqual(["2"]);
     expect(turns[0]!.outrun).toBe(true);

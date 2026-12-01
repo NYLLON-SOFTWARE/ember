@@ -31,8 +31,8 @@ const allowsHuddles = (settings: RoomSettings) => settings.room.huddles !== fals
 /** Whether a room's settings let @channel, @here and @everyone notify it, which they do until they say not. */
 const allowsChannelMentions = (settings: RoomSettings) => settings.room.channelMentions !== false;
 
-/** The AI agent in a room's conversation, by id, or null for none. */
-const listenerOf = (settings: RoomSettings) => settings.room.listener ?? null;
+/** The AI agent picked for a room's conversation, by id, even one that can't be in it now, or null for none. */
+const listenerOf = (settings: RoomSettings) => settings.room.listener ?? settings.unavailableListener?.id ?? null;
 
 /** Whether two choices of section are the same: the same section, none, or a new one of the same name. */
 const sameSection = (a: SectionChoice, b: SectionChoice) => (typeof a === "object" && a !== null && typeof b === "object" && b !== null ? a.name === b.name : a === b);
@@ -252,15 +252,17 @@ export function RoomSettingsPage({ roomId, access, me, askForRoom, onMissing, on
         ? null
         : { allowed: false };
   // The AI in the conversation field picks the agent for an administrator while Ember AI is on, and
-  // otherwise says which it is, while there's one, as the people directory names it.
+  // otherwise says which it is, while there's one, as the people directory names it. An administrator
+  // sees the one picked that can't be in it now too, until they pick another, or nobody.
   const listed = (id: UserId | null): User | null => {
     if (id === null) return null;
-    const found = settings?.listeners?.find((listener) => listener.id === id) ?? people.get(id);
+    const unavailable = settings?.unavailableListener?.id === id ? settings.unavailableListener : undefined;
+    const found = settings?.listeners?.find((listener) => listener.id === id) ?? unavailable ?? people.get(id);
     return found ? { id, name: found.name } : id === ASSISTANT_ID ? { id, name: ASSISTANT_NAME } : null;
   };
   const shownListener = settings && !settings.listeners ? listed(listenerOf(settings)) : null;
   const listenerField = settings?.listeners
-    ? { listeners: settings.listeners, value: listed(listener), onChange: setListener }
+    ? { listeners: settings.listeners, value: listed(listener), unavailable: listener !== null && listener === settings.unavailableListener?.id, onChange: setListener }
     : shownListener && { listeners: null, value: shownListener, onChange: () => {} };
   // The Everyone switch moves between the room's two forms, keeping the draft.
   const stays = useCallback((path: string) => path === roomSettingsPath("open", roomId) || path === roomSettingsPath("closed", roomId), [roomId]);

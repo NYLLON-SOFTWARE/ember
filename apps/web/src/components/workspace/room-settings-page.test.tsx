@@ -9,7 +9,7 @@ import { leave, navigate, useRoute } from "@/hooks/use-route";
 import { ApiError, CONFIRM_LEAVE } from "@/lib/api";
 import type { RoomAnswer } from "@/lib/room-list";
 import { HuddlesContext, type Huddles } from "./huddle-button";
-import { listensIn, NOBODY_LISTENS, NOBODY_TO_PICK } from "./listener-field";
+import { cantListenIn, listensIn, NOBODY_LISTENS, NOBODY_TO_PICK } from "./listener-field";
 import { CHANNEL_MENTIONS_ALLOWED, CHANNEL_MENTIONS_NOT_ALLOWED, HUDDLE_ENDS, HUDDLES_ALLOWED, HUDDLES_NOT_ALLOWED } from "./room-form";
 import { CONFIRM_DELETE, RoomSettingsPage } from "./room-settings-page";
 
@@ -808,6 +808,32 @@ describe("Pick the AI agent in a room's conversation", () => {
     await roomName();
     await user.click(field());
     await user.click(screen.getByRole("menuitemradio", { name: "Nobody" }));
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(onSaved).toHaveBeenCalledWith(design));
+    expect(sent()).toEqual({ name: "Design", icon: "", listener: null, kind: "open" });
+  });
+
+  it("shows an administrator the one picked that can't join in now, and saves nothing of it until they pick another, or nobody", async () => {
+    const auditor = { id: "u10", name: "Auditor" };
+    const unavailable: RoomSettings = { ...withListeners(), unavailableListener: auditor };
+    serve(unavailable, { saved: design });
+    const kept = showPage(design);
+    await roomName();
+    expect(field()).toHaveTextContent(/^Auditor$/);
+    expect(field()).toHaveAccessibleDescription(cantListenIn("Auditor"));
+    await kept.user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(kept.onSaved).toHaveBeenCalledOnce());
+    expect(sent()).toEqual({ name: "Design", icon: "", kind: "open" });
+    kept.unmount();
+
+    vi.restoreAllMocks();
+    serve(unavailable, { saved: design });
+    const { onSaved, user } = showPage(design);
+    await roomName();
+    await user.click(field());
+    expect(screen.getAllByRole("menuitemradio").map((item) => item.textContent)).toEqual(["Nobody", "Ember", "Recap"]);
+    await user.click(screen.getByRole("menuitemradio", { name: "Nobody" }));
+    expect(field()).toHaveAccessibleDescription(NOBODY_LISTENS);
     await user.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(onSaved).toHaveBeenCalledWith(design));
     expect(sent()).toEqual({ name: "Design", icon: "", listener: null, kind: "open" });

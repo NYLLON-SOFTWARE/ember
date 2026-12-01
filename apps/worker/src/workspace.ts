@@ -2290,11 +2290,13 @@ export class Workspace extends DurableObject<Env> {
    * session. Turning it on adds @ember, or lets it back as it was, in every open room, and turning it
    * off deactivates @ember, as deleting a bot does, and forgets the models people could pick. The agents
    * go and come back with it, each as it was. Everyone's workspace sockets hear of @ember either way, and
-   * of the agents when it's turned on or off. A change that kept the API token Ember had, as
-   * `keptToken` says, changes nothing ("changed") once that's no longer Ember's token: Ember AI was turned
-   * off while the model answered, which forgot it, or set up again with another. What @ember may do on
-   * the web stays as Search the web found it while the account, the model that answers everyone and its
-   * format do (`webToolsKept`), and turns off otherwise, as setting Ember AI up after it was off does.
+   * of the agents when it's turned on or off, as everyone in a room whose settings picked one for its
+   * conversation hears of the room, which it leaves, or joins again (`tellOfListeners`). A change that
+   * kept the API token Ember had, as `keptToken` says, changes nothing ("changed") once that's no longer
+   * Ember's token: Ember AI was turned off while the model answered, which forgot it, or set up again with
+   * another. What @ember may do on the web stays as Search the web found it while the account, the model
+   * that answers everyone and its format do (`webToolsKept`), and turns off otherwise, as setting Ember
+   * AI up after it was off does.
    */
   async changeAssistant(credentials: Credentials, chosen: ChosenModel | null, keptToken = false): Promise<{ assistant: AssistantSettings | null } | "forbidden" | "changed" | null> {
     return this.administerAccount(credentials, async (account) => {
@@ -2313,7 +2315,10 @@ export class Workspace extends DurableObject<Env> {
       this.assistantSetups++;
       const changed = await this.saveAccount({ ...account, assistant }, (now) => (assistant ? this.store.turnOnAssistant(assistant, now) : this.store.turnOffAssistant(now)));
       await this.publishPerson(ASSISTANT_ID);
-      if ((account.assistant === null) !== (assistant === null)) await this.publishAgents();
+      if ((account.assistant === null) !== (assistant === null)) {
+        await this.publishAgents();
+        await this.tellOfListeners(null);
+      }
       return { assistant: await this.assistantSettings(changed) };
     });
   }
@@ -3523,6 +3528,15 @@ export class Workspace extends DurableObject<Env> {
   /** Tells the workspace sockets of every agent, as the people directory lists it (`publish`). */
   private async publishAgents(): Promise<void> {
     for (const agent of await this.store.agentEntries()) await this.publish(agent);
+  }
+
+  /**
+   * Tells everyone in each room whose settings picked bot `botId` for its conversation, or any AI agent
+   * for null, of the room as they see it now, once whether it can be in it may have changed: as Ember AI
+   * goes on or off, or an agent's rooms, or who can ask it, change.
+   */
+  private async tellOfListeners(botId: UserId | null): Promise<void> {
+    for (const { room, memberIds } of await this.store.roomsListened(botId)) this.tell(memberIds, { type: "room.saved", room });
   }
 
   /**
@@ -4882,12 +4896,13 @@ export class Workspace extends DurableObject<Env> {
    * someone theirs. It records who changed it, and when, once anything did, and the workspace sockets of
    * everyone the people directory lists it to hear of a new name or avatar, or of who can ask it now
    * (`publish`): once only administrators' direct messages reach it, it leaves every room, whatever rooms
-   * `changes` picks, and everyone else's sockets hear that it has gone. Answers it as its page then shows
-   * it: "off" while Ember AI is off, "changed" once the agent was changed since its model was asked, or
-   * it needs asking now, "set up again" once Ember AI asks AI Gateway through another account or API
-   * token than the model was asked through, "name taken" for a name someone else uses (`namesInUse`),
-   * "not found" unless `agentId` is an agent's, "forbidden" unless that's an administrator, or null
-   * without a valid session.
+   * `changes` picks, and everyone else's sockets hear that it has gone. Everyone in a room whose settings
+   * picked it for its conversation hears of the room once its rooms or who can ask it change, which say
+   * whether it can be in it (`tellOfListeners`). Answers it as its page then shows it: "off" while Ember
+   * AI is off, "changed" once the agent was changed since its model was asked, or it needs asking now,
+   * "set up again" once Ember AI asks AI Gateway through another account or API token than the model was
+   * asked through, "name taken" for a name someone else uses (`namesInUse`), "not found" unless `agentId`
+   * is an agent's, "forbidden" unless that's an administrator, or null without a valid session.
    */
   async changeAgent(
     credentials: Credentials,
@@ -4924,6 +4939,7 @@ export class Workspace extends DurableObject<Env> {
         if (previous) await this.wakeAt(now);
         if (access === "admin-dms") this.tellAllBut(await this.store.administratorIds(), { type: "user.gone", userId: agentId });
         if (name !== undefined || picture !== undefined || access !== undefined) await this.publishPerson(agentId);
+        if (access !== undefined || rooms !== undefined) await this.tellOfListeners(agentId);
         return this.shownAgentSettings((await this.store.activeAgent(agentId))!);
       }),
     );
@@ -4935,13 +4951,16 @@ export class Workspace extends DurableObject<Env> {
    * its name is free again. Answers "off" while Ember AI is off, "not found" unless `agentId` is an
    * agent's, "forbidden" unless that's an administrator, or null without a valid session. The workspace
    * sockets of everyone the people directory lists it to hear of it (`publish`): it goes on listing one
-   * only administrators' direct messages reached to them alone.
+   * only administrators' direct messages reached to them alone. The rooms whose settings picked it for
+   * their conversation pick nobody then, which everyone in them hears.
    */
   async deleteAgent(credentials: Credentials, agentId: UserId): Promise<"deleted" | "off" | "not found" | "forbidden" | null> {
     return this.administerAgents(credentials, async () => {
       if (!(await this.store.isAgent(agentId))) return "not found";
+      const listened = await this.store.roomsListened(agentId);
       await this.store.deleteAgent(agentId, new Date().toISOString());
       await this.publishPerson(agentId);
+      for (const { room: { listener: _, ...room }, memberIds } of listened) this.tell(memberIds, { type: "room.saved", room });
       return "deleted";
     });
   }
@@ -5921,14 +5940,14 @@ export class Workspace extends DurableObject<Env> {
       if (!found.canAdminister) return "forbidden";
       const allowed = found.room.huddles !== false;
       const mentionsAllowed = found.room.channelMentions !== false;
-      const listener = found.room.listener ?? null;
       // Switches sent as they are turn nothing on or off, which anyone who can change the room may send.
       if (changes.huddles !== undefined && changes.huddles !== allowed && !found.canChangeHuddles) return "administrators only";
       if (changes.channelMentions !== undefined && changes.channelMentions !== mentionsAllowed && !found.canChangeChannelMentions) {
         return "mentions administrators only";
       }
-      // So is the agent in its conversation, which only one that can be in it is.
-      const picked = changes.listener === undefined || changes.listener === listener ? undefined : changes.listener;
+      // So is the agent picked for its conversation, even one that can't be in it now, as its settings
+      // show an administrator, who may pick nobody in its place. Only one that can be in it is picked anew.
+      const picked = changes.listener === undefined || changes.listener === found.listenerPicked ? undefined : changes.listener;
       if (picked !== undefined && !found.canChangeListener) return "listener administrators only";
       if (picked && !(await this.store.canListen(roomId, picked))) return "not a listener";
       // Its settings send the name it has with every change.
@@ -5937,7 +5956,7 @@ export class Workspace extends DurableObject<Env> {
       if (typeof chosen === "string") return chosen;
       // Its settings send the section it's in with every change too, which moves it nowhere.
       const moved = chosen && (chosen.made || chosen.section?.id !== found.section?.id) ? chosen : null;
-      const { huddles: _, channelMentions: __, listener: ___, ...room } = found.room;
+      const { huddles: _, channelMentions: __, listener, ...room } = found.room;
       const changed: SharedRoom = {
         ...room,
         ...(changes.name && { name: changes.name }),
@@ -5945,10 +5964,9 @@ export class Workspace extends DurableObject<Env> {
         ...(changes.icon !== undefined && { icon: changes.icon || null }),
         ...allowingHuddles(changes.huddles ?? allowed),
         ...allowingChannelMentions(changes.channelMentions ?? mentionsAllowed),
-        ...listenedBy(picked === undefined ? listener : picked),
       };
       const switched = changes.huddles !== undefined || changes.channelMentions !== undefined || picked !== undefined;
-      if (!changes.name && !changes.kind && changes.icon === undefined && !switched && !moved) return changed;
+      if (!changes.name && !changes.kind && changes.icon === undefined && !switched && !moved) return { ...changed, ...listenedBy(listener) };
       const now = Date.now();
       // As when signing out, until the database says it queued nothing.
       let queued = changes.kind === "closed";
@@ -5961,9 +5979,11 @@ export class Workspace extends DurableObject<Env> {
         // The database may have queued telling the search index who can read it, though its answer was lost.
         if (changes.kind) await this.wakeAt(now);
       }
-      await this.tellOfChange(roomId, changed, saved, saved.sectionChanged ? moved!.section : found.section);
+      // Who's in it now says whether the agent picked for its conversation can be in it.
+      const shared: SharedRoom = { ...changed, ...listenedBy(saved.listener) };
+      await this.tellOfChange(roomId, shared, found.room, saved, saved.sectionChanged ? moved!.section : found.section);
       await this.sectionMade(moved);
-      return changed;
+      return shared;
     });
   }
 
@@ -5972,7 +5992,8 @@ export class Workspace extends DurableObject<Env> {
    * `credentials` signs in, leaving everyone else as they are, and answers the room: "not found" as for
    * its settings, "forbidden" unless they can change it, "open" for a room open to everyone, or null
    * without a valid session. As with changing the room, whoever it takes out is told to reconnect, and
-   * finds it gone, and the people it puts in see it in their sidebars.
+   * finds it gone, and the people it puts in see it in their sidebars, as everyone in it does once the
+   * AI agent picked for its conversation can be in it, or no longer can.
    */
   async changeMembers(credentials: Credentials, roomId: RoomId, change: MembersChange): Promise<SharedRoom | "not found" | "forbidden" | "open" | null> {
     const user = await this.authenticate(credentials);
@@ -5993,20 +6014,23 @@ export class Workspace extends DurableObject<Env> {
       } finally {
         if (queued) await this.revocationsQueued(now);
       }
-      await this.tellOfChange(roomId, found.room, saved, found.section);
-      return found.room;
+      const { listener: _, ...room } = found.room;
+      const shared: SharedRoom = { ...room, ...listenedBy(saved.listener) };
+      await this.tellOfChange(roomId, shared, found.room, saved, found.section);
+      return shared;
     });
   }
 
   /**
    * Tells whoever a change to room `roomId` took out that it's gone, and everyone in it, or only those it
-   * put in where only who's in it changed, that it's `room` now, in `section`: with any huddle going on
-   * there, which the people it put in have heard nothing of, and the shared order, which their sidebars
-   * have left it out of.
+   * put in where only who's in it changed, and not the AI agent in its conversation with it, that it's
+   * `room` now, as it was `before`, in `section`: with any huddle going on there, which the people it put
+   * in have heard nothing of, and the shared order, which their sidebars have left it out of.
    */
-  private async tellOfChange(roomId: RoomId, room: SharedRoom, saved: SavedRoomChange, section: Section | null): Promise<void> {
+  private async tellOfChange(roomId: RoomId, room: SharedRoom, before: SharedRoom, saved: SavedRoomChange, section: Section | null): Promise<void> {
     this.tell(saved.removedIds, { type: "room.gone", roomId });
-    this.tell(saved.roomChanged || saved.sectionChanged ? saved.memberIds : saved.addedIds, {
+    const changed = saved.roomChanged || saved.sectionChanged || room.listener !== before.listener;
+    this.tell(changed ? saved.memberIds : saved.addedIds, {
       type: "room.saved",
       room,
       ...((section || saved.sectionChanged) && { section }),

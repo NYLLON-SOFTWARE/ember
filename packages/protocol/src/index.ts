@@ -535,6 +535,13 @@ export interface RoomSettings {
    * for anyone else, and while Ember AI is off, as only administrators pick one, as they turn huddles on.
    */
   listeners?: User[];
+  /**
+   * For an administrator while Ember AI is on, the AI agent the room's settings picked for its
+   * conversation, by name, while it can't be in it, which `room` leaves out then: as when it's no longer in
+   * the room, or only administrators can ask it. It joins in again once it can, unless they pick another,
+   * or nobody. Left out otherwise.
+   */
+  unavailableListener?: User;
   /** Everyone active who can be put in a room, by name: all but the AI agents only administrators' direct messages reach. */
   people: RoomPerson[];
   /** The room's sidebar section, or null for none. */

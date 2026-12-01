@@ -16,12 +16,15 @@ const NOBODY = "";
 export const NOBODY_LISTENS = "Pick an AI agent to read every message in this room and join in when it can help.";
 export const NOBODY_TO_PICK = "Put @ember, or an AI agent anyone can ask, in this room to pick one.";
 export const listensIn = (name: string) => `${name} reads every message in this room and joins in when it can help.`;
+export const cantListenIn = (name: string) => `${name} can't join in right now. It joins in again once it's in this room and anyone can ask it.`;
 
 export interface ListenerFieldProps {
   /** The AI agents that can be in the room's conversation, by name, or null for someone who can't pick one, who only reads who's in it. */
   listeners: User[] | null;
   /** The agent in it, or null for nobody. */
   value: User | null;
+  /** Whether `value` is the agent picked that can't be in it now, as when it's left the room, which joins in again once it can. */
+  unavailable?: boolean;
   onChange: (value: UserId | null) => void;
   disabled: boolean;
 }
@@ -29,9 +32,10 @@ export interface ListenerFieldProps {
 /**
  * AI in the conversation, on a room's settings: for an administrator while Ember AI is on, a menu of
  * Nobody and each AI agent that can be in the room's conversation, with its picture, @ember among them,
- * and for anyone else, the agent in it, while there's one; under either, what it does there.
+ * and for anyone else, the agent in it, while there's one; under either, what it does there, or that the
+ * one picked can't join in now.
  */
-export function ListenerField({ listeners, value, onChange, disabled }: ListenerFieldProps) {
+export function ListenerField({ listeners, value, unavailable = false, onChange, disabled }: ListenerFieldProps) {
   const labelId = useId();
   const noteId = useId();
   const picked = (
@@ -79,7 +83,7 @@ export function ListenerField({ listeners, value, onChange, disabled }: Listener
         </div>
       )}
       <p id={noteId} className="mt-1 text-xs text-muted-foreground">
-        {value ? listensIn(value.name) : listeners?.length === 0 ? NOBODY_TO_PICK : NOBODY_LISTENS}
+        {value ? (unavailable ? cantListenIn : listensIn)(value.name) : listeners?.length === 0 ? NOBODY_TO_PICK : NOBODY_LISTENS}
       </p>
     </div>
   );

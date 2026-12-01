@@ -1127,8 +1127,13 @@ useful to add to, and otherwise to stay quiet, which posts nothing. A busy room 
 15 seconds, however much people write. A thread is a conversation of its own, answered in the thread.
 While it's answering there it reads nothing more, and once it's done it reads what came meanwhile. A
 mention still answers at once, as ever, and a turn it was taking as someone mentioned it posts nothing,
-since the answer reads the same messages. What a room has heard and not yet read is kept in memory
-only, so a turn lost to the room's object restarting is made up by the next message.
+since the answer reads the same messages. A message that mentions another agent, or @ember while an
+agent is the one in the conversation, is left to the one it asks, so the two don't both answer it. Each
+turn reads as much of the conversation as a mention does, the room's latest 20 messages, or a thread's
+latest 50 replies, so in a room busier than that it reads only the latest of what's new. Should the
+last message before a lull be deleted first, it reads up to the latest that's left. What a room has
+heard and not yet read is kept in memory only, so a turn lost to the room's object restarting is made
+up by the next message.
 
 It never hears a bot's message, @ember's and the agents' among them, nor its own answers, so nothing
 can keep it talking. Nobody asked it to do anything, so it calls no app's tools and no room's tools in
@@ -1136,8 +1141,10 @@ its turns, and shows nobody it's typing while its model decides whether to say a
 there with its own model and dials, not those of whoever wrote last, and an agent with its own. In a
 private room, AI Gateway's logs keep nothing of what it reads, as for a question asked there. The room
 keeps the one picked while it can't be in the conversation, while Ember AI is off, or it's taken out of
-the room or kept for administrators, and it takes part again once it can. Deleting the agent takes it
-out for good.
+the room or kept for administrators, and it takes part again once it can. Meanwhile the room's settings
+show administrators the one picked, saying it can't join in right now, where they can pick another, or
+Nobody, and the room's header no longer names it, for everyone in the room, until it's back. Deleting
+the agent takes it out for good.
 
 #### What Ember adds around the instructions
 

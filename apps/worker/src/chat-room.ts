@@ -2215,20 +2215,21 @@ export class ChatRoom extends DurableObject<Env> {
 
   /**
    * Takes `turn`, the AI agent in the room's conversation's, @ember or an agent, in its turn among the
-   * questions: reads the conversation up to the latest message it heard there, as it is by then, and
-   * posts what its model says only when it has something to add, while it's still the agent in the
-   * conversation and nobody asked it something there meanwhile, as the answer says what it would. Unlike
-   * an answer, it isn't typing while its model reads, as it may say nothing, and says nothing of why its
-   * model didn't answer, which the room logs.
+   * questions: reads the conversation up to the latest message it heard there that's left, as it is by
+   * then, and posts what its model says only when it has something to add, while it's still the agent in
+   * the conversation and nobody asked it something there meanwhile, as the answer says what it would.
+   * Unlike an answer, it isn't typing while its model reads, as it may say nothing, and says nothing of
+   * why its model didn't answer, which the room logs.
    */
   private async takeTurn(roomId: RoomId, turn: Turn): Promise<void> {
-    const { ask } = turn;
-    const job = `${answererOf(ask.botId)}'s turn in the conversation at message ${ask.messageId}`;
+    const latest = turn.heard.at(-1)!;
+    const job = `${answererOf(latest.botId)}'s turn in the conversation at message ${latest.messageId}`;
     const ran = await this.answers.run(async () => {
       try {
         if (turn.outrun) throw new AnswerError(OUTRUN);
-        const message = (await this.isDeleted()) ? null : await this.findUndeleted(this.storeFor(roomId), ask.messageId);
-        if (!message) throw new AnswerError("the message is gone");
+        const left = (await this.isDeleted()) ? null : await this.latestLeft(this.storeFor(roomId), turn.heard);
+        if (!left) throw new AnswerError("the messages are gone");
+        const { ask, message } = left;
         const access = await workspace(this.env).answererIn(roomId, ask.botId, ask.author.id, true);
         if (!access) throw new AnswerError(LISTENER_GONE);
         const said = await this.saidInTurn(roomId, access, ask, message);
@@ -2241,6 +2242,15 @@ export class ChatRoom extends DurableObject<Env> {
       }
     });
     if (!ran) console.error(`${job} dropped: the room's queue of questions for @ember and the agents is full`);
+  }
+
+  /** The latest of the messages `heard` that's left, as it is now, with how it was heard, or null once they're all deleted. */
+  private async latestLeft(store: MessageStore, heard: readonly AssistantAsk[]): Promise<{ ask: AssistantAsk; message: Message } | null> {
+    for (const ask of heard.toReversed()) {
+      const message = await this.findUndeleted(store, ask.messageId);
+      if (message) return { ask, message };
+    }
+    return null;
   }
 
   /**

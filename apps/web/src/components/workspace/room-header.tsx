@@ -123,11 +123,14 @@ export function RoomHeader({ room, name, meId, present, status, offline, favorit
   );
 }
 
-/** The AI agent in a room's conversation, as the people directory lists it, while it's active, or null. */
+/**
+ * The AI agent in a room's conversation, as the people directory lists it, while it's active and anyone
+ * can ask it, as the server says once that's no longer so, or null.
+ */
 function useListenerIn(room: Room): User | null {
   const people = useContext(PeopleContext);
   const listed = room.kind === "direct" || !room.listener ? undefined : people.get(room.listener);
-  return listed?.status === "active" ? listed : null;
+  return listed?.status === "active" && !listed.adminsOnly ? listed : null;
 }
 
 /**

@@ -5,3 +5,5 @@
 -- isn't in the room, or only administrators can ask it, and listens again once it can. A direct message
 -- has no settings, and an agent in one answers every message there already.
 ALTER TABLE rooms ADD COLUMN listener_id TEXT;
+-- The few rooms that picked one, found as Ember AI goes on or off, or an agent changes or is deleted.
+CREATE INDEX IF NOT EXISTS index_rooms_on_listener_id ON rooms (listener_id) WHERE listener_id IS NOT NULL;

@@ -282,7 +282,10 @@ Objects, D1 or speed call for something else.
   without a write, and undoing that brings it back. Few rooms have one, so the rest read nothing more,
   and the one there is is found by its keys, as `MESSAGE_BOTS` finds it for each message people write,
   which it then only hears (`listening`), waiting in the room's memory for a lull before its model reads
-  what's new.
+  what's new, unless the message asks @ember or an agent something, which the one asked answers. The
+  few rooms that picked one have a partial index of their own (`index_rooms_on_listener_id`), which finds
+  them as Ember AI goes on or off, or an agent changes, to tell everyone in them of the room as it is
+  then, and as an agent is deleted, which sets them back to none in the batch that deletes it.
 - **Sessions keep a digest of their token.** Campfire stores each session's token as it is and signs
   the cookie that carries it. We store an HMAC of the token, keyed by `SESSION_SECRET`, so a leaked
   database or backup holds no live sessions; changing the secret still signs everyone out, as

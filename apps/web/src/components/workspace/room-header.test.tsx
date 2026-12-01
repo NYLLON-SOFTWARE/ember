@@ -420,8 +420,11 @@ describe("The AI agent in a room's conversation", () => {
     expect(screen.getByRole("button", { name: "Favorite room" }).parentElement!.nextElementSibling).toBe(pill);
   });
 
-  it("says nothing of one the directory doesn't list as active, nor in a room without one", () => {
+  it("says nothing of one the directory doesn't list as active, nor of one only administrators can ask, nor in a room without one", () => {
     renderListed({ ...general, listener: ember.id }, [{ ...listed, status: "deactivated" }]);
+    expect(screen.queryByText(/joins in/)).not.toBeInTheDocument();
+    cleanup();
+    renderListed({ ...general, listener: ember.id }, [{ ...listed, adminsOnly: true }]);
     expect(screen.queryByText(/joins in/)).not.toBeInTheDocument();
     cleanup();
     renderListed(general, [listed]);

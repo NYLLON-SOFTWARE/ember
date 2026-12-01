@@ -19,13 +19,17 @@ export interface ListeningWaits {
 /** The waits rooms take turns by. */
 export const LISTENING_WAITS: ListeningWaits = { lullMs: 3_000, longestMs: 15_000 };
 
+/** How many of the messages it heard a turn keeps, the latest, as many as it reads of the room's own timeline. */
+export const HEARD_KEPT = 20;
+
 /**
- * A turn the listener takes in a conversation: reading it up to `ask`, the latest message there that it
- * heard, which it answers only if it can help. It's `outrun` once someone asks it something there, whose
- * answer it then leaves to say what it would have.
+ * A turn the listener takes in a conversation: reading it up to the latest message there that it
+ * `heard` since it last read it, which it answers only if it can help, or, once that's deleted, the
+ * latest of the others that's left, which `heard` keeps too, oldest first. It's `outrun` once someone
+ * asks it something there, whose answer it then leaves to say what it would have.
  */
 export interface Turn {
-  ask: AssistantAsk;
+  heard: AssistantAsk[];
   outrun: boolean;
 }
 
@@ -35,8 +39,8 @@ interface Conversation {
   answering: number;
   /** The turn it's taking there, if it is. */
   turn: Turn | null;
-  /** The latest message it heard there that it hasn't read, if any. */
-  heard: AssistantAsk | null;
+  /** The messages it heard there that it hasn't read, the latest `HEARD_KEPT` of them, oldest first. */
+  heard: AssistantAsk[];
   /** When the first of those came, which the longest wait counts from. */
   since: number;
   /** The wait for a lull, while it's waiting for one. */
@@ -69,7 +73,7 @@ export class Listening {
     const key = keyOf(ask);
     const conversation = this.conversationOf(key);
     if (conversation.turn) conversation.turn.outrun = true;
-    conversation.heard = null;
+    conversation.heard = [];
     this.stopWaiting(conversation);
     return this.during(key, conversation, () => this.answer(ask));
   }
@@ -78,21 +82,22 @@ export class Listening {
   heard(ask: AssistantAsk): void {
     const key = keyOf(ask);
     const conversation = this.conversationOf(key);
-    if (conversation.heard === null) conversation.since = Date.now();
-    conversation.heard = ask;
+    if (conversation.heard.length === 0) conversation.since = Date.now();
+    conversation.heard.push(ask);
+    if (conversation.heard.length > HEARD_KEPT) conversation.heard.shift();
     this.waitForLull(key, conversation);
   }
 
   private conversationOf(key: string): Conversation {
     let conversation = this.conversations.get(key);
-    if (!conversation) this.conversations.set(key, (conversation = { answering: 0, turn: null, heard: null, since: 0, timer: null }));
+    if (!conversation) this.conversations.set(key, (conversation = { answering: 0, turn: null, heard: [], since: 0, timer: null }));
     return conversation;
   }
 
   /** Waits for the conversation to go quiet afresh, but no longer than the longest wait, unless the bot's answering there, after which it waits. */
   private waitForLull(key: string, conversation: Conversation): void {
     this.stopWaiting(conversation);
-    if (conversation.heard === null || conversation.answering > 0) return;
+    if (conversation.heard.length === 0 || conversation.answering > 0) return;
     const left = conversation.since + this.waits.longestMs - Date.now();
     conversation.timer = setTimeout(() => this.lull(key, conversation), Math.max(0, Math.min(this.waits.lullMs, left)));
   }
@@ -110,10 +115,10 @@ export class Listening {
       conversation.timer = setTimeout(() => this.lull(key, conversation), Math.min(this.waits.lullMs, left));
       return;
     }
-    const ask = conversation.heard;
-    if (ask === null) return;
-    conversation.heard = null;
-    const turn: Turn = { ask, outrun: false };
+    const { heard } = conversation;
+    if (heard.length === 0) return;
+    conversation.heard = [];
+    const turn: Turn = { heard, outrun: false };
     conversation.turn = turn;
     this.during(key, conversation, async () => {
       try {
@@ -132,7 +137,7 @@ export class Listening {
     } finally {
       conversation.answering--;
       if (conversation.answering === 0) {
-        if (conversation.heard !== null) this.waitForLull(key, conversation);
+        if (conversation.heard.length > 0) this.waitForLull(key, conversation);
         else this.conversations.delete(key);
       }
     }
