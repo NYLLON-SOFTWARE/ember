@@ -471,6 +471,22 @@ describe("New line", () => {
     expect(newLine()).not.toBeInTheDocument();
   });
 
+  it("keeps New after the message Mark unread named is deleted, over the first message someone else wrote since it", () => {
+    // Marked from Grace's "Before" in a room opened read, then "Before" is deleted.
+    const marked = { unreadFrom: "Before", unreadSince: "2026-10-12T09:30:00.000Z" };
+    const { rerender } = render(list({ messages: timeline, ...marked }));
+    expect(newLineOver()).toBe("Before");
+    rerender(list({ messages: timeline.filter(({ id }) => id !== "Before"), ...marked }));
+    expect(newLineOver()).toBe("First new");
+    // In a room opened unread, it falls back to the time of the message, not to the mark the room opened with.
+    const opened = { newSince: "2026-10-12T08:00:00.000Z" };
+    rerender(list({ messages: timeline.filter(({ id }) => id !== "Before"), ...marked }, vi.fn(), null, opened));
+    expect(newLineOver()).toBe("First new");
+    // A page that doesn't reach back to that time may have new messages before it that aren't loaded yet.
+    rerender(list({ messages: timeline.slice(3), hasMore: true, ...marked }, vi.fn(), null, opened));
+    expect(newLine()).not.toBeInTheDocument();
+  });
+
   it("draws New over the message the reader marked the room unread from, their own too, when they open it again", () => {
     // Opened again, the room has forgotten the mark it made, and the sidebar's says which message it was.
     const { rerender } = render(list({ messages: timeline }, vi.fn(), null, { newSince: "2026-10-12T10:00:00.000Z", newFrom: "Mine" }));

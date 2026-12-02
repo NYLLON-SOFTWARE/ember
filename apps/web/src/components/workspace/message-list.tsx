@@ -195,14 +195,16 @@ export function MessageList({
   const newestFirst = !drawnAll && !state.focus?.messageId && items.length > FIRST_DRAWN;
   // Mark unread names the message, here or before the room was opened, whose line is drawn even when it's your
   // own and even when older messages aren't loaded. Otherwise the line is the first message someone else wrote
-  // since the room was marked unread.
+  // since the room was marked unread: since the message Mark unread here named was sent, once it's deleted, or
+  // else since the mark the room was opened with.
   const unreadFrom = state.unreadFrom ?? newFrom;
   const explicit = unreadFrom ? items.findIndex(({ message, ephemeral }) => !ephemeral && message.id === unreadFrom) : -1;
+  const since = (state.unreadFrom !== undefined && state.unreadSince) || newSince;
   const firstNew =
-    explicit !== -1 ? explicit : newSince === null ? -1 : items.findIndex(({ message, ephemeral }) => !ephemeral && message.createdAt >= newSince && message.creator.id !== me.id);
-  // A page that doesn't reach back before `newSince` may have older new messages before it that aren't loaded yet,
+    explicit !== -1 ? explicit : since === null ? -1 : items.findIndex(({ message, ephemeral }) => !ephemeral && message.createdAt >= since && message.creator.id !== me.id);
+  // A page that doesn't reach back before `since` may have older new messages before it that aren't loaded yet,
   // whoever wrote its first one. A message Mark unread named is loaded, so its line is drawn anyway.
-  const newLineAt = firstNew === -1 || (explicit === -1 && state.hasMore && state.messages[0]!.createdAt >= newSince!) ? null : items[firstNew]!.message;
+  const newLineAt = firstNew === -1 || (explicit === -1 && state.hasMore && state.messages[0]!.createdAt >= since!) ? null : items[firstNew]!.message;
 
   const nearEnd = (el: HTMLElement) => !state.hasNewer && el.scrollHeight - el.scrollTop - el.clientHeight <= AT_END_PX;
 

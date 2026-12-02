@@ -742,7 +742,7 @@ describe("Mark unread from a message", () => {
 
   it("takes back only the refused mark, leaving the New line at the one before it", () => {
     expect(refused(asked("m1", "m2"), "m2").unreadFrom).toBe("m1");
-    expect(refused(asked("m1", "m2"), "m1")).toMatchObject({ unreadFrom: "m2", unreadAsked: ["m2"] });
+    expect(refused(asked("m1", "m2"), "m1")).toMatchObject({ unreadFrom: "m2", unreadAsked: [{ messageId: "m2" }] });
     expect(refused(asked("m1"), "m1").unreadFrom).toBeUndefined();
   });
 
@@ -752,6 +752,17 @@ describe("Mark unread from a message", () => {
 
   it("takes back the latest mark for a refusal that doesn't say which", () => {
     expect(refused(asked("m1", "m2")).unreadFrom).toBe("m1");
+  });
+
+  it("keeps when each marked message was sent, and falls back to the time of the mark before a refused one", () => {
+    const page = opened([message({ id: "m1", createdAt: "2026-10-12T09:00:00.000Z" }), message({ id: "m2", createdAt: "2026-10-12T10:00:00.000Z" })]);
+    const both = ["m1", "m2"].reduce((state, messageId) => roomReducer(state, { type: "unread-from", messageId }), page);
+    expect(both).toMatchObject({ unreadFrom: "m2", unreadSince: "2026-10-12T10:00:00.000Z" });
+    // Deleting the marked message keeps when it was sent, which the New line falls back to.
+    const deleted = frame(both, { type: "frame", frame: { type: "message.deleted", messageId: "m2", seq: 2 }, now: 0 });
+    expect(deleted).toMatchObject({ unreadFrom: "m2", unreadSince: "2026-10-12T10:00:00.000Z" });
+    expect(refused(both, "m2")).toMatchObject({ unreadFrom: "m1", unreadSince: "2026-10-12T09:00:00.000Z" });
+    expect(refused(refused(both, "m2"), "m1")).toMatchObject({ unreadFrom: undefined, unreadSince: undefined });
   });
 
   it("keeps the New line through an error about another request", () => {
