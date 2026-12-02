@@ -119,6 +119,12 @@ function settled(typed: Fields, sent: Fields, saved: Fields): Fields {
   return fields;
 }
 
+/** Whether `a` and `b` have the same Memberful account connected, as the section names it, or none. */
+function sameMemberfulAccount(a: MemberfulStatus | null, b: MemberfulStatus | null): boolean {
+  const [connected, other] = [a?.connected, b?.connected];
+  return connected && other ? connected.name === other.name && connected.emailAddress === other.emailAddress : !connected === !other;
+}
+
 /** What the new password field adds that saving one disconnects: the accounts elsewhere you've connected, or nothing. */
 function disconnectsWithNewPassword(memberful: MemberfulStatus | null, sso: SsoStatus | null): string {
   if (memberful?.connected && sso?.connected) return " Changing it disconnects Memberful and single sign-on.";
@@ -236,10 +242,10 @@ export function ProfilePage({ me, rooms, askForRoom, huddleSounds, askForHuddleS
     // Nothing takes a password away, so an answer arriving late doesn't hide the field.
     setHasPassword((had) => had || profile.password);
     // Once your Memberful account is connected or disconnected here, an answer arriving late, as a photo's can,
-    // that doesn't have it so shows it as the change left it.
+    // that doesn't have it so, the account that's connected included, shows it as the change left it.
     const { memberful } = profile;
     const changed = changedMemberful.current;
-    setMemberful(changed && Boolean(changed.memberful?.connected) !== Boolean(memberful?.connected) ? changed.memberful : memberful);
+    setMemberful(changed && !sameMemberfulAccount(changed.memberful, memberful) ? changed.memberful : memberful);
     const { sso } = profile;
     setSso(disconnectedSso.current && sso?.connected ? (sso.ssoOnly ? { ...sso, connected: null } : null) : sso);
     setMembershipNeeded(profile.membershipNeeded);
