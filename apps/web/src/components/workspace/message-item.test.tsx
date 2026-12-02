@@ -980,6 +980,22 @@ describe("More actions on a message", () => {
     expect(onPending).not.toHaveBeenCalled();
   });
 
+  it("leaves an Option-click on a video's picture to the video, which plays it, and marks nothing", () => {
+    const markUnread = vi.fn(() => true);
+    const play = vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue(undefined);
+    const launch: StoredFile = { ...report, name: "launch.mp4", contentType: "video/mp4", width: 1280, height: 720, previewUrl: "/previews/k1/s1/launch.mp4" };
+    const { article } = show(fileMessage({ plainText: launch.name, attachment: launch }), { markUnread });
+    const video = article.querySelector("video")!;
+    fireEvent.click(video, { altKey: true });
+    fireEvent.click(video.nextElementSibling!, { altKey: true });
+    expect(markUnread).not.toHaveBeenCalled();
+    expect(play).toHaveBeenCalled();
+    // The rest of the message still marks it.
+    fireEvent.click(within(article).getByText("launch.mp4"), { altKey: true });
+    expect(markUnread).toHaveBeenCalledExactlyOnceWith(fileMessage().id);
+    play.mockRestore();
+  });
+
   it("names the author as the people directory lists them in Block", async () => {
     withMouse();
     const actions = { boost: vi.fn(), unboost: vi.fn(), edit: vi.fn(), remove: vi.fn(), click: vi.fn() };

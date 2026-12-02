@@ -63,9 +63,15 @@ function Player({ file, onFailed }: { file: StoredFile; onFailed: () => void }) 
         </div>
         <FileActions file={file} />
       </div>
-      {/* A click on the picture plays or pauses it, as the strip's Play does for the keys and screen readers. Its
-          width is set, so its height alone stops at 320px, as an upright video's does, rather than its width with it. */}
-      <div className="group relative max-h-[320px] w-full cursor-pointer overflow-hidden bg-black" style={{ aspectRatio: String(ratio) }} onClick={video.toggle}>
+      {/* A click on the picture plays or pauses it, as the strip's Play does for the keys and screen readers, so
+          an Option-click on it doesn't also mark its message unread (data-own-click). Its width is set, so its
+          height alone stops at 320px, as an upright video's does, rather than its width with it. */}
+      <div
+        data-own-click
+        className="group relative max-h-[320px] w-full cursor-pointer overflow-hidden bg-black"
+        style={{ aspectRatio: String(ratio) }}
+        onClick={video.toggle}
+      >
         {ratio < NARROW && file.previewUrl && (
           <>
             <img src={file.previewUrl} alt="" loading="lazy" className="absolute inset-0 size-full scale-125 object-cover blur-2xl" />

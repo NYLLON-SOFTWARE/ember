@@ -363,10 +363,11 @@ export const MessageItem = memo(function MessageItem({ message, me, threaded: fo
       ref={article}
       onClick={(event) => {
         // Option-click, or Alt-click, marks the room unread from this message, as Slack's does. A link or a
-        // button keeps its own click, and a thread's message, or one still on its way, marks nothing.
+        // button keeps its own click, as does anything marked data-own-click (a video's picture, which plays
+        // it), and a thread's message, or one still on its way, marks nothing.
         if (!actions?.markUnread || thread || pending || editing) return;
         if (event.button !== 0 || !event.altKey || event.metaKey || event.ctrlKey || event.shiftKey) return;
-        if (!(event.target instanceof Element) || event.target.closest("a, button, input, textarea, [role=button]")) return;
+        if (!(event.target instanceof Element) || event.target.closest("a, button, input, textarea, [role=button], [data-own-click]")) return;
         event.preventDefault();
         actions.markUnread(message.id);
       }}
