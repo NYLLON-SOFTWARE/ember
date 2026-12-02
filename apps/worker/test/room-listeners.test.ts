@@ -20,8 +20,27 @@ import { QUIET } from "@ember/protocol/prompts";
 import { MENTION_CONTENT_TYPE, mentionSgid } from "@ember/richtext";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { LISTENING_WAITS } from "../src/assistant/listening";
+import { ChatRoom } from "../src/chat-room";
 import { LISTENER_IN, MESSAGE_BOTS, ROOM_LISTENERS, ROOM_TO_CHANGE, ROOMS_FOR_USER, ROOMS_LISTENED, ROOMS_LISTENED_BY } from "../src/workspace-store";
-import { api, connect, cookieOf, createRoom, freshDeploy, openWorkspaceSocket, post, roomSql, settle, shown, signIn, workspaceSql, type Client, type Session } from "./support";
+import {
+  api,
+  connect,
+  cookieOf,
+  createRoom,
+  freshDeploy,
+  holdNextCall,
+  holding,
+  openWorkspaceSocket,
+  post,
+  roomSql,
+  settle,
+  shown,
+  signIn,
+  until,
+  workspaceSql,
+  type Client,
+  type Session,
+} from "./support";
 
 // The AI agent in a room's conversation: @ember, or an agent an administrator made, that an
 // administrator picks in a room's settings, which reads every message people write there and joins in
@@ -433,6 +452,43 @@ describe("The AI agent in a room's conversation", () => {
     await quietIn(general, client);
     expect(asked).toHaveLength(1);
     expect(isTurn(asked[0]!)).toBe(false);
+    client.close();
+  });
+
+  it("posts nothing of its turn once someone asks it something there as its reply is readied, leaving that to the answer", async () => {
+    const { ada, grace, general } = await setUp();
+    await pick(general, ada, EMBER);
+    const client = await connect(general, grace);
+    says = ["Thursday at 2 works for the whole team.", "It's in the launch doc."];
+    // The model answers the turn once the test says, and the room holds each reply as it readies its body.
+    let [turnAsked, turnAnswered] = [false, false];
+    const answering = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      const request = new Request(input, init);
+      if (request.url.endsWith("/messages") && isTurn((await request.json()) as Asked)) {
+        turnAsked = true;
+        await until(() => turnAnswered);
+      }
+      return answering(input, init);
+    });
+    const readying = holding(ChatRoom.prototype as unknown as { answerBody: () => Promise<unknown> }, "answerBody");
+
+    await post(client, "<p>When should we hold the launch review?</p>");
+    await until(() => turnAsked);
+    // A mention is written meanwhile, whose trip to the Workspace comes back only once the turn's reply is being readied.
+    const trip = await holdNextCall(general);
+    await post(client, `<p>${mention(EMBER)} where's the checklist?</p>`);
+    await trip.called();
+    turnAnswered = true;
+    await readying.reached();
+    trip.release();
+    await vi.waitFor(() => expect(asked).toHaveLength(2));
+    readying.go();
+
+    expect(await nextFrom(client, EMBER)).toMatchObject({ plainText: "It's in the launch doc." });
+    await quietIn(general, client);
+    expect(asked.map(isTurn)).toEqual([true, false]);
+    expect(client.log.filter((frame) => frame.type === "message.created" && frame.message.creator.id === ASSISTANT_ID)).toHaveLength(1);
     client.close();
   });
 
