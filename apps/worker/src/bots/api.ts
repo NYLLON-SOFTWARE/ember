@@ -183,7 +183,10 @@ async function postSlackMessage(request: Request, env: Env, roomId: RoomId, key:
   if (arrived instanceof Response) return arrived;
   const message = slackMessage(payload, arrived.takesClicks, true);
   if (typeof message === "string") return slackAnswer(400, message);
-  const created = await env.CHAT_ROOM.getByName(roomId).createBotMessage(roomId, arrived, message.markup, message.cards);
+  const room = env.CHAT_ROOM.getByName(roomId);
+  const created = message.threading
+    ? await room.createThreadedBotMessage(roomId, arrived, message.markup, message.cards, message.threading)
+    : await room.createBotMessage(roomId, arrived, message.markup, message.cards);
   if (!created) return slackAnswer(404, "channel_not_found");
   if (typeof created === "string") return slackAnswer(400, slackReason(created));
   return slackAnswer(200, "ok");

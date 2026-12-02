@@ -94,7 +94,7 @@ import { CALL_WAITS_MS, fits, WaitingCalls, type WaitingCall } from "./apps/wait
 import { eachAtMost, JobQueue } from "./at-once";
 import { isFresh, keptBlockedWords, NO_BLOCKED_WORDS, outdated, type KeptBlockedWords } from "./blocked-words";
 import { type ActingButton, actingButton, clickPayload } from "./bots/clicks";
-import { payloadOf, slackMessage, type SlackMessage, type SlackPayload } from "./bots/slack";
+import { payloadOf, slackMessage, type SlackMessage, type SlackPayload, type Threading } from "./bots/slack";
 import { postClick, postWebhook, WebhookError, webhookPayload, type ClickAnswer, type Reply } from "./bots/webhooks";
 import { keptCards } from "./cards";
 import { Courier, ENTRIES_PER_CALL } from "./courier";
@@ -115,7 +115,7 @@ import { listed, ScheduledMessages, type KeptScheduled } from "./scheduled-messa
 import { searchIndex } from "./search-index";
 import { narrowed, widestOf } from "./special-mentions";
 import { CLOSE_REASONS, closedAtOnce, closeTooLarge, isTooLarge, MAX_ROOM_FRAME_SIZE, RESERVED_CLOSE_CODES } from "./sockets";
-import { MessageStore, type Deletion, type InThread, type PageCursor, type PostedFile, type StoredBody } from "./store";
+import { MessageStore, type Deletion, type InThread, type Keyed, type PageCursor, type PostedFile, type StoredBody } from "./store";
 import { unfurler } from "./unfurl";
 import { viewersOf, type Viewing } from "./viewing";
 import { workspace, type AssistantAccess, type BotAccess, type OutsideSender, type WebhookAccess } from "./workspace";
@@ -263,6 +263,8 @@ interface Posting {
   kind?: "message" | "reply";
   posted?: PostedFile;
   inThread?: InThread;
+  /** What a bot's message stands for outside Ember, and where it's from while it's going on. */
+  keyed?: Keyed;
 }
 
 /** A message as someone wrote it, which `message.create` sends, and a scheduled message keeps. */
@@ -270,6 +272,12 @@ type Written = Pick<ScheduledMessage, "clientMessageId" | "body" | "parentId" | 
 
 /** How long the alarm waits to send the messages scheduled in a room again, once one couldn't be sent for now. */
 const SCHEDULED_RETRY_MS = 60_000;
+
+/**
+ * How long after what a bot's keyed message stands for is over what else comes from its scope still goes in its
+ * thread: a status page sends its components' recoveries beside an incident's resolution, in either order.
+ */
+const JOINS_AFTER_END_MS = 15 * 60 * 1000;
 
 /** What the room answers a bot that names a message it doesn't have. */
 export const NOT_FOUND = "not found";
@@ -864,6 +872,54 @@ export class ChatRoom extends DurableObject<Env> {
       if (typeof body === "string") return body;
       return this.create(store, bot, crypto.randomUUID(), body, now, { inThread });
     });
+  }
+
+  /**
+   * Posts `markup` and `cards` as `createBotMessage` does, tied to the bot's other messages as `threading` says.
+   * What a key names, such as a status page's incident, shows once in the room: as a message of its own the first
+   * time, and after that as the newest in that message's thread, only there, which the message then shows in its
+   * place, so the room shows where it stands and the thread how it got there. What joins a scope goes only in the
+   * thread of what's going on there, or was over in the last `JOINS_AFTER_END_MS`, as the changes of status that
+   * come with an incident's resolution are, if anything is, and is otherwise posted as a message of its own. Whatever goes
+   * in a thread first brings the message's first update there, as a copy of what it showed then, so the thread has
+   * all of them and a message with no more is never there twice. Answers the message posted.
+   */
+  async createThreadedBotMessage(roomId: RoomId, { bot, authorizedAt }: BotAccess, markup: string, cards: Card[], threading: Threading): Promise<Message | string | null> {
+    return this.serially(async () => {
+      const now = new Date().toISOString();
+      if (await this.revocationsFor(roomId).refuse([bot.id], authorizedAt)) return null;
+      const store = this.storeFor(roomId);
+      const body = await this.prepareWithCards(markup, cards);
+      if (typeof body === "string") return body;
+      if ("joins" in threading) {
+        const going = await store.withThreadScope(bot.id, threading.joins, new Date(Date.parse(now) - JOINS_AFTER_END_MS).toISOString());
+        if (!going) return this.create(store, bot, crypto.randomUUID(), body, now);
+        await this.keepFirstUpdate(store, bot, going, now);
+        return this.botReply(store, bot, going.id, body, now);
+      }
+      const { key, scope, open } = threading;
+      const parent = await store.withThreadKey(bot.id, key);
+      if (!parent) return this.create(store, bot, crypto.randomUUID(), body, now, { keyed: { key, scope, ...(!open && { endedAt: now }) } });
+      await this.keepFirstUpdate(store, bot, parent, now);
+      const reply = await this.botReply(store, bot, parent.id, body, now, key);
+      await this.edit(store, (await store.find(parent.id))!, body, now);
+      await store.setThreadEnded(parent.id, open ? null : now);
+      return reply;
+    });
+  }
+
+  /** Copies what the bot's keyed message `parent` shows into its thread, as its first update, unless the thread has it. */
+  private async keepFirstUpdate(store: MessageStore, bot: User, parent: Message, now: string): Promise<void> {
+    const key = await store.threadKeyOf(parent.id);
+    if (key === null || (await store.hasKeyedReply(parent.id, key))) return;
+    const first = { html: parent.body, plainText: parent.plainText, mentions: parent.mentions, ...(parent.cards && { cards: parent.cards }) };
+    await this.botReply(store, bot, parent.id, first, now, key);
+  }
+
+  /** Posts `body` as `bot`'s reply in the thread of the message `parentId`, only there, with the thread's key, if it's one of a keyed message's updates. */
+  private async botReply(store: MessageStore, bot: User, parentId: string, body: StoredBody, now: string, key?: string): Promise<Message> {
+    const inThread = { parent: (await store.find(parentId))!, alsoSend: false };
+    return this.create(store, bot, crypto.randomUUID(), body, now, { inThread, ...(key && { keyed: { key } }) });
   }
 
   /**
@@ -1521,11 +1577,11 @@ export class ChatRoom extends DurableObject<Env> {
    * and the search index their logs, which the message is in, answering it.
    */
   private async create(store: MessageStore, user: User, clientMessageId: string, body: StoredBody, now: string, posting: Posting = {}): Promise<Message> {
-    const { kind, posted, inThread } = posting;
+    const { kind, posted, inThread, keyed } = posting;
     const notifying = await this.notifying(store.roomId, user, body, posting);
     // Before the batch, which on D1 may save the message even when it fails.
     if (!inThread || inThread.alsoSend) this.readers.clear();
-    const { message, seq, parent } = await store.create(sortableId(), clientMessageId, user, notifying, now, kind, posted, inThread);
+    const { message, seq, parent } = await store.create(sortableId(), clientMessageId, user, notifying, now, kind, posted, inThread, keyed);
     if (!inThread || inThread.alsoSend) this.seenBy.set(message.id, this.viewersOfNew(inThread));
     this.broadcast({ type: "message.created", message, seq });
     if (parent) this.broadcast({ type: "message.updated", ...parent });
