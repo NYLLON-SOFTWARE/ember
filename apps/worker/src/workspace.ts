@@ -242,6 +242,7 @@ import {
   type StoredBotSettings,
   type StoredPushSubscription,
   type StoredSession,
+  type MarkingUnread,
   type Welcome,
 } from "./workspace-store";
 
@@ -6141,10 +6142,12 @@ export class Workspace extends DurableObject<Env> {
   /**
    * Applies the events room `roomId` sends from its log, in order, with `viewerIds`, who is viewing the
    * room as it sends them: a new message marks the room unread for its members who aren't, in a DM
-   * counting it for them, and in a room counting it for those it mentions or notifies, and someone opening
-   * it clears their mark. Each event is applied once, however often it's sent. Whoever's mark or count
-   * changes hears of it on their workspace sockets, and nobody else does. A new message in a DM moves it
-   * to the top of everyone's DMs there, its author's too, and one call's messages move it once. It
+   * counting it for them, and in a room counting it for those it mentions or notifies, someone marking it
+   * unread from a message sets that one membership's mark to the message and the counts the room
+   * snapshotted, and someone opening it clears their mark. Each event is applied once, however often it's
+   * sent. Whoever's mark or count changes hears of it on their workspace sockets, and nobody else does.
+   * A new message in a DM moves it to the top of everyone's DMs there, its author's too, and one call's
+   * messages move it once. It
    * answers the bots' webhooks each new message is delivered to, the new messages @ember is to answer
    * and, while Web Push is on, their pushes, for the room to send, none of them to a guest while
    * `EMBER_GUEST_SIGN_IN` doesn't let guests stay signed in, and the version of the blocked words, which
@@ -6192,6 +6195,11 @@ export class Workspace extends DurableObject<Env> {
    */
   async notifyingMentions(roomId: RoomId, userId: UserId): Promise<SpecialMention[]> {
     return this.store.notifyingMentions(roomId, userId);
+  }
+
+  /** When `userId` joined room `roomId` and whom they've blocked, or null when they aren't in it, for the room to mark itself unread for them from a message. */
+  async markingUnread(roomId: RoomId, userId: UserId): Promise<MarkingUnread | null> {
+    return this.store.markingUnread(roomId, userId);
   }
 
   /**

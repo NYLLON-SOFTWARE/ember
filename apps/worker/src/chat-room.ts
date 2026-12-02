@@ -160,6 +160,12 @@ const UNDELIVERED_ROOM = "undeliveredRoom";
  * sooner than that, to check the huddle.
  */
 const LOGS_DUE = "logsDue";
+/**
+ * Under which the object keeps, in its own storage, that `userId` has marked the room unread from a
+ * message and hasn't read it since, so a tab of theirs that connects again while it stays shown doesn't
+ * read the room, as one opening it does.
+ */
+const unreadMarkKey = (userId: UserId) => `unreadMark:${userId}`;
 
 /** What an error frame adds for a message refused for `why`: that its writer is to change it, when it's for a word Blocked words keeps out. */
 const rewriting = (why: string) => (why === BLOCKED_WORDS_REFUSED ? { rewrite: true as const } : {});
@@ -204,9 +210,10 @@ const CHANGES = new Set<ClientFrame["type"]>([
   "boost.create",
   "boost.delete",
   "card.click",
+  "room.unread",
 ]);
-/** What an error answering `frame` names of what it was about: the message it sends, those it checks, the scheduled message or the click. */
-function aboutOf(frame: ClientFrame): Pick<Extract<ServerFrame, { type: "error" }>, "clientMessageId" | "clientMessageIds" | "scheduledId" | "clickId"> {
+/** What an error answering `frame` names of what it was about: the message it sends, those it checks, the scheduled message, the click, or the message a Mark unread named. */
+function aboutOf(frame: ClientFrame): Pick<Extract<ServerFrame, { type: "error" }>, "clientMessageId" | "clientMessageIds" | "scheduledId" | "clickId" | "unreadFrom"> {
   switch (frame.type) {
     case "message.create":
     case "message.schedule":
@@ -220,6 +227,8 @@ function aboutOf(frame: ClientFrame): Pick<Extract<ServerFrame, { type: "error" 
       return { scheduledId: frame.scheduledId };
     case "card.click":
       return { clickId: frame.clickId };
+    case "room.unread":
+      return { unreadFrom: frame.messageId };
     default:
       return {};
   }
@@ -279,6 +288,10 @@ export const FORBIDDEN = "forbidden";
 export const BLANK = "blank";
 /** Why the room keeps no reply in a thread whose message it no longer has. */
 export const MESSAGE_GONE = "That message no longer exists";
+/** Why a reply sent only to its thread can't mark the room unread: it isn't in the room's timeline. */
+export const THREAD_ONLY_UNREAD = "A reply in a thread can't mark the room unread.";
+/** Why a message from before this person joined can't mark the room unread for them. */
+export const BEFORE_JOINED = "That message is from before you joined.";
 /** Why the room keeps no longer boost. */
 const BOOST_TOO_LONG = `Boosts can be up to ${MAX_BOOST_LENGTH} characters.`;
 
@@ -502,8 +515,11 @@ export class ChatRoom extends DurableObject<Env> {
   private readonly doings = new Map<string, string[]>();
   /**
    * Who has read the room since its latest message, as far as this object has seen. Only a new message
-   * in the room marks it unread, so until one comes another read of theirs would change nothing, and
-   * isn't logged.
+   * in the room marks it unread for everyone away, so until one comes another read of theirs would change
+   * nothing, and isn't logged. Marking the room unread from a message removes them, so the next time they
+   * open it is logged. Kept in memory only: a socket that has marked the room unread says so itself
+   * (`suspended`), which a restart still has, and the object's storage keeps the mark for a tab that
+   * connects again (`unreadMarkKey`).
    */
   private readonly readers = new Set<UserId>();
   /**
@@ -553,15 +569,27 @@ export class ChatRoom extends DurableObject<Env> {
 
     return this.serially(async () => {
       // Read side by side, so a room that has just woken waits on D1 once.
-      const [refused, opening, cards] = await Promise.all([
+      // A tab that connects again, rather than opening the room, still isn't reading it while its person's
+      // mark from a message stands: the mark lasts until they hide the tab and come back, or open the room.
+      const [refused, opening, cards, marked] = await Promise.all([
         this.revocationsFor(roomId).refuse(tags, authorizedAt),
         this.opening(roomId, user.id, since, around),
         this.waitingCallsFor(roomId).cardsFor(user.id),
+        since !== undefined && !apart ? this.ctx.storage.get<true>(unreadMarkKey(user.id)) : undefined,
       ]);
       if (refused) return closedAtOnce(CloseCode.Reconnect);
       const { 0: client, 1: server } = new WebSocketPair();
       this.ctx.acceptWebSocket(server, tags);
-      server.serializeAttachment({ user, roomId, visible, protocol, heardAt: Date.now(), ...(apart && { apart }), ...(banned && { banned }) } satisfies Attachment);
+      server.serializeAttachment({
+        user,
+        roomId,
+        visible,
+        protocol,
+        heardAt: Date.now(),
+        ...(apart && { apart }),
+        ...(banned && { banned }),
+        ...(marked === true && { suspended: true }),
+      } satisfies Attachment);
 
       // With the cards of the calls asked in the room's timeline that wait on them, which only they see, in
       // the place of any the tab showed. A thread's come with its `thread.opened`. A tab too old to know of
@@ -576,8 +604,9 @@ export class ChatRoom extends DurableObject<Env> {
       const couriers = this.couriersFor(roomId);
       // Opening the room in a shown tab reads it, which sends the Workspace the log. Logged next,
       // rather than before the socket is let in, so the welcome doesn't wait on it. A socket that shows
-      // a thread apart from the room's timeline reads nothing of the room.
-      if (visible && !apart) void this.serially(() => this.read(roomId, user.id)).catch((error) => console.error("Could not log a read", error));
+      // a thread apart from the room's timeline reads nothing of the room, nor does one connecting again
+      // while its person's mark stands.
+      if (visible && !apart && marked !== true) void this.serially(() => this.read(roomId, user.id)).catch((error) => console.error("Could not log a read", error));
       // Otherwise the first socket since the object started sends whatever a restart left in the log.
       else if (!couriers.workspace.checked) couriers.workspace.deliver();
       // And the search index's, which nothing else here sends, the files to delete, and the huddles
@@ -1337,9 +1366,17 @@ export class ChatRoom extends DurableObject<Env> {
       }
       case "presence.visible": {
         const attachment = ws.deserializeAttachment() as Attachment;
-        ws.serializeAttachment({ ...attachment, visible: frame.visible, heardAt: Date.now() } satisfies Attachment);
-        // Coming back to a tab showing the room reads it.
-        if (frame.visible && !attachment.apart) await this.read(store.roomId, user.id);
+        // A tab that marked the room unread stays not-reading while it stays shown. Hiding it, then
+        // showing it again, is coming back, which reads the room as a tab that wasn't showing does.
+        const stayingShown = frame.visible && attachment.visible && attachment.suspended === true;
+        const { suspended: _, ...rest } = attachment;
+        ws.serializeAttachment({ ...rest, visible: frame.visible, heardAt: Date.now(), ...(stayingShown && { suspended: true }) } satisfies Attachment);
+        if (frame.visible && !attachment.apart && !stayingShown) await this.read(store.roomId, user.id);
+        return;
+      }
+      case "room.unread": {
+        const refused = await this.markUnreadFrom(store, user, frame.messageId);
+        if (refused !== null) this.send(ws, { type: "error", message: refused, ...aboutOf(frame), failed: frame.type });
         return;
       }
       case "card.click": {
@@ -1841,13 +1878,79 @@ export class ChatRoom extends DurableObject<Env> {
 
   /**
    * Logs that `userId` has read the room, unless they have since its latest message, for the Workspace
-   * to clear their mark, and sends it the log.
+   * to clear their mark, and sends it the log. Their tabs here are reading it again.
    */
   private async read(roomId: RoomId, userId: UserId): Promise<void> {
     if (this.readers.has(userId)) return;
     await this.logFor(roomId).read(userId, new Date().toISOString());
+    await this.ctx.storage.delete(unreadMarkKey(userId));
     this.readers.add(userId);
+    this.resumeReading(userId);
     this.couriersFor(roomId).workspace.deliver();
+  }
+
+  /**
+   * Marks the room unread for `user` from `messageId`, logging the counts as of now, and answers why it
+   * can't: the message is gone, it's a reply sent only to its thread, or it's from before they joined.
+   * Their tabs that are already showing the room aren't reading it until one of them is hidden, so staying
+   * doesn't clear the mark, and a later message still counts for them.
+   *
+   * They stop reading before the mark is logged, and the mark counts in the statement that logs it, so a
+   * message that comes meanwhile is either counted in the mark or logged after it with them not viewing,
+   * and counted for them as it's applied. If the mark can't be logged, they're left as they were: still
+   * reading, or still marked, with the error it failed with.
+   */
+  private async markUnreadFrom(store: MessageStore, user: User, messageId: string): Promise<string | null> {
+    const target = await store.unreadTarget(messageId);
+    if (!target || target.deleted) return MESSAGE_GONE;
+    if (target.threadOnly) return THREAD_ONLY_UNREAD;
+    const marking = await workspace(this.env).markingUnread(store.roomId, user.id);
+    if (marking === null || target.createdAt < marking.joinedAt) return BEFORE_JOINED;
+    const key = unreadMarkKey(user.id);
+    const wasMarked = (await this.ctx.storage.get<true>(key)) === true;
+    const wasReading = this.readers.delete(user.id);
+    const suspended = this.suspendReading(user.id);
+    try {
+      if (!wasMarked) await this.ctx.storage.put(key, true);
+      await this.logFor(store.roomId).markUnread(user.id, target.createdAt, messageId, marking.blockedIds);
+    } catch (error) {
+      try {
+        if (wasReading) this.readers.add(user.id);
+        this.resumeReading(user.id, suspended);
+        if (!wasMarked) await this.ctx.storage.delete(key);
+      } catch (undoing) {
+        console.error("Could not undo a failed mark", undoing);
+      }
+      throw error;
+    }
+    this.couriersFor(store.roomId).workspace.deliver();
+    return null;
+  }
+
+  /**
+   * The person isn't reading the room from the tabs they have open here, until one of them is hidden or
+   * the room is read. A thread apart from the timeline never was. Answers the sockets this changed: those
+   * a mark before hadn't already.
+   */
+  private suspendReading(userId: UserId): WebSocket[] {
+    const changed: WebSocket[] = [];
+    for (const socket of this.roomSockets(userId)) {
+      const attachment = socket.deserializeAttachment() as Attachment;
+      if (attachment.apart || attachment.suspended) continue;
+      socket.serializeAttachment({ ...attachment, suspended: true } satisfies Attachment);
+      changed.push(socket);
+    }
+    return changed;
+  }
+
+  /** Clears that on `userId`'s sockets here, now that the room has been read, or on `sockets` alone, those a failed mark changed. */
+  private resumeReading(userId: UserId, sockets: WebSocket[] = this.roomSockets(userId)): void {
+    for (const socket of sockets) {
+      const attachment = socket.deserializeAttachment() as Attachment;
+      if (!attachment.suspended) continue;
+      const { suspended: _, ...rest } = attachment;
+      socket.serializeAttachment(rest satisfies Attachment);
+    }
   }
 
   /**

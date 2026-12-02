@@ -2,8 +2,10 @@ import type { RoomId, Sidebar, SpecialMention, WorkspaceServerFrame } from "@emb
 import { MENTION_CONTENT_TYPE, mentionSgid } from "@ember/richtext";
 import { evictDurableObject, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { UNDELIVERED_EVENTS, type RoomEvent } from "../src/room-log";
-import { COUNT_MENTIONS, COUNT_ROOM_MENTION, MARK_READ, MARK_UNREAD } from "../src/workspace-store";
+import { BEFORE_JOINED, MESSAGE_GONE, THREAD_ONLY_UNREAD } from "../src/chat-room";
+import { Huddle } from "../src/huddles/room";
+import { LOG_UNREAD, RoomLog, UNDELIVERED_EVENTS, type RoomEvent } from "../src/room-log";
+import { COUNT_MENTIONS, COUNT_ROOM_MENTION, MARK_READ, MARK_UNREAD, MARK_UNREAD_FROM } from "../src/workspace-store";
 import {
   api,
   connect,
@@ -13,6 +15,7 @@ import {
   freshDeploy,
   freshRoom,
   holdNextCall,
+  reconnect,
   openWorkspaceSocket,
   post,
   roomSql,
@@ -22,6 +25,7 @@ import {
   workspaceSql,
   workspaceStub,
   type Session,
+  type Socket,
   type WorkspaceSocket,
 } from "./support";
 
@@ -428,6 +432,13 @@ describe("Unread rooms", () => {
 
     expect(await plan(workspaceSql, MARK_UNREAD, "2026-10-14T12:00:00.000Z", room, "someone", "[]", 1)).toMatch(/memberships USING (INDEX sqlite_autoindex_memberships_1|PRIMARY KEY) \(room_id=\?\)/);
     expect(await plan(workspaceSql, MARK_READ, room, "someone", 1)).toMatch(/memberships USING (INDEX sqlite_autoindex_memberships_1|PRIMARY KEY) \(room_id=\? AND user_id=\?\)/);
+    expect(await plan(workspaceSql, MARK_UNREAD_FROM, "2026-10-14T12:00:00.000Z", 2, 1, room, "someone", 1, "m1")).toMatch(
+      /memberships USING (INDEX sqlite_autoindex_memberships_1|PRIMARY KEY) \(room_id=\? AND user_id=\?\)/,
+    );
+    // Both of a mark's counts read the timeline's index from the message on, never the whole table.
+    const logUnread = await plan(roomSql, LOG_UNREAD, room, "someone", "2026-10-14T12:00:00.000Z", "m1", "[]");
+    expect(logUnread.match(/SEARCH messages USING INDEX index_messages_on_room_id_and_in_room_and_id \(room_id=\? AND in_room=\? AND id>\?\)/g)).toHaveLength(2);
+    expect(logUnread).not.toMatch(/SCAN messages\b/);
     const undelivered = await plan(roomSql, UNDELIVERED_EVENTS, room, 50);
     expect(undelivered).toContain("index_room_events_on_room_id_and_seq (room_id=?)");
     expect(undelivered).not.toContain("TEMP B-TREE");
@@ -619,5 +630,362 @@ describe("Mentions in an unread room", () => {
     const byRoom = /memberships USING (INDEX sqlite_autoindex_memberships_1|PRIMARY KEY) \(room_id=\?/;
     expect(await plan(COUNT_ROOM_MENTION, room, "someone", "[]", 1, "2026-10-14T12:00:00.000Z")).toMatch(byRoom);
     expect(await plan(COUNT_MENTIONS, room, "someone", "[]", 1, '["someone else"]', "2026-10-14T12:00:00.000Z")).toMatch(byRoom);
+  });
+});
+
+describe("Mark unread from a message", () => {
+  /** How a message mentioning `session`'s person is written. */
+  const mention = (session: Session) => `<action-text-attachment sgid="${mentionSgid(session.user.id)}" content-type="${MENTION_CONTENT_TYPE}"></action-text-attachment>`;
+
+  /** `session`'s mark on room `room`: when, how many messages, and how many mention them. */
+  const mark = async (room: RoomId, session: Session) =>
+    (
+      await workspaceSql("SELECT unread_at, unread_count, mention_count FROM memberships WHERE room_id = ? AND user_id = ?", room, session.user.id)
+    )[0] as { unread_at: string | null; unread_count: number; mention_count: number };
+
+  /** The message `session`'s person marked room `room` unread from, kept with their mark, or null. */
+  const markedFrom = async (room: RoomId, session: Session) =>
+    ((await workspaceSql("SELECT unread_from FROM memberships WHERE room_id = ? AND user_id = ?", room, session.user.id))[0] as { unread_from: string | null }).unread_from;
+
+  /** Room `room` as `session`'s sidebar lists it. */
+  const listed = async (session: Session, room: RoomId) => ((await (await api("/api/sidebar", { headers: { Cookie: session.cookie } })).json()) as Sidebar).rooms.find(({ id }) => id === room);
+
+  /** Replies in `parentId`'s thread, sending it to the room too when `alsoSend` says so. */
+  async function reply(client: Socket, parentId: string, body: string, alsoSend = false) {
+    const clientMessageId = crypto.randomUUID();
+    client.send({ type: "message.create", clientMessageId, body, parentId, alsoSend });
+    for (;;) {
+      const frame = await client.next("message.created");
+      if (frame.message.clientMessageId === clientMessageId) return frame.message;
+    }
+  }
+
+  it("marks the room unread from that message, counting the messages from it on and the ones that mention them", async () => {
+    const room = await freshRoom("from-here");
+    const ada = await connect(room, "Ada", { visible: true });
+    const grace = await connect(room, "Grace", { visible: true });
+    const hopper = await signIn("Hopper");
+    const gracesTab = await openWorkspaceSocket(grace.session);
+    await settle(ada, grace);
+    await delivered(room);
+
+    const first = await post(ada, "one");
+    const second = await post(ada, `two ${mention(grace.session)}`);
+    await post(grace, "mine");
+    await post(ada, "three");
+    await delivered(room);
+    const hoppers = await mark(room, hopper);
+    expect(hoppers.unread_at).toBe(first.createdAt);
+    expect(await mark(room, grace.session)).toMatchObject({ unread_at: null });
+
+    grace.send({ type: "room.unread", messageId: second.id });
+    await settle(grace);
+    expect(await heard(gracesTab, room)).toEqual([{ type: "room.unread", roomId: room, at: second.createdAt, mentions: 1, from: second.id }]);
+    expect(await mark(room, grace.session)).toEqual({ unread_at: second.createdAt, unread_count: 3, mention_count: 1 });
+    expect(await markedFrom(room, grace.session)).toBe(second.id);
+    expect(await listed(grace.session, room)).toMatchObject({ unread: true, unreadSince: second.createdAt, unreadFrom: second.id, mentionCount: 1 });
+    expect(await listed(grace.session, room)).not.toHaveProperty("unreadCount");
+    expect(await mark(room, hopper)).toEqual(hoppers);
+    expect(await mark(room, ada.session)).toMatchObject({ unread_at: null });
+
+    // Still showing the room, so a later message counts for them, and saying the tab is shown again does not read it.
+    await post(ada, `four ${mention(grace.session)}`);
+    expect(await heard(gracesTab, room)).toEqual([{ type: "room.unread", roomId: room, at: second.createdAt, mentions: 2, from: second.id }]);
+    expect(await mark(room, grace.session)).toEqual({ unread_at: second.createdAt, unread_count: 3, mention_count: 2 });
+    grace.send({ type: "presence.visible", visible: true });
+    await settle(grace);
+    await delivered(room);
+    expect(await mark(room, grace.session)).toEqual({ unread_at: second.createdAt, unread_count: 3, mention_count: 2 });
+    expect(await mark(room, hopper)).toEqual(hoppers);
+  });
+
+  it("clears the mark once the tab is hidden and shown again, as coming back to it does", async () => {
+    const room = await freshRoom("come-back");
+    const ada = await connect(room, "Ada", { visible: true });
+    const grace = await connect(room, "Grace", { visible: true });
+    const gracesTab = await openWorkspaceSocket(grace.session);
+    await settle(ada, grace);
+    const first = await post(ada, "one");
+    await delivered(room);
+
+    grace.send({ type: "room.unread", messageId: first.id });
+    await settle(grace);
+    await heard(gracesTab, room);
+    grace.send({ type: "presence.visible", visible: false });
+    await settle(grace);
+    expect(await mark(room, grace.session)).toMatchObject({ unread_at: first.createdAt });
+    grace.send({ type: "presence.visible", visible: true });
+    await settle(grace);
+    expect(await heard(gracesTab, room)).toEqual([read(room)]);
+    expect(await mark(room, grace.session)).toEqual({ unread_at: null, unread_count: 0, mention_count: 0 });
+    expect(await markedFrom(room, grace.session)).toBeNull();
+    expect(await listed(grace.session, room)).not.toHaveProperty("unreadFrom");
+
+    // A new message marks it again as of when it came, not from the message they marked it from before.
+    grace.send({ type: "presence.visible", visible: false });
+    await settle(grace);
+    const second = await post(ada, "two");
+    await delivered(room);
+    expect(await mark(room, grace.session)).toMatchObject({ unread_at: second.createdAt });
+    expect(await markedFrom(room, grace.session)).toBeNull();
+    expect(await listed(grace.session, room)).not.toHaveProperty("unreadFrom");
+  });
+
+  it("counts a message that comes while the mark is being logged, as their tab is no longer reading the room", async () => {
+    const room = await freshRoom("mark-race");
+    const ada = await connect(room, "Ada", { visible: true });
+    const grace = await connect(room, "Grace", { visible: true });
+    await settle(ada, grace);
+    const first = await post(ada, "one");
+    await delivered(room);
+
+    // Hold the mark just as it's about to be logged, and have a message come meanwhile. The room takes
+    // one frame at a time, so the message waits behind the mark: it's let go once the room has it queued.
+    // Flags the test looks at again and again, since workerd can't wake a test from inside the room.
+    let holding = false;
+    let release!: () => void;
+    const released = new Promise<void>((resolve) => (release = resolve));
+    const markUnread = RoomLog.prototype.markUnread;
+    vi.spyOn(RoomLog.prototype, "markUnread").mockImplementationOnce(async function (this: RoomLog, ...given) {
+      holding = true;
+      await released;
+      return markUnread.apply(this, given);
+    });
+    grace.send({ type: "room.unread", messageId: first.id });
+    await vi.waitFor(() => expect(holding).toBe(true), { interval: 2, timeout: 60_000 });
+    // The room asks whether a frame's socket is the huddle's, then queues the frame without waiting on
+    // anything, so the message is in line once that's been asked. Nothing else reaches the room meanwhile.
+    let asked = false;
+    vi.spyOn(Huddle.prototype, "has").mockImplementation(function (this: Huddle, ws) {
+      asked = true;
+      return (ws.deserializeAttachment() as { huddle?: boolean } | null)?.huddle === true;
+    });
+    const clientMessageId = crypto.randomUUID();
+    ada.send({ type: "message.create", clientMessageId, body: `two ${mention(grace.session)}` });
+    await vi.waitFor(() => expect(asked).toBe(true), { interval: 2, timeout: 60_000 });
+    release();
+    while ((await ada.next("message.created")).message.clientMessageId !== clientMessageId);
+    await settle(grace);
+    await delivered(room);
+    // Logged after the mark, it counts as it's applied, since their tab isn't viewing the room: a room's
+    // messages after its mark count only where they mention them.
+    expect(await mark(room, grace.session)).toEqual({ unread_at: first.createdAt, unread_count: 1, mention_count: 1 });
+
+    await post(ada, `three ${mention(grace.session)}`);
+    await delivered(room);
+    expect(await mark(room, grace.session)).toEqual({ unread_at: first.createdAt, unread_count: 1, mention_count: 2 });
+  });
+
+  it("keeps the mark when the room hibernates while the tab stays shown", async () => {
+    const room = await freshRoom("hibernate-mark");
+    const ada = await connect(room, "Ada", { visible: true });
+    const grace = await connect(room, "Grace", { visible: true });
+    await settle(ada, grace);
+    const first = await post(ada, "one");
+    await delivered(room);
+
+    grace.send({ type: "room.unread", messageId: first.id });
+    await settle(grace);
+    await delivered(room);
+    await evictDurableObject(roomStub(room));
+    grace.send({ type: "presence.visible", visible: true });
+    await settle(grace);
+    await delivered(room);
+    expect(await mark(room, grace.session)).toEqual({ unread_at: first.createdAt, unread_count: 1, mention_count: 0 });
+  });
+
+  it("keeps the mark when a tab that stays shown connects again, even after the room hibernates, until they open the room", async () => {
+    const room = await freshRoom("reconnect-mark");
+    const ada = await connect(room, "Ada", { visible: true });
+    const grace = await connect(room, "Grace", { visible: true });
+    const gracesTab = await openWorkspaceSocket(grace.session);
+    await settle(ada, grace);
+    const first = await post(ada, "one");
+    await delivered(room);
+
+    grace.send({ type: "room.unread", messageId: first.id });
+    await settle(grace);
+    await heard(gracesTab, room);
+    grace.close();
+    await ada.next("presence.left");
+    await evictDurableObject(roomStub(room));
+    const back = await reconnect(room, grace.session, grace.welcome.seq);
+    await settle(back);
+    expect(await heard(gracesTab, room)).toEqual([]);
+    expect(await mark(room, grace.session)).toEqual({ unread_at: first.createdAt, unread_count: 1, mention_count: 0 });
+
+    // Its tab still isn't reading the room: a new message mentioning them counts, and saying it's shown changes nothing.
+    await post(ada, `two ${mention(grace.session)}`);
+    expect(await heard(gracesTab, room)).toEqual([{ type: "room.unread", roomId: room, at: first.createdAt, mentions: 1, from: first.id }]);
+    back.send({ type: "presence.visible", visible: true });
+    await settle(back);
+    await delivered(room);
+    expect(await mark(room, grace.session)).toEqual({ unread_at: first.createdAt, unread_count: 1, mention_count: 1 });
+
+    // Opening the room, rather than connecting again, reads it.
+    const opening = await connect(room, grace.session, { visible: true });
+    await settle(opening);
+    expect(await heard(gracesTab, room)).toEqual([read(room)]);
+    expect(await mark(room, grace.session)).toEqual({ unread_at: null, unread_count: 0, mention_count: 0 });
+  });
+
+  it("leaves them as they were when the mark can't be logged, with the error it failed with", async () => {
+    const room = await freshRoom("failed-mark");
+    const ada = await connect(room, "Ada", { visible: true });
+    const grace = await connect(room, "Grace", { visible: true });
+    await settle(ada, grace);
+    const first = await post(ada, "one");
+    await delivered(room);
+    // Grace reads the room since its latest message, so saying her tab is shown again logs nothing more.
+    const reads = vi.spyOn(RoomLog.prototype, "read");
+    grace.send({ type: "presence.visible", visible: true });
+    await settle(grace);
+    expect(reads).toHaveBeenCalledTimes(1);
+    grace.send({ type: "presence.visible", visible: true });
+    await settle(grace);
+    expect(reads).toHaveBeenCalledTimes(1);
+
+    const failure = new Error("D1 is away");
+    vi.spyOn(RoomLog.prototype, "markUnread").mockRejectedValueOnce(failure);
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    grace.send({ type: "room.unread", messageId: first.id });
+    expect(await grace.next("error")).toMatchObject({ type: "error", unreadFrom: first.id, failed: "room.unread" });
+    expect(logged).toHaveBeenCalledWith("ChatRoom frame failed", "room.unread", failure);
+    logged.mockRestore();
+    await delivered(room);
+    expect(await mark(room, grace.session)).toMatchObject({ unread_at: null });
+
+    // She's still reading it: her shown tab logs no read, and a new message doesn't mark it for her.
+    grace.send({ type: "presence.visible", visible: true });
+    await settle(grace);
+    expect(reads).toHaveBeenCalledTimes(1);
+    await post(ada, "two");
+    await delivered(room);
+    expect(await mark(room, grace.session)).toMatchObject({ unread_at: null });
+
+    // Nor is any mark kept for a tab that connects again: once the room has forgotten who has read it, that reads it.
+    grace.close();
+    await ada.next("presence.left");
+    await evictDurableObject(roomStub(room));
+    const back = await reconnect(room, grace.session, grace.welcome.seq);
+    await settle(back);
+    await vi.waitFor(() => expect(reads).toHaveBeenCalledTimes(2));
+  });
+
+  it("refuses a reply sent only to its thread, a message from before they joined, and one the room no longer has", async () => {
+    const room = await freshRoom("refused");
+    const ada = await connect(room, "Ada", { visible: true });
+    const grace = await connect(room, "Grace", { visible: true });
+    await settle(ada, grace);
+    const parent = await post(ada, "parent");
+    const threadOnly = await reply(grace, parent.id, "only there");
+    const sentToo = await reply(grace, parent.id, "and the room", true);
+    await delivered(room);
+
+    grace.send({ type: "room.unread", messageId: threadOnly.id });
+    expect(await grace.next("error")).toEqual({ type: "error", message: THREAD_ONLY_UNREAD, unreadFrom: threadOnly.id, failed: "room.unread" });
+    grace.send({ type: "room.unread", messageId: "missing" });
+    expect(await grace.next("error")).toEqual({ type: "error", message: MESSAGE_GONE, unreadFrom: "missing", failed: "room.unread" });
+    expect(await mark(room, grace.session)).toMatchObject({ unread_at: null });
+
+    await workspaceSql("UPDATE memberships SET created_at = ? WHERE room_id = ? AND user_id = ?", "2099-01-01T00:00:00.000Z", room, grace.session.user.id);
+    grace.send({ type: "room.unread", messageId: parent.id });
+    expect(await grace.next("error")).toEqual({ type: "error", message: BEFORE_JOINED, unreadFrom: parent.id, failed: "room.unread" });
+    expect(await mark(room, grace.session)).toMatchObject({ unread_at: null });
+
+    await workspaceSql("UPDATE memberships SET created_at = ? WHERE room_id = ? AND user_id = ?", parent.createdAt, room, grace.session.user.id);
+    grace.send({ type: "room.unread", messageId: sentToo.id });
+    await settle(grace);
+    await delivered(room);
+    expect(await mark(room, grace.session)).toMatchObject({ unread_at: sentToo.createdAt, unread_count: 1 });
+
+    grace.send({ type: "message.delete", messageId: sentToo.id });
+    await grace.next("message.deleted");
+    grace.send({ type: "room.unread", messageId: sentToo.id });
+    expect(await grace.next("error")).toEqual({ type: "error", message: MESSAGE_GONE, unreadFrom: sentToo.id, failed: "room.unread" });
+  });
+
+  it("counts a mention stored as a bare id, from before mentions kept names", async () => {
+    const room = await freshRoom("bare-mention");
+    const ada = await connect(room, "Ada", { visible: true });
+    const grace = await connect(room, "Grace", { visible: true });
+    await settle(ada, grace);
+    const first = await post(ada, "one");
+    const second = await post(ada, `two ${mention(grace.session)}`);
+    await delivered(room);
+    await roomSql(room, "UPDATE messages SET mentions = json_array(?) WHERE id = ?", grace.session.user.id, second.id);
+
+    grace.send({ type: "room.unread", messageId: first.id });
+    await settle(grace);
+    await delivered(room);
+    expect(await mark(room, grace.session)).toEqual({ unread_at: first.createdAt, unread_count: 2, mention_count: 1 });
+  });
+
+  it("counts neither the messages nor the mentions of someone they've blocked", async () => {
+    const room = await freshRoom("blocked-marks");
+    const ada = await connect(room, "Ada", { visible: true });
+    const grace = await connect(room, "Grace", { visible: true });
+    const hopper = await connect(room, "Hopper", { visible: true });
+    await settle(ada, grace, hopper);
+    expect((await api(`/api/users/${ada.session.user.id}/block`, { method: "POST", headers: { Cookie: grace.session.cookie } })).status).toBe(200);
+    const first = await post(hopper, "one");
+    await post(ada, `two ${mention(grace.session)}`);
+    await post(ada, "to all");
+    await roomSql(room, "UPDATE messages SET notifies = 'channel' WHERE plain_text = 'to all'");
+    await post(hopper, `three ${mention(grace.session)}`);
+    await delivered(room);
+
+    grace.send({ type: "room.unread", messageId: first.id });
+    await settle(grace);
+    await delivered(room);
+    expect(await mark(room, grace.session)).toEqual({ unread_at: first.createdAt, unread_count: 2, mention_count: 1 });
+  });
+
+  it("counts @here only where it names them, since who was active when it came isn't kept, and @channel always", async () => {
+    const room = await freshRoom("here-marks");
+    const ada = await connect(room, "Ada", { visible: true });
+    const grace = await connect(room, "Grace", { visible: true });
+    await settle(ada, grace);
+    const first = await post(ada, "everyone here");
+    await post(ada, "everyone here, Grace too");
+    await post(ada, "everyone");
+    await roomSql(room, "UPDATE messages SET notifies = 'here' WHERE plain_text LIKE 'everyone here%'");
+    await roomSql(room, "UPDATE messages SET mentions = json_array(json_object('id', ?, 'name', 'Grace')) WHERE plain_text = 'everyone here, Grace too'", grace.session.user.id);
+    await roomSql(room, "UPDATE messages SET notifies = 'channel' WHERE plain_text = 'everyone'");
+    await delivered(room);
+
+    grace.send({ type: "room.unread", messageId: first.id });
+    await settle(grace);
+    await delivered(room);
+    expect(await mark(room, grace.session)).toEqual({ unread_at: first.createdAt, unread_count: 3, mention_count: 2 });
+  });
+
+  it("counts a direct message from the one named on, and each message after, until it's read", async () => {
+    const [ada, grace] = [await signIn("Ada"), await signIn("Grace")];
+    const { id: room } = await direct(ada, grace);
+    const adas = await connect(room, ada, { visible: true });
+    const graces = await connect(room, grace, { visible: true });
+    const tab = await openWorkspaceSocket(grace);
+    await settle(adas, graces);
+    await delivered(room);
+
+    const first = await post(adas, "one");
+    await post(adas, "two");
+    await delivered(room);
+    expect(await mark(room, grace)).toMatchObject({ unread_at: null });
+    // The messages told both people the conversation is active. Drain that before the mark.
+    await heard(tab, room);
+    graces.send({ type: "room.unread", messageId: first.id });
+    await settle(graces);
+    expect(await heard(tab, room)).toEqual([{ type: "room.unread", roomId: room, at: first.createdAt, count: 2, from: first.id }]);
+    expect(await listed(grace, room)).toMatchObject({ unread: true, unreadSince: first.createdAt, unreadFrom: first.id, unreadCount: 2 });
+    expect(await mark(room, ada)).toMatchObject({ unread_at: null });
+
+    const third = await post(adas, "three");
+    expect(await heard(tab, room)).toEqual([
+      { type: "room.unread", roomId: room, at: first.createdAt, count: 3, from: first.id },
+      { type: "room.active", roomId: room, at: third.createdAt },
+    ]);
+    expect(await mark(room, grace)).toEqual({ unread_at: first.createdAt, unread_count: 3, mention_count: 0 });
   });
 });

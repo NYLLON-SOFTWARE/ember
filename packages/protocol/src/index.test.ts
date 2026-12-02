@@ -351,6 +351,19 @@ describe("Clicks on a card's buttons", () => {
   });
 });
 
+describe("Mark a room unread from a message", () => {
+  it("accepts the message to mark from", () => {
+    expect(parse({ type: "room.unread", messageId: "m1" })).toEqual({ type: "room.unread", messageId: "m1" });
+  });
+
+  it("rejects a message id that isn't one", () => {
+    expect(parse({ type: "room.unread" })).toBeNull();
+    expect(parse({ type: "room.unread", messageId: "" })).toBeNull();
+    expect(parse({ type: "room.unread", messageId: 7 })).toBeNull();
+    expect(parse({ type: "room.unread", messageId: "m".repeat(65) })).toBeNull();
+  });
+});
+
 describe("Presence", () => {
   it("takes whether a tab is shown, as a boolean", () => {
     expect(parse({ type: "presence.visible", visible: false })).toEqual({ type: "presence.visible", visible: false });

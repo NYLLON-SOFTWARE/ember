@@ -58,7 +58,9 @@ A Slack-inspired top bar holds search, Back and Forward, and History, which list
 just in. Sort the sidebar into named sections that fold, star the rooms you live in, and mute the ones
 you only look in now and then: a muted room stays dim, and stays out of **Activity** unless someone
 mentions you. Unread rooms stand out, each counting the mentions waiting in it, **Activity** narrows
-the list to what you haven't read, and a New line marks where you left off. Each room's bell says
+the list to what you haven't read, and a New line marks where you left off. Mark unread on a message,
+from More actions or with Option-click (Alt-click), puts the room back to unread from there, so the
+New line sits above that message when you return. Each room's bell says
 whether you hear about every message, only mentions, or nothing, and **Pause notifications** quiets
 them all for half an hour, a few hours or until tomorrow, with a half-moon on your picture meanwhile.
 Whoever joins has a DM with each person already here, which opens with their joining, and ⌘/, or

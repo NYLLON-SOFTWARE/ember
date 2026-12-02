@@ -102,6 +102,12 @@ Objects, D1 or speed call for something else.
   sidebar shows as Slack's mention badge: one more `UPDATE` in the batch that marks the room raises
   it, for everyone `@channel` or `@everyone` notifies, or for the people a JSON list names, those a
   message mentions and those `@here` finds active. A read sets it back to 0 with the mark.
+  Mark unread on a message logs a `room_events` row of kind `unread` whose `unread_count` and
+  `mention_count` (room migration 0093) the same `INSERT ... SELECT` counts from the room's timeline
+  index, so a message comes either before the mark, and is counted in it, or after, and is counted as
+  it's applied. The Workspace sets that one membership's mark to them, and keeps the message in
+  `memberships.unread_from` (workspace migration 0094) for the New line to sit above when the room is
+  opened again; a read clears it with the mark.
 - **No unbounded lists of bound values.** Durable Object SQLite and D1 bind at most 100 values a
   statement, and binding a page's message ids made a 100-message page fail on both.
 - **Tabs that connect again find what changed through an index on messages.** Campfire's

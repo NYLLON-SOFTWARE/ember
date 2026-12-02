@@ -461,6 +461,30 @@ describe("New line", () => {
     rerender(list({ messages: timeline.slice(2), hasMore: false }, vi.fn(), null, { newSince: "2026-10-12T09:45:00.000Z" }));
     expect(newLineOver()).toBe("First new");
   });
+
+  it("draws New over the message Mark unread named, including the reader's own, though older messages may not be loaded", () => {
+    const { rerender } = render(list({ messages: timeline, unreadFrom: "Mine" }, vi.fn(), null, { newSince: "2026-10-12T09:00:00.000Z" }));
+    expect(newLineOver()).toBe("Mine");
+    rerender(list({ messages: timeline.slice(2), hasMore: true, unreadFrom: "Mine" }, vi.fn(), null, { newSince: "2026-10-12T09:00:00.000Z" }));
+    expect(newLineOver()).toBe("Mine");
+    rerender(list({ messages: timeline.slice(3), hasMore: true, unreadFrom: "Mine" }, vi.fn(), null, { newSince: "2026-10-12T10:00:00.000Z" }));
+    expect(newLine()).not.toBeInTheDocument();
+  });
+
+  it("draws New over the message the reader marked the room unread from, their own too, when they open it again", () => {
+    // Opened again, the room has forgotten the mark it made, and the sidebar's says which message it was.
+    const { rerender } = render(list({ messages: timeline }, vi.fn(), null, { newSince: "2026-10-12T10:00:00.000Z", newFrom: "Mine" }));
+    expect(newLineOver()).toBe("Mine");
+    // A page that doesn't reach it yet waits for it, as a line at a time does.
+    rerender(list({ messages: timeline.slice(3), hasMore: true }, vi.fn(), null, { newSince: "2026-10-12T10:00:00.000Z", newFrom: "Mine" }));
+    expect(newLine()).not.toBeInTheDocument();
+    // One deleted since falls back to the first message someone else wrote since the mark.
+    rerender(list({ messages: timeline.filter(({ id }) => id !== "Mine") }, vi.fn(), null, { newSince: "2026-10-12T10:00:00.000Z", newFrom: "Mine" }));
+    expect(newLineOver()).toBe("First new");
+    // Mark unread here again names another.
+    rerender(list({ messages: timeline, unreadFrom: "Before" }, vi.fn(), null, { newSince: "2026-10-12T10:00:00.000Z", newFrom: "Mine" }));
+    expect(newLineOver()).toBe("Before");
+  });
 });
 
 describe("Scroll back through history", () => {

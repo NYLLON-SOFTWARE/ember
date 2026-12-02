@@ -15,10 +15,11 @@ export interface RoomEvent {
   /**
    * A new message, a reply, which is a new message that's never delivered to bots' webhooks in turn, nor
    * answered by @ember or an agent, as a bot's to a webhook delivery is, and what an AI app sends as the
-   * person who connected it, or someone opening the room in a shown tab.
+   * person who connected it, someone opening the room in a shown tab, or someone marking the room unread
+   * from a message.
    */
-  kind: "message" | "reply" | "read";
-  /** Who wrote the message, or read the room. */
+  kind: "message" | "reply" | "read" | "unread";
+  /** Who wrote the message, read the room, or marked it unread. */
   userId: UserId;
   /** When, as an ISO time: a message's is its `createdAt`. */
   at: string;
@@ -35,6 +36,15 @@ export interface RoomEvent {
    * since, even if its thread keeps its place, or was logged before events named it.
    */
   message?: PushedMessage;
+  /**
+   * For someone marking the room unread from a message: how many messages the room's timeline held from
+   * that message on, and how many of the others mention them, as of the mark. A delivery later on must
+   * not count messages that came after.
+   */
+  unreadCount?: number;
+  mentionCount?: number;
+  /** For someone marking the room unread from a message, that message, unless it's been deleted since, for the New line to sit above when they come back. */
+  unreadFrom?: string;
 }
 
 /** What a new message's pushes say, and whom they go to at @mentions. */
@@ -61,6 +71,7 @@ export interface PushedMessage {
  * message of the thread.
  */
 export const UNDELIVERED_EVENTS = `SELECT room_events.seq, room_events.kind, room_events.user_id AS userId, room_events.at, room_events.in_room AS inRoom,
+    room_events.unread_count AS unreadCount, room_events.mention_count AS mentionCount,
     messages.id AS messageId, messages.plain_text AS plainText, messages.mentions, messages.notifies, messages.parent_id AS parentId,
     CASE WHEN messages.parent_id IS NULL THEN NULL ELSE (
       SELECT json_group_array(json_array(thread.creator_id, json(thread.mentions))) FROM messages AS thread
@@ -72,8 +83,10 @@ export const UNDELIVERED_EVENTS = `SELECT room_events.seq, room_events.kind, roo
 /** A JSON array of the people a message mentions, each `{ "id", "name" }`, or an id alone in a row from before mentions kept names. */
 type StoredMentions = Array<{ id: UserId } | UserId>;
 
-interface EventRow extends Omit<RoomEvent, "message" | "threadOnly"> {
+interface EventRow extends Omit<RoomEvent, "message" | "threadOnly" | "unreadCount" | "mentionCount"> {
   inRoom: number;
+  unreadCount: number | null;
+  mentionCount: number | null;
   messageId: string | null;
   plainText: string | null;
   mentions: string | null;
@@ -90,7 +103,12 @@ function followersOf(thread: string): UserId[] {
   return [...new Set(followers)];
 }
 
-function eventOf({ messageId, plainText, mentions, notifies, parentId, thread, inRoom, ...logged }: EventRow): RoomEvent {
+function eventOf({ messageId, plainText, mentions, notifies, parentId, thread, inRoom, unreadCount, mentionCount, ...logged }: EventRow): RoomEvent {
+  // A mark from a message names that message, for the New line, and carries its counts itself.
+  // It isn't a new message: nothing about it is pushed, delivered or counted again.
+  if (logged.kind === "unread") {
+    return { ...logged, ...(unreadCount !== null && { unreadCount }), ...(mentionCount !== null && { mentionCount }), ...(messageId !== null && { unreadFrom: messageId }) };
+  }
   const event: RoomEvent = { ...logged, ...(inRoom === 0 && { threadOnly: true }) };
   if (messageId === null) return event;
   const message: PushedMessage = {
@@ -108,6 +126,25 @@ function eventOf({ messageId, plainText, mentions, notifies, parentId, thread, i
  */
 export const logEvent = (roomId: RoomId, kind: RoomEvent["kind"], userId: UserId, at: string, messageId: string | null = null, inRoom = true): Statement =>
   statement(`INSERT INTO room_events (room_id, kind, user_id, at, message_id, in_room) VALUES (?, ?, ?, ?, ?, ?)`, roomId, kind, userId, at, messageId, inRoom ? 1 : 0);
+
+/**
+ * Logs that ?2 has marked room ?1 unread from message ?4, which came at ?3, with how many messages the
+ * timeline holds from it on, that message included, and how many of the others mention ?2, counted in the
+ * same statement, so a new message is either counted here or logged after the mark and counted as it's
+ * applied, never neither. Messages by the people the JSON list ?5 names, whom ?2 has blocked, count for
+ * nothing, as a new message by one marks nothing for them. A reply sent only to its thread isn't in the
+ * timeline, and one kept deleted for its thread's replies still is, but mentions nobody. A mention is
+ * @channel or @everyone, or ?2 among those a message names, in a row of either shape (`StoredMentions`):
+ * who was active when an @here came isn't kept, so it counts only where it names them too. Both counts
+ * read the timeline's index from the message on, and load no rows.
+ */
+export const LOG_UNREAD = `INSERT INTO room_events (room_id, kind, user_id, at, message_id, in_room, unread_count, mention_count)
+  SELECT ?1, 'unread', ?2, ?3, ?4, 1,
+    (SELECT count(*) FROM messages WHERE room_id = ?1 AND in_room = 1 AND id >= ?4 AND (id = ?4 OR creator_id NOT IN (SELECT value FROM json_each(?5)))),
+    (SELECT count(*) FROM messages WHERE room_id = ?1 AND in_room = 1 AND id >= ?4 AND deleted = 0 AND creator_id <> ?2
+      AND creator_id NOT IN (SELECT value FROM json_each(?5))
+      AND (notifies IN ('channel', 'everyone') OR (mentions <> '[]' AND EXISTS (
+        SELECT 1 FROM json_each(messages.mentions) AS named WHERE (CASE named.type WHEN 'object' THEN json_extract(named.value, '$.id') ELSE named.value END) = ?2))))`;
 
 /** A message written, edited, boosted or deleted that the search index has yet to hear of. */
 export interface UnindexedMessage {
@@ -206,6 +243,14 @@ export class RoomLog {
   async read(userId: UserId, at: string): Promise<void> {
     const { query, params } = logEvent(this.roomId, "read", userId, at);
     await this.db.run(query, ...params);
+  }
+
+  /**
+   * Logs that `userId` has marked the room unread from `messageId`, which came at `at`, with the counts
+   * as of the mark, leaving out the messages of the people of `blockedIds` (`LOG_UNREAD`).
+   */
+  async markUnread(userId: UserId, at: string, messageId: string, blockedIds: UserId[]): Promise<void> {
+    await this.db.run(LOG_UNREAD, this.roomId, userId, at, messageId, JSON.stringify(blockedIds));
   }
 
   /** The oldest `limit` events the Workspace hasn't applied, oldest first. */

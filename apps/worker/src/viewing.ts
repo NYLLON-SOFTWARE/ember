@@ -17,6 +17,12 @@ export interface Viewing {
   thread?: string;
   /** Set on a socket that shows a part of the room apart from its timeline, as its address said: its person views the thread it has open, and not the room, which they aren't in for it. */
   apart?: true;
+  /**
+   * Set while this person has marked the room unread and this tab hasn't been hidden since. They aren't
+   * reading the room, so a tab already showing it doesn't clear the mark, and a later message still
+   * counts for them. Cleared once the tab is hidden, or the room is read.
+   */
+  suspended?: true;
 }
 
 /**
@@ -39,6 +45,9 @@ export function viewersOf(state: DurableObjectState, now = Date.now(), thread?: 
     if (socket.readyState !== WebSocket.OPEN) continue;
     const viewing = socket.deserializeAttachment() as Viewing;
     if (thread === undefined ? viewing.apart : viewing.thread !== thread) continue;
+    // A tab that marked the room unread, and hasn't been hidden since, isn't reading the room. The thread
+    // it has open still counts: a reply sent only there is seen by whoever has that thread open.
+    if (viewing.suspended && thread === undefined) continue;
     if (isViewing(viewing, state.getWebSocketAutoResponseTimestamp(socket), now)) viewers.add(viewing.user.id);
   }
   return [...viewers];

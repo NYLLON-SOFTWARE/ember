@@ -232,6 +232,7 @@ export const SHORTCUTS: { group: string; rows: ShortcutRow[] }[] = [
       { action: "Upload files", keys: (apple) => uploadShortcut(apple).keys },
       { action: "Write a text snippet", keys: (apple) => snippetShortcut(apple).keys },
       { action: "Edit your last message, with nothing written", keys: () => ["↑"] },
+      { action: "Mark unread from a message", keys: (apple) => [option(apple), "click"] },
     ],
   },
   {

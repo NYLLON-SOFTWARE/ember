@@ -115,6 +115,17 @@ export interface RoomState {
   /** The messages you have scheduled in the room, soonest first, as it last listed them. */
   scheduled: ScheduledMessage[];
   /**
+   * The message Mark unread was asked from, while the room hasn't refused it. The New line sits above
+   * it, including when it's your own, until the room is opened again.
+   */
+  unreadFrom?: string;
+  /**
+   * Every message Mark unread was asked from on this page that the room hasn't refused, oldest first, the
+   * latest being `unreadFrom`. The room says only which it refuses, so a refusal takes back its own ask and
+   * leaves the New line at the mark before it.
+   */
+  unreadAsked?: string[];
+  /**
    * Set for a timeline that keeps every message it's sent, as a thread's does: it has no way to page
    * forward, so it can't cut its newest, and then it can't cut its oldest either, which may be the ones
    * being read.
@@ -144,6 +155,8 @@ export type RoomAction =
   /** Says why something written didn't go, as the room says why it refused something. */
   | { type: "warn"; message: string }
   | { type: "dismiss-notice" }
+  /** Marks the room unread from a message, which draws the New line above it until the room refuses. */
+  | { type: "unread-from"; messageId: string }
   /**
    * A message the room wouldn't take for what it says, `taken` back by the composer, which says why in the
    * notice's place, or else left showing as not sent.
@@ -152,6 +165,22 @@ export type RoomAction =
 
 /** No messages only this page's person sees, as one list, so that a timeline without any keeps it as the room lets it in again. */
 const NO_EPHEMERAL: EphemeralMessage[] = [];
+
+/** How many of a page's Mark unread asks it keeps, for a refusal to fall back past: plenty for asks still on their way. */
+const MAX_UNREAD_ASKED = 20;
+
+/**
+ * What a refusal of Mark unread from `messageId` leaves of the page's asks: all but its latest ask from
+ * that message, with the New line above the latest left. One that doesn't say which message, from a room
+ * before it did, takes back the latest ask.
+ */
+function unreadRefused(state: RoomState, messageId: string | undefined): Pick<RoomState, "unreadFrom" | "unreadAsked"> {
+  const asked = state.unreadAsked ?? [];
+  const index = messageId === undefined ? asked.length - 1 : asked.lastIndexOf(messageId);
+  if (index < 0) return { unreadFrom: state.unreadFrom, unreadAsked: state.unreadAsked };
+  const left = asked.filter((_, i) => i !== index);
+  return { unreadFrom: left.at(-1), unreadAsked: left };
+}
 
 export const initialRoomState: RoomState = {
   status: "connecting",
@@ -434,6 +463,8 @@ export function roomReducer(state: RoomState, action: RoomAction): RoomState {
       return { ...state, notice: action.message };
     case "dismiss-notice":
       return { ...state, notice: null };
+    case "unread-from":
+      return { ...state, unreadFrom: action.messageId, unreadAsked: [...(state.unreadAsked ?? []), action.messageId].slice(-MAX_UNREAD_ASKED) };
     case "given-back": {
       const given = state.messages.find((m): m is PendingMessage => isPending(m) && m.clientMessageId === action.clientMessageId);
       if (!given?.rewrite) return state;
@@ -536,6 +567,8 @@ function applyFrame(state: RoomState, frame: ServerFrame, now: number): RoomStat
         ...state,
         messages,
         notice: frame.message,
+        // A refused Mark unread takes back the New line it drew, and only that.
+        ...(frame.failed === "room.unread" && unreadRefused(state, frame.unreadFrom)),
         loadingOlder: frame.failed === "history.before" ? false : state.loadingOlder,
         loadingNewer: frame.failed === "history.after" ? false : state.loadingNewer,
         loadingPage: frame.failed === "history.around" ? false : state.loadingPage,

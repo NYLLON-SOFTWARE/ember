@@ -33,6 +33,11 @@ export interface MessageActions {
   remove: (messageId: string) => boolean;
   /** Clicks a button that acts on one of a message's cards, answering whether its bot took the click, once the room says. */
   click: (messageId: string, action: CardAction) => Promise<boolean>;
+  /**
+   * Marks the room unread from a message, answering whether it was sent. A thread's messages have none:
+   * a reply sent only there marks the room for nobody.
+   */
+  markUnread?: (messageId: string) => boolean;
 }
 
 /**
@@ -356,6 +361,15 @@ export const MessageItem = memo(function MessageItem({ message, me, threaded: fo
   return (
     <article
       ref={article}
+      onClick={(event) => {
+        // Option-click, or Alt-click, marks the room unread from this message, as Slack's does. A link or a
+        // button keeps its own click, and a thread's message, or one still on its way, marks nothing.
+        if (!actions?.markUnread || thread || pending || editing) return;
+        if (event.button !== 0 || !event.altKey || event.metaKey || event.ctrlKey || event.shiftKey) return;
+        if (!(event.target instanceof Element) || event.target.closest("a, button, input, textarea, [role=button]")) return;
+        event.preventDefault();
+        actions.markUnread(message.id);
+      }}
       // An upload stays busy until it's failed, so screen readers say why it failed but not every step it takes.
       aria-busy={(pending && !upload?.error) || undefined}
       className={cn(
@@ -508,6 +522,7 @@ export const MessageItem = memo(function MessageItem({ message, me, threaded: fo
           }
           // The composer takes focus once Report closes.
           onReport={mine || message.huddle ? undefined : () => openReport({ kind: "message", message }, editors.returnFocus)}
+          onMarkUnread={thread || !actions.markUnread ? undefined : () => actions.markUnread!(message.id)}
         />
       )}
     </article>

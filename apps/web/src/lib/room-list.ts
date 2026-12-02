@@ -140,12 +140,13 @@ export function movedBefore(order: RoomId[], roomId: RoomId, beforeId: RoomId | 
 
 /**
  * Whether the sidebar marks `room` unread, as rooms_list_controller.js marks its row: never the room
- * the tab shows, `currentRoomId`, which counts as read while it's open, or one it leaves out, hidden
- * after it was marked, and one muted only for what's for its person (`forThem`), as Slack still
- * badges a muted channel's mentions and a muted DM's messages, so Activity leaves out the rest.
+ * the tab shows, `currentRoomId`, which counts as read while it's open, unless its person marked it
+ * unread from a message themselves (`unreadFrom`), as Slack's Mark unread shows at once, or one it leaves
+ * out, hidden after it was marked, and one muted only for what's for its person (`forThem`), as Slack
+ * still badges a muted channel's mentions and a muted DM's messages, so Activity leaves out the rest.
  */
 export const markedUnread = (room: SidebarRoom, currentRoomId: RoomId | null) =>
-  room.unread && room.id !== currentRoomId && !isHidden(room) && (!isMuted(room) || forThem(room));
+  room.unread && (room.id !== currentRoomId || room.unreadFrom !== undefined) && !isHidden(room) && (!isMuted(room) || forThem(room));
 
 /** Whether what marked `room` unread is for its person: in a DM, any message, and in a room, a mention of them it counts. */
 const forThem = (room: SidebarRoom) => room.kind === "direct" || room.mentionCount !== undefined;
@@ -163,25 +164,37 @@ export function withRoom(rooms: SidebarRoom[], room: Room): SidebarRoom[] {
     : [...rooms, { ...room, unread: false, involvement: startingInvolvement(room) }];
 }
 
-/** `listed`'s unread mark, since when, in a DM how many messages it counts, and in a room how many of them mention its person, when it's marked. */
-const markOf = ({ unread, unreadSince, unreadCount, mentionCount }: SidebarRoom): Pick<SidebarRoom, "unread" | "unreadSince" | "unreadCount" | "mentionCount"> => ({
+/**
+ * `listed`'s unread mark, since when, from which message when its person marked it, in a DM how many
+ * messages it counts, and in a room how many of them mention its person, when it's marked.
+ */
+const markOf = ({ unread, unreadSince, unreadFrom, unreadCount, mentionCount }: SidebarRoom): Pick<SidebarRoom, "unread" | "unreadSince" | "unreadFrom" | "unreadCount" | "mentionCount"> => ({
   unread,
   ...(unreadSince !== undefined && { unreadSince }),
+  ...(unreadFrom !== undefined && { unreadFrom }),
   ...(unreadCount !== undefined && { unreadCount }),
   ...(mentionCount !== undefined && { mentionCount }),
 });
 
 /**
  * `room` marked unread as of `at`, with `count` messages in a DM, or in a room `mentions` of them that
- * mention its person, or read when `at` is null. The server tells of a room's mark only as it makes one,
- * or as a message mentions its person, so a room marked already takes the new time: the read between
- * them came in the same events as the message after it, and the server told only of the mark they leave.
- * A DM's comes with each message, with how many there are now.
+ * mention its person, from message `from` when its person marked it themselves, or read when `at` is
+ * null. The server tells of a room's mark only as it makes one, or as a message mentions its person, so
+ * a room marked already takes the new time: the read between them came in the same events as the message
+ * after it, and the server told only of the mark they leave. A DM's comes with each message, with how
+ * many there are now.
  */
-function marked(room: SidebarRoom, at: string | null, count?: number, mentions?: number): SidebarRoom {
-  const { unreadSince: _, unreadCount: __, mentionCount: ___, ...unmarked } = room;
+function marked(room: SidebarRoom, at: string | null, count?: number, mentions?: number, from?: string): SidebarRoom {
+  const { unreadSince: _, unreadFrom: __, unreadCount: ___, mentionCount: ____, ...unmarked } = room;
   if (at === null) return { ...unmarked, unread: false };
-  return { ...unmarked, unread: true, unreadSince: at, ...(count !== undefined && { unreadCount: count }), ...(mentions !== undefined && { mentionCount: mentions }) };
+  return {
+    ...unmarked,
+    unread: true,
+    unreadSince: at,
+    ...(from !== undefined && { unreadFrom: from }),
+    ...(count !== undefined && { unreadCount: count }),
+    ...(mentions !== undefined && { mentionCount: mentions }),
+  };
 }
 
 /** `listed`'s time last active, when it's a DM and that's later than `room`'s. */
@@ -210,7 +223,7 @@ function withHuddle(huddles: Sidebar["huddles"], roomId: RoomId, huddle: LiveHud
 export type RoomChange =
   | { type: "saved"; room: Room; section?: Section | null }
   | { type: "gone"; roomId: RoomId }
-  | { type: "marked"; roomId: RoomId; at: string | null; count?: number; mentions?: number }
+  | { type: "marked"; roomId: RoomId; at: string | null; count?: number; mentions?: number; from?: string }
   | { type: "active"; roomId: RoomId; at: string }
   | { type: "huddle"; roomId: RoomId; huddle: LiveHuddle | null }
   | { type: "involved"; roomId: RoomId; involvement: Involvement }
@@ -283,7 +296,7 @@ function changed(list: Sidebar, change: SidebarChange): Sidebar {
       };
     }
     case "marked":
-      return { ...list, rooms: list.rooms.map((room) => (room.id === change.roomId ? marked(room, change.at, change.count, change.mentions) : room)) };
+      return { ...list, rooms: list.rooms.map((room) => (room.id === change.roomId ? marked(room, change.at, change.count, change.mentions, change.from) : room)) };
     case "active":
       return { ...list, rooms: withActivity(list.rooms, change.roomId, change.at) };
     case "huddle":

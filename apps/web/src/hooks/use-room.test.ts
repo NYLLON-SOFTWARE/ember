@@ -1821,3 +1821,47 @@ describe("Threads", () => {
     });
   });
 });
+
+describe("Mark unread from a message", () => {
+  it("sends room.unread and leaves the New line above that message", () => {
+    const { result } = joinGeneral();
+    let sent: boolean | undefined;
+    act(() => {
+      sent = result.current.messageActions.markUnread!("m1");
+    });
+    expect(sent).toBe(true);
+    expect(socket().sentOfType("room.unread")).toEqual([{ type: "room.unread", messageId: "m1" }]);
+    expect(result.current.state.unreadFrom).toBe("m1");
+  });
+
+  it("says when the room is away, and leaves the New line where it was", () => {
+    const { result } = joinGeneral();
+    act(() => result.current.messageActions.markUnread!("m1"));
+    socket().drop();
+    let sent: boolean | undefined;
+    act(() => {
+      sent = result.current.messageActions.markUnread!("m2");
+    });
+    expect(sent).toBe(false);
+    expect(result.current.state.notice).toBe(NOT_CONNECTED);
+    expect(result.current.state.unreadFrom).toBe("m1");
+    expect(socket().sentOfType("room.unread")).toEqual([{ type: "room.unread", messageId: "m1" }]);
+  });
+
+  it("drops the New line when the room refuses, and says why", () => {
+    const { result } = joinGeneral();
+    act(() => result.current.messageActions.markUnread!("m1"));
+    socket().receive({ type: "error", failed: "room.unread", unreadFrom: "m1", message: "That message is from before you joined." });
+    expect(result.current.state.unreadFrom).toBeUndefined();
+    expect(result.current.state.notice).toBe("That message is from before you joined.");
+  });
+
+  it("keeps the New line of an earlier mark when the room refuses a later one", () => {
+    const { result } = joinGeneral();
+    act(() => result.current.messageActions.markUnread!("m1"));
+    act(() => result.current.messageActions.markUnread!("m2"));
+    expect(result.current.state.unreadFrom).toBe("m2");
+    socket().receive({ type: "error", failed: "room.unread", unreadFrom: "m2", message: "That message is from before you joined." });
+    expect(result.current.state.unreadFrom).toBe("m1");
+  });
+});

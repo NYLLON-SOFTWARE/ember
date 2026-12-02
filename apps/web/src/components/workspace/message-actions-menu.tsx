@@ -15,7 +15,7 @@ import {
 } from "react";
 import { QUICK_REACTION_COUNT, REACTIONS, type Message, type StoredFile } from "@ember/protocol";
 import type { DisplayNode } from "@ember/richtext/dom";
-import { ChatPlusIn, Copy, Download, Edit, Emoji, MessageText, MoreHoriz, QuoteMessage, ShareAndroid, Trash, TriangleFlag, UserXmark } from "@/components/icons/iconoir";
+import { ChatPlusIn, Copy, Download, Edit, Emoji, Mail, MessageText, MoreHoriz, QuoteMessage, ShareAndroid, Trash, TriangleFlag, UserXmark } from "@/components/icons/iconoir";
 import { PageLink } from "@/components/page-link";
 import { ShareButton } from "@/components/share-button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -82,6 +82,11 @@ interface Props {
   block?: { blocked: boolean; onChange: () => void };
   /** Opens Report for the message, from More actions. Left out on your own messages and a huddle's. */
   onReport?: () => void;
+  /**
+   * Marks the room unread from this message, from More actions. Left out in a thread, whose reply marks
+   * the room for nobody, and on a message still on its way.
+   */
+  onMarkUnread?: () => void;
   ref?: Ref<MessageActionsHandle>;
 }
 
@@ -106,10 +111,10 @@ export interface MessageActionsHandle {
  * its color.
  *
  * With a mouse, Message options then opens More actions under the bar, as Slack's does: Quote, Copy text,
- * Copy link, Block or Unblock its author and Report message on someone else's message, and on messages
- * you can change, Edit message and Delete message.
+ * Copy link, Mark unread on a message in the room, Block or Unblock its author and Report message on
+ * someone else's message, and on messages you can change, Edit message and Delete message.
  */
-export function MessageActionsMenu({ message, nodes, row, threaded, editable, threadPath, onReact, onQuote, onEdit, onDelete, onNewBoost, block, onReport, ref }: Props) {
+export function MessageActionsMenu({ message, nodes, row, threaded, editable, threadPath, onReact, onQuote, onEdit, onDelete, onNewBoost, block, onReport, onMarkUnread, ref }: Props) {
   const [open, setOpen] = useState(false);
   const [trayOpen, setTrayOpen] = useState(false);
   const [actionsOpen, setActionsOpen] = useState(false);
@@ -189,6 +194,12 @@ export function MessageActionsMenu({ message, nodes, row, threaded, editable, th
   const report = () => {
     close();
     onReport?.();
+  };
+
+  // Mark unread closes the bar too, as the room's mark is the answer.
+  const markUnread = () => {
+    close();
+    onMarkUnread?.();
   };
 
   // Delete message asks first, as the editor's does. The composer takes focus as the message goes, or Message
@@ -530,6 +541,12 @@ export function MessageActionsMenu({ message, nodes, row, threaded, editable, th
               <Copy />
               Copy link
             </button>
+            {threadPath !== undefined && onMarkUnread && (
+              <button type="button" className={ITEM} onClick={markUnread}>
+                <Mail />
+                Mark unread
+              </button>
+            )}
             {(block || onReport) && <hr className="my-1 border-message-border" />}
             {block && <BlockButton message={message} blocked={block.blocked} onClick={changeBlock} item />}
             {onReport && (

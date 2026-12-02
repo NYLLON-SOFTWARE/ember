@@ -362,8 +362,10 @@ export const startingInvolvement = (room: Room): Involvement => (room.kind === "
  * it's marked, in a DM how many have come since, in a room how many of them mention them, by name or as
  * @channel, @here and @everyone notify them, when any do, as Slack's badge counts, and their level in it.
  * A room they've hidden is listed too, since they can still open it, but their sidebar leaves it out.
+ * `unreadFrom` is the message they marked it unread from themselves, when they did, which the New line
+ * sits above as they open it, and which keeps the room marked while they still have it open.
  */
-export type SidebarRoom = Room & { unread: boolean; unreadSince?: string; unreadCount?: number; mentionCount?: number; involvement: Involvement };
+export type SidebarRoom = Room & { unread: boolean; unreadSince?: string; unreadFrom?: string; unreadCount?: number; mentionCount?: number; involvement: Involvement };
 
 /**
  * The rooms someone has starred, which their sidebar lists first, in the order they starred them.
@@ -2092,6 +2094,11 @@ export type ClientFrame =
   /** Says the tab has been shown, or hidden, for a few seconds, since the socket's address or the last of these said otherwise. */
   | { type: "presence.visible"; visible: boolean }
   /**
+   * Marks the room unread from a message, as Slack's Mark unread does, so it stands out again until this
+   * person next opens it. The message is one in the room's timeline.
+   */
+  | { type: "room.unread"; messageId: string }
+  /**
    * A click on a button that acts, on one of the cards of a bot's message, or of a message only the tab's person
    * sees (`EphemeralMessage`): the button `actionId` names there, in the
    * block `blockId` names when it has one, with the `value` it has, which tells apart two that share a name.
@@ -2187,11 +2194,11 @@ export type ServerFrame =
   | { type: "scheduled"; messages: ScheduledMessage[]; edited?: string }
   /**
    * `failed` names the request that went wrong, when the error answers one, and `clientMessageId` or
-   * `clientMessageIds` the messages it was about, `scheduledId` the scheduled message, or `clickId` the
-   * click. `rewrite` says the room won't take a message for what it says, as one with a word Blocked words
+   * `clientMessageIds` the messages it was about, `scheduledId` the scheduled message, `clickId` the
+   * click, or `unreadFrom` the message a Mark unread named. `rewrite` says the room won't take a message for what it says, as one with a word Blocked words
    * keeps out, which is its writer's to change and send again.
    */
-  | { type: "error"; message: string; clientMessageId?: string; clientMessageIds?: string[]; scheduledId?: string; clickId?: string; failed?: ClientFrame["type"]; rewrite?: true }
+  | { type: "error"; message: string; clientMessageId?: string; clientMessageIds?: string[]; scheduledId?: string; clickId?: string; unreadFrom?: string; failed?: ClientFrame["type"]; rewrite?: true }
   | { type: "pong" };
 
 /**
@@ -2211,9 +2218,10 @@ export type WorkspaceServerFrame =
    * A room of theirs has a message they haven't seen, which marks it unread, as of `at`, when the first
    * of those came. Sent only to the person marked, as their mark changes, in a DM, as each message comes,
    * with how many have come since it was marked, and in a room, as each message that mentions them
-   * comes, with how many of those have, as `SidebarRoom.mentionCount` counts them.
+   * comes, with how many of those have, as `SidebarRoom.mentionCount` counts them. Also sent as they mark
+   * it unread from a message themselves, `from`, as `SidebarRoom.unreadFrom` keeps it.
    */
-  | { type: "room.unread"; roomId: RoomId; at: string; count?: number; mentions?: number }
+  | { type: "room.unread"; roomId: RoomId; at: string; count?: number; mentions?: number; from?: string }
   /** They've read a room marked unread, in this tab or another. */
   | { type: "room.read"; roomId: RoomId }
   /**
@@ -2642,6 +2650,8 @@ export function parseClientFrame(raw: string): ClientFrame | null {
       return id(f.parentId) && id(f.before) ? { type: f.type, parentId: f.parentId, before: f.before, limit: pageLimit(f.limit) } : null;
     case "presence.visible":
       return typeof f.visible === "boolean" ? { type: f.type, visible: f.visible } : null;
+    case "room.unread":
+      return id(f.messageId) ? { type: f.type, messageId: f.messageId } : null;
     case "card.click": {
       if (!id(f.clickId) || !id(f.messageId) || !isActionId(f.actionId)) return null;
       if (f.blockId !== undefined && !isActionId(f.blockId)) return null;

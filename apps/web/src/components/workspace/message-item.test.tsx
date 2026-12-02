@@ -85,9 +85,17 @@ function show(
     open = false,
     blocked = [] as string[],
     rooms = null as Rooms | null,
+    markUnread = undefined as ((messageId: string) => boolean) | undefined,
   } = {},
 ) {
-  const actions = { boost: vi.fn(() => sent), unboost: vi.fn(() => sent), edit: vi.fn(() => sent), remove: vi.fn(() => sent), click: vi.fn(() => Promise.resolve(sent)) };
+  const actions = {
+    boost: vi.fn(() => sent),
+    unboost: vi.fn(() => sent),
+    edit: vi.fn(() => sent),
+    remove: vi.fn(() => sent),
+    click: vi.fn(() => Promise.resolve(sent)),
+    ...(markUnread && { markUnread }),
+  };
   const setBlocked = vi.fn((_person: User, _blocked: boolean) => Promise.resolve(true));
   const openReport = vi.fn();
   let setEditing: (editing: boolean) => void = () => {};
@@ -916,6 +924,60 @@ describe("More actions on a message", () => {
     const { article, user } = show(message());
     await openMoreActions(user, article);
     expect(within(moreActions()).queryByRole("button", { name: "Report message" })).not.toBeInTheDocument();
+  });
+
+  it("marks the room unread from the message, on your own too, and closes", async () => {
+    withMouse();
+    const markUnread = vi.fn(() => true);
+    const shown = message();
+    const { article, user } = show(shown, { markUnread });
+    await openMoreActions(user, article);
+    const item = within(moreActions()).getByRole("button", { name: "Mark unread" });
+    expect(items()).toEqual(["Quote", "Copy text", "Copy link", "Mark unread", "Edit message", "Delete message"]);
+    expect(item.querySelector("svg")).toHaveClass("iconoir-mail");
+    await user.click(item);
+    expect(markUnread).toHaveBeenCalledExactlyOnceWith(shown.id);
+    expect(screen.queryByRole("group", { name: "More actions" })).not.toBeInTheDocument();
+  });
+
+  it("offers no Mark unread in a thread, or on a message still on its way", async () => {
+    withMouse();
+    const markUnread = vi.fn(() => true);
+    const inThread = show(message(), { markUnread, thread: { roomName: "general", direct: false } });
+    await openMoreActions(inThread.user, inThread.article);
+    expect(within(moreActions()).queryByRole("button", { name: "Mark unread" })).not.toBeInTheDocument();
+    cleanup();
+
+    show({ ...message(), pending: true }, { markUnread });
+    expect(screen.queryByRole("button", { name: "Message options" })).not.toBeInTheDocument();
+    expect(markUnread).not.toHaveBeenCalled();
+  });
+
+  it("marks the room unread on Option-click or Alt-click, and not from a link, a thread, or a message still on its way", () => {
+    const markUnread = vi.fn(() => true);
+    const { article } = show(message(), { markUnread });
+    fireEvent.click(article, { altKey: true });
+    expect(markUnread).toHaveBeenCalledExactlyOnceWith("m1");
+    cleanup();
+
+    const onLink = vi.fn(() => true);
+    const linked = show(message(), { markUnread: onLink });
+    fireEvent.click(within(linked.article).getByRole("time").closest("a")!, { altKey: true });
+    fireEvent.click(linked.article, { altKey: true, shiftKey: true });
+    fireEvent.click(linked.article, { altKey: true, metaKey: true });
+    expect(onLink).not.toHaveBeenCalled();
+    cleanup();
+
+    const inThread = vi.fn(() => true);
+    const threaded = show(message(), { markUnread: inThread, thread: { roomName: "general", direct: false } });
+    fireEvent.click(threaded.article, { altKey: true });
+    expect(inThread).not.toHaveBeenCalled();
+    cleanup();
+
+    const onPending = vi.fn(() => true);
+    const pending = show({ ...message(), pending: true }, { markUnread: onPending });
+    fireEvent.click(pending.article, { altKey: true });
+    expect(onPending).not.toHaveBeenCalled();
   });
 
   it("names the author as the people directory lists them in Block", async () => {
