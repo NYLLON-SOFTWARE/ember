@@ -123,6 +123,15 @@ describe("Room topic", () => {
     expect(screen.getByRole("tooltip")).toHaveTextContent(topic);
   });
 
+  it("shows the whole topic to the keyboard too, which can tab to it", async () => {
+    const user = userEvent.setup();
+    renderHeader({ room: { ...general, topic } });
+    const shown = screen.getByText(topic);
+    for (let i = 0; i < 20 && document.activeElement !== shown; i++) await user.tab();
+    expect(shown).toHaveFocus();
+    expect(screen.getByRole("tooltip")).toHaveTextContent(topic);
+  });
+
   it("shows none while the room has none, so the star follows its name", () => {
     renderHeader();
     expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();

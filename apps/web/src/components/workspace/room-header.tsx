@@ -84,7 +84,13 @@ export function RoomHeader({ room, name, meId, present, status, offline, favorit
         {topic && (
           <Tooltip>
             <TooltipTrigger asChild>
-              <span className="min-w-0 truncate text-[15px] font-normal text-muted-foreground">{topic}</span>
+              {/* Focusable, so a keyboard can open the tooltip with the whole of a topic cut short. */}
+              <span
+                tabIndex={0}
+                className="min-w-0 truncate rounded-[4px] text-[15px] font-normal text-muted-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-foreground"
+              >
+                {topic}
+              </span>
             </TooltipTrigger>
             <TooltipContent className="max-w-sm text-start wrap-anywhere">{topic}</TooltipContent>
           </Tooltip>
