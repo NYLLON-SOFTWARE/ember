@@ -9,17 +9,33 @@ import { dateTimeLabel, timeLabel } from "@/lib/messages";
 import { cn } from "@/lib/utils";
 import { UserAvatar } from "./user-avatar";
 
-/** Quotes already read this tab, by room and message, including a message that isn't there. */
+/** Quotes already read this tab for `reader`, by room and message, including a message that isn't there. */
 const cached = new Map<string, MessagePreview | null>();
 /** A read still on its way, so two messages quoting the same one ask once. */
 const inflight = new Map<string, Promise<MessagePreview | null>>();
+/** Who the quotes were read for. Someone else signing in, here or in another tab, starts without them. */
+let reader: string | null = null;
+/** Goes up each time the quotes are forgotten, so a read asked for before then isn't kept. */
+let generation = 0;
 
 const keyOf = (roomId: RoomId, messageId: string) => `${roomId}\n${messageId}`;
 
-/** Forgets quotes this tab has read, so a test starts without them. */
+/** Forgets quotes this tab has read, and any read still on its way. */
 export function clearMessagePreviewCache(): void {
   cached.clear();
   inflight.clear();
+  reader = null;
+  generation++;
+}
+
+/**
+ * Quotes are read as `id` from now on. The workspace says so as it shows for whoever's signed in, so a
+ * quote one person could read never shows to the next, who may not be in its room.
+ */
+export function readMessagePreviewsAs(id: string): void {
+  if (reader === id) return;
+  clearMessagePreviewCache();
+  reader = id;
 }
 
 /**
@@ -33,12 +49,15 @@ function readPreview(roomId: RoomId, messageId: string): Promise<MessagePreview 
   if (known !== undefined) return Promise.resolve(known);
   const pending = inflight.get(key);
   if (pending) return pending;
+  const asked = generation;
   const reading = messagePreview(roomId, messageId)
     .then((preview) => {
+      if (asked !== generation) return null;
       cached.set(key, preview);
       return preview;
     })
     .catch((error: unknown) => {
+      if (asked !== generation) return null;
       if (error instanceof ApiError && error.status === 404) {
         cached.set(key, null);
         return null;
@@ -47,7 +66,7 @@ function readPreview(roomId: RoomId, messageId: string): Promise<MessagePreview 
       throw error;
     })
     .finally(() => {
-      inflight.delete(key);
+      if (inflight.get(key) === reading) inflight.delete(key);
     });
   inflight.set(key, reading);
   return reading;

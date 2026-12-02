@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PeopleContext } from "@/hooks/use-directory";
 import { messagePath, threadPath } from "@/hooks/use-route";
 import { dateTimeLabel, timeLabel } from "@/lib/messages";
-import { clearMessagePreviewCache, MessageLinkPreview } from "./message-link-preview";
+import { clearMessagePreviewCache, MessageLinkPreview, readMessagePreviewsAs } from "./message-link-preview";
 
 /**
  * Watches for a quote coming near the timeline's view, as the browser's observers do. Unless told to wait,
@@ -287,5 +287,62 @@ describe("Quotes are read lazily, and once per tab", () => {
     expect(container).toBeEmptyDOMElement();
     expect(FakeIntersectionObserver.made).toHaveLength(0);
     expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("Quotes are read for whoever's signed in", () => {
+  it("forgets the last reader's quotes when someone else signs in, and asks again as them", async () => {
+    readMessagePreviewsAs("ada");
+    const fetchMock = quoted();
+    const { unmount } = render(<MessageLinkPreview roomId="secret" messageId="m1" />);
+    expect(await screen.findByRole("link", { name: /Ada/ })).toBeInTheDocument();
+    unmount();
+
+    readMessagePreviewsAs("grace");
+    fetchMock.mockResolvedValue(new Response(JSON.stringify({ error: "Not found" }), { status: 404, headers: { "Content-Type": "application/json" } }));
+    FakeIntersectionObserver.waiting = true;
+    const { container } = render(<MessageLinkPreview roomId="secret" messageId="m1" />);
+    expect(screen.queryByRole("link")).toBeNull();
+    act(() => FakeIntersectionObserver.made.at(-1)!.near());
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+    await act(async () => {
+      await fetchMock.mock.results[1]!.value;
+    });
+    expect(container.querySelector("a")).toBeNull();
+  });
+
+  it("keeps its quotes while the same person stays signed in", async () => {
+    readMessagePreviewsAs("ada");
+    const fetchMock = quoted();
+    const { unmount } = render(<MessageLinkPreview roomId="pond" messageId="m1" />);
+    expect(await screen.findByRole("link", { name: /Ada/ })).toBeInTheDocument();
+    unmount();
+    readMessagePreviewsAs("ada");
+    render(<MessageLinkPreview roomId="pond" messageId="m1" />);
+    expect(screen.getByRole("link", { name: /Ada/ })).toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("doesn't keep a quote that was on its way for the last reader", async () => {
+    readMessagePreviewsAs("ada");
+    let answer!: (response: Response) => void;
+    const fetchMock = vi.fn(() => new Promise<Response>((resolve) => (answer = resolve)));
+    vi.stubGlobal("fetch", fetchMock);
+    const { unmount } = render(<MessageLinkPreview roomId="secret" messageId="m1" />);
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    unmount();
+    readMessagePreviewsAs("grace");
+    await act(async () => {
+      answer(new Response(JSON.stringify(quote), { status: 200, headers: { "Content-Type": "application/json" } }));
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    });
+
+    fetchMock.mockImplementation(async () => new Response(JSON.stringify({ error: "Not found" }), { status: 404, headers: { "Content-Type": "application/json" } }));
+    const { container } = render(<MessageLinkPreview roomId="secret" messageId="m1" />);
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+    await act(async () => {
+      await fetchMock.mock.results[1]!.value;
+    });
+    expect(container.querySelector("a")).toBeNull();
   });
 });
