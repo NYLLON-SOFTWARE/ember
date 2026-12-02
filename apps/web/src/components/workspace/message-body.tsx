@@ -1,5 +1,5 @@
-import { createElement, useContext, type ComponentProps, type ReactNode } from "react";
-import { isAppPage, type RoomId, type User, type UserId } from "@ember/protocol";
+import { createElement, useContext, useMemo, type ComponentProps, type ReactNode } from "react";
+import { isAppPage, workspacePageOf, type RoomId, type User, type UserId } from "@ember/protocol";
 import { displayBody, PRIVATE_ROOM_NAME, type DisplayElement, type DisplayNode, type DisplayPreview } from "@ember/richtext/dom";
 import { Lock } from "@/components/icons/iconoir";
 import { PageLink } from "@/components/page-link";
@@ -8,8 +8,61 @@ import { roomPath } from "@/hooks/use-route";
 import { RoomsContext } from "@/hooks/use-rooms";
 import { cn } from "@/lib/utils";
 import { CodeBlock } from "./code-block";
+import { MessageLinkPreview } from "./message-link-preview";
 import { markedRanges, matchesIn, SearchMarks, type Matches } from "./search-marks";
 import { AvatarLink, UserAvatar } from "./user-avatar";
+
+/** How many messages one message quotes under the links in it. */
+const MESSAGE_LINKS = 3;
+
+/** A message a link in a body points at, on this page's own site. */
+export interface MessageLinkTarget {
+  roomId: RoomId;
+  messageId: string;
+}
+
+/**
+ * The messages `nodes` links to on `origin`, in the order the links come, each once: a message's permalink,
+ * or a thread's, or a reply's in its thread. At most three, which is as many as a message quotes. A link
+ * to another site, or to a room without a message, quotes nothing.
+ */
+export function messageLinksIn(nodes: DisplayNode[], origin = typeof location === "undefined" ? "" : location.origin): MessageLinkTarget[] {
+  const found: MessageLinkTarget[] = [];
+  const seen = new Set<string>();
+  const consider = (href: string | undefined) => {
+    if (href === undefined || found.length >= MESSAGE_LINKS) return;
+    let url: URL;
+    try {
+      url = new URL(href, `${origin}/`);
+    } catch {
+      return;
+    }
+    if (url.origin !== origin) return;
+    const page = workspacePageOf(url.pathname);
+    if (page?.page !== "room") return;
+    const messageId = page.replyId ?? page.threadId ?? page.messageId;
+    if (messageId === undefined) return;
+    const key = `${page.roomId}\n${messageId}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    found.push({ roomId: page.roomId, messageId });
+  };
+  const walk = (list: DisplayNode[]) => {
+    for (const node of list) {
+      if (found.length >= MESSAGE_LINKS) return;
+      if (node.kind === "preview") {
+        consider(node.href);
+        walk(node.title);
+        walk(node.description);
+      } else if (node.kind === "element") {
+        if (node.name === "a") consider(node.attrs.href);
+        walk(node.children);
+      }
+    }
+  };
+  walk(nodes);
+  return found;
+}
 
 /** React's names for the attributes a message keeps, where they aren't HTML's. */
 const PROP_NAMES: Record<string, string> = { datetime: "dateTime", "xml:lang": "xmlLang" };
@@ -40,8 +93,10 @@ interface Props {
   mentions: User[];
   /** Shows it large, as a message of nothing but emoji shows. */
   emoji?: boolean;
-  /** What follows the text: in its last paragraph, when it ends with one. */
+  /** What follows the text: in its last paragraph, when it ends with one, or else after the quotes. */
   trailing?: ReactNode;
+  /** Quotes the messages it links to under it. Off for a part of a bot's card, whose cards quote theirs once, under them all. */
+  quotes?: boolean;
   className?: string;
 }
 
@@ -49,14 +104,21 @@ interface Props {
  * A message's text, built from `displayBody`'s nodes rather than set as markup, with what a search's
  * results mark in it (`SearchMarks`) marked. `.message-content` in index.css styles it.
  */
-export function MessageBody({ nodes, mentions, emoji = false, trailing, className }: Props) {
+export function MessageBody({ nodes, mentions, emoji = false, trailing, quotes = true, className }: Props) {
   const marks = useContext(SearchMarks);
   const matches = marks && matchesIn(nodes, marks);
   const last = nodes.at(-1);
   const inLastParagraph = trailing !== undefined && last?.kind === "element" && last.name === "p";
   const children = nodes.map((node, index) => nodeOf(node, mentions, inLastParagraph && index === nodes.length - 1 ? trailing : undefined, false, matches));
+  if (quotes) children.push(createElement(MessageQuotes, { key: "quotes", nodes }));
   if (trailing !== undefined && !inLastParagraph) children.push(trailing);
   return createElement("div", { dir: "auto", className: cn("message-content", emoji && "text-[2.4em] leading-[1.4]", className) }, ...children);
+}
+
+/** The messages `nodes` links to, quoted one under another, at most three, less the first `skip` that are quoted already. */
+export function MessageQuotes({ nodes, skip = 0 }: { nodes: DisplayNode[]; skip?: number }) {
+  const targets = useMemo(() => messageLinksIn(nodes).slice(skip), [nodes, skip]);
+  return targets.map(({ roomId, messageId }) => createElement(MessageLinkPreview, { key: `${roomId}\n${messageId}`, roomId, messageId }));
 }
 
 /** `node` as React draws it, with `trailing` after its text, inside a link if `inLink`, and the `matches` in its text marked. */

@@ -1,22 +1,8 @@
-import type { DirectoryUser, DirectRoom, Me, Room, User, UserId } from "@ember/protocol";
+import { directRoomName, type DirectoryUser, type Me, type Room, type User, type UserId } from "@ember/protocol";
 import { canAsk } from "./agents";
 
-/**
- * Names in a sentence, as Rails' `to_sentence` joins them for a DM's name: "Ada", "Ada and Grace", or
- * "Ada, Grace, and Alan".
- */
-export function toSentence(names: string[]): string {
-  return names.length <= 2 ? names.join(" and ") : `${names.slice(0, -1).join(", ")}, and ${names.at(-1)}`;
-}
-
-/**
- * Who a DM shows the person `meId` signs in: the others in it, or just them in their DM with themselves,
- * as the sidebar's row and the DM's settings list them.
- */
-export function membersShown(room: DirectRoom, meId: UserId): User[] {
-  const others = room.members.filter((member) => member.id !== meId);
-  return others.length > 0 ? others : room.members;
-}
+/** Shared with the Worker, which names a DM the same way when a pasted link quotes a message in it. */
+export { membersShown, toSentence } from "@ember/protocol";
 
 /**
  * A room's name as the person `meId` reads it, as Campfire's `room_display_name` gives it: a shared
@@ -24,7 +10,7 @@ export function membersShown(room: DirectRoom, meId: UserId): User[] {
  * gives each person's name as it is now.
  */
 export function roomName(room: Room, meId: UserId, nameOf: (user: User) => string): string {
-  return room.kind === "direct" ? toSentence(membersShown(room, meId).map(nameOf)) : room.name;
+  return room.kind === "direct" ? directRoomName(room, meId, nameOf) : room.name;
 }
 
 /** How many people New direct message lists at a time. */

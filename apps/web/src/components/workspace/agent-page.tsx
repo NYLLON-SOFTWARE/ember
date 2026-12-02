@@ -984,7 +984,7 @@ function TryIt({
       {answer && (
         <div className="flex flex-col gap-2 rounded-[9px] border bg-background px-[1.5ch] py-3">
           {nodes ? <MessageBody nodes={nodes} mentions={[]} className="text-message-ink" /> : <p className={NOTE}>Ember couldn't show this answer.</p>}
-          {answer.cards.length > 0 && <BotCards cards={answer.cards} />}
+          {answer.cards.length > 0 && <BotCards cards={answer.cards} body={nodes} />}
           <p className={NOTE}>Answered in {secondsOf(answer.ms)}.</p>
         </div>
       )}

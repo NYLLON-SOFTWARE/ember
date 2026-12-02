@@ -1,16 +1,22 @@
-import { avatarSvg, type DirectoryUser, type User } from "@ember/protocol";
-import { displayBody, OPENGRAPH_EMBED_CONTENT_TYPE, previewContent, ROOM_MENTION_CONTENT_TYPE } from "@ember/richtext/dom";
-import { render, screen, within } from "@testing-library/react";
+import { avatarSvg, type Card, type DirectoryUser, type MessagePreview, type User } from "@ember/protocol";
+import { displayBody, OPENGRAPH_EMBED_CONTENT_TYPE, previewContent, ROOM_MENTION_CONTENT_TYPE, type DisplayNode } from "@ember/richtext/dom";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PeopleContext, type People } from "@/hooks/use-directory";
 import { RoomsContext, type Rooms } from "@/hooks/use-rooms";
 import { marksFor } from "@/lib/search";
-import { MessageBody } from "./message-body";
+import { BotCards } from "./bot-card";
+import { messageLinksIn, MessageBody } from "./message-body";
+import { clearMessagePreviewCache } from "./message-link-preview";
 import { SearchMarks } from "./search-marks";
 
-afterEach(() => history.replaceState(null, "", "/"));
+afterEach(() => {
+  history.replaceState(null, "", "/");
+  clearMessagePreviewCache();
+  vi.unstubAllGlobals();
+});
 
 /** What a stored body shows on this page, its plain text `plainText`. */
 const shown = (html: string, plainText = "") => displayBody(html, plainText, location.hostname);
@@ -393,5 +399,215 @@ describe("Search results mark what a search matched", () => {
     const content = showMarked("<p>Deploy <mark>soon</mark></p>", []);
     expect(content.querySelectorAll("mark")).toHaveLength(1);
     expect(content.querySelector("mark[data-search-match]")).toBeNull();
+  });
+});
+
+const origin = "https://ember.test";
+const text = (value: string): DisplayNode => ({ kind: "text", value });
+const link = (href: string, label = "note"): DisplayNode => ({ kind: "element", name: "a", attrs: { href }, children: [text(label)] });
+const paragraph = (...children: DisplayNode[]): DisplayNode => ({ kind: "element", name: "p", attrs: {}, children });
+const at = (path: string) => `${origin}${path}`;
+
+describe("Links to messages", () => {
+  it("takes a permalink, a thread and a reply on this site, each once", () => {
+    const nodes = [
+      paragraph(
+        link(at("/rooms/pond/@m1")),
+        link(at("/rooms/pond/threads/parent")),
+        link(at("/rooms/pond/threads/parent/@reply")),
+        link(at("/rooms/pond/@m1"), "again"),
+      ),
+    ];
+    expect(messageLinksIn(nodes, origin)).toEqual([
+      { roomId: "pond", messageId: "m1" },
+      { roomId: "pond", messageId: "parent" },
+      { roomId: "pond", messageId: "reply" },
+    ]);
+  });
+
+  it("leaves out another site, a lookalike, a room with no message, and a message's own address", () => {
+    const nodes = [
+      paragraph(
+        link("https://example.com/rooms/pond/@m1"),
+        link(`${origin}1/rooms/pond/@m1`),
+        link(at("/rooms/pond")),
+        link(at("/rooms/pond?ref=x#m1")),
+        link(at("/rooms/pond/messages/m1")),
+        link(at("/rooms/new/@m1")),
+        link(at("/rooms/pond/huddle")),
+      ),
+    ];
+    expect(messageLinksIn(nodes, origin)).toEqual([]);
+  });
+
+  it("resolves a relative link against the page's site", () => {
+    expect(messageLinksIn([paragraph(link("/rooms/pond/@m1"))], origin)).toEqual([{ roomId: "pond", messageId: "m1" }]);
+  });
+
+  it("follows a link in a code block and in a preview, and a preview's own link", () => {
+    const nodes: DisplayNode[] = [
+      { kind: "element", name: "pre", attrs: {}, children: [link(at("/rooms/pond/@m1"))] },
+      {
+        kind: "preview",
+        title: [text("A thread")],
+        href: at("/rooms/pond/threads/parent"),
+        description: [link(at("/rooms/pond/@m1"), "again"), link(at("/rooms/pond/@m2"))],
+        avatar: false,
+      },
+    ];
+    expect(messageLinksIn(nodes, origin)).toEqual([
+      { roomId: "pond", messageId: "m1" },
+      { roomId: "pond", messageId: "parent" },
+      { roomId: "pond", messageId: "m2" },
+    ]);
+  });
+
+  it("keeps the first three different messages", () => {
+    const nodes = [paragraph(link(at("/rooms/pond/@m1")), link(at("/rooms/pond/@m2")), link(at("/rooms/pond/@m3")), link(at("/rooms/pond/@m4")))];
+    expect(messageLinksIn(nodes, origin).map((link) => link.messageId)).toEqual(["m1", "m2", "m3"]);
+  });
+});
+
+const cardQuote: MessagePreview = {
+  author: { id: "ada", name: "Ada" },
+  avatarUrl: "/users/ada.token/avatar?v=1",
+  roomName: "#Otter Pond",
+  createdAt: "2026-12-01T15:04:00.000Z",
+  text: "Hello there",
+};
+
+/** Answers a message quote, and 404 for anything else. */
+function stubQuotes(status = 200, body: unknown = cardQuote) {
+  const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    const quoted = url.includes("/messages/");
+    return new Response(JSON.stringify(quoted ? body : { error: "Not found" }), { status: quoted ? status : 404 });
+  });
+  vi.stubGlobal("fetch", fetchMock);
+  return fetchMock;
+}
+
+/** Says every quote is near the view as soon as it's watched, and counts what it watched. */
+class NearObserver {
+  static watched = 0;
+  constructor(readonly callback: IntersectionObserverCallback) {}
+  observe(target: Element) {
+    NearObserver.watched++;
+    this.callback([{ target, isIntersecting: true } as unknown as IntersectionObserverEntry], this as unknown as IntersectionObserver);
+  }
+  disconnect() {}
+}
+
+describe("A message quotes the messages it links to", () => {
+  beforeEach(() => {
+    NearObserver.watched = 0;
+    vi.stubGlobal("IntersectionObserver", NearObserver);
+  });
+
+  it("shows the quote under the link", async () => {
+    stubQuotes();
+    const content = show(`<p><a href="${location.origin}/rooms/pond/@m1">the note</a></p>`);
+    const card = await within(content).findByRole("link", { name: /Ada/ });
+    expect(card).toHaveTextContent("#Otter Pond");
+    expect(card).toHaveTextContent("Hello there");
+    expect(content.querySelector("p a")).not.toBe(card);
+    expect(within(content).getByRole("link", { name: "the note" })).toBeInTheDocument();
+  });
+
+  it("quotes at most three of them", async () => {
+    const fetchMock = stubQuotes();
+    const links = ["m1", "m2", "m3", "m4"].map((id) => `<a href="${location.origin}/rooms/pond/@${id}">${id}</a>`).join(" ");
+    const content = show(`<p>${links}</p>`);
+    await waitFor(() => expect(content.querySelectorAll("a.border-s-message-muted")).toHaveLength(3));
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(within(content).getByRole("link", { name: "m4" })).toBeInTheDocument();
+  });
+
+  it("quotes a repeated link once", async () => {
+    const fetchMock = stubQuotes();
+    const href = `${location.origin}/rooms/pond/@m1`;
+    const content = show(`<p><a href="${href}">one</a> <a href="${href}">two</a></p>`);
+    await waitFor(() => expect(content.querySelectorAll("a.border-s-message-muted")).toHaveLength(1));
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("leaves the bare link when the message isn't there", async () => {
+    const fetchMock = stubQuotes(404, { error: "Not found" });
+    const content = show(`<p><a href="${location.origin}/rooms/pond/@m1">the note</a></p>`);
+    await waitFor(() => expect(fetchMock).toHaveBeenCalled());
+    await act(async () => {
+      await fetchMock.mock.results[0]!.value;
+    });
+    expect(within(content).getAllByRole("link")).toHaveLength(1);
+    expect(within(content).getByRole("link", { name: "the note" })).toBeInTheDocument();
+  });
+
+  it("asks once for a message that a whole timeline of messages links to", async () => {
+    const fetchMock = stubQuotes();
+    const href = `${location.origin}/rooms/pond/@m1`;
+    const thread = `${location.origin}/rooms/pond/threads/m1`;
+    const { container } = render(
+      <>
+        {Array.from({ length: 40 }, (_, index) => (
+          <MessageBody key={index} nodes={shown(`<p>See <a href="${index % 2 ? href : thread}">this</a></p>`)} mentions={[]} />
+        ))}
+      </>,
+    );
+    await waitFor(() => expect(container.querySelectorAll("a.border-s-message-muted")).toHaveLength(40));
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps what trails the text after the quotes, where it can't go in a last paragraph", async () => {
+    stubQuotes();
+    const content = show(`<ul><li><a href="${location.origin}/rooms/pond/@m1">the note</a></li></ul>`, <span data-testid="edited">(edited)</span>);
+    const card = await within(content).findByRole("link", { name: /Ada/ });
+    expect(content.lastElementChild).toBe(screen.getByTestId("edited"));
+    expect(card.compareDocumentPosition(screen.getByTestId("edited")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("quotes at most three for all of a bot's cards, once, under them, and none from their small print", async () => {
+    const fetchMock = stubQuotes();
+    const to = (id: string) => `<a href="${location.origin}/rooms/pond/@${id}">${id}</a>`;
+    const long = `<p>${"Long text. ".repeat(100)}${to("m1")}</p>`;
+    const cards: Card[] = [
+      {
+        source: "attachment",
+        parts: [
+          { kind: "text", html: long },
+          { kind: "context", items: [{ html: to("m9") }] },
+          { kind: "text", html: to("m2") },
+          { kind: "footer", text: "Bot" },
+        ],
+      },
+      { source: "blocks", parts: [{ kind: "section", html: to("m3") }, { kind: "text", html: to("m4") }] },
+    ];
+    const { container } = render(<BotCards cards={cards} />);
+    await waitFor(() => expect(container.querySelectorAll("a.border-s-message-muted")).toHaveLength(3));
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(fetchMock.mock.calls.map(([url]) => String(url)).join(" ")).not.toMatch(/m9|m4/);
+    for (const quote of container.querySelectorAll("a.border-s-message-muted")) expect(quote.closest("article, .message-content")).toBeNull();
+  });
+
+  it("counts a bot message's own text with its cards toward the same three quotes", async () => {
+    const fetchMock = stubQuotes();
+    const to = (id: string) => `<a href="${location.origin}/rooms/pond/@${id}">${id}</a>`;
+    const body = shown(`<p>${to("m1")} ${to("m2")}</p>`);
+    const cards: Card[] = [{ source: "blocks", parts: [{ kind: "text", html: `${to("m2")} ${to("m3")} ${to("m4")}` }] }];
+    const { container } = render(
+      <>
+        <MessageBody nodes={body} mentions={[]} />
+        <BotCards cards={cards} body={body} />
+      </>,
+    );
+    await waitFor(() => expect(container.querySelectorAll("a.border-s-message-muted")).toHaveLength(3));
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(fetchMock.mock.calls.map(([url]) => String(url)).join(" ")).not.toMatch(/m4/);
+  });
+
+  it("watches for nothing and asks for nothing when a message links to no message", () => {
+    const fetchMock = stubQuotes();
+    show(`<p>See <a href="https://example.com/rooms/pond/@m1">this</a> and <a href="${location.origin}/rooms/pond">the room</a></p>`);
+    expect(NearObserver.watched).toBe(0);
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });

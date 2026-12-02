@@ -1,10 +1,12 @@
 import {
   PARENT_TEXT_LENGTH,
   parentTextOf,
+  PREVIEW_TEXT_LENGTH,
   THREAD_FACES,
   type Boost,
   type Card,
   type Message,
+  type MessagePreview,
   type RoomId,
   type SpecialMention,
   type ThreadSummary,
@@ -313,6 +315,16 @@ const SELECT_MESSAGES = `SELECT messages.*, (
     SELECT substr(parents.plain_text, 1, ${PARENT_TEXT_LENGTH}) FROM messages AS parents WHERE parents.id = messages.parent_id
   ) END AS parent_text FROM messages`;
 
+/**
+ * One message as a pasted link quotes it, and nothing of a message deleted while its thread keeps the
+ * place. A page's query gathers boosts and threads this quote never shows, so it isn't that query.
+ */
+const MESSAGE_PREVIEW = `SELECT creator_id, creator_name, created_at, substr(plain_text, 1, ${PREVIEW_TEXT_LENGTH}) AS text, parent_id
+  FROM messages WHERE room_id = ? AND id = ? AND deleted = 0`;
+
+/** A message as its room quotes it, before the Workspace names the room and the author's avatar. */
+export type StoredPreview = Omit<MessagePreview, "avatarUrl" | "roomName">;
+
 // The newest page and the pages before and after a message are separate statements: SQLite can't seek an
 // index through `? IS NULL OR id < ?`, so a single statement walked the room from its newest message
 // down to the cursor. Each reads only the messages the timeline shows, through their own index, so the
@@ -555,6 +567,22 @@ export class MessageStore {
   async find(id: string): Promise<Message | null> {
     const [row] = await this.db.all<MessageRow>(`${SELECT_MESSAGES} WHERE room_id = ? AND id = ?`, this.roomId, id);
     return row ? (await this.messagesOf([row]))[0]! : null;
+  }
+
+  /** The message `id` names, as a pasted link quotes it, or null when it's missing or deleted. */
+  async preview(id: string): Promise<StoredPreview | null> {
+    const [row] = await this.db.all<{ creator_id: string; creator_name: string; created_at: string; text: string; parent_id: string | null }>(
+      MESSAGE_PREVIEW,
+      this.roomId,
+      id,
+    );
+    if (!row) return null;
+    return {
+      author: { id: row.creator_id, name: row.creator_name },
+      createdAt: row.created_at,
+      text: row.text,
+      ...(row.parent_id !== null ? { threadParentId: row.parent_id } : {}),
+    };
   }
 
   /**

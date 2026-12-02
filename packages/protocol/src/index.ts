@@ -337,6 +337,31 @@ export interface Joined {
 export type Room = SharedRoom | DirectRoom;
 
 /**
+ * Names in a sentence, as Rails' `to_sentence` joins them for a DM's name: "Ada", "Ada and Grace", or
+ * "Ada, Grace, and Alan".
+ */
+export function toSentence(names: string[]): string {
+  return names.length <= 2 ? names.join(" and ") : `${names.slice(0, -1).join(", ")}, and ${names.at(-1)}`;
+}
+
+/**
+ * Who a DM shows the person `meId` signs in: the others in it, or just them in their DM with themselves,
+ * as the sidebar's row and the DM's settings list them.
+ */
+export function membersShown(room: { members: User[] }, meId: UserId): User[] {
+  const others = room.members.filter((member) => member.id !== meId);
+  return others.length > 0 ? others : room.members;
+}
+
+/**
+ * A DM's name as the person `meId` reads it, as Campfire's `room_display_name` gives it: the others'
+ * names in a sentence, or their own in their DM with themselves. `nameOf` gives each person's name.
+ */
+export function directRoomName(room: { members: User[] }, meId: UserId, nameOf: (user: User) => string = (user) => user.name): string {
+  return toSentence(membersShown(room, meId).map(nameOf));
+}
+
+/**
  * The welcome card's invitation: the workspace's first room, where the card shows while the room is
  * new, and the code in the workspace's join link, such as aB3d-Ef5h-iJ7k. Only administrators are
  * given it, until they dismiss the card.
@@ -1587,6 +1612,31 @@ export interface LinkPreview {
   /** The page's og:image when a HEAD for it answers a JPEG, PNG, GIF or WebP content type. */
   image: string | null;
   description: string;
+}
+
+/** How much of a message's plain text a link's quote keeps. Cut as SQLite's `substr` cuts it, by characters. */
+export const PREVIEW_TEXT_LENGTH = 500;
+
+/**
+ * What `GET /api/rooms/<roomId>/messages/<messageId>` answers for a reader who can see the message: a quote
+ * of it, as a pasted link to it shows under the link. A message that isn't there, or a room the reader
+ * isn't in, answers 404 with nothing to tell the two apart.
+ */
+export interface MessagePreview {
+  /** Who wrote it, named as the message keeps them. */
+  author: User;
+  /** Their avatar, as the people directory gives it, or their initials when they've gone. */
+  avatarUrl: string;
+  /**
+   * The room as the reader names it: a shared room's own after a #, or a DM's other members in a sentence,
+   * as the sidebar names it.
+   */
+  roomName: string;
+  createdAt: string;
+  /** The start of its plain text, at most `PREVIEW_TEXT_LENGTH` characters. */
+  text: string;
+  /** The message it replies to, when it's a reply in a thread. */
+  threadParentId?: string;
 }
 
 /**

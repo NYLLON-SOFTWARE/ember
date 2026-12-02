@@ -50,6 +50,7 @@ import {
   type Involvement,
   type LinkPreview,
   type LinkSignIn,
+  type MessagePreview,
   type Me,
   type MemberfulCodeRequest,
   type MemberfulCodeSignedIn,
@@ -1242,6 +1243,14 @@ export const CONFIRM_LEAVE = "Are you sure you want to leave this room? Only som
 /** Takes this person out of a private room they can't change, as Leave on its settings page does. */
 export async function leaveRoom(roomId: RoomId): Promise<void> {
   await request(`/api/rooms/${encodeURIComponent(roomId)}/membership`, { method: "DELETE" });
+}
+
+/**
+ * A message as a pasted link to it quotes it, for this reader. A message that isn't there, or a room they
+ * aren't in, is 404.
+ */
+export async function messagePreview(roomId: RoomId, messageId: string): Promise<MessagePreview> {
+  return request<MessagePreview>(`/api/rooms/${encodeURIComponent(roomId)}/messages/${encodeURIComponent(messageId)}`);
 }
 
 /**
