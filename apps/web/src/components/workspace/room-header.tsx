@@ -3,6 +3,7 @@ import type { Favorites, Involvement, Me, Room, User, UserId } from "@ember/prot
 import { ChatBubbleEmpty, MoreHoriz, Search } from "@/components/icons/iconoir";
 import { RoomIcon } from "@/components/icons/room-icon";
 import { PageLink } from "@/components/page-link";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useAccount } from "@/hooks/use-account";
 import { PeopleContext, useNameOf } from "@/hooks/use-directory";
 import { roomSettingsPath, SEARCHES_PATH } from "@/hooks/use-route";
@@ -45,7 +46,8 @@ interface Props {
 }
 
 /**
- * The room header: the room's name, its star, who's here, the huddle button once huddles are on, Search,
+ * The room header: the room's name, its topic when it has one, its star, who's here, the huddle button once
+ * huddles are on, Search,
  * which opens the search box in the room, the bell, which turns notifications on until they're on and
  * is then your notification level's, and its settings. A DM's has a chat bubble in place of the room's
  * icon, and no star, a huddle button only when it has someone in it to huddle with, which neither a
@@ -58,6 +60,8 @@ export function RoomHeader({ room, name, meId, present, status, offline, favorit
   const openSearch = useContext(OpenSearchContext);
   const joinsNone = useJoinsNoHuddle();
   const direct = room.kind === "direct";
+  // A DM has no topic. A shared room's is plain text, left out while it has none.
+  const topic = room.kind === "direct" ? undefined : room.topic;
   const huddles = useAccount().huddles && hasHuddles(room, meId, joinsNone);
   const listener = useListenerIn(room);
   return (
@@ -68,7 +72,7 @@ export function RoomHeader({ room, name, meId, present, status, offline, favorit
         ) : (
           <RoomIcon icon={room.icon} size={22} className="shrink-0 text-[23px] text-muted-foreground" />
         )}
-        <h1 className="truncate text-[17px] leading-[1.4] font-[650] max-md:text-base">
+        <h1 className={cn("truncate text-[17px] leading-[1.4] font-[650] max-md:text-base", topic && "max-w-[50%] shrink-0")}>
           {direct ? (
             <>
               <span className="sr-only">Direct message with</span> {name}
@@ -77,6 +81,14 @@ export function RoomHeader({ room, name, meId, present, status, offline, favorit
             name
           )}
         </h1>
+        {topic && (
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <span className="min-w-0 truncate text-[15px] font-normal text-muted-foreground">{topic}</span>
+            </TooltipTrigger>
+            <TooltipContent className="max-w-sm text-start wrap-anywhere">{topic}</TooltipContent>
+          </Tooltip>
+        )}
         {isWithAgent(room) && <AgentBadge />}
         {!direct && <FavoriteButton roomId={room.id} favorite={favorite} onSaved={onStarred} onSessionChanged={onSessionChanged} />}
         {listener && <ListenerPill agent={listener} />}

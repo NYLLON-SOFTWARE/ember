@@ -1070,6 +1070,84 @@ describe("Leave a private room", () => {
   });
 });
 
+describe("Give a room a topic", () => {
+  const topicField = () => screen.findByRole("textbox", { name: "Topic" });
+  const withTopic = (topic: string): RoomSettings => ({ ...openSettings(), room: { ...design, topic } });
+
+  it("starts empty, and saves a trimmed topic with the room's other changes", async () => {
+    const saved = { ...design, topic: "Ship the redesign" };
+    serve(openSettings(), { saved });
+    const { onSaved, user } = showPage(design);
+    const topic = await topicField();
+    expect(topic).toHaveValue("");
+    await user.type(topic, "  Ship the redesign  ");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(onSaved).toHaveBeenCalledWith(saved));
+    expect(sent()).toEqual({ name: "Design", icon: "", topic: "Ship the redesign", kind: "open" });
+  });
+
+  it("leaves a topic that's already saved out of what it sends", async () => {
+    const saved = { ...design, name: "Design team", topic: "Ship it" };
+    serve(withTopic("Ship it"), { saved });
+    const { user } = showPage(design);
+    await user.type(await roomName(), " team");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(sent()).toEqual({ name: "Design team", icon: "", kind: "open" }));
+  });
+
+  it("sends an empty topic to clear one", async () => {
+    serve(withTopic("Ship it"), { saved: design });
+    const { user } = showPage(design);
+    expect(await topicField()).toHaveValue("Ship it");
+    await user.clear(await topicField());
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(sent()).toEqual({ name: "Design", icon: "", topic: "", kind: "open" }));
+  });
+
+  it("sends an empty topic when what's typed is only whitespace", async () => {
+    serve(withTopic("Ship it"), { saved: design });
+    const { user } = showPage(design);
+    await user.clear(await topicField());
+    await user.type(await topicField(), "   ");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(sent()).toEqual({ name: "Design", icon: "", topic: "", kind: "open" }));
+  });
+
+  it("asks before leaving a topic that's changed, and not once it's put back, spaces around it included", async () => {
+    serve(withTopic("Ship it"));
+    const { user } = showPage(design);
+    await user.type(await topicField(), "!");
+    act(() => navigate("/rooms/general"));
+    expect(await screen.findByRole("dialog", { name: "Unsaved Changes" })).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Keep editing" }));
+    await waitFor(() => expect(asking()).not.toBeInTheDocument());
+
+    await user.clear(await topicField());
+    await user.type(await topicField(), "  Ship it  ");
+    act(() => navigate("/rooms/general"));
+    expect(location.pathname).toBe("/rooms/general");
+    expect(asking()).not.toBeInTheDocument();
+  });
+
+  it("shows a member who can't change the room its topic, with nothing to change it", async () => {
+    serve({ ...openSettings(false), room: { ...design, topic: "Ship the redesign" } });
+    showPage(design);
+    expect(await screen.findByRole("heading", { level: 2, name: "Design" })).toBeInTheDocument();
+    expect(screen.getByText("Topic")).toBeInTheDocument();
+    expect(screen.getByText("Ship the redesign")).toBeInTheDocument();
+    expect(screen.queryByRole("textbox", { name: "Topic" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Save" })).not.toBeInTheDocument();
+  });
+
+  it("shows them no topic when the room has none", async () => {
+    serve(openSettings(false));
+    showPage(design);
+    expect(await screen.findByRole("heading", { level: 2, name: "Design" })).toBeInTheDocument();
+    expect(screen.queryByText("Topic")).not.toBeInTheDocument();
+    expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
+  });
+});
+
 describe("Unsaved changes guard", () => {
   it("asks before leaving a change, and not once it's undone", async () => {
     serve(openSettings());

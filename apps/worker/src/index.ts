@@ -60,6 +60,7 @@ import {
   parseRoleChange,
   parseSendingDomainCheck,
   parseRoomChanges,
+  TOPIC_TOO_LONG,
   parseSectionName,
   parseTurnstileKeysChange,
   PROFILE_PATH,
@@ -1459,7 +1460,8 @@ async function changeRoom(request: Request, env: Env, roomId: RoomId): Promise<R
   if (room === "not a listener") return problem(422, NOT_A_LISTENER);
   if (room === "blocked words") return problem(422, BLOCKED_WORDS_REFUSED);
   if (typeof room === "string") return sectionRefused(room);
-  return typeof changes === "string" ? problem(422, changes) : json({ room });
+  // A topic past Slack's limit is a bad request. Anything else that doesn't parse is unprocessable, as a name is.
+  return typeof changes === "string" ? problem(changes === TOPIC_TOO_LONG ? 400 : 422, changes) : json({ room });
 }
 
 /**

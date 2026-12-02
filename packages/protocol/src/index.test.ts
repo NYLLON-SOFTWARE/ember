@@ -47,6 +47,9 @@ import {
   MAX_PASSWORD_LENGTH,
   MAX_PUSH_ENDPOINT_LENGTH,
   MAX_ROOM_NAME_LENGTH,
+  ROOM_TOPIC_MAX,
+  TOPIC_NOT_TEXT,
+  TOPIC_TOO_LONG,
   MAX_SHARED_ORDER,
   MAX_TAGLINE_LENGTH,
   MAX_TURNSTILE_TOKEN_LENGTH,
@@ -518,6 +521,29 @@ describe("Room settings page", () => {
     ["a kind that isn't one", { name: "Design", kind: "secret" }, 'Kind must be "open" or "closed"'],
   ])("refuses %s and says why", (_, body, error) => {
     expect(parseRoomChanges(body)).toBe(error);
+  });
+});
+
+describe("Room topic", () => {
+  it("takes a trimmed topic, nothing to clear it, or nothing to change", () => {
+    expect(parseRoomChanges({ topic: "  Ship the redesign  " })).toEqual({ topic: "Ship the redesign" });
+    expect(parseRoomChanges({ topic: "x".repeat(ROOM_TOPIC_MAX) })).toEqual({ topic: "x".repeat(ROOM_TOPIC_MAX) });
+    expect(parseRoomChanges({ name: "Design", topic: `  ${"x".repeat(ROOM_TOPIC_MAX)}  ` })).toEqual({ name: "Design", topic: "x".repeat(ROOM_TOPIC_MAX) });
+    expect(parseRoomChanges({ topic: "   " })).toEqual({ topic: "" });
+    expect(parseRoomChanges({ topic: "" })).toEqual({ topic: "" });
+    expect(parseRoomChanges({ topic: " \n\t " })).toEqual({ topic: "" });
+    expect(parseRoomChanges({ name: "Design" })).not.toHaveProperty("topic");
+    expect(parseRoomChanges({})).not.toHaveProperty("topic");
+  });
+
+  it("refuses a topic that isn't text or that's longer than Slack's limit, and says why", () => {
+    for (const topic of [null, 7, true, ["Ship it"], { text: "Ship it" }]) {
+      expect(parseRoomChanges({ name: "Design", topic }), JSON.stringify(topic)).toBe(TOPIC_NOT_TEXT);
+    }
+    expect(parseRoomChanges({ topic: "x".repeat(ROOM_TOPIC_MAX + 1) })).toBe(TOPIC_TOO_LONG);
+    expect(parseRoomChanges({ topic: `  ${"x".repeat(ROOM_TOPIC_MAX + 1)}` })).toBe(TOPIC_TOO_LONG);
+    // Whitespace alone clears it, however long, since trimming leaves nothing.
+    expect(parseRoomChanges({ topic: " ".repeat(ROOM_TOPIC_MAX + 1) })).toEqual({ topic: "" });
   });
 });
 

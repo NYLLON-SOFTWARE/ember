@@ -418,6 +418,11 @@ Objects, D1 or speed call for something else.
 - **A room's icon is a column of the room**, `rooms.icon` (workspace migration 0009), null for the
   default `#`, read with the room and saved in the same batch as its name and access. Saving the
   icon a room already has leaves `updated_at` alone.
+- **A room's topic is a column of the room**, `rooms.topic` (workspace migration 0093), "" until the
+  room's creator or an administrator sets one. It's plain text of at most 250 characters, read with
+  the sidebar room and saved in the same update as its name and access. Saving the topic a room
+  already has leaves `updated_at` alone. Whitespace alone clears it. A direct message has none, and
+  the column stays "".
 - **Stars are rows of their own**, a `favorites` row for each star (workspace migration 0013), keyed
   by person and room, whose `position` orders them, so a star or unstar writes its row and bumps its
   person's `users.favorites_version`, in one batch. That version is how a tab keeps the newer of two

@@ -1858,7 +1858,10 @@ interface ListenerRow {
 }
 
 /** A shared room as the statements that read it as everyone in it sees it read it (`sharedRoomOf`). */
-interface SharedRoomRow extends Omit<SharedRoom, "huddles" | "channelMentions" | "listener">, HuddlesAllowedRow, ChannelMentionsAllowedRow, ListenerRow {}
+interface SharedRoomRow extends Omit<SharedRoom, "huddles" | "channelMentions" | "listener" | "topic">, HuddlesAllowedRow, ChannelMentionsAllowedRow, ListenerRow {
+  /** Its topic, "" while it has none, as `rooms.topic` keeps it. */
+  topic: string;
+}
 
 interface RoomToChangeRow extends SharedRoomRow, RoomSectionRow {
   /** The AI agent its settings picked for its conversation, by id, even while it can't be in it, or null for none. */
@@ -1894,6 +1897,8 @@ interface SidebarRow extends HuddleRow, HuddlesAllowedRow, ChannelMentionsAllowe
   kind: SidebarRoom["kind"];
   name: string | null;
   icon: SharedRoom["icon"];
+  /** Its topic, "" while it has none, or for a DM, which has none. */
+  topic: string;
   active_at: string;
   unread: number;
   unread_since: string | null;
@@ -1972,6 +1977,9 @@ export const allowingChannelMentions = (allowed: boolean): Pick<SharedRoom, "cha
 /** What a shared room says of the AI agent in its conversation: its id while there's one, and nothing otherwise. */
 export const listenedBy = (listener: UserId | null | undefined): Pick<SharedRoom, "listener"> => (listener ? { listener } : {});
 
+/** What a shared room says of its topic: the text, left out while it has none. */
+const topicOf = (topic: string): Pick<SharedRoom, "topic"> => (topic ? { topic } : {});
+
 /** What a shared room says of what its settings allow in it, and of the AI agent in its conversation, as `row` reads them. */
 const roomSwitches = (row: HuddlesAllowedRow & ChannelMentionsAllowedRow & ListenerRow): Pick<SharedRoom, "huddles" | "channelMentions" | "listener"> => ({
   ...allowingHuddles(allowsHuddles(row)),
@@ -1984,7 +1992,7 @@ const directOf = (id: RoomId, activeAt: string, members: DirectMemberRow[], star
 
 /** A room someone is in, with the people in it if it's a DM, whom `members` reads. */
 const roomOf = (row: SidebarRow, members: DirectMemberRow[] = []): Room =>
-  row.kind === "direct" ? directOf(row.id, row.active_at, members, row) : { id: row.id, kind: row.kind, name: row.name ?? "", icon: row.icon, ...roomSwitches(row) };
+  row.kind === "direct" ? directOf(row.id, row.active_at, members, row) : { id: row.id, kind: row.kind, name: row.name ?? "", icon: row.icon, ...roomSwitches(row), ...topicOf(row.topic) };
 
 /**
  * A room as someone's sidebar lists it, with whether it's marked unread for them, since when, in a DM
@@ -2001,7 +2009,7 @@ const sidebarRoom = (row: SidebarRow, members?: DirectMemberRow[]): SidebarRoom 
 });
 
 /** A shared room as everyone in it sees it, as `row` reads it. */
-const sharedRoomOf = (row: SharedRoomRow): SharedRoom => ({ id: row.id, kind: row.kind, name: row.name, icon: row.icon, ...roomSwitches(row) });
+const sharedRoomOf = (row: SharedRoomRow): SharedRoom => ({ id: row.id, kind: row.kind, name: row.name, icon: row.icon, ...roomSwitches(row), ...topicOf(row.topic) });
 
 const roomToChange = (row: RoomToChangeRow) => ({
   room: sharedRoomOf(row),
@@ -2066,7 +2074,7 @@ const ROOM_LISTENER = `SELECT ${LISTENER} FROM rooms WHERE rooms.id = ?`;
 const PICKED_LISTENER = `SELECT users.id, users.name FROM rooms JOIN users ON users.id = rooms.listener_id WHERE rooms.id = ?`;
 
 /** The shared rooms as everyone in them sees them (`SharedRoomRow`). */
-const SHARED_ROOMS = `SELECT rooms.id, rooms.kind, rooms.name, rooms.icon, rooms.huddles_allowed, rooms.channel_mentions_allowed, ${LISTENER}
+const SHARED_ROOMS = `SELECT rooms.id, rooms.kind, rooms.name, rooms.icon, rooms.topic, rooms.huddles_allowed, rooms.channel_mentions_allowed, ${LISTENER}
   FROM rooms WHERE rooms.kind <> 'direct'`;
 
 /**
@@ -2112,7 +2120,7 @@ function welcomedBy({ id, name }: User, welcomes: Welcome[], started: Array<{ id
  * joins is put in every open room, go in the order they were made, and rooms from before the Workspace
  * kept a list (`LEGACY_ROOMS`), whose ids don't sort by time, by when they were listed.
  */
-export const ROOMS_FOR_USER = `SELECT rooms.id, rooms.kind, rooms.name, rooms.icon, ${ACTIVE_AT}, ${START}, memberships.unread_at IS NOT NULL AS unread,
+export const ROOMS_FOR_USER = `SELECT rooms.id, rooms.kind, rooms.name, rooms.icon, rooms.topic, ${ACTIVE_AT}, ${START}, memberships.unread_at IS NOT NULL AS unread,
     memberships.unread_at AS unread_since, memberships.unread_count, memberships.mention_count, memberships.involvement, rooms.shared_position, rooms.huddle_started_at,
     rooms.huddle_user_ids, rooms.huddles_allowed, rooms.channel_mentions_allowed, ${LISTENER}, rooms.section_id
   FROM memberships JOIN rooms ON rooms.id = memberships.room_id
@@ -3812,9 +3820,9 @@ const CAN_CHANGE_CHANNEL_MENTIONS = `users.role = ${ADMINISTRATOR} AS can_change
 
 /**
  * A room someone is in, unless it's a DM, whether they can change it, turn huddles on or off in it and
- * allow @channel, @here and @everyone there or not, and its section.
+ * allow @channel, @here and @everyone there or not, its topic, and its section.
  */
-export const ROOM_TO_CHANGE = `SELECT rooms.id, rooms.kind, rooms.name, rooms.icon, rooms.huddles_allowed, rooms.channel_mentions_allowed, ${LISTENER}, rooms.listener_id, rooms.section_id,
+export const ROOM_TO_CHANGE = `SELECT rooms.id, rooms.kind, rooms.name, rooms.icon, rooms.topic, rooms.huddles_allowed, rooms.channel_mentions_allowed, ${LISTENER}, rooms.listener_id, rooms.section_id,
     sections.name AS section_name, ${CAN_ADMINISTER}, ${CAN_CHANGE_HUDDLES}, ${CAN_CHANGE_CHANNEL_MENTIONS}
   FROM memberships JOIN rooms ON rooms.id = memberships.room_id JOIN users ON users.id = memberships.user_id
     LEFT JOIN sections ON sections.id = rooms.section_id
@@ -3891,19 +3899,20 @@ export const ROOM_MEMBERS = `SELECT user_id FROM memberships WHERE room_id = ?`;
 const ROOM_RANKED = `SELECT shared_position IS NOT NULL AS ranked FROM rooms WHERE id = ?`;
 
 /**
- * Renames a room, changes its kind, sets its icon, says whether it allows huddles, and @channel, @here
- * and @everyone, and picks the AI agent in its conversation, keeping whichever is null as it is, and
- * records when, unless nothing changes. An icon of "" is the default `#`, stored as null, and a listener
- * of "" none.
+ * Renames a room, changes its kind, sets its icon and its topic, says whether it allows huddles, and
+ * @channel, @here and @everyone, and picks the AI agent in its conversation, keeping whichever is null as
+ * it is, and records when, unless nothing changes. An icon of "" is the default `#`, stored as null, a
+ * listener of "" none, and a topic of "" clears it.
  */
 const UPDATE_ROOM = `UPDATE rooms SET name = coalesce(?1, name), kind = coalesce(?2, kind),
     icon = CASE WHEN ?3 IS NULL THEN icon ELSE nullif(?3, '') END, huddles_allowed = coalesce(?6, huddles_allowed),
     channel_mentions_allowed = coalesce(?7, channel_mentions_allowed), listener_id = CASE WHEN ?8 IS NULL THEN listener_id ELSE nullif(?8, '') END,
-    updated_at = ?4
+    topic = coalesce(?9, topic), updated_at = ?4
   WHERE id = ?5 AND (name IS NOT coalesce(?1, name) OR kind IS NOT coalesce(?2, kind)
     OR icon IS NOT CASE WHEN ?3 IS NULL THEN icon ELSE nullif(?3, '') END OR huddles_allowed IS NOT coalesce(?6, huddles_allowed)
     OR channel_mentions_allowed IS NOT coalesce(?7, channel_mentions_allowed)
-    OR listener_id IS NOT CASE WHEN ?8 IS NULL THEN listener_id ELSE nullif(?8, '') END) RETURNING id`;
+    OR listener_id IS NOT CASE WHEN ?8 IS NULL THEN listener_id ELSE nullif(?8, '') END
+    OR topic IS NOT coalesce(?9, topic)) RETURNING id`;
 
 /** Of the rooms a JSON list names, those that are neither registered nor deleted. */
 const UNREGISTERED_ROOMS = `SELECT DISTINCT value AS id FROM json_each(?)
@@ -6709,9 +6718,9 @@ export class WorkspaceStore {
   }
 
   /**
-   * Makes `changes` to a room in one transaction: renames it, allows huddles, and @channel, @here and
-   * @everyone, in it or not, picks the AI agent in its conversation, or none, puts it in the section
-   * `section` chooses, making that first if it's new,
+   * Makes `changes` to a room in one transaction: renames it, sets its topic, allows huddles, and
+   * @channel, @here and @everyone, in it or not, picks the AI agent in its conversation, or none, puts it
+   * in the section `section` chooses, making that first if it's new,
    * and makes it open to everyone active, or private to just the people `memberIds` names, taking anyone
    * else out but those suspended in a room that was private already, whom its settings don't list, and
    * queueing closing their sockets there with `code`, due at `dueAt`, and telling the search index who
@@ -6730,6 +6739,7 @@ export class WorkspaceStore {
       changes.channelMentions === undefined ? null : Number(changes.channelMentions),
       // "" for none, as for the icon.
       changes.listener === undefined ? null : (changes.listener ?? ""),
+      changes.topic === undefined ? null : changes.topic,
     );
     const members = statement(ROOM_MEMBERS, roomId);
     const ranked = statement(ROOM_RANKED, roomId);

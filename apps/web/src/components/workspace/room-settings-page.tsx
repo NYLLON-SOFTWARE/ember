@@ -67,14 +67,15 @@ interface Props {
 }
 
 /**
- * A room's settings. Whoever can change the room renames it, and with the Everyone switch, which swaps
- * one form for the other in place, opens it to everyone or makes it private to the people whose switches
- * are on; under the form, they can delete it. Leaving with changes asks first. Where huddles are on,
+ * A room's settings. Whoever can change the room renames it, sets its topic, and with the Everyone switch,
+ * which swaps one form for the other in place, opens it to everyone or makes it private to the people whose
+ * switches are on; under the form, they can delete it. Leaving with changes asks first. Where huddles are on,
  * an administrator's form has the Huddles switch, which says whether the room allows them, as a Slack
  * channel's settings do for its workspace's owners and admins, and every administrator's has the
  * Room-wide mentions switch, which says whether @channel, @here and @everyone notify it. Whoever can
  * change the room picks its sidebar section too, and an administrator can make one there. Everyone else
- * sees the room's name and people, in the form for its kind, and can leave a private room, and whoever
+ * sees the room's name, its topic when it has one, and its people, in the form for its kind, and can
+ * leave a private room, and whoever
  * has no Huddles switch, or no Room-wide mentions switch, the room's creator among them, reads that the
  * room has no huddles, or that those mentions notify nobody there, when that's so. While Ember AI is on,
  * an administrator picks the AI agent in the room's conversation, which reads every message there and
@@ -86,6 +87,8 @@ export function RoomSettingsPage({ roomId, access, me, askForRoom, onMissing, on
   const [settings, setSettings] = useState<RoomSettings | null>(null);
   const [name, setName] = useState("");
   const [icon, setIcon] = useState<RoomIconName | null>(null);
+  // The topic as typed, starting as the room has it, "" while it has none.
+  const [topic, setTopic] = useState("");
   // The section picked, and the one the room is in, as loaded or last saved, which is sent only once another is picked.
   const [section, setSection] = useState<SectionChoice>(null);
   const [savedSection, setSavedSection] = useState<SectionChoice>(null);
@@ -120,6 +123,7 @@ export function RoomSettingsPage({ roomId, access, me, askForRoom, onMissing, on
         setSettings(settings);
         setName(settings.room.name);
         setIcon(settings.room.icon);
+        setTopic(settings.room.topic ?? "");
         setSection(settings.section?.id ?? null);
         setSavedSection(settings.section?.id ?? null);
         setChosen(membersOf(settings));
@@ -162,6 +166,8 @@ export function RoomSettingsPage({ roomId, access, me, askForRoom, onMissing, on
     const kept = {
       name,
       icon: icon ?? "",
+      // Sent only once it differs, trimmed, so whitespace alone clears it and a topic left as it is isn't sent.
+      ...(topic.trim() !== (settings?.room.topic ?? "") && { topic: topic.trim() }),
       ...(huddlesOn && settings?.canChangeHuddles && { huddles }),
       // The Room-wide mentions switch is sent only once it's moved, as the section is, and the agent in the conversation once another is picked.
       ...(settings?.canChangeChannelMentions && channelMentions !== allowsChannelMentions(settings) && { channelMentions }),
@@ -185,6 +191,7 @@ export function RoomSettingsPage({ roomId, access, me, askForRoom, onMissing, on
       );
       setOpened(access);
       setSavedSection(section);
+      setTopic(topic.trim());
       return leaving;
     });
   };
@@ -251,6 +258,7 @@ export function RoomSettingsPage({ roomId, access, me, askForRoom, onMissing, on
     !busy &&
     (name !== settings.room.name ||
       icon !== settings.room.icon ||
+      topic.trim() !== (settings.room.topic ?? "") ||
       !sameSection(section, savedSection) ||
       access !== opened ||
       (huddlesOn && huddles !== allowsHuddles(settings)) ||
@@ -296,6 +304,7 @@ export function RoomSettingsPage({ roomId, access, me, askForRoom, onMissing, on
             onNameChange={setName}
             icon={icon}
             onIconChange={setIcon}
+            topic={settings.canAdminister ? { value: topic, onChange: setTopic } : settings.room.topic ? { value: settings.room.topic } : null}
             section={{ sections: settings.sections, value: section, onChange: setSection, canMake: me.administrator }}
             // The private form has the Everyone row only for whoever can change the room.
             everyone={settings.canAdminister ? { on: open, onFlip: flip } : open ? { on: true } : null}

@@ -5972,7 +5972,9 @@ export class Workspace extends DurableObject<Env> {
       if (typeof chosen === "string") return chosen;
       // Its settings send the section it's in with every change too, which moves it nowhere.
       const moved = chosen && (chosen.made || chosen.section?.id !== found.section?.id) ? chosen : null;
-      const { huddles: _, channelMentions: __, listener, ...room } = found.room;
+      const { topic } = changes;
+      const { huddles: _, channelMentions: __, listener, topic: currentTopic, ...room } = found.room;
+      const nextTopic = topic ?? currentTopic ?? "";
       const changed: SharedRoom = {
         ...room,
         ...(changes.name && { name: changes.name }),
@@ -5980,9 +5982,11 @@ export class Workspace extends DurableObject<Env> {
         ...(changes.icon !== undefined && { icon: changes.icon || null }),
         ...allowingHuddles(changes.huddles ?? allowed),
         ...allowingChannelMentions(changes.channelMentions ?? mentionsAllowed),
+        ...(nextTopic && { topic: nextTopic }),
       };
       const switched = changes.huddles !== undefined || changes.channelMentions !== undefined || picked !== undefined;
-      if (!changes.name && !changes.kind && changes.icon === undefined && !switched && !moved) return { ...changed, ...listenedBy(listener) };
+      const topicChanged = topic !== undefined && topic !== (currentTopic ?? "");
+      if (!changes.name && !changes.kind && changes.icon === undefined && !switched && !moved && !topicChanged) return { ...changed, ...listenedBy(listener) };
       const now = Date.now();
       // As when signing out, until the database says it queued nothing.
       let queued = changes.kind === "closed";

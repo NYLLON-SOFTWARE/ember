@@ -307,6 +307,11 @@ export interface SharedRoom {
    * off or it's no longer in the room.
    */
   listener?: UserId;
+  /**
+   * What the room is for, plain text, as a Slack channel's topic, shown beside its name. Left out while
+   * it has none, which is how every room starts. A direct message has none.
+   */
+  topic?: string;
 }
 
 /**
@@ -551,12 +556,13 @@ export interface RoomSettings {
 }
 
 /**
- * What `PATCH /api/rooms/<id>` changes in a room, as its settings save it: its name, its icon, whether
- * huddles are allowed in it, and @channel, @here and @everyone, and which AI agent is in its
+ * What `PATCH /api/rooms/<id>` changes in a room, as its settings save it: its name, its icon, its topic,
+ * whether huddles are allowed in it, and @channel, @here and @everyone, and which AI agent is in its
  * conversation, by id, or null for none, which are an administrator's to change, its sidebar section, and
- * who it's for, everyone or just the people `memberIds` names, which takes anyone else out of it.
+ * who it's for, everyone or just the people `memberIds` names, which takes anyone else out of it. A topic
+ * of "" clears it; left out, the one it has stays.
  */
-export type RoomChanges = { name?: string; icon?: RoomIconChoice; huddles?: boolean; channelMentions?: boolean; listener?: UserId | null; section?: SectionChoice } & (
+export type RoomChanges = { name?: string; icon?: RoomIconChoice; topic?: string; huddles?: boolean; channelMentions?: boolean; listener?: UserId | null; section?: SectionChoice } & (
   | { kind?: "open" }
   | { kind: "closed"; memberIds: UserId[] }
 );
@@ -2425,6 +2431,12 @@ export const HISTORY_PAGE_SIZE = 40;
 export const MAX_CHECKED_MESSAGES = 50;
 /** Keeps a room's name to what a sidebar row and a room's header can show. */
 export const MAX_ROOM_NAME_LENGTH = 100;
+/** Slack's limit on a channel's topic, which a room's topic keeps to. */
+export const ROOM_TOPIC_MAX = 250;
+/** Why a topic that isn't text is refused. */
+export const TOPIC_NOT_TEXT = "Topic must be text";
+/** Why a topic longer than `ROOM_TOPIC_MAX` is refused. */
+export const TOPIC_TOO_LONG = `Topic must be at most ${ROOM_TOPIC_MAX} characters`;
 /** Keeps the workspace's name to what the sidebar's heading can show. */
 export const MAX_ACCOUNT_NAME_LENGTH = 100;
 /**
@@ -2747,6 +2759,18 @@ export const NOT_A_LISTENER = "That agent can't be in this room's conversation: 
 const listenerChoice = (v: unknown): UserId | null | undefined | false => (v === undefined || v === null || id(v) ? v : false);
 
 /**
+ * A room's topic as its settings send it, trimmed, "" to clear it, or why it's refused. Left out, it's
+ * left out here too, which keeps the topic the room has. Whitespace alone clears it, and what's longer
+ * than `ROOM_TOPIC_MAX` once trimmed is refused.
+ */
+function topicChange(value: unknown): { topic?: string } | string {
+  if (value === undefined) return {};
+  if (typeof value !== "string") return TOPIC_NOT_TEXT;
+  const topic = value.trim();
+  return topic.length > ROOM_TOPIC_MAX ? TOPIC_TOO_LONG : { topic };
+}
+
+/**
  * Parses an untrusted change to a room. Returns why it's refused instead of the changes. Making a
  * room private needs its members listed, even if that's nobody, since everyone left out is taken out.
  */
@@ -2762,9 +2786,11 @@ export function parseRoomChanges(data: unknown): RoomChanges | string {
   if (channelMentions !== undefined && typeof channelMentions !== "boolean") return "Room-wide mentions must be true or false";
   const listener = listenerChoice(r.listener);
   if (listener === false) return LISTENER_REFUSED;
+  const topic = topicChange(r.topic);
+  if (typeof topic === "string") return topic;
   const section = sectionChoice(r.section);
   if (typeof section === "string") return section;
-  const changes = { name, icon, huddles, channelMentions, listener, ...section };
+  const changes = { name, icon, huddles, channelMentions, listener, ...topic, ...section };
   if (r.kind === undefined) return changes;
   if (r.kind === "open") return { ...changes, kind: r.kind };
   if (r.kind !== "closed") return 'Kind must be "open" or "closed"';

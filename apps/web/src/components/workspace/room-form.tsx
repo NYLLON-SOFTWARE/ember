@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useRef, useState, type ChangeEvent, type FormEvent, type ReactNode, type Ref } from "react";
-import { MAX_ROOM_NAME_LENGTH, type RoomIconName, type User, type UserId } from "@ember/protocol";
+import { MAX_ROOM_NAME_LENGTH, ROOM_TOPIC_MAX, type RoomIconName, type User, type UserId } from "@ember/protocol";
 import { FIELD_INPUT, Field, SubmitButton } from "@/components/field";
 import { AtSign, CheckCircle, Community, Headset } from "@/components/icons/iconoir";
 import { Input } from "@/components/ui/input";
@@ -12,8 +12,8 @@ import { SectionField, type SectionFieldProps } from "./section-field";
 import { AvatarLink } from "./user-avatar";
 
 // The room forms, which New room and a room's settings share: the room's name, icon and sidebar section,
-// who it's for, and Save. A room's settings have whether huddles are allowed in it too, where huddles are on,
-// whether @channel, @here and @everyone notify it, and the AI agent in its conversation.
+// who it's for, and Save. A room's settings have its topic too, whether huddles are allowed in it, where
+// huddles are on, whether @channel, @here and @everyone notify it, and the AI agent in its conversation.
 
 /** How many people a form lists before it gets a filter. */
 const FILTER_ABOVE = 20;
@@ -37,6 +37,11 @@ interface Props<Person extends User> {
   /** The room's icon, or null for `#`, which only whoever can change the room sees, to pick another. */
   icon: RoomIconName | null;
   onIconChange: (icon: RoomIconName | null) => void;
+  /**
+   * The room's topic, plain text. Whoever can change the room edits it; anyone else reads it when there
+   * is one. None on New room, which starts without one.
+   */
+  topic?: { value: string; onChange?: (topic: string) => void } | null;
   /**
    * The room's sidebar section, which only whoever can change the room sees, to pick another, while
    * there are sections to pick or they can make one.
@@ -73,6 +78,7 @@ export function RoomForm<Person extends User>({
   onNameChange,
   icon,
   onIconChange,
+  topic,
   section,
   everyone,
   groups,
@@ -108,6 +114,8 @@ export function RoomForm<Person extends User>({
         <h2 className="text-[24px] font-bold wrap-anywhere max-md:text-[22px]">{name}</h2>
       )}
 
+      {topic && <Topic {...topic} />}
+
       {canAdminister && <IconPicker icon={icon} onChange={onIconChange} disabled={saving} />}
 
       {canAdminister && section && (section.sections.length > 0 || section.canMake) && <SectionField {...section} disabled={saving} />}
@@ -133,6 +141,32 @@ export function RoomForm<Person extends User>({
 
       {canAdminister && <SubmitButton disabled={saving}>Save</SubmitButton>}
     </form>
+  );
+}
+
+/** The Topic field, which whoever can change the room edits, or the topic itself for anyone else, when there is one. */
+function Topic({ value, onChange }: NonNullable<Props<User>["topic"]>) {
+  if (!onChange) {
+    return value ? (
+      <div className="mt-[22px] flex min-w-0 flex-col gap-[7px] text-start">
+        <p className="text-[13px] font-[550]">Topic</p>
+        <p className="wrap-anywhere text-muted-foreground">{value}</p>
+      </div>
+    ) : null;
+  }
+  return (
+    <div className="mt-[22px]">
+      <Field id="room_topic" label="Topic">
+        <Input
+          id="room_topic"
+          maxLength={ROOM_TOPIC_MAX}
+          placeholder="What this room is about"
+          value={value}
+          onChange={(event) => onChange(event.target.value)}
+          className={FIELD_INPUT}
+        />
+      </Field>
+    </div>
   );
 }
 

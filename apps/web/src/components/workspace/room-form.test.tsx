@@ -1,4 +1,4 @@
-import { MAX_ROOM_NAME_LENGTH, TRANSLATIONS, type User } from "@ember/protocol";
+import { MAX_ROOM_NAME_LENGTH, ROOM_TOPIC_MAX, TRANSLATIONS, type User } from "@ember/protocol";
 import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ComponentProps, ReactNode } from "react";
@@ -195,6 +195,39 @@ describe("Allow huddles in a room", () => {
   it("disables the Huddles switch while saving", () => {
     renderForm({ saving: true, huddles: { allowed: true, onChange: vi.fn() } });
     expect(huddlesSwitch()).toBeDisabled();
+  });
+});
+
+describe("Room topic", () => {
+  it("asks for a topic whoever can change the room can edit", async () => {
+    const onChange = vi.fn();
+    const { user } = renderForm({ topic: { value: "Ship it", onChange } });
+    const topic = screen.getByRole("textbox", { name: "Topic" });
+    expect(topic).toHaveValue("Ship it");
+    expect(topic).toHaveAttribute("placeholder", "What this room is about");
+    expect(topic).toHaveAttribute("maxlength", String(ROOM_TOPIC_MAX));
+    await user.type(topic, "!");
+    expect(onChange).toHaveBeenLastCalledWith("Ship it!");
+  });
+
+  it("shows the topic as text, with nothing to change it, when there's no way to change it", () => {
+    renderForm({ canAdminister: false, mark: () => null, topic: { value: "Ship the redesign" } });
+    expect(screen.getByText("Topic")).toBeInTheDocument();
+    expect(screen.getByText("Ship the redesign")).toHaveClass("text-muted-foreground");
+    expect(screen.queryByRole("textbox", { name: "Topic" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Save" })).not.toBeInTheDocument();
+  });
+
+  it("shows nothing of a topic when there is none and no way to change it", () => {
+    renderForm({ canAdminister: false, mark: () => null, topic: { value: "" } });
+    expect(screen.queryByText("Topic")).not.toBeInTheDocument();
+    expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
+  });
+
+  it("has none on a new room, which starts without one", () => {
+    renderForm();
+    expect(screen.queryByRole("textbox", { name: "Topic" })).not.toBeInTheDocument();
+    expect(screen.getByRole("textbox", { name: "Room name" })).toBeInTheDocument();
   });
 });
 
