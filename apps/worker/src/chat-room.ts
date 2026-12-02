@@ -2717,7 +2717,6 @@ export class ChatRoom extends DurableObject<Env> {
     return this.serially(async () => {
       if (await this.isDeleted()) return "the room is gone";
       if (!access || (await this.revocationsFor(roomId).refuse([access.bot.id], access.authorizedAt))) return turn ? LISTENER_GONE : answererGone(bot.id);
-      if (turn?.outrun) return OUTRUN;
       const store = this.storeFor(roomId);
       if (!(await this.findUndeleted(store, message.id))) return "the message is gone";
       const inThread = message.parentId === undefined ? undefined : await this.inThread(store, message.parentId, false);
@@ -2726,6 +2725,9 @@ export class ChatRoom extends DurableObject<Env> {
       // An answer with a blocked word isn't posted: the answerer says why it can't answer instead.
       const body = answered === BLOCKED_WORDS_REFUSED ? blockedAnswerBody() : answered;
       if (typeof body === "string") return body;
+      // Looked at last, as someone can ask it something there while the body's readied: the Workspace says
+      // so outside the room's queue.
+      if (turn?.outrun) return OUTRUN;
       await this.create(store, access.bot, crypto.randomUUID(), body, new Date().toISOString(), { kind: "reply", inThread });
       return null;
     });

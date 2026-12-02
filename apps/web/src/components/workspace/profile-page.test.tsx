@@ -805,6 +805,38 @@ describe("Connect Memberful", () => {
     expect(within(memberful()!).getByRole("button", { name: "Disconnect Memberful" })).toBeEnabled();
   });
 
+  it("shows the account a code connects in place of the one disconnected here, when a photo answers late with that one", async () => {
+    // A photo picked while Ada's account was connected can answer after another account is connected in its place.
+    const photos: Array<(response: Response) => void> = [];
+    const countess: MemberfulStatus = { membersOnly: true, connected: { name: "Ada King", emailAddress: "countess@example.com" } };
+    serve({
+      loaded: () => Response.json({ profile: { ...profile, memberful: CONNECTED }, transferId: LOADED_LINK } satisfies ProfileAnswer),
+      uploaded: () => new Promise<Response>((resolve) => photos.push(resolve)),
+      disconnected: () => Response.json({ profile: { ...profile, memberful: CODES }, transferId: SAVED_LINK } satisfies ProfileAnswer),
+      connectedWithCode: () => Response.json({ profile: { ...profile, memberful: countess }, transferId: SAVED_LINK } satisfies ProfileAnswer),
+    });
+    vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:moon");
+    vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+    const { user } = showPage();
+    await loaded();
+    await user.upload(screen.getByLabelText("Upload avatar", { exact: false }), new File(["moon"], "moon.jpg", { type: "image/jpeg" }));
+    await waitFor(() => expect(photos).toHaveLength(1));
+    await user.type(within(memberful()!).getByLabelText("Password"), "analytical engine");
+    await user.click(within(memberful()!).getByRole("button", { name: "Disconnect Memberful" }));
+    const section = within(memberful()!);
+    await user.clear(await section.findByLabelText("Memberful email address"));
+    await user.type(section.getByLabelText("Memberful email address"), "countess@example.com");
+    await user.type(section.getByLabelText("Password"), "analytical engine");
+    await user.click(section.getByRole("button", { name: "Email me a code" }));
+    await user.type(await section.findByLabelText("Code"), "12345678");
+    await user.click(section.getByRole("button", { name: "Connect Memberful" }));
+    await waitFor(() => expect(memberful()).toHaveTextContent("Connected as Ada King (countess@example.com). You sign in with Memberful."));
+
+    await act(async () => photos[0]!(Response.json({ profile: { ...profile, avatarUrl: UPLOADED, avatar: true, memberful: CONNECTED }, transferId: SAVED_LINK } satisfies ProfileAnswer)));
+    await waitFor(() => expect(screen.getByRole("img", { name: "Your avatar" })).toHaveAttribute("src", UPLOADED));
+    expect(memberful()).toHaveTextContent("Connected as Ada King (countess@example.com). You sign in with Memberful.");
+  });
+
   it("keeps showing it connected once a code connects it, when a photo or a save answers late without it", async () => {
     // A photo picked, or a save sent, before the code can answer after it, as the profile was before.
     const photos: Array<(response: Response) => void> = [];
