@@ -227,13 +227,24 @@ test("the longest tagline fits the phone under a long name, in a member's settin
   if ((await conversations.evaluate((sidebar) => sidebar.getBoundingClientRect().width)) >= 280) expect(await linesOf(tagline)).toBe(1);
 });
 
-test("the Custom styles page fits the phone, its navigation icons first, then a CSS field too big for iOS to zoom in on", async ({ page, screenIsFine }) => {
+test("the Custom styles page fits the phone, its themes first, two to a row, then its navigation icons, then a CSS field too big for iOS to zoom in on", async ({ page, screenIsFine }) => {
   await useOwnAddress(page);
   await page.goto("/account/custom_styles/edit");
   await signInAsAdministrator(page);
   const css = page.getByRole("textbox", { name: "Custom CSS" });
   await expect(css).toBeEnabled();
-  await expect(page.getByRole("region", { name: "Navigation icons" }).getByRole("button", { name: "Choose Home icon" })).toBeInViewport();
+  const [theme, icons] = [page.getByRole("region", { name: "Theme" }), page.getByRole("region", { name: "Navigation icons" })];
+  await expect(theme.getByRole("heading", { name: "Theme" })).toBeInViewport();
+  expect((await theme.boundingBox())!.y).toBeLessThan((await icons.boundingBox())!.y);
+  const themes = theme.getByRole("radio");
+  await themes.first().scrollIntoViewIfNeeded();
+  const [basic, ember] = await Promise.all([themes.nth(0).boundingBox(), themes.nth(1).boundingBox()]);
+  expect(ember!.y).toBe(basic!.y);
+  await screenIsFine();
+
+  const homeIcon = icons.getByRole("button", { name: "Choose Home icon" });
+  await homeIcon.scrollIntoViewIfNeeded();
+  await expect(homeIcon).toBeInViewport();
   await screenIsFine();
 
   await css.scrollIntoViewIfNeeded();

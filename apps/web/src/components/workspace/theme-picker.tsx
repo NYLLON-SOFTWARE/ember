@@ -56,7 +56,12 @@ export function ThemePicker({ name, labelledBy, describedBy, picked, workspaceTh
   return (
     <fieldset aria-labelledby={labelledBy} aria-describedby={describedBy} disabled={disabled} className="grid min-w-0 grid-cols-[repeat(auto-fill,minmax(8.5rem,1fr))] gap-x-3 gap-y-4 max-md:grid-cols-2">
       {THEME_NAMES.map((theme) => (
-        <label key={theme} className="flex min-w-0 cursor-pointer flex-col gap-2 has-disabled:cursor-default has-disabled:opacity-50">
+        // For fingers, the label reaches far enough past the button, to its side and below its name, for
+        // a fingertip on the button to land on the label, without moving what it shows.
+        <label
+          key={theme}
+          className="flex min-w-0 cursor-pointer flex-col gap-2 has-disabled:cursor-default has-disabled:opacity-50 touch:-ms-3.5 touch:-mb-3.5 touch:ps-3.5 touch:pb-3.5"
+        >
           {/* Outlined, so a swatch as light as the page has an edge, and the chosen one stands out. */}
           <ThemeSwatch theme={theme} className={cn("outline-1 outline-border", picked === theme && "outline-2 outline-offset-2 outline-foreground")} />
           <span className="flex min-w-0 items-start gap-2">

@@ -647,8 +647,14 @@
   }
 }
 
-/* A phone in landscape leaves the top bar out, so there the card keeps clear of the window's top edge too. */
+/*
+ * A phone in landscape leaves the top bar out, so there the card keeps clear of the window's top edge
+ * too, the header's row growing by as much, so the header stays whole above what scrolls under it.
+ */
 @media (width >= 56.3125rem) and (height < 31.25rem) and (pointer: coarse) {
+  :root[data-theme] [data-page-grid] {
+    grid-template-rows: calc(var(--spacing-header) + var(--theme-inset)) minmax(0, 1fr);
+  }
   :root[data-theme] [data-page-grid]::before {
     top: var(--theme-inset);
   }
