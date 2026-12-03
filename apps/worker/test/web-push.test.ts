@@ -212,7 +212,7 @@ describe("Who gets a push", () => {
     expect(claims.exp - Date.now() / 1000).toBeGreaterThan(12 * 60 * 60 - 60);
   });
 
-  it("has a push service keep an invitation's push as long as the invitation says, a minute, beside a message's four weeks, and as urgent", async () => {
+  it("has a push service keep an invitation's push as long as the invitation says, a minute, beside a message's four weeks, and as urgent, saying it's a huddle's", async () => {
     const receiver = await pushBrowser();
     const { send, sent } = pushService();
     const invitation: InvitationPush = { ...messagePush(invitationPayload("dm", { kind: "direct", name: null }, "David"), ["https://fcm.googleapis.com/fcm/send/invitation", receiver, 2]), ttl: INVITATION_TTL_SECONDS };
@@ -225,7 +225,7 @@ describe("Who gets a push", () => {
     expect(headersTo("message")).toEqual({ "Content-Type": "application/octet-stream", TTL: "2419200", Urgency: "high", "Content-Encoding": "aes128gcm" });
     expect(headersTo("invitation")).toEqual({ "Content-Type": "application/octet-stream", TTL: "60", Urgency: "high", "Content-Encoding": "aes128gcm" });
     const { plaintext } = await receiver.read(sent.find(([endpoint]) => endpoint.endsWith("/invitation"))![1].body as Uint8Array);
-    expect(JSON.parse(gemMessage(plaintext))).toEqual({ title: "David", options: { body: "Invites you to a huddle", icon: "/account/logo", data: { path: "/rooms/dm", badge: 2 } } });
+    expect(JSON.parse(gemMessage(plaintext))).toEqual({ title: "David", options: { body: "Invites you to a huddle", icon: "/account/logo", data: { path: "/rooms/dm", badge: 2, huddle: true } } });
   });
 
   it("names VAPID_SUBJECT as whom the push service may contact, when it's set", async () => {

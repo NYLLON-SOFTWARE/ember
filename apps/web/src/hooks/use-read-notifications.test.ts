@@ -3,8 +3,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { closeNotificationsOf, useReadNotifications } from "./use-read-notifications";
 
 /** A notification the service worker shows, of the page its push opens, and whether it has been closed. */
-function notification(path: string) {
-  const shown = { data: { path, badge: 1 }, closed: false, close: () => void (shown.closed = true) };
+function notification(path: string, { huddle = false } = {}) {
+  const shown = { data: { path, badge: 1, ...(huddle && { huddle: true }) }, closed: false, close: () => void (shown.closed = true) };
   return shown;
 }
 
@@ -30,6 +30,19 @@ describe("Notifications of rooms read", () => {
 
     await closeNotificationsOf(["general", "random"]);
     expect([general.closed, design.closed, thread.closed, report.closed]).toEqual([true, false, false, false]);
+  });
+
+  it("leaves an invitation into a read room's huddle, which reading the room says nothing of", async () => {
+    const message = notification("/rooms/dm");
+    const invitation = notification("/rooms/dm", { huddle: true });
+    showing([message, invitation]);
+    const { rerender } = renderHook(({ read }) => useReadNotifications(read), { initialProps: { read: ["dm"] } });
+    await waitFor(() => expect(message.closed).toBe(true));
+
+    // Another room is read, as a message in it marks it and it's read again, and the invitation stays.
+    rerender({ read: ["dm", "general"] });
+    await closeNotificationsOf(["dm"]);
+    expect(invitation.closed).toBe(false);
   });
 
   it("closes them as rooms are read, once the list has come, and again as more are", async () => {

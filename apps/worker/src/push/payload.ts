@@ -1,4 +1,4 @@
-import { threadPath, type RoomId, type RoomKind } from "@ember/protocol";
+import { threadPath, type PushData, type RoomId, type RoomKind } from "@ember/protocol";
 import { REPORTS_PATH, type ReportReason, type ReportSubject } from "@ember/protocol/reports";
 
 // What a push says, of a new message or of an invitation into a huddle, for the service worker to show as it is.
@@ -80,10 +80,10 @@ export function reportPayload(reporterName: string, subjectName: string, subject
 /**
  * The push as the service worker reads it, with the count `badge` sets the app's badge to, in the order
  * and escaping Campfire's `encoded_message` writes it, which `JSON.stringify`'s match. Its icon is the
- * workspace's logo.
+ * workspace's logo. An invitation into a huddle says so after them, as no push of Campfire's does.
  */
-export const encodedPush = ({ title, body, path }: PushPayload, badge: number): string =>
-  JSON.stringify({ title, options: { body, icon: "/account/logo", data: { path, badge } } });
+export const encodedPush = ({ title, body, path }: PushPayload, badge: number, invitation = false): string =>
+  JSON.stringify({ title, options: { body, icon: "/account/logo", data: { path, badge, ...(invitation && { huddle: true }) } satisfies PushData } });
 
 const ELLIPSIS = "…";
 
