@@ -54,6 +54,7 @@ import {
   type User,
   type UserId,
   type UserStatus,
+  THREADS_LISTED,
 } from "@ember/protocol";
 import {
   ANSWER_LENGTHS,
@@ -725,6 +726,8 @@ export interface SidebarRooms {
   invitationRoomId: RoomId | null;
   /** How many open reports an active administrator sees, which leave out the reports of them, or else null. */
   openReports: number | null;
+  /** How many of the threads they follow are unread (`UNREAD_THREADS`). */
+  unreadThreads: number;
 }
 
 interface BlockedRow {
@@ -793,6 +796,8 @@ export interface AppliedEvents {
   webhooks: MessageWebhook[];
   /** The new messages @ember and the agents are to answer, oldest first, each agent mentioned once. */
   asks: AssistantAsk[];
+  /** Whose followed threads' marks changed, with how many of their threads are unread now (`UNREAD_THREADS`). */
+  threads: Map<UserId, number>;
 }
 
 /**
@@ -1941,6 +1946,11 @@ interface UserIdRow {
 
 const userIdsOf = (rows: UserIdRow[]) => rows.map((row) => row.user_id);
 
+/** Someone whose followed thread changed, and whether how many threads they have unread may have with it. */
+interface RecountRow extends UserIdRow {
+  recount: number;
+}
+
 /** A new message's pushes, from the subscriptions `MESSAGE_PUSHES` found for it: none when it found none. */
 function messagePushes(roomId: RoomId, { message }: RoomEvent, rows: PushRow[]): MessagePush[] {
   if (rows.length === 0) return [];
@@ -2639,6 +2649,70 @@ export const MARK_READ = `UPDATE memberships SET unread_at = NULL, unread_count 
   RETURNING user_id, unread_at, unread_count, mention_count`;
 
 /**
+ * Follows the thread of message ?2 in room ?1 for those of its members a JSON list ?6 names, who follow it
+ * (`PushedMessage.followerIds`), as a reply to it by ?4, numbered ?7 and written at ?3, comes: marking it
+ * unread for each of them but its author and those a JSON list ?5 names, who are viewing it, and read
+ * for those, who've seen every reply. Nobody who joined the room after the reply was written, nor who has
+ * blocked its author, and nothing once the Workspace has applied the reply. Answers whom it followed for,
+ * and whether that may have changed how many threads they have unread: a first unread reply, or a read.
+ */
+export const FOLLOW_REPLY = `INSERT INTO thread_follows (user_id, room_id, thread_id, replied_at, unread_at, unread_count)
+  SELECT user_id, ?1, ?2, ?3, CASE WHEN seen THEN NULL ELSE ?3 END, CASE WHEN seen THEN 0 ELSE 1 END FROM (
+    SELECT memberships.user_id, (memberships.user_id = ?4 OR memberships.user_id IN (SELECT value FROM json_each(?5))) AS seen FROM memberships
+    WHERE memberships.room_id = ?1 AND memberships.user_id IN (SELECT value FROM json_each(?6)) AND memberships.created_at <= ?3
+      AND ?7 > (SELECT applied_seq FROM rooms WHERE id = ?1) AND NOT ${blockedBy("?4")}
+  ) WHERE true
+  ON CONFLICT (user_id, room_id, thread_id) DO UPDATE SET replied_at = max(thread_follows.replied_at, excluded.replied_at),
+    unread_at = CASE WHEN excluded.unread_at IS NULL THEN NULL ELSE coalesce(thread_follows.unread_at, excluded.unread_at) END,
+    unread_count = CASE WHEN excluded.unread_at IS NULL THEN 0 ELSE thread_follows.unread_count + 1 END
+  RETURNING user_id, unread_count <= 1 AS recount`;
+
+/**
+ * Clears ?2's mark on the thread of message ?3 in room ?1 as they open it, in a read numbered ?4, unless
+ * the Workspace has applied it. Answers ?2 when there was a mark to clear.
+ */
+export const READ_THREAD = `UPDATE thread_follows SET unread_at = NULL, unread_count = 0
+  WHERE user_id = ?2 AND room_id = ?1 AND thread_id = ?3 AND unread_at IS NOT NULL AND ?4 > (SELECT applied_seq FROM rooms WHERE id = ?1)
+  RETURNING user_id, 1 AS recount`;
+
+/**
+ * Forgets who follows the thread of message ?2 in room ?1, deleted for good with its replies in an event
+ * numbered ?3, unless the Workspace has applied it. Answers those it had unread, whose count it changes.
+ */
+export const FORGET_THREAD = `DELETE FROM thread_follows
+  WHERE room_id = ?1 AND thread_id = ?2 AND ?3 > (SELECT applied_seq FROM rooms WHERE id = ?1)
+  RETURNING user_id, unread_at IS NOT NULL AS recount`;
+
+/**
+ * How many of the threads they follow are unread for each of the people a JSON list ?1 names: those with
+ * a reply they haven't seen, in the rooms they haven't hidden, as the sidebar's Threads row counts them.
+ */
+export const UNREAD_THREADS = `SELECT ids.value AS user_id, (
+    SELECT count(*) FROM thread_follows JOIN memberships ON memberships.room_id = thread_follows.room_id AND memberships.user_id = thread_follows.user_id
+      WHERE thread_follows.user_id = ids.value AND thread_follows.unread_at IS NOT NULL AND memberships.involvement <> 'invisible'
+  ) AS unread
+  FROM json_each(?1) AS ids`;
+
+/** Who has a thread they follow in room ?1 unread. */
+const UNREAD_THREAD_FOLLOWERS = `SELECT DISTINCT user_id FROM thread_follows WHERE room_id = ?1 AND unread_at IS NOT NULL`;
+
+/** A thread someone follows, by its room and message, with how many replies they haven't seen. */
+export interface ThreadFollow {
+  roomId: RoomId;
+  threadId: string;
+  unread: number;
+}
+
+/**
+ * The threads ?1 follows in the rooms they're in and haven't hidden, the latest reply first, up to ?2 of
+ * them, read from the end of their index by reply time.
+ */
+const FOLLOWED_THREADS = `SELECT thread_follows.room_id AS roomId, thread_follows.thread_id AS threadId, thread_follows.unread_count AS unread
+  FROM thread_follows JOIN memberships ON memberships.room_id = thread_follows.room_id AND memberships.user_id = thread_follows.user_id
+  WHERE thread_follows.user_id = ?1 AND memberships.involvement <> 'invisible'
+  ORDER BY thread_follows.replied_at DESC LIMIT ?2`;
+
+/**
  * Everyone in DM ?1, to tell of a message in it, numbered ?2, that the Workspace hasn't applied yet,
  * and nobody for any other room or a message applied before.
  */
@@ -2782,6 +2856,19 @@ function mentionCountsOf(roomId: RoomId, { seq, userId, at, threadOnly, message 
   if (notifiesEveryone(message)) return statement(COUNT_ROOM_MENTION, roomId, userId, seeing, seq, at);
   const mentioned = mentionedBy(message, activeIds);
   return mentioned.length > 0 ? statement(COUNT_MENTIONS, roomId, userId, seeing, seq, JSON.stringify(mentioned), at) : null;
+}
+
+/**
+ * What changes the marks of the threads the people following a thread there have, for an event in room
+ * `roomId`, with `seeing`, who is viewing what it's in: a reply marks its thread for them (`FOLLOW_REPLY`),
+ * someone opening a thread clears its mark for them (`READ_THREAD`), and a thread deleted for good is
+ * forgotten (`FORGET_THREAD`). Null for anything else, and for a reply deleted since, whose followers the
+ * room no longer says.
+ */
+function threadMarkOf(roomId: RoomId, { seq, kind, userId, at, message, threadId }: RoomEvent, seeing: string): Statement | null {
+  if (threadId !== undefined) return kind === "thread-gone" ? statement(FORGET_THREAD, roomId, threadId, seq) : statement(READ_THREAD, roomId, userId, threadId, seq);
+  if (message?.parentId === undefined) return null;
+  return statement(FOLLOW_REPLY, roomId, message.parentId, at, userId, seeing, JSON.stringify(message.followerIds ?? []), seq);
 }
 
 /** How many people are in room ?1 but ?2, those whose accounts are active, but bots, which no mention notifies. */
@@ -2966,7 +3053,7 @@ const ROOM_MEMBER = `SELECT users.name, users.role = ${ADMINISTRATOR} AS adminis
     AND EXISTS (SELECT 1 FROM memberships WHERE memberships.room_id = ?1 AND memberships.user_id = users.id)`;
 
 /** Whether a room's event is a new message: anyone's, or a bot's reply to a webhook delivery. */
-const isNewMessage = ({ kind }: RoomEvent) => kind !== "read";
+const isNewMessage = ({ kind }: RoomEvent) => kind === "message" || kind === "reply";
 
 /** Whether it's a new message in the room's timeline, as all but a reply sent only to its thread are. */
 const isRoomMessage = (event: RoomEvent) => isNewMessage(event) && !event.threadOnly;
@@ -5493,10 +5580,11 @@ export class WorkspaceStore {
    * starred, the huddles going on in their rooms, whom they've blocked, the workspace's first room, if
    * there is one yet and they're given the welcome card: an active administrator who hasn't dismissed it,
    * how many open reports they see, if they're an active administrator, and the sections, every one for
-   * an active administrator, or else the ones with a room of theirs.
+   * an active administrator, or else the ones with a room of theirs, and how many of the threads they
+   * follow are unread.
    */
   async roomsFor(userId: UserId): Promise<SidebarRooms> {
-    const [rows, [original], starred, [user], members, blocked, [reports], sections] = (await this.db.batch([
+    const [rows, [original], starred, [user], members, blocked, [reports], sections, [threads]] = (await this.db.batch([
       statement(ROOMS_FOR_USER, userId),
       statement(ORIGINAL_ROOM),
       statement(FAVORITES_FOR_USER, userId),
@@ -5505,7 +5593,8 @@ export class WorkspaceStore {
       statement(BLOCKED_BY_USER, userId),
       statement(OPEN_REPORTS_OF_ADMINISTRATOR, userId),
       statement(SECTIONS),
-    ])) as [SidebarRow[], Array<{ id: RoomId }>, Array<{ room_id: RoomId }>, SidebarUserRow[], DirectMemberRow[], BlockedRow[], Array<{ open: number }>, Section[]];
+      statement(UNREAD_THREADS, JSON.stringify([userId])),
+    ])) as [SidebarRow[], Array<{ id: RoomId }>, Array<{ room_id: RoomId }>, SidebarUserRow[], DirectMemberRow[], BlockedRow[], Array<{ open: number }>, Section[], Array<{ unread: number }>];
     const membersByRoom = Map.groupBy(members, (member) => member.room_id);
     return {
       rooms: rows.map((row) => sidebarRoom(row, membersByRoom.get(row.id))),
@@ -5517,6 +5606,7 @@ export class WorkspaceStore {
       huddleSounds: user ? huddleSoundsOf(user) : ALL_HUDDLE_SOUNDS,
       invitationRoomId: user?.invited === 1 ? (original?.id ?? null) : null,
       openReports: reports?.open ?? null,
+      unreadThreads: threads?.unread ?? 0,
     };
   }
 
@@ -5633,6 +5723,11 @@ export class WorkspaceStore {
   async pastHuddles(userId: UserId): Promise<PastHuddle[]> {
     const rows = await this.db.all<PastHuddleRow>(PAST_HUDDLES_FOR_USER, userId, PAST_HUDDLES_LISTED);
     return rows.map((row) => ({ ...row, userIds: JSON.parse(row.userIds) as UserId[] }));
+  }
+
+  /** The threads `userId` follows in the rooms they haven't hidden, the latest reply first, up to `THREADS_LISTED` (`FOLLOWED_THREADS`). */
+  async followedThreads(userId: UserId): Promise<ThreadFollow[]> {
+    return this.db.all<ThreadFollow>(FOLLOWED_THREADS, userId, THREADS_LISTED);
   }
 
   /**
@@ -5836,8 +5931,16 @@ export class WorkspaceStore {
     const applied = events.map((event) => {
       const { seq, kind, userId, at } = event;
       const seeing = event.viewerIds === undefined ? viewers : JSON.stringify(event.viewerIds);
-      const mark = isNewMessage(event) ? (event.threadOnly ? null : statement(MARK_UNREAD, at, roomId, userId, seeing, seq)) : statement(MARK_READ, roomId, userId, seq);
+      const mark = isNewMessage(event)
+        ? event.threadOnly
+          ? null
+          : statement(MARK_UNREAD, at, roomId, userId, seeing, seq)
+        : event.threadId === undefined
+          ? statement(MARK_READ, roomId, userId, seq)
+          : null;
       const marks = mark && statements.push(mark) - 1;
+      const threadMark = threadMarkOf(roomId, event, seeing);
+      const followed = threadMark && statements.push(threadMark) - 1;
       const counting = mentionCountsOf(roomId, event, seeing, activeIds);
       const mentioned = counting && statements.push(counting) - 1;
       const mentions = event.message ? JSON.stringify(event.message.mentionIds) : null;
@@ -5847,7 +5950,7 @@ export class WorkspaceStore {
       // A bot's reply is never delivered to webhooks, as Campfire posts one without delivering it, nor is
       // @ember's answer, which is a reply too.
       const bots = kind === "message" && mentions !== null ? statements.push(statement(MESSAGE_BOTS, roomId, userId, mentions, seq)) - 1 : null;
-      return { event, marks, mentioned, pushes, notified, bots };
+      return { event, marks, mentioned, pushes, notified, bots, followed };
     });
     const told = statements.length;
     statements.push(...(message ? [statement(TOLD_OF_DIRECT_MESSAGE, roomId, message.seq), statement(APPLIED_WITH_MESSAGE, last, roomId, messageAt!)] : [statement(APPLIED, last, roomId)]));
@@ -5868,7 +5971,21 @@ export class WorkspaceStore {
     const deliveries = applied.flatMap(({ event, bots: at }) => (at === null ? [] : messageDeliveries(event, results[at] as MessageBotRow[])));
     const webhooks = deliveries.flatMap(({ answers, ...delivery }) => (answers ? [] : [delivery]));
     const asks = deliveries.flatMap(({ answers, ...ask }) => (answers ? [ask] : []));
-    return { marks, active: toldIds.length > 0 ? { at: messageAt!, userIds: toldIds } : null, pushes, notifications, webhooks, asks };
+    const recounted = applied.flatMap(({ followed: at }) => (at === null ? [] : (results[at] as RecountRow[]).flatMap((row) => (row.recount ? [row.user_id] : []))));
+    const threads = await this.unreadThreadsOf(recounted);
+    return { marks, active: toldIds.length > 0 ? { at: messageAt!, userIds: toldIds } : null, pushes, notifications, webhooks, asks, threads };
+  }
+
+  /** How many of the threads they follow are unread for each of `userIds` (`UNREAD_THREADS`), each once, and for nobody without them. */
+  async unreadThreadsOf(userIds: UserId[]): Promise<Map<UserId, number>> {
+    if (userIds.length === 0) return new Map();
+    const rows = await this.db.all<{ user_id: UserId; unread: number }>(UNREAD_THREADS, JSON.stringify([...new Set(userIds)]));
+    return new Map(rows.map((row) => [row.user_id, row.unread]));
+  }
+
+  /** Who has a thread they follow in room `roomId` unread (`UNREAD_THREAD_FOLLOWERS`). */
+  async unreadThreadFollowers(roomId: RoomId): Promise<UserId[]> {
+    return userIdsOf(await this.db.all<UserIdRow>(UNREAD_THREAD_FOLLOWERS, roomId));
   }
 
   /** Whether push subscription `id` is still saved, for someone active whose notifications aren't paused (`PUSHABLE`). */

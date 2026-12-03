@@ -1,12 +1,12 @@
 import { useContext, useId, useMemo, type MouseEvent, type ReactNode } from "react";
 import type { Favorites, LiveHuddle, Me, RoomId, Section, SidebarRoom, SidebarSection, UserId } from "@ember/protocol";
-import { ChatPlusIn, Headset, NavArrowDown, NavArrowRight, StarSolid } from "@/components/icons/iconoir";
+import { ChatPlusIn, Headset, MessageText, NavArrowDown, NavArrowRight, StarSolid } from "@/components/icons/iconoir";
 import { RoomIcon } from "@/components/icons/room-icon";
 import { PageLink } from "@/components/page-link";
 import { useAccount } from "@/hooks/use-account";
 import { PeopleContext, useNameOf, usePausedUntil, usePresenceOf, type Presence } from "@/hooks/use-directory";
 import { useFoldedSections } from "@/hooks/use-folded-sections";
-import { HUDDLES_PATH, NEW_DIRECT_PATH, roomPath } from "@/hooks/use-route";
+import { HUDDLES_PATH, NEW_DIRECT_PATH, roomPath, THREADS_PATH } from "@/hooks/use-route";
 import { useStarOrder } from "@/hooks/use-star-order";
 import { membersShown } from "@/lib/directs";
 import { huddlesGoingOn } from "@/lib/huddle-list";
@@ -74,6 +74,10 @@ interface Props {
   huddles: Record<RoomId, LiveHuddle>;
   /** Whether the Huddles page is the one showing, which Huddles, over the rooms, goes to. */
   onHuddles: boolean;
+  /** How many of the threads they follow have a reply they haven't seen, which Threads counts. */
+  unreadThreads?: number;
+  /** Whether the Threads page is the one showing, which Threads goes to. */
+  onThreads?: boolean;
   currentRoomId: string | null;
   /** Whether Activity is on, which shows only the rows marked unread. */
   unreadOnly: boolean;
@@ -96,7 +100,8 @@ interface Props {
  * The conversation list: rooms, then DMs, under the workspace name, and under that in small type the
  * tagline an administrator gave it, if it has one. Where huddles are on, Huddles comes over the rooms, as
  * in Slack's sidebar: it goes to the Huddles page, and counts the huddles going on in the rooms and DMs
- * they haven't hidden. The starred rooms come first, then the ones the
+ * they haven't hidden. Threads comes over Huddles, as Slack's does: it goes to the Threads page, and
+ * counts the threads they follow with a reply they haven't seen. The starred rooms come first, then the ones the
  * shared order ranks, in its order, then the rest in the order they were put in them, so a new room
  * comes last, and a starred room's row ends with a star, with no grip, both as the project's owner
  * chose: held, the row can be dragged among the other starred rows, or moved with Alt and an arrow
@@ -129,6 +134,8 @@ export function Sidebar({
   sections,
   huddles,
   onHuddles,
+  unreadThreads = 0,
+  onThreads = false,
   currentRoomId,
   unreadOnly,
   agents,
@@ -227,6 +234,8 @@ export function Sidebar({
       </hgroup>
       <DrawerSearchField workspaceName={workspaceName} />
 
+      {/* With Activity on, Threads stays while a thread is unread, as a room marked unread does. */}
+      {(!unreadOnly || unreadThreads > 0) && <ThreadsRow current={onThreads} unread={unreadThreads} />}
       {huddlesOn && !unreadOnly && <HuddlesRow current={onHuddles} goingOn={goingOn} />}
 
       <section aria-label="Rooms" className="flex flex-col">
@@ -352,6 +361,27 @@ function HuddlesRow({ current, goingOn }: { current: boolean; goingOn: number })
           {goingOn > 99 ? "99+" : goingOn}
         </span>
       )}
+    </PageLink>
+  );
+}
+
+/**
+ * Threads: a row as Huddles' is, with the icon Reply in thread has, which goes to the Threads page, bold
+ * while a thread they follow has a reply they haven't seen, ending with how many such threads there are
+ * on a pill in the theme's badge colors, as a DM counts its unread messages.
+ */
+function ThreadsRow({ current, unread }: { current: boolean; unread: number }) {
+  return (
+    <PageLink
+      href={THREADS_PATH}
+      aria-current={current ? "page" : undefined}
+      // Named in one piece with its count, which is hidden, since a number alone says nothing of what it counts.
+      aria-label={unread > 0 ? `Threads, ${unread} unread` : undefined}
+      className={cn(ROW, unread > 0 && "font-[650]")}
+    >
+      <MessageText className="w-[18px] shrink-0 text-muted-foreground" />
+      <span className="truncate">Threads</span>
+      {unread > 0 && <UnreadCount count={unread} className="ml-auto" />}
     </PageLink>
   );
 }
@@ -543,9 +573,9 @@ const COUNT = "inline-flex h-[18px] min-w-[18px] shrink-0 items-center justify-c
 const shownCount = (count: number) => (count > 99 ? "99+" : count);
 
 /** How many messages have come in a DM since it was marked unread, on a pill in the theme's badge colors, as the rail's Activity counts. */
-function UnreadCount({ count }: { count: number }) {
+function UnreadCount({ count, className }: { count: number; className?: string }) {
   return (
-    <span aria-hidden="true" className={cn(COUNT, "bg-badge text-badge-foreground")}>
+    <span aria-hidden="true" className={cn(COUNT, "bg-badge text-badge-foreground", className)}>
       {shownCount(count)}
     </span>
   );

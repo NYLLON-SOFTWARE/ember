@@ -102,6 +102,7 @@ import {
   type ThemeChoice,
   type SentTestEmail,
   type Sidebar,
+  type FollowedThreads,
   type StartedDirect,
   type TurnstileSettings,
   type UserId,
@@ -226,7 +227,7 @@ import { RECOVERY_PATH, resetPassword } from "./recovery";
 import { releaseCheck } from "./releases";
 import { urlOf } from "./request-url";
 import { taggedAddress } from "./revocations";
-import { clearSearches, recordSearch, searchMessages } from "./searches";
+import { clearSearches, readNow, recordSearch, searchMessages } from "./searches";
 import { isOnboardedToEmailSending } from "./sending-domain";
 import { checkSetup, firstRun, isSetupPath, setupAccessOf, setupPage, setupPlaceholdersOf } from "./setup";
 import { closedAtOnce } from "./sockets";
@@ -1241,6 +1242,23 @@ async function pastHuddles(request: Request, env: Env): Promise<Response> {
 }
 
 /**
+ * `GET /api/threads`: the threads the signed-in person follows in the rooms they're in and haven't hidden,
+ * the latest reply first, each with its message as its room has it now, which the Threads page lists. A
+ * thread whose message its room no longer has is left out.
+ */
+async function followedThreads(request: Request, env: Env): Promise<Response> {
+  const credentials = await credentialsOf(request, env);
+  const follows = credentials && (await workspace(env).followedThreads(credentials));
+  if (!follows) return problem(401, "Not signed in");
+  const messages = new Map((await readNow(env, follows.map(({ roomId, threadId }) => ({ roomId, messageId: threadId })))).map((message) => [message.id, message]));
+  const threads = follows.flatMap(({ roomId, threadId, unread }) => {
+    const message = messages.get(threadId);
+    return message && message.roomId === roomId ? [{ roomId, message, unread }] : [];
+  });
+  return json({ threads } satisfies FollowedThreads);
+}
+
+/**
  * Everyone in the workspace, deactivated and banned people too, with their avatars' addresses, for
  * the app to show people by, but the AI agents only administrators' direct messages reach, which only
  * an administrator is listed. No cache keeps it, as none keeps the sidebar, so the app keeps its own copy.
@@ -1739,6 +1757,7 @@ function apiAction(request: Request, env: Env, pathname: string): (() => Respons
   if (pathname === "/api/users/me/theme" && request.method === "PUT") return () => chooseTheme(request, env);
   if (pathname === "/api/users/me/notifications-pause" && request.method === "PUT") return () => pauseNotifications(request, env);
   if (pathname === "/api/huddles" && request.method === "GET") return () => pastHuddles(request, env);
+  if (pathname === "/api/threads" && request.method === "GET") return () => followedThreads(request, env);
   const ownAppSignIn = pathname.match(/^\/api\/users\/me\/apps\/([^/]+)\/sign-in$/);
   if (ownAppSignIn && request.method === "POST") return () => beginOwnAppSignIn(request, env, ownAppSignIn[1]!);
   if (ownAppSignIn && request.method === "DELETE") return () => signOutOfApp(request, env, ownAppSignIn[1]!);

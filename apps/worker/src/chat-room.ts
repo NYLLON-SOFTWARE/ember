@@ -450,6 +450,9 @@ export const UNFINISHED_UPLOAD_KEPT_MS = 24 * 60 * 60 * 1000;
 /** How long a deleted room waits to erase itself again when R2 couldn't delete its files. */
 const ERASE_RETRY_MS = 5 * 60 * 1000;
 
+/** Who has opened which thread, in one string, for `threadReaders`: ids never hold a space. */
+const threadKey = (userId: UserId, threadId: string) => `${userId} ${threadId}`;
+
 /** What sends each of a room's logs (see `couriersFor`). */
 interface Couriers {
   /** Sends the Workspace the room's events, which it marks the room unread and read by. */
@@ -506,6 +509,11 @@ export class ChatRoom extends DurableObject<Env> {
    * isn't logged.
    */
   private readonly readers = new Set<UserId>();
+  /**
+   * Who has opened which thread since the room's latest reply, each as `threadKey` names them, as `readers`
+   * keeps who has read the room: only a reply marks a thread unread for its followers.
+   */
+  private readonly threadReaders = new Set<string>();
   /**
    * Who was viewing the room as each of its new messages in the room came, by the message's id, until its
    * event goes to the Workspace, with who was viewing its thread, for a reply sent to the room too.
@@ -1342,13 +1350,15 @@ export class ChatRoom extends DurableObject<Env> {
         const [thread, cards] = await Promise.all([store.thread(frame.parentId, HISTORY_PAGE_SIZE), this.waitingCallsFor(store.roomId).cardsFor(user.id)]);
         // With the cards of the calls asked in the thread that wait on them, as a welcome brings the room's.
         const ephemeral = isOutdated(ws) ? [] : cards.filter((message) => message.parentId === frame.parentId);
-        return this.send(ws, { type: "thread.opened", parentId: frame.parentId, ...thread, ...(ephemeral.length > 0 && { ephemeral }) });
-      }
-      case "thread.close": {
-        const { thread, ...attachment } = ws.deserializeAttachment() as Attachment;
-        if (thread === frame.parentId) ws.serializeAttachment(attachment satisfies Attachment);
+        this.send(ws, { type: "thread.opened", parentId: frame.parentId, ...thread, ...(ephemeral.length > 0 && { ephemeral }) });
+        // Opening a thread the room has in a shown tab reads it, once the thread is on its way.
+        if (attachment.visible && thread.parent) await this.readThread(store.roomId, user.id, frame.parentId);
+        // One it hasn't is no thread to view, nor to read as the tab is shown again.
+        if (!thread.parent) this.closeThread(ws, frame.parentId);
         return;
       }
+      case "thread.close":
+        return this.closeThread(ws, frame.parentId);
       case "thread.before": {
         const { messages, hasMore } = await store.repliesBefore(frame.parentId, frame.before, frame.limit ?? HISTORY_PAGE_SIZE);
         return this.send(ws, { type: "thread.history", parentId: frame.parentId, before: frame.before, messages, hasMore });
@@ -1358,6 +1368,8 @@ export class ChatRoom extends DurableObject<Env> {
         ws.serializeAttachment({ ...attachment, visible: frame.visible, heardAt: Date.now() } satisfies Attachment);
         // Coming back to a tab showing the room reads it.
         if (frame.visible && !attachment.apart) await this.read(store.roomId, user.id);
+        // And the thread it has open.
+        if (frame.visible && attachment.thread !== undefined) await this.readThread(store.roomId, user.id, attachment.thread);
         return;
       }
       case "card.click": {
@@ -1543,6 +1555,7 @@ export class ChatRoom extends DurableObject<Env> {
     const notifying = await this.notifying(store.roomId, user, body, posting);
     // Before the batch, which on D1 may save the message even when it fails.
     if (!inThread || inThread.alsoSend) this.readers.clear();
+    if (inThread) this.threadReaders.clear();
     const { message, seq, parent } = await store.create(sortableId(), clientMessageId, user, notifying, now, kind, posted, inThread);
     if (!inThread || inThread.alsoSend) this.seenBy.set(message.id, this.viewersOfNew(inThread));
     this.broadcast({ type: "message.created", message, seq });
@@ -1696,13 +1709,16 @@ export class ChatRoom extends DurableObject<Env> {
   /**
    * Deletes each message `ids` names, as `MessageStore.delete` does, telling everyone in the room, and
    * the Workspace's list of the huddles that are over when a huddle's message is deleted, or its thread
-   * loses replies. The room's message of its huddle stays deleted when it's one of them, though the room
-   * has yet to hear that it was written (./huddles/message.ts).
+   * loses replies, and the Workspace that the threads of those deleted for good are gone. The room's
+   * message of its huddle stays deleted when it's one of them, though the room has yet to hear that it
+   * was written (./huddles/message.ts).
    */
   private async deleteEach(store: MessageStore, ids: string[]): Promise<void> {
     const deletion = await store.delete(ids);
     this.broadcastDeletion(deletion);
-    if (deletion.huddles) this.couriersFor(store.roomId).huddles.deliver();
+    const couriers = this.couriersFor(store.roomId);
+    if (deletion.deletedIds.length > 0) couriers.workspace.deliver();
+    if (deletion.huddles) couriers.huddles.deliver();
     await this.huddleMessage.deleted(deletion.deletedIds);
   }
 
@@ -1866,6 +1882,24 @@ export class ChatRoom extends DurableObject<Env> {
     await this.logFor(roomId).read(userId, new Date().toISOString());
     this.readers.add(userId);
     this.couriersFor(roomId).workspace.deliver();
+  }
+
+  /**
+   * Logs that `userId` has opened the thread of the message `threadId` names in a shown tab, unless they
+   * have since its latest reply, for the Workspace to clear the thread's mark, and sends it the log.
+   */
+  private async readThread(roomId: RoomId, userId: UserId, threadId: string): Promise<void> {
+    const key = threadKey(userId, threadId);
+    if (this.threadReaders.has(key)) return;
+    await this.logFor(roomId).readThread(userId, threadId, new Date().toISOString());
+    this.threadReaders.add(key);
+    this.couriersFor(roomId).workspace.deliver();
+  }
+
+  /** Stops the socket `ws` viewing the thread of the message `parentId` names, if it still is. */
+  private closeThread(ws: WebSocket, parentId: string): void {
+    const { thread, ...attachment } = ws.deserializeAttachment() as Attachment;
+    if (thread === parentId) ws.serializeAttachment(attachment satisfies Attachment);
   }
 
   /**

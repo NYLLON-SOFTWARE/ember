@@ -509,6 +509,51 @@ describe("Rooms with a huddle", () => {
   });
 });
 
+describe("Threads, over the rooms", () => {
+  const threadsRow = () => screen.queryByRole("link", { name: /^Threads/ });
+
+  afterEach(() => history.replaceState(null, "", "/"));
+
+  it("is a row under the search field, with Reply in thread's icon, which goes to the Threads page", async () => {
+    renderSidebar();
+    const row = threadsRow()!;
+    expect(row).toHaveAttribute("href", "/threads");
+    expect(row).toHaveAccessibleName("Threads");
+    expect(row.querySelector("svg")).toHaveClass("iconoir-message-text", "text-muted-foreground");
+    expect(row).not.toHaveAttribute("aria-current");
+    expect(row.previousElementSibling).toBe(screen.getByRole("button", { name: "Search Ember" }));
+    expect(row.nextElementSibling).toBe(screen.getByRole("region", { name: "Rooms" }));
+    expect(row).toHaveClass("min-h-9", "touch:min-h-11");
+
+    await userEvent.click(row);
+    expect(location.pathname).toBe("/threads");
+  });
+
+  it("is bold, ending with how many threads are unread on a pill in the theme's badge colors, which its name says too, while any is", () => {
+    const { rerender } = renderSidebar({ unreadThreads: 3 });
+    expect(threadsRow()).toHaveAccessibleName("Threads, 3 unread");
+    expect(threadsRow()).toHaveClass("font-[650]");
+    const count = threadsRow()!.lastElementChild!;
+    expect(count).toHaveTextContent(/^3$/);
+    expect(count).toHaveClass("ml-auto", "rounded-full", "bg-badge", "text-badge-foreground");
+    expect(count).toHaveAttribute("aria-hidden", "true");
+
+    rerender({ unreadThreads: 0 });
+    expect(threadsRow()).toHaveAccessibleName("Threads");
+    expect(threadsRow()).not.toHaveClass("font-[650]");
+    expect(Array.from(threadsRow()!.children).map((child) => child.textContent)).toEqual(["", "Threads"]);
+  });
+
+  it("is marked as the page that's open while the Threads page is, and stays while Activity lists what's unread only while a thread is", () => {
+    const { rerender } = renderSidebar({ onThreads: true });
+    expect(threadsRow()).toHaveAttribute("aria-current", "page");
+    rerender({ unreadOnly: true });
+    expect(threadsRow()).toBeNull();
+    rerender({ unreadOnly: true, unreadThreads: 1 });
+    expect(threadsRow()).toHaveAccessibleName("Threads, 1 unread");
+  });
+});
+
 describe("Huddles, over the rooms", () => {
   const WITH_HUDDLES: Account = { ...EMBER, huddles: true };
   /** A huddle with Grace in it. */
@@ -524,9 +569,9 @@ describe("Huddles, over the rooms", () => {
     expect(row).toHaveAccessibleName("Huddles");
     expect(row.querySelector("svg")).toHaveClass("iconoir-headset", "text-muted-foreground");
     expect(row).not.toHaveAttribute("aria-current");
-    // Under the search field the drawer has there.
-    expect(row.previousElementSibling).toBe(screen.getByRole("button", { name: "Search Ember" }));
-    expect(row.previousElementSibling?.previousElementSibling?.tagName).toBe("HGROUP");
+    // Under Threads, which is under the search field the drawer has there.
+    expect(row.previousElementSibling).toBe(screen.getByRole("link", { name: "Threads" }));
+    expect(row.previousElementSibling?.previousElementSibling).toBe(screen.getByRole("button", { name: "Search Ember" }));
     expect(row.nextElementSibling).toBe(screen.getByRole("region", { name: "Rooms" }));
     // As tall as a room's row, and for a fingertip.
     expect(row).toHaveClass("min-h-9", "touch:min-h-11");

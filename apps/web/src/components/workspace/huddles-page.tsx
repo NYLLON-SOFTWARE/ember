@@ -217,7 +217,7 @@ function Over({ room, huddle, meId }: HuddleOver & { meId: UserId }) {
  * the headphones of a huddle's message are, and a DM's others' faces, one as a message shows it, or up to
  * four, two to a row.
  */
-function RoomTile({ room, meId, live = false }: { room: SidebarRoom; meId: UserId; live?: boolean }) {
+export function RoomTile({ room, meId, live = false }: { room: SidebarRoom; meId: UserId; live?: boolean }) {
   if (room.kind !== "direct") {
     return (
       <span aria-hidden className={cn("grid size-9 shrink-0 place-items-center rounded-[6px]", live ? "bg-positive text-white" : "bg-border text-message-muted")}>

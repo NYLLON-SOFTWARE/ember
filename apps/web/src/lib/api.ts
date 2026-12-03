@@ -73,6 +73,8 @@ import {
   type OpenSignUp,
   type PastHuddle,
   type PastHuddles,
+  type FollowedThread,
+  type FollowedThreads,
   type PasswordResetDone,
   type PasswordResetRequest,
   type PasswordResetWithCode,
@@ -1135,6 +1137,11 @@ export async function answerHuddleInvitation(roomId: RoomId): Promise<void> {
  */
 export async function fetchHuddles(): Promise<PastHuddle[]> {
   return (await request<PastHuddles>("/api/huddles")).huddles;
+}
+
+/** The threads this person follows, but for those in rooms they've hidden, the latest reply first, as the Threads page lists them. */
+export async function fetchThreads(): Promise<FollowedThread[]> {
+  return (await request<FollowedThreads>("/api/threads")).threads;
 }
 
 /** A copy of the people directory, and the ETag the server sent it with. */

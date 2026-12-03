@@ -1,5 +1,5 @@
 // The pages few visits need, Available Agents, Report, a huddle's preview, bar and view, the invitations into one, the
-// Huddles page, the composer's clip recorders, and first run's question about huddles, which load together apart from
+// Huddles and Threads pages, the composer's clip recorders, and first run's question about huddles, which load together apart from
 // the rest of the app (`rarePage` in workspace.tsx, `loadSetupHuddles` in setup-page.tsx, and the composer's clips).
 // Loading them apart would split what they share, the huddles' cameras among it, into a chunk of its own, and the
 // app's script with it (see oneAppScript in vite.config.ts).
@@ -26,4 +26,5 @@ export { PushSubscriptionsPage } from "./push-subscriptions-page";
 export { ReportDialog } from "./report-dialog";
 export { RoomSettingsPage } from "./room-settings-page";
 export { SearchPage } from "./search-page";
+export { ThreadsPage } from "./threads-page";
 export { WorkspaceSettingsPage } from "./workspace-settings-page";

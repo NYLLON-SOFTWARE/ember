@@ -2153,7 +2153,10 @@ describe("Conversations drawer on phones", () => {
     await user.tab();
     expect(within(drawer).getByRole("button", { name: "Search Analytical Engines" })).toHaveFocus();
     await user.tab();
+    expect(within(drawer).getByRole("link", { name: "Threads" })).toHaveFocus();
+    await user.tab();
     expect(within(drawer).getByRole("link", { name: /general/ })).toHaveFocus();
+    await user.tab({ shift: true });
     await user.tab({ shift: true });
     await user.tab({ shift: true });
     await user.tab({ shift: true });

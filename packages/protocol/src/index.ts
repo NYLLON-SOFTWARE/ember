@@ -140,6 +140,7 @@ export {
   emailSignUpLink,
   huddlePath,
   HUDDLES_PATH,
+  THREADS_PATH,
   INVITATION_PATH,
   invitationLink,
   isAppPage,
@@ -459,6 +460,11 @@ export interface Sidebar {
    * they hear them all. `huddle.sounds` frames keep it current.
    */
   huddleSounds?: HuddleSounds;
+  /**
+   * How many of the threads they follow have a reply they haven't seen, in the rooms they haven't hidden,
+   * left out at none. `threads.changed` frames keep it current.
+   */
+  unreadThreads?: number;
 }
 
 /**
@@ -1985,6 +1991,26 @@ export interface ThreadSummary {
   people: User[];
 }
 
+/** How many of the threads someone follows the Threads page lists, the latest reply first. */
+export const THREADS_LISTED = 50;
+
+/**
+ * A thread someone follows, as the Threads page lists it: one whose message they wrote, or that they
+ * replied in or were mentioned in, once it has a reply.
+ */
+export interface FollowedThread {
+  roomId: RoomId;
+  /** The message the thread is for, with its summary. */
+  message: Message;
+  /** How many replies have come that they haven't seen, 0 once they've opened it or replied in it. */
+  unread: number;
+}
+
+/** The threads someone follows, from `/api/threads`, the latest reply first, up to `THREADS_LISTED`. */
+export interface FollowedThreads {
+  threads: FollowedThread[];
+}
+
 /**
  * A message someone has scheduled in a room, as Slack's Schedule for later does, which the room sends as
  * theirs at `sendAt`, as long as they're in the room then. Only they hear of it, on their own sockets in
@@ -2229,6 +2255,11 @@ export type WorkspaceServerFrame =
   | { type: "room.unread"; roomId: RoomId; at: string; count?: number; mentions?: number }
   /** They've read a room marked unread, in this tab or another. */
   | { type: "room.read"; roomId: RoomId }
+  /**
+   * A thread they follow has a reply they haven't seen, or they've opened one that had, or replied in it:
+   * how many of their threads are unread now, as `Sidebar.unreadThreads` counts them.
+   */
+  | { type: "threads.changed"; unread: number }
   /**
    * Someone changed, as the people directory now lists them: they changed their profile, or an
    * administrator gave them another role, removed them, banned them or lifted their ban. Sent to everyone,

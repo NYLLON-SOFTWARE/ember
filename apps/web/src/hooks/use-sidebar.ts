@@ -103,7 +103,8 @@ const isSame = (you: Me, me: Me) => you.id === me.id && you.name === me.name && 
  *
  * Once the socket is let in, it says whether this tab is in use, and again whenever that changes
  * (`watchUse`), and keeps who's `active` in the workspace as it hears (`activeStore`). `reportsHeard`
- * counts the times the count of open reports has come, with a list or from the socket.
+ * counts the times the count of open reports has come, with a list or from the socket, and
+ * `threadsHeard` the times the socket has said the threads this person follows have changed.
  *
  * `onSessionChanged` hears when who the browser's session signs in changes: null once it has expired,
  * whoever another tab signed in as, or `me` as they are now, once they've been made an administrator,
@@ -132,6 +133,9 @@ export function useSidebar(
   // list loads again on: reports can be made and handled with the count left as it was, as they may have
   // been while the socket wasn't connected.
   const [reportsHeard, setReportsHeard] = useState(0);
+  // How many times the socket has said the threads this person follows have changed, which the Threads
+  // page loads its list again on: a reply in a thread that's unread already leaves the count as it was.
+  const [threadsHeard, setThreadsHeard] = useState(0);
   // Whether a list the server sent has come, rather than only the empty one a failed first load leaves.
   const [answered, setAnswered] = useState(false);
   // How many of the workspace socket's frames have said what became of a room or of this person's level
@@ -308,6 +312,9 @@ export function useSidebar(
         case "reports.changed":
           setReportsHeard((heard) => heard + 1);
           return change({ type: "reports", open: frame.open });
+        case "threads.changed":
+          setThreadsHeard((heard) => heard + 1);
+          return change({ type: "threads", unread: frame.unread });
         case "invitation.dismissed":
           return change({ type: "invitation dismissed" });
         case "rooms.reordered":
@@ -432,5 +439,5 @@ export function useSidebar(
     };
   }, [onSessionChanged]);
 
-  return { list, answered, change, refresh, askForRoom, askForHuddleSounds, askForYou, askForTheme, active, huddleChanges, reportsHeard };
+  return { list, answered, change, refresh, askForRoom, askForHuddleSounds, askForYou, askForTheme, active, huddleChanges, reportsHeard, threadsHeard };
 }

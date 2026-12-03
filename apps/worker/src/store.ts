@@ -17,7 +17,7 @@ import { hasLinkable, type PreparedBody } from "@ember/richtext";
 import { statement, type Db, type Statement } from "./db";
 import { fileSigner, type FileUrls } from "./files/addresses";
 import { deletingAllFiles, deletingFilesOf, type AttachedFile } from "./files/blobs";
-import { logEvent, logHuddle, logHuddlesOver, logIndexing, logIndexingEach, logIndexingReplies } from "./room-log";
+import { logEvent, logHuddle, logHuddlesOver, logIndexing, logIndexingEach, logIndexingReplies, logThreadsGone } from "./room-log";
 import type { IndexedMessage, SearchFacts } from "./search-index";
 
 // Messages for one room, kept in the room's Durable Object SQLite storage or in D1 (see db.ts), each
@@ -814,7 +814,8 @@ export class MessageStore {
    * marked deleted first, for the room to purge. The ids deleted stay with their deletions' numbers, and
    * the deletions that fall out of the latest `CHANGES_KEPT` go, and the messages deleted, kept or changed
    * are logged for the search index, with the replies to those kept, whose results show none of their
-   * text now, and those of them that say their huddles are over for the Workspace's list of those. The
+   * text now, and those of them that say their huddles are over for the Workspace's list of those, and the
+   * ones deleted for good that aren't replies for the Workspace to forget their threads' followers. The
    * ids go as JSON values, which a page of them can fill.
    */
   async delete(ids: string[]): Promise<Deletion> {
@@ -829,6 +830,8 @@ export class MessageStore {
     const emptied = parents.filter((row) => row.deleted === 1 && row.replies_left === 0).map((row) => row.id);
     deletedIds.push(...emptied);
     const changedIds = [...kept, ...parents.map((row) => row.id).filter((id) => !emptied.includes(id))];
+    // The messages deleted for good that aren't replies, whose threads go with them.
+    const threadsGone = JSON.stringify([...named.filter((row) => row.replies_left === 0 && row.parent_id === null).map((row) => row.id), ...emptied]);
     const count = deletedIds.length + changedIds.length;
     if (count === 0) return { deletedIds, changed: [], seq: (await this.latestChange()) + 1, huddles: false };
     const [deletedList, keptList, changedList] = [deletedIds, kept, changedIds].map((list) => JSON.stringify(list)) as [string, string, string];
@@ -848,6 +851,7 @@ export class MessageStore {
         statement(NUMBER_CHANGES, this.roomId, changedList, seq + deletedIds.length),
         logIndexingEach(this.roomId, unindexed),
         logIndexingReplies(this.roomId, keptList),
+        logThreadsGone(this.roomId, threadsGone, now),
       ],
       count,
     );

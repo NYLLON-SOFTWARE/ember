@@ -244,6 +244,7 @@ import {
   type StoredBotSettings,
   type StoredPushSubscription,
   type StoredSession,
+  type ThreadFollow,
   type Welcome,
 } from "./workspace-store";
 
@@ -2259,6 +2260,15 @@ export class Workspace extends DurableObject<Env> {
   }
 
   /**
+   * The threads the person `credentials` signs in follows, in the rooms they're in and haven't hidden, the
+   * latest reply first, as many as the Threads page lists, or null without a valid session.
+   */
+  async followedThreads(credentials: Credentials): Promise<ThreadFollow[] | null> {
+    const user = await this.authenticate(credentials);
+    return user && this.store.followedThreads(user.id);
+  }
+
+  /**
    * Invites into room `roomId`'s huddle the people `userIds` names, as the room says `by`, who's in it,
    * does: each of them who's in the room, hears its @mentions of them or more and hasn't blocked `by` is
    * told on every tab they have open, where it rings. Nobody else is told, so nobody hears of a room they
@@ -3927,7 +3937,7 @@ export class Workspace extends DurableObject<Env> {
   async sidebar(credentials: Credentials): Promise<Sidebar | null> {
     const user = await this.authenticate(credentials);
     if (!user) return null;
-    const [{ rooms, favorites, sharedOrder, sections, huddles, blocks, huddleSounds, invitationRoomId, openReports }, account] = await Promise.all([
+    const [{ rooms, favorites, sharedOrder, sections, huddles, blocks, huddleSounds, invitationRoomId, openReports, unreadThreads }, account] = await Promise.all([
       this.store.roomsFor(user.id),
       this.joinableAccount(),
     ]);
@@ -3943,6 +3953,7 @@ export class Workspace extends DurableObject<Env> {
       blocks,
       ...(!hearsAllHuddleSounds(huddleSounds) && { huddleSounds }),
       ...(openReports !== null && { openReports }),
+      ...(unreadThreads > 0 && { unreadThreads }),
     };
   }
 
@@ -4161,6 +4172,7 @@ export class Workspace extends DurableObject<Env> {
     if (typeof saved === "string") return saved;
     this.tell([user.id], { type: "room.involvement", roomId, involvement: saved.involvement });
     if (saved.favorites) this.starsChanged(user.id, saved.favorites);
+    await this.tellUnreadThreads(roomId, [user.id]);
     return saved.involvement;
   }
 
@@ -4329,10 +4341,24 @@ export class Workspace extends DurableObject<Env> {
   }
 
   /** Tells every tab of `userId`'s what `change` leaves: their level in the DM it hid or showed again, then whom they've blocked. */
-  private blocksChanged(userId: UserId, change: ChangedBlocks): ChangedBlocks {
-    if (change.direct) this.tell([userId], { type: "room.involvement", roomId: change.direct.roomId, involvement: change.direct.involvement });
+  private async blocksChanged(userId: UserId, change: ChangedBlocks): Promise<ChangedBlocks> {
+    if (change.direct) {
+      this.tell([userId], { type: "room.involvement", roomId: change.direct.roomId, involvement: change.direct.involvement });
+      await this.tellUnreadThreads(change.direct.roomId, [userId]);
+    }
     this.tell([userId], { type: "blocks.changed", blocks: change.blocks });
     return change;
+  }
+
+  /**
+   * Tells every tab of each of `userIds` who has a thread unread in room `roomId`, as `followerIds` says
+   * when given, how many of the threads they follow are unread, as hiding the room, showing it again,
+   * leaving it or its deletion changes whether that one counts. Nobody else's count changes.
+   */
+  private async tellUnreadThreads(roomId: RoomId, userIds: UserId[], followerIds?: UserId[]): Promise<void> {
+    const following = new Set(followerIds ?? (await this.store.unreadThreadFollowers(roomId)));
+    const recounted = await this.store.unreadThreadsOf(userIds.filter((userId) => following.has(userId)));
+    for (const [userId, unread] of recounted) this.tell([userId], { type: "threads.changed", unread });
   }
 
   /** Whether somebody has id `userId` whom `askerId` is told of: anyone but an AI agent only administrators' direct messages reach, unless they're one. */
@@ -6117,6 +6143,8 @@ export class Workspace extends DurableObject<Env> {
     if (huddle) this.tell(saved.addedIds, { type: "room.huddle", roomId, huddle });
     // The shared order their sidebars have leaves out the rooms they weren't in, so they load it again.
     if (saved.ranked) this.tell(saved.addedIds, { type: "rooms.reordered" });
+    // Threads they followed there before count again, or stop counting.
+    await this.tellUnreadThreads(roomId, [...saved.removedIds, ...saved.addedIds]);
   }
 
   /**
@@ -6143,6 +6171,7 @@ export class Workspace extends DurableObject<Env> {
         await this.revocationsQueued(now);
       }
       this.tell([user.id], { type: "room.gone", roomId });
+      await this.tellUnreadThreads(roomId, [user.id]);
       return "left";
     });
   }
@@ -6187,6 +6216,8 @@ export class Workspace extends DurableObject<Env> {
       if (!found) return "not found";
       if (found.kind !== "direct" && !found.canAdminister) return "forbidden";
       const now = Date.now();
+      // Asked first, as the room's follows go with it.
+      const followerIds = await this.store.unreadThreadFollowers(roomId);
       let memberIds: UserId[];
       try {
         memberIds = await this.store.deleteRoom(roomId, CloseCode.NotFound, now, new Date(now).toISOString());
@@ -6195,6 +6226,7 @@ export class Workspace extends DurableObject<Env> {
         await this.revocationsQueued(now);
       }
       this.tell(memberIds, { type: "room.gone", roomId });
+      await this.tellUnreadThreads(roomId, memberIds, followerIds);
       return "deleted";
     });
   }
@@ -6220,8 +6252,9 @@ export class Workspace extends DurableObject<Env> {
     // @here notifies those who are active, as presence has them now, which pushes and counts its mentions.
     const activeIds = events.some((event) => event.message?.notifies === "here") ? [...this.presence.active()] : [];
     const applied = await this.store.applyRoomEvents(roomId, events, viewerIds, pushing, guestSignIn(this.env), activeIds, this.notifyingIds());
-    const { marks, active, pushes, notifications, webhooks, asks } = applied;
+    const { marks, active, pushes, notifications, webhooks, asks, threads } = applied;
     for (const [userId, mark] of marks) this.tell([userId], mark === null ? { type: "room.read", roomId } : { type: "room.unread", roomId, ...mark });
+    for (const [userId, unread] of threads) this.tell([userId], { type: "threads.changed", unread });
     if (active) this.tell(active.userIds, { type: "room.active", roomId, at: active.at });
     this.notify(notifications);
     return { pushes, webhooks, asks, blockedWords };

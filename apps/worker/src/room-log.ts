@@ -15,15 +15,18 @@ export interface RoomEvent {
   /**
    * A new message, a reply, which is a new message that's never delivered to bots' webhooks in turn, nor
    * answered by @ember or an agent, as a bot's to a webhook delivery is, and what an AI app sends as the
-   * person who connected it, or someone opening the room in a shown tab.
+   * person who connected it, or someone opening the room in a shown tab, or a message deleted for good
+   * that had a thread or could have, whose thread nobody follows any longer.
    */
-  kind: "message" | "reply" | "read";
+  kind: "message" | "reply" | "read" | "thread-gone";
   /** Who wrote the message, or read the room. */
   userId: UserId;
   /** When, as an ISO time: a message's is its `createdAt`. */
   at: string;
   /** Set for a reply sent only to its thread, which marks the room unread for nobody and isn't its activity. */
   threadOnly?: true;
+  /** For a read, the thread its reader opened, whose mark it clears in place of the room's, and the thread that's gone. */
+  threadId?: string;
   /**
    * For a reply sent only to its thread, who the room says is viewing the thread as it sends the event,
    * and for a message in the room, who was viewing the room as it came or is as the room sends it, when
@@ -60,7 +63,7 @@ export interface PushedMessage {
  * key, unless it's been deleted, and for a reply in a thread, who wrote and who's mentioned in each
  * message of the thread.
  */
-export const UNDELIVERED_EVENTS = `SELECT room_events.seq, room_events.kind, room_events.user_id AS userId, room_events.at, room_events.in_room AS inRoom,
+export const UNDELIVERED_EVENTS = `SELECT room_events.seq, room_events.kind, room_events.user_id AS userId, room_events.at, room_events.in_room AS inRoom, room_events.thread_id AS threadId,
     messages.id AS messageId, messages.plain_text AS plainText, messages.mentions, messages.notifies, messages.parent_id AS parentId,
     CASE WHEN messages.parent_id IS NULL THEN NULL ELSE (
       SELECT json_group_array(json_array(thread.creator_id, json(thread.mentions))) FROM messages AS thread
@@ -72,8 +75,9 @@ export const UNDELIVERED_EVENTS = `SELECT room_events.seq, room_events.kind, roo
 /** A JSON array of the people a message mentions, each `{ "id", "name" }`, or an id alone in a row from before mentions kept names. */
 type StoredMentions = Array<{ id: UserId } | UserId>;
 
-interface EventRow extends Omit<RoomEvent, "message" | "threadOnly"> {
+interface EventRow extends Omit<RoomEvent, "message" | "threadOnly" | "threadId"> {
   inRoom: number;
+  threadId: string | null;
   messageId: string | null;
   plainText: string | null;
   mentions: string | null;
@@ -90,8 +94,8 @@ function followersOf(thread: string): UserId[] {
   return [...new Set(followers)];
 }
 
-function eventOf({ messageId, plainText, mentions, notifies, parentId, thread, inRoom, ...logged }: EventRow): RoomEvent {
-  const event: RoomEvent = { ...logged, ...(inRoom === 0 && { threadOnly: true }) };
+function eventOf({ messageId, plainText, mentions, notifies, parentId, thread, inRoom, threadId, ...logged }: EventRow): RoomEvent {
+  const event: RoomEvent = { ...logged, ...(inRoom === 0 && { threadOnly: true }), ...(threadId !== null && { threadId }) };
   if (messageId === null) return event;
   const message: PushedMessage = {
     id: messageId,
@@ -108,6 +112,14 @@ function eventOf({ messageId, plainText, mentions, notifies, parentId, thread, i
  */
 export const logEvent = (roomId: RoomId, kind: RoomEvent["kind"], userId: UserId, at: string, messageId: string | null = null, inRoom = true): Statement =>
   statement(`INSERT INTO room_events (room_id, kind, user_id, at, message_id, in_room) VALUES (?, ?, ?, ?, ?, ?)`, roomId, kind, userId, at, messageId, inRoom ? 1 : 0);
+
+/**
+ * Logs that each of the messages a JSON array `listed` names, deleted for good at `at` and none of them a
+ * reply, takes its thread with it, for the Workspace to stop counting it for its followers, in the batch
+ * that deletes them. Nobody did it, as far as the log says.
+ */
+export const logThreadsGone = (roomId: RoomId, listed: string, at: string): Statement =>
+  statement(`INSERT INTO room_events (room_id, kind, user_id, at, thread_id) SELECT ?, 'thread-gone', '', ?, value FROM json_each(?)`, roomId, at, listed);
 
 /** A message written, edited, boosted or deleted that the search index has yet to hear of. */
 export interface UnindexedMessage {
@@ -206,6 +218,11 @@ export class RoomLog {
   async read(userId: UserId, at: string): Promise<void> {
     const { query, params } = logEvent(this.roomId, "read", userId, at);
     await this.db.run(query, ...params);
+  }
+
+  /** Logs that `userId` has opened the thread of the message `threadId` names, which reads the thread but not the room. */
+  async readThread(userId: UserId, threadId: string, at: string): Promise<void> {
+    await this.db.run(`INSERT INTO room_events (room_id, kind, user_id, at, thread_id) VALUES (?, 'read', ?, ?, ?)`, this.roomId, userId, at, threadId);
   }
 
   /** The oldest `limit` events the Workspace hasn't applied, oldest first. */
