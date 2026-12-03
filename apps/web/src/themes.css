@@ -5,9 +5,11 @@
  * A theme colors the frame, the top bar, the rail and the conversations (`[data-frame]`, whose parts
  * are `[data-on-frame]`), with a gradient and a little grain, and sets the page on it: a card floating
  * on the frame, frosted glass, or flush beside it. The card is drawn behind the page's parts
- * (`[data-page-grid]::before`), which sit within it (`[data-page]`, `[data-thread]`). Each theme is a
- * handful of knobs, in light and in dark, which the shared rules turn into Ember's own tokens, so menus,
- * dialogs and settings follow it too:
+ * (`[data-page-grid]::before`), which sit within it (`[data-page]`, `[data-thread]`). The grid says
+ * whether a thread or community settings' links are among them (`[data-with-thread]`,
+ * `[data-with-navigation]`), which `:has()` would ask by looking through every message in the room again
+ * as each one comes. Each theme is a handful of knobs, in light and in dark, which the shared rules turn
+ * into Ember's own tokens, so menus, dialogs and settings follow it too:
  *
  *   --theme-frame          the frame's background: the gradient's layers over a base color
  *   --theme-grain          how strongly the grain shows over the frame, 0 for none
@@ -607,7 +609,7 @@
     box-shadow: var(--theme-card-shadow);
   }
   /* Community settings' links are part of the page, which starts at their column. */
-  :root[data-theme] [data-page-grid]:has([data-page="navigation"])::before {
+  :root[data-theme] [data-page-grid][data-with-navigation]::before {
     grid-column: 2 / -1;
   }
   :root[data-theme] [data-page-grid] [data-page="header"] {
@@ -626,7 +628,7 @@
     margin-bottom: var(--theme-inset);
     border-bottom-left-radius: var(--theme-radius);
   }
-  :root[data-theme] [data-page-grid]:has([data-page="navigation"]) [data-page="main"] {
+  :root[data-theme] [data-page-grid][data-with-navigation] [data-page="main"] {
     border-bottom-left-radius: 0;
   }
   /* A thread over the room, and a huddle opened over the page. */
@@ -634,7 +636,7 @@
     margin: 0 var(--theme-inset) var(--theme-inset) 0;
     border-radius: var(--theme-radius);
   }
-  :root[data-theme] [data-page-grid]:has([data-page="navigation"]) [data-page="huddle"] {
+  :root[data-theme] [data-page-grid][data-with-navigation] [data-page="huddle"] {
     border-radius: 0 var(--theme-radius) var(--theme-radius) 0;
   }
 
@@ -675,13 +677,13 @@
 
 /* From 1180px wide a thread has a column of its own beside the room's, which the card takes in. */
 @media (width >= 73.75rem) {
-  :root[data-theme] [data-page-grid]:has([data-thread]) :is([data-page="header"], [data-page="main"]) {
+  :root[data-theme] [data-page-grid][data-with-thread] :is([data-page="header"], [data-page="main"]) {
     margin-right: 0;
   }
-  :root[data-theme] [data-page-grid]:has([data-thread]) [data-page="header"] {
+  :root[data-theme] [data-page-grid][data-with-thread] [data-page="header"] {
     border-top-right-radius: 0;
   }
-  :root[data-theme] [data-page-grid]:has([data-thread]) [data-page="main"] {
+  :root[data-theme] [data-page-grid][data-with-thread] [data-page="main"] {
     border-bottom-right-radius: 0;
   }
   :root[data-theme] [data-page-grid] [data-thread] {
@@ -712,7 +714,7 @@
   :root[data-theme] [data-page-grid] :is([data-page="navigation"], [data-page="main"]) {
     border-radius: var(--theme-radius) var(--theme-radius) 0 0;
   }
-  :root[data-theme] [data-page-grid]:has([data-page="navigation"]) [data-page="main"] {
+  :root[data-theme] [data-page-grid][data-with-navigation] [data-page="main"] {
     border-radius: 0;
   }
   /* A thread, over the room, has a frame of its own, and its replies are the card. */

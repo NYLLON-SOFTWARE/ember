@@ -3,6 +3,7 @@ import { BrainElectricity, Group, Hashtag, Headset, Internet, Palette, Settings,
 import { PageLink } from "@/components/page-link";
 import { BOTS_PATH, CUSTOM_STYLES_PATH, WORKSPACE_SETTINGS_PATH, type Route } from "@/hooks/use-route";
 import { cn } from "@/lib/utils";
+import { useInPageGrid } from "./page-grid";
 
 // Community settings: the pages that set the workspace up share a layout whose column of links to them
 // takes the conversations' place, and workspace settings show one of their sections at a time, the one
@@ -124,6 +125,8 @@ const COUNT = cn(
  * administrators alone, and Membership counts their open reports, whose list it holds.
  */
 export function SettingsNavigation({ section, administrator, openReports = 0 }: SettingsPlace) {
+  // A theme's card takes in its column.
+  useInPageGrid("navigation");
   const navigation = useRef<HTMLElement>(null);
   useLayoutEffect(() => {
     const strip = navigation.current;

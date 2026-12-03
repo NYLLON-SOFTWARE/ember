@@ -14,6 +14,7 @@ import { cn } from "@/lib/utils";
 import { Composer, RoomDeleted, type ComposerHandle, type ComposerScheduling } from "./composer";
 import { MessageItem, repliesLabel, type MessageActions, type MessageEditors, type ThreadPlace } from "./message-item";
 import { MessageList } from "./message-list";
+import { useInPageGrid } from "./page-grid";
 import { RoomNotice } from "./room-notice";
 
 const ignore = () => {};
@@ -52,6 +53,8 @@ interface Props {
  */
 export function ThreadPanel({ room, name, me, parentId, replyId, frames, status, offline, deleted, roomNotice, onDismissRoomNotice, commands, onCommand, scheduling }: Props) {
   const thread = useThread(room.id, frames, status, offline, me, parentId, replyId);
+  // From 1180px wide the page's grid gives it a column of its own.
+  useInPageGrid("thread");
 
   // Following a reply's permalink in the thread goes to it, or the thread's own link to its end, as a
   // room's permalinks do.

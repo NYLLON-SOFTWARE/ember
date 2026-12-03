@@ -37,6 +37,7 @@ import { MovedNotice } from "./moved-notice";
 import { KeyboardShortcutsDialog } from "./keyboard-shortcuts-dialog";
 import { NewDirectDialog, startedWithout } from "./new-direct-dialog";
 import { Notices } from "./notices";
+import { PageGrid } from "./page-grid";
 import { DrawerOpen, PageHeader } from "./page-header";
 import { Rail, type RailPage } from "./rail";
 import { RoomView, type RoomViewHandle } from "./room-view";
@@ -1007,13 +1008,12 @@ export function Workspace({ me, workspaceName, onAccountChanged, onSignOut, onDe
               if (ember) leave(() => startDirectWith(ember));
             }}
           />
-          <div
-            data-page-grid
+          <PageGrid
             className={cn(
               "relative grid min-h-0 flex-1 grid-cols-[calc(var(--spacing-rail)+env(safe-area-inset-left))_var(--spacing-sidebar)_minmax(0,1fr)] grid-rows-[var(--spacing-header)_minmax(0,1fr)] overflow-clip max-md:grid-cols-[minmax(0,1fr)] max-md:grid-rows-[calc(56px+env(safe-area-inset-top))_minmax(0,1fr)]",
               settings && "max-md:grid-rows-[calc(56px+env(safe-area-inset-top))_auto_minmax(0,1fr)]",
               // A thread open beside its room, from 1180px wide, which takes 420px of the room's width.
-              "min-[1180px]:has-[[data-thread]]:grid-cols-[calc(var(--spacing-rail)+env(safe-area-inset-left))_var(--spacing-sidebar)_minmax(0,1fr)_420px]",
+              "min-[1180px]:data-with-thread:grid-cols-[calc(var(--spacing-rail)+env(safe-area-inset-left))_var(--spacing-sidebar)_minmax(0,1fr)_420px]",
             )}
           >
             <div className="contents max-md:hidden [&>*]:row-span-2" onClick={showAllForLink}>
@@ -1152,7 +1152,7 @@ export function Workspace({ me, workspaceName, onAccountChanged, onSignOut, onDe
             {huddle && !huddle.open && (
               <RarePage show={({ HuddleBar }) => <HuddleBar huddle={huddle} room={huddleRoom} meId={me.id} />} loading={null} onFailed={failed} />
             )}
-          </div>
+          </PageGrid>
         </div>
       </DrawerOpen>
     </Sheet>

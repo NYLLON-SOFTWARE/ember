@@ -2,6 +2,7 @@ import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { routeOf } from "@/hooks/use-route";
+import { PageGrid } from "./page-grid";
 import { SettingsNavigation, settingsSectionOf, workspaceSectionOf, workspaceSectionPath, type SettingsSection } from "./settings-navigation";
 
 /** The links the navigation shows, by their labels, top to bottom. */
@@ -27,6 +28,15 @@ describe("Community settings page", () => {
       "/account/edit#membership-settings",
     ]);
     for (const link of links()) expect(link.querySelector("svg")).toHaveAttribute("aria-hidden", "true");
+  });
+
+  it("has the page's grid make room for it, which a theme's card takes in", () => {
+    render(
+      <PageGrid>
+        <SettingsNavigation section="community-settings" administrator={false} />
+      </PageGrid>,
+    );
+    expect(document.querySelector("[data-page-grid]")).toHaveAttribute("data-with-navigation");
   });
 
   it("marks the section shown", () => {
