@@ -232,6 +232,28 @@ export async function holdNextCall(room: RoomId): Promise<{ called: () => Promis
   return { called: () => vi.waitFor(() => expect(came).toBe(true), { interval: 2, timeout: 5000 }), release };
 }
 
+/** Waits until `done` says so, looking every few milliseconds, as a test or an object can't wake the other. */
+export async function until(done: () => boolean): Promise<void> {
+  while (!done()) await new Promise((resolve) => setTimeout(resolve, 5));
+}
+
+/**
+ * Holds each call of `method` of `prototype`'s objects as it begins, until the test lets them `go` on,
+ * with what waits until as many `calls` have `reached` it. The calls are made in a Durable Object's own
+ * context, and neither it nor the test goes on from the other's promises without taking its context, so
+ * each waits by looking.
+ */
+export function holding<T extends object>(prototype: T, method: keyof T & string): { reached: (calls?: number) => Promise<void>; go: () => void } {
+  let [arrived, gone] = [0, false];
+  const held = prototype[method] as (...args: unknown[]) => unknown;
+  vi.spyOn(prototype as Record<string, (...args: unknown[]) => unknown>, method).mockImplementation(async function (this: T, ...args: unknown[]) {
+    arrived++;
+    await until(() => gone);
+    return held.apply(this, args);
+  });
+  return { reached: (calls = 1) => until(() => arrived >= calls), go: () => void (gone = true) };
+}
+
 /** How `ws` closes, once it does. */
 export const closeOf = (ws: WebSocket) => new Promise<CloseEvent>((resolve) => ws.addEventListener("close", resolve));
 

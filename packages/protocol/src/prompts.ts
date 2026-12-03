@@ -11,12 +11,34 @@ import type { WebTool } from "./assistant.ts";
 /** Where @ember's and the agents' settings are, which what they're told of what an administrator could do names. */
 export const AI_SETTINGS = "AI assistant in community settings";
 
-/** Where someone asks: the community's name, the room's, or null for a direct message, and whether it's in a thread. */
+/**
+ * Where someone asks: the community's name, the room's, or null for a direct message, whether it's in a
+ * thread, and whether nobody asked, the answerer being in the room's conversation, reading what's new there.
+ */
 export interface AskedIn {
   community: string;
   roomName: string | null;
   inThread: boolean;
+  listening?: true;
 }
+
+/** What an answerer in a room's conversation writes, alone, to say nothing there. */
+export const QUIET = "[quiet]";
+
+/**
+ * Whether `answer`, an answerer's in a room's conversation that nobody asked, says nothing there: it's
+ * empty, or it has `QUIET` in it, as a model may write why it's quiet too.
+ */
+export const isQuiet = (answer: string) => answer.trim() === "" || answer.toLowerCase().includes(QUIET);
+
+/**
+ * What an answerer in the conversation `where` is told last when it reads what's new there and nobody
+ * asked it anything: to join in as a teammate would, when it can help, in at most about `words` words, and
+ * otherwise to write `QUIET`, which the room doesn't post. It's after the template, which an
+ * administrator may have changed, so that it's always told, and told last.
+ */
+const listeningPrompt = (where: string, words: string) =>
+  `Nobody asked you anything this time. You're part of the conversation in ${where}: you read every message people write there, and join in as a teammate would. Reply when someone talks to you, by name or not, asks something you can help with, or when you have something useful to add to what's being said, answering the latest messages you haven't answered, as briefly as a teammate would in a chat, and in at most about ${words} words. When people are talking among themselves and a reply from you wouldn't help, don't interrupt: write ${QUIET} and nothing else. Never repeat what you or anyone else has said already.`;
 
 /** What an answerer is told before its instructions, and after them, each as its template has it, with the space around them. */
 export interface Prompt {
@@ -150,13 +172,14 @@ export const ownTemplateFor = (answererId: UserId | null) => (answererId === ASS
  * as its instructions say, where @ember answers as a helpful teammate would, and then as administrators
  * added. A placeholder Ember doesn't fill in stays as it's written, as it does in a template without the
  * instructions, which goes before them. The room's name and the asker's are told as names (`quoted`),
- * whatever template they fill in.
+ * whatever template they fill in. An answerer in a room's conversation that nobody asked is told after
+ * all that when to join in (`listeningPrompt`).
  */
 export function promptAround(
   answererId: UserId | null,
   name: string,
   askerName: string,
-  { community, roomName, inThread }: AskedIn,
+  { community, roomName, inThread, listening }: AskedIn,
   words: number,
   web: string,
   now: Date,
@@ -176,7 +199,8 @@ export function promptAround(
   // In one pass, so that what fills a placeholder, such as a name in braces, is never filled in itself.
   const filled = (text: string) => text.replace(PLACEHOLDER, (written, placeholder: string) => (Object.hasOwn(values, placeholder) ? values[placeholder as keyof typeof values] : written));
   const [before = "", ...after] = (template ?? ownTemplateFor(answererId)).split(INSTRUCTIONS);
-  return { before: filled(before), after: filled(after.join(placeholderOf("instructions"))) };
+  const told = filled(after.join(placeholderOf("instructions")));
+  return { before: filled(before), after: listening ? `${told}\n\n${listeningPrompt(values.where, values.words)}` : told };
 }
 
 /**

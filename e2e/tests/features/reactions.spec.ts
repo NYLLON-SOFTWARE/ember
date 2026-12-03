@@ -27,9 +27,23 @@ test.describe("React to a message", () => {
     await ada.send(text);
 
     await react(grace, text, "Thumbs up");
-    await expect(reactions(ada, text).getByRole("listitem")).toHaveText(["👍"]);
+    await expect(reactions(ada, text).getByRole("listitem")).toHaveText(["👍1"]);
     await expect(reactions(ada, text).getByRole("button", { name: "👍, 1 reaction: Grace", pressed: false })).toBeVisible();
     await expect(reactions(grace, text).getByRole("button", { name: "👍, 1 reaction: you", pressed: true })).toBeVisible();
+  });
+
+  test("counts who added a reaction, and names them in a tooltip as the pointer rests on it", async ({ members }) => {
+    const ada = await members.signIn("Ada");
+    const grace = await members.signIn("Grace");
+    const text = "Who's in?";
+    await ada.send(text);
+    await react(grace, text, "Thumbs up");
+    await react(ada, text, "Thumbs up");
+
+    const chip = reactions(ada, text).getByRole("button", { name: "👍, 2 reactions: Grace and you", pressed: true });
+    await expect(chip).toHaveText("👍2");
+    await chip.hover();
+    await expect(ada.page.getByRole("tooltip").filter({ hasText: "reacted with" })).toContainText("Grace and you reacted with 👍");
   });
 
   test("adds the other reactions from the tray", async ({ members }) => {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Boost, User } from "@ember/protocol";
-import { groupBoosts } from "./message-boosts";
+import { groupBoosts, whoReacted } from "./message-boosts";
 
 const ada: User = { id: "u1", name: "Ada" };
 const grace: User = { id: "u2", name: "Grace" };
@@ -22,5 +22,20 @@ describe("groupBoosts", () => {
 
   it("tells words apart by case, as the room does", () => {
     expect(groupBoosts([boost("b1", ada, "Nice"), boost("b2", grace, "nice")]).map((group) => group.content)).toEqual(["Nice", "nice"]);
+  });
+});
+
+describe("whoReacted", () => {
+  const people = (count: number) => Array.from({ length: count }, (_, index) => `P${index + 1}`);
+
+  it("names everyone, up to eleven", () => {
+    expect(whoReacted(["You"])).toBe("You");
+    expect(whoReacted(["You", "Grace"])).toBe("You and Grace");
+    expect(whoReacted(people(11))).toBe("P1, P2, P3, P4, P5, P6, P7, P8, P9, P10, and P11");
+  });
+
+  it("names the first ten of more than eleven, and counts the others", () => {
+    expect(whoReacted(people(12))).toBe("P1, P2, P3, P4, P5, P6, P7, P8, P9, P10, and 2 others");
+    expect(whoReacted(people(250))).toBe("P1, P2, P3, P4, P5, P6, P7, P8, P9, P10, and 240 others");
   });
 });

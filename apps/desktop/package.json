@@ -25,7 +25,11 @@
     "typecheck": "tsc -p .",
     "test": "vitest run",
     "test:app": "node scripts/build.ts && playwright test -c test/playwright.config.ts",
-    "package": "node scripts/build.ts && electron-builder --publish never"
+    "package": "node scripts/build.ts && electron-builder --publish never",
+    "check:mac": "node scripts/check-mac-app.ts"
+  },
+  "dependencies": {
+    "electron-updater": "6.8.12"
   },
   "devDependencies": {
     "@playwright/test": "1.64.0",

@@ -11,6 +11,7 @@ import { DirectoryLoaded, PeopleContext, type People } from "@/hooks/use-directo
 import { RoomsContext, type Rooms } from "@/hooks/use-rooms";
 import { timeLabel } from "@/lib/messages";
 import type { PendingMessage, PendingUpload } from "@/lib/room-state";
+import { HOLD_MS } from "./message-boosts";
 import { BLOCKED_MESSAGE, MessageItem, type ThreadPlace } from "./message-item";
 
 const ada: User = { id: "u1", name: "Ada" };
@@ -1342,27 +1343,70 @@ describe("React to a message", () => {
     expect(optionsOn("Hello")).toHaveFocus();
   });
 
-  it("shows one chip a reaction, in the order each was first added, with emoji larger than words", () => {
+  it("shows one chip a reaction, in the order each was first added, with how many added it, and emoji larger than words", () => {
     show(message({ boosts: [boost("b1", grace, "👍"), boost("b2", ada, "🎉"), boost("b3", grace, "Nice one!"), boost("b4", ada, "👍")] }));
     const chips = reactions().getAllByRole("button");
     expect(chips.map((chip) => chip.getAttribute("aria-label"))).toEqual(["👍, 2 reactions: Grace and you", "🎉, 1 reaction: you", "Nice one!, 1 reaction: Grace"]);
-    expect(chips.map((chip) => chip.textContent)).toEqual(["👍", "🎉", "Nice one!"]);
+    expect(chips.map((chip) => chip.textContent)).toEqual(["👍2", "🎉1", "Nice one!1"]);
     expect(within(chips[0]!).getByText("👍")).toHaveClass("text-base");
     expect(within(chips[2]!).getByText("Nice one!")).toHaveClass("text-[0.8rem]");
   });
 
-  it("stacks a blank disc behind the first face for each of the next two who reacted, and no more", () => {
+  it("counts each person who added a reaction once, showing no faces, and names them as the pointer rests on it, as Slack does", async () => {
     const linus = { id: "u3", name: "Linus" };
-    const ken = { id: "u4", name: "Ken" };
-    const { update } = show(message({ boosts: [boost("b1", grace, "👍"), boost("b2", linus, "👍")] }));
+    const { update, user } = show(message({ boosts: [boost("b1", ada, "👍"), boost("b2", grace, "👍")] }));
     const chip = () => reactions().getByRole("button");
-    const discs = () => chip().querySelectorAll("span.rounded-full:not(:has(*))").length;
-    expect(chip().querySelectorAll("img")).toHaveLength(1);
-    expect(discs()).toBe(1);
-    update(message({ boosts: [boost("b1", grace, "👍"), boost("b2", linus, "👍"), boost("b3", ada, "👍"), boost("b4", ken, "👍")] }));
-    expect(chip().querySelectorAll("img")).toHaveLength(1);
-    expect(discs()).toBe(2);
-    expect(chip()).toHaveAccessibleName("👍, 4 reactions: Grace, Linus, you, and Ken");
+    expect(chip()).toHaveTextContent("👍2");
+    expect(chip().querySelector("img")).toBeNull();
+    // A bot can add the same one again, and counts once.
+    update(message({ boosts: [boost("b1", ada, "👍"), boost("b2", grace, "👍"), boost("b3", linus, "👍"), boost("b4", linus, "👍")] }));
+    expect(chip()).toHaveTextContent("👍3");
+    expect(chip()).toHaveAccessibleName("👍, 3 reactions: you, Grace, and Linus");
+
+    await user.hover(chip());
+    expect(await screen.findByRole("tooltip")).toHaveTextContent("You, Grace, and Linus reacted with 👍");
+    await user.unhover(chip());
+    await vi.waitFor(() => expect(screen.queryByRole("tooltip")).not.toBeInTheDocument());
+  });
+
+  it("names who added a reaction as a finger holds it, without adding it, while a tap or the keyboard still does", () => {
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const { actions } = show(message({ boosts: [boost("b1", grace, "👍")] }));
+    const chip = reactions().getByRole("button");
+    const finger = { pointerType: "touch", pointerId: 2, button: 0, clientX: 10, clientY: 10 };
+
+    // A finger that moves off, as it does to scroll, isn't holding it.
+    fireEvent.pointerDown(chip, finger);
+    fireEvent.pointerMove(chip, { ...finger, clientY: 30 });
+    act(() => vi.advanceTimersByTime(HOLD_MS));
+    expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+    fireEvent.pointerCancel(chip, finger);
+
+    fireEvent.pointerDown(chip, finger);
+    act(() => vi.advanceTimersByTime(HOLD_MS));
+    expect(screen.getByRole("tooltip")).toHaveTextContent("Grace reacted with 👍");
+    // It stays as the finger lifts, and the click a phone may end the hold with adds nothing.
+    fireEvent.pointerUp(chip, finger);
+    fireEvent.pointerLeave(chip, finger);
+    fireEvent.click(chip, { detail: 1 });
+    expect(screen.getByRole("tooltip")).toBeInTheDocument();
+    expect(actions.boost).not.toHaveBeenCalled();
+
+    // A hold a phone ends with no click leaves the keyboard's click, which no pointer makes, adding it.
+    fireEvent.pointerDown(chip, finger);
+    act(() => vi.advanceTimersByTime(HOLD_MS));
+    fireEvent.pointerUp(chip, finger);
+    fireEvent.click(chip, { detail: 0 });
+    expect(actions.boost).toHaveBeenCalledTimes(1);
+
+    fireEvent.pointerDown(chip, finger);
+    fireEvent.pointerUp(chip, finger);
+    fireEvent.click(chip, { detail: 1 });
+    expect(actions.boost).toHaveBeenCalledTimes(2);
+    expect(actions.boost).toHaveBeenLastCalledWith("m1", "👍");
   });
 
   it("opens the bar with More reactions from Add a boost, focusing the first, and Escape hands focus back", async () => {
@@ -1391,14 +1435,16 @@ describe("React to a message", () => {
     expect(screen.queryByRole("button", { name: "Add a boost" })).not.toBeInTheDocument();
   });
 
-  it("shows reactions, but offers nothing, where nothing can be done, as in a room that's gone", () => {
+  it("shows reactions, but offers nothing, where nothing can be done, as in a room that's gone", async () => {
     const editors = { open: vi.fn(), close: vi.fn(), returnFocus: vi.fn(), attach: vi.fn(), reply: vi.fn() };
     render(<MessageItem message={message({ boosts: [boost("b1", ada, "👍")] })} me={{ ...ada, administrator: true }} threaded={false} editing={false} actions={null} editors={editors} />);
     const chip = reactions().getByRole("button", { name: "👍, 1 reaction: you" });
     expect(chip).toHaveAttribute("aria-disabled", "true");
-    expect(chip).toHaveAttribute("title", "👍, 1 reaction: you");
     expect(chip).not.toHaveAttribute("aria-pressed");
     expect(screen.queryByRole("button", { name: "Add a boost" })).not.toBeInTheDocument();
+    // Who reacted still shows.
+    await userEvent.hover(chip);
+    expect(await screen.findByRole("tooltip")).toHaveTextContent("You reacted with 👍");
   });
 });
 
