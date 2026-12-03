@@ -60,7 +60,7 @@ const MAX_THREAD_KEY_LENGTH = 200;
 /**
  * How a payload's message ties to the others from its page, so the room shows each incident once: an
  * incident's updates go in its first one's thread, keyed by its id and its page, the page's id or else the host
- * it's unsubscribed at, as ids are only a page's own, and while it isn't resolved, a component's change of status
+ * it's unsubscribed at, as ids are only a page's own, and while it's underway, a component's change of status
  * on its page goes there too. Undefined for an incident without an id, and for a component's change of status
  * from a page that names itself no way.
  */
@@ -71,7 +71,10 @@ export function statuspageThreading(payload: Payload): Threading | undefined {
   if (isObject(payload.incident)) {
     const incident = stringOf(payload.incident.id).trim();
     if (!incident) return undefined;
-    return { key: `${scope}:${incident}`.slice(0, MAX_THREAD_KEY_LENGTH), scope, open: !ENDED.has(statusOf(payload.incident)) };
+    const status = statusOf(payload.incident);
+    const phase = ENDED.has(status) ? "over" : status === "scheduled" ? "upcoming" : "underway";
+    const at = isoOf(updatedAt(payload.incident));
+    return { key: `${scope}:${incident}`.slice(0, MAX_THREAD_KEY_LENGTH), scope, ...(at && { at }), phase };
   }
   return isObject(payload.component_update) && page ? { joins: scope } : undefined;
 }
@@ -80,6 +83,18 @@ export function statuspageThreading(payload: Payload): Threading | undefined {
 function hostOf(url: unknown): string {
   const address = addressOf(url);
   return address ? new URL(address).host : "";
+}
+
+/** When an incident's latest update was shown, or made, or else when the incident last changed. */
+function updatedAt(incident: Payload): unknown {
+  const update = latestUpdate([...listOf(incident.incident_updates), incident.latest_update]);
+  return update?.display_at ?? update?.created_at ?? incident.updated_at;
+}
+
+/** A time a payload says, as an ISO string, so two compare as text, or undefined when it says none. */
+function isoOf(value: unknown): string | undefined {
+  const seconds = secondsOf(value);
+  return seconds === undefined ? undefined : new Date(seconds * 1000).toISOString();
 }
 
 /** An incident's status as its latest update says it, or as the incident does. */
@@ -106,7 +121,7 @@ function incidentCard(incident: Payload, source: CardPart | null): Card | null {
     ...field("Components", componentsOf(update, incident), false),
   ];
   const body = updateHtml(update);
-  const at = secondsOf(update?.display_at ?? update?.created_at ?? incident.updated_at);
+  const at = secondsOf(updatedAt(incident));
   const candidates: (CardPart | null)[] = [
     source,
     name ? { kind: "title", text: name, ...(href && { href }) } : null,

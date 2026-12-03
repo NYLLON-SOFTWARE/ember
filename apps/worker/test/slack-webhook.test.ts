@@ -979,10 +979,10 @@ describe("Bot cards", () => {
     const inRoom = await connect(general, administrator);
     const meta = { unsubscribe: "https://status.example.com/?unsubscribe=x" };
     const page = { id: "p1" };
-    const update = (id: string, status: string, body: string) => ({
+    const update = (id: string, status: string, body: string, at = "2026-11-23T10:00:00Z") => ({
       meta,
       page,
-      incident: { id, name: `Incident ${id}`, status, impact: "major", incident_updates: [{ status, body, created_at: "2026-11-23T10:00:00Z" }] },
+      incident: { id, name: `Incident ${id}`, status, impact: "major", incident_updates: [{ status, body, created_at: at }] },
     });
     /** The text on the cards of the room's messages that `where` picks, oldest first. */
     const textsIn = async (where: string, ...values: string[]) =>
@@ -997,7 +997,7 @@ describe("Bot cards", () => {
     expect(await textsIn("parent_id = ?", first.id)).toEqual([]);
 
     // The second brings the first into the thread with it, then the message shows it.
-    expect(await answerTo(bot.key, general, update("i1", "resolved", "Fixed."))).toEqual(OK);
+    expect(await answerTo(bot.key, general, update("i1", "resolved", "Fixed.", "2026-11-23T10:30:00Z"))).toEqual(OK);
     expect((await inRoom.next("message.created")).message).toMatchObject({ parentId: first.id, alsoSent: false });
     expect((await inRoom.next("message.updated")).message).toMatchObject({ id: first.id, thread: { count: 1 } });
     expect((await inRoom.next("message.created")).message).toMatchObject({ parentId: first.id, alsoSent: false });
@@ -1008,8 +1008,15 @@ describe("Bot cards", () => {
     expect(await textsIn("parent_id = ?", first.id)).toEqual(["<p>Looking.</p>", "<p>Fixed.</p>"]);
 
     // A third goes in after them, and nothing is copied again.
-    expect(await answerTo(bot.key, general, update("i1", "postmortem", "What happened."))).toEqual(OK);
+    expect(await answerTo(bot.key, general, update("i1", "postmortem", "What happened.", "2026-11-23T11:00:00Z"))).toEqual(OK);
     expect(await textsIn("parent_id = ?", first.id)).toEqual(["<p>Looking.</p>", "<p>Fixed.</p>", "<p>What happened.</p>"]);
+
+    // One older than the message shows, arriving late, goes in the thread without taking its place, and one it shows
+    // already, sent again, goes nowhere.
+    expect(await answerTo(bot.key, general, update("i1", "monitoring", "Watching.", "2026-11-23T10:15:00Z"))).toEqual(OK);
+    expect(await answerTo(bot.key, general, update("i1", "postmortem", "What happened.", "2026-11-23T11:00:00Z"))).toEqual(OK);
+    expect(await textsIn("parent_id = ?", first.id)).toEqual(["<p>Looking.</p>", "<p>Fixed.</p>", "<p>What happened.</p>", "<p>Watching.</p>"]);
+    expect(await textsIn("in_room = 1")).toEqual(["<p>What happened.</p>"]);
 
     // Another incident, and the same incident's id on another page, start threads of their own.
     expect(await answerTo(bot.key, general, update("i2", "investigating", "Looking."))).toEqual(OK);
@@ -1062,10 +1069,46 @@ describe("Bot cards", () => {
     expect((await textsIn("parent_id = ?", parent)).at(-1)).toBe("API: Partial outage → Operational");
 
     // Once it's been resolved a while, they show in the room again.
-    await roomSql(general, "UPDATE messages SET thread_ended_at = ? WHERE room_id = ? AND id = ?", new Date(Date.now() - 16 * 60_000).toISOString(), general, parent);
+    await roomSql(general, "UPDATE messages SET thread_open_until = ? WHERE room_id = ? AND id = ?", new Date(Date.now() - 60_000).toISOString(), general, parent);
     expect(await answerTo(bot.key, general, change("Web", "partial_outage", "operational"))).toEqual(OK);
     expect((await textsIn("in_room = 1")).at(-1)).toBe("Web: Partial outage → Operational");
     expect(await textsIn("parent_id = ?", parent)).toHaveLength(5);
+
+    // A postmortem days later doesn't take them in again.
+    expect(await answerTo(bot.key, general, incident("postmortem", "What happened."))).toEqual(OK);
+    expect(await answerTo(bot.key, general, change("Web", "operational", "degraded_performance"))).toEqual(OK);
+    expect((await textsIn("in_room = 1")).at(-1)).toBe("Web: Operational → Degraded performance");
+  });
+
+  it("keeps a Statuspage component's change of status out of a maintenance's thread until it begins", async () => {
+    const { bot, general } = await withBot();
+    const meta = { unsubscribe: "https://status.example.com/?unsubscribe=x" };
+    const page = { id: "p1" };
+    const maintenance = (status: string, at: string) => ({
+      meta,
+      page,
+      incident: { id: "m1", name: "Database upgrade", status, impact: "maintenance", incident_updates: [{ status, body: status, created_at: at }] },
+    });
+    const change = (after: string) => ({
+      meta,
+      page,
+      component_update: { created_at: "2026-11-23T10:00:00Z", old_status: "operational", new_status: after, component_id: "API" },
+      component: { id: "API", name: "API", status: after },
+    });
+    const inRoom = async () =>
+      ((await roomSql(general, "SELECT plain_text FROM messages WHERE room_id = ? AND in_room = 1 ORDER BY id", general)) as { plain_text: string }[]).map(
+        ({ plain_text }) => plain_text.split("\n")[1],
+      );
+
+    // While it's only scheduled, a change on its page has nothing to do with it.
+    expect(await answerTo(bot.key, general, maintenance("scheduled", "2026-11-23T09:00:00Z"))).toEqual(OK);
+    expect(await answerTo(bot.key, general, change("major_outage"))).toEqual(OK);
+    expect(await inRoom()).toEqual(["Database upgrade", "API: Operational → Major outage"]);
+
+    // Once it's begun, one goes in its thread.
+    expect(await answerTo(bot.key, general, maintenance("in_progress", "2026-11-23T10:00:00Z"))).toEqual(OK);
+    expect(await answerTo(bot.key, general, change("under_maintenance"))).toEqual(OK);
+    expect(await inRoom()).toEqual(["Database upgrade", "API: Operational → Major outage"]);
   });
 
   it("shows a Statuspage component's change of status as a line in its new status's color", async () => {

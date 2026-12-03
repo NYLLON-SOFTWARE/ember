@@ -42,11 +42,14 @@ export interface SlackMessage {
 }
 
 /**
- * How a bot's message ties to its others: as the newest about what `key` names outside Ember, such as a status
- * page's incident, which is from `scope` and still going on while it's `open`; or as something else from `scope`,
- * which `joins` the thread of what's going on there, if anything is.
+ * How a bot's message ties to its others: as an update `at` a time, if it says one, about what `key` names outside
+ * Ember, such as a status page's incident, which is from `scope` and is `upcoming`, `underway` or `over`; or as
+ * something else from `scope`, which `joins` the thread of what's underway there, if anything is.
  */
-export type Threading = { key: string; scope: string; open: boolean } | { joins: string };
+export type Threading = { key: string; scope: string; at?: string; phase: Phase } | { joins: string };
+
+/** Where what a bot's keyed message stands for is: not begun, as a scheduled maintenance; going on; or over. */
+export type Phase = "upcoming" | "underway" | "over";
 
 /** The most attachments Slack takes. */
 const MAX_ATTACHMENTS = 100;

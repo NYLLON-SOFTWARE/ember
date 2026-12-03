@@ -94,7 +94,7 @@ import { CALL_WAITS_MS, fits, WaitingCalls, type WaitingCall } from "./apps/wait
 import { eachAtMost, JobQueue } from "./at-once";
 import { isFresh, keptBlockedWords, NO_BLOCKED_WORDS, outdated, type KeptBlockedWords } from "./blocked-words";
 import { type ActingButton, actingButton, clickPayload } from "./bots/clicks";
-import { payloadOf, slackMessage, type SlackMessage, type SlackPayload, type Threading } from "./bots/slack";
+import { payloadOf, slackMessage, type SlackMessage, type SlackPayload, type Phase, type Threading } from "./bots/slack";
 import { postClick, postWebhook, WebhookError, webhookPayload, type ClickAnswer, type Reply } from "./bots/webhooks";
 import { keptCards } from "./cards";
 import { Courier, ENTRIES_PER_CALL } from "./courier";
@@ -278,6 +278,17 @@ const SCHEDULED_RETRY_MS = 60_000;
  * thread: a status page sends its components' recoveries beside an incident's resolution, in either order.
  */
 const JOINS_AFTER_END_MS = 15 * 60 * 1000;
+
+/**
+ * Until when the thread of a bot's keyed message takes what else comes from its scope, once what it stands for is
+ * `phase`, as it was until `was`: always while it's underway, and never while it's upcoming; once it's over, until
+ * `JOINS_AFTER_END_MS` after it first was, so a postmortem days later opens it to nothing again.
+ */
+function openUntil(phase: Phase, was: string | null | undefined, now: string): string | null {
+  if (phase === "underway") return null;
+  if (phase === "upcoming") return now;
+  return was ?? new Date(Date.parse(now) + JOINS_AFTER_END_MS).toISOString();
+}
 
 /** What the room answers a bot that names a message it doesn't have. */
 export const NOT_FOUND = "not found";
@@ -878,11 +889,13 @@ export class ChatRoom extends DurableObject<Env> {
    * Posts `markup` and `cards` as `createBotMessage` does, tied to the bot's other messages as `threading` says.
    * What a key names, such as a status page's incident, shows once in the room: as a message of its own the first
    * time, and after that as the newest in that message's thread, only there, which the message then shows in its
-   * place, so the room shows where it stands and the thread how it got there. What joins a scope goes only in the
-   * thread of what's going on there, or was over in the last `JOINS_AFTER_END_MS`, as the changes of status that
-   * come with an incident's resolution are, if anything is, and is otherwise posted as a message of its own. Whatever goes
-   * in a thread first brings the message's first update there, as a copy of what it showed then, so the thread has
-   * all of them and a message with no more is never there twice. Answers the message posted.
+   * place, so the room shows where it stands and the thread how it got there. An update older than the one the
+   * message shows, one that arrives late, goes only in the thread, and one the message shows already, sent again,
+   * nowhere. What joins a scope goes only in the thread of what's underway there, or was over in the last
+   * `JOINS_AFTER_END_MS`, as the changes of status that come with an incident's resolution are, if anything is, and
+   * is otherwise posted as a message of its own. Whatever goes in a thread first brings the message's first update
+   * there, as a copy of what it showed then, so the thread has all of them and a message with no more is never there
+   * twice. Answers the message posted, or the message that shows it already.
    */
   async createThreadedBotMessage(roomId: RoomId, { bot, authorizedAt }: BotAccess, markup: string, cards: Card[], threading: Threading): Promise<Message | string | null> {
     return this.serially(async () => {
@@ -892,26 +905,31 @@ export class ChatRoom extends DurableObject<Env> {
       const body = await this.prepareWithCards(markup, cards);
       if (typeof body === "string") return body;
       if ("joins" in threading) {
-        const going = await store.withThreadScope(bot.id, threading.joins, new Date(Date.parse(now) - JOINS_AFTER_END_MS).toISOString());
+        const going = await store.withThreadScope(bot.id, threading.joins, now);
         if (!going) return this.create(store, bot, crypto.randomUUID(), body, now);
-        await this.keepFirstUpdate(store, bot, going, now);
+        await this.keepFirstUpdate(store, bot, going, (await store.keyedOf(going.id))!.key, now);
         return this.botReply(store, bot, going.id, body, now);
       }
-      const { key, scope, open } = threading;
+      const { key, scope, at, phase } = threading;
       const parent = await store.withThreadKey(bot.id, key);
-      if (!parent) return this.create(store, bot, crypto.randomUUID(), body, now, { keyed: { key, scope, ...(!open && { endedAt: now }) } });
-      await this.keepFirstUpdate(store, bot, parent, now);
+      if (!parent) {
+        const keyed = { key, scope, openUntil: openUntil(phase, null, now), ...(at && { at }) };
+        return this.create(store, bot, crypto.randomUUID(), body, now, { keyed });
+      }
+      const shown = (await store.keyedOf(parent.id))!;
+      if (at && at === shown.at && JSON.stringify(body.cards) === JSON.stringify(parent.cards)) return parent;
+      await this.keepFirstUpdate(store, bot, parent, key, now);
       const reply = await this.botReply(store, bot, parent.id, body, now, key);
+      if (at && shown.at && at < shown.at) return reply;
       await this.edit(store, (await store.find(parent.id))!, body, now);
-      await store.setThreadEnded(parent.id, open ? null : now);
+      await store.setThreadState(parent.id, openUntil(phase, shown.openUntil, now), at ?? shown.at ?? null);
       return reply;
     });
   }
 
-  /** Copies what the bot's keyed message `parent` shows into its thread, as its first update, unless the thread has it. */
-  private async keepFirstUpdate(store: MessageStore, bot: User, parent: Message, now: string): Promise<void> {
-    const key = await store.threadKeyOf(parent.id);
-    if (key === null || (await store.hasKeyedReply(parent.id, key))) return;
+  /** Copies what the bot's message `parent` with the key `key` shows into its thread, as its first update, unless the thread has it. */
+  private async keepFirstUpdate(store: MessageStore, bot: User, parent: Message, key: string, now: string): Promise<void> {
+    if (await store.hasKeyedReply(parent.id, key)) return;
     const first = { html: parent.body, plainText: parent.plainText, mentions: parent.mentions, ...(parent.cards && { cards: parent.cards }) };
     await this.botReply(store, bot, parent.id, first, now, key);
   }
