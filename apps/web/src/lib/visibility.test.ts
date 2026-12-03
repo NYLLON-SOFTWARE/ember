@@ -64,6 +64,28 @@ describe("Presence", () => {
     expect([tab.visible, onChange.mock.calls]).toEqual([false, [[false]]]);
   });
 
+  it("counts a hide a phone froze the page through, before its timer could run, once the tab shows again", () => {
+    const onChange = vi.fn();
+    const tab = follow(onChange);
+    visibility("hidden");
+    // The app is put away and its page frozen at once: the clock moves on, but no timer runs.
+    vi.setSystemTime(Date.now() + 10 * 60_000);
+    visibility("visible");
+    expect([tab.visible, onChange.mock.calls]).toEqual([false, [[false]]]);
+    wait(VISIBILITY_CHANGE_DELAY_MS);
+    expect([tab.visible, onChange.mock.calls]).toEqual([true, [[false], [true]]]);
+  });
+
+  it("still ignores a glance at another tab that the page was frozen through, by the clock", () => {
+    const onChange = vi.fn();
+    follow(onChange);
+    visibility("hidden");
+    vi.setSystemTime(Date.now() + VISIBILITY_CHANGE_DELAY_MS - 1);
+    visibility("visible");
+    wait(VISIBILITY_CHANGE_DELAY_MS);
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
   it("stops following the tab once stopped", () => {
     const onChange = vi.fn();
     const tab = follow(onChange);
