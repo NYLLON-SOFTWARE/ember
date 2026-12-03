@@ -84,20 +84,21 @@ test.describe("Themes", () => {
     await expect(html(ada.page)).toHaveAttribute("data-theme", "lilac");
   });
 
-  test("no theme scrolls the page sideways from 320 to 1440px wide, in light or dark, and each keeps the composer on screen", async ({ members }) => {
-    const ada = await members.signIn("Ada", { context: { colorScheme: "light", viewport: { width: 1280, height: 800 } } });
-    for (const theme of THEME_NAMES) {
+  // A test for each, since all of them take WebKit longer than a test may.
+  for (const theme of THEME_NAMES) {
+    test(`${theme} doesn't scroll the page sideways from 320 to 1440px wide, in light or dark, and keeps the composer on screen`, async ({ members }) => {
+      const ada = await members.signIn("Ada", { context: { colorScheme: "light", viewport: { width: 1280, height: 800 } } });
       await choose(ada, theme);
       for (const colorScheme of ["light", "dark"] as const) {
         await ada.page.emulateMedia({ colorScheme });
         for (const width of [320, 390, 900, 901, 1180, 1440]) {
           await ada.page.setViewportSize({ width, height: 800 });
-          expect(await overflow(ada.page), `${theme}, ${colorScheme}, ${width}px`).toBeLessThanOrEqual(0);
-          await expect(ada.composer(), `${theme}, ${colorScheme}, ${width}px`).toBeInViewport({ ratio: 1 });
+          expect(await overflow(ada.page), `${colorScheme}, ${width}px`).toBeLessThanOrEqual(0);
+          await expect(ada.composer(), `${colorScheme}, ${width}px`).toBeInViewport({ ratio: 1 });
         }
       }
-    }
-  });
+    });
+  }
 
   test("sets the page as a card inset from the window's edges, its header rounded, on the frame's gradient", async ({ members }) => {
     const ada = await members.signIn("Ada", { context: { colorScheme: "light", viewport: { width: 1280, height: 800 } } });
