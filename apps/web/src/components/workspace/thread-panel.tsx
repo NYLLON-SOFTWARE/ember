@@ -102,19 +102,22 @@ export function ThreadPanel({ room, name, me, parentId, replyId, frames, status,
           <Xmark className="size-5" />
         </PageLink>
       </header>
-      <ThreadReplies
-        room={room}
-        name={name}
-        me={me}
-        thread={thread}
-        offline={offline}
-        deleted={deleted}
-        roomNotice={roomNotice}
-        onDismissRoomNotice={onDismissRoomNotice}
-        commands={commands}
-        onCommand={onCommand}
-        scheduling={scheduling}
-      />
+      {/* What a theme sets as the card on phones, under the header on its frame. */}
+      <div data-thread-body className="flex min-h-0 min-w-0 flex-1 flex-col">
+        <ThreadReplies
+          room={room}
+          name={name}
+          me={me}
+          thread={thread}
+          offline={offline}
+          deleted={deleted}
+          roomNotice={roomNotice}
+          onDismissRoomNotice={onDismissRoomNotice}
+          commands={commands}
+          onCommand={onCommand}
+          scheduling={scheduling}
+        />
+      </div>
     </aside>
   );
 }

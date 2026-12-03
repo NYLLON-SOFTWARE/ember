@@ -113,7 +113,7 @@ const LINK = cn(
 
 /** Membership's count: a pill in ink after its label, as Activity counts what's unread, and at 500px and below a badge on its icon's corner. */
 const COUNT = cn(
-  "ms-auto min-w-5 rounded-full bg-foreground px-1.5 text-center text-[11px] leading-5 font-semibold text-background max-md:ms-0",
+  "ms-auto min-w-5 rounded-full bg-badge px-1.5 text-center text-[11px] leading-5 font-semibold text-badge-foreground max-md:ms-0",
   "upto-500px:absolute upto-500px:top-1 upto-500px:start-[calc(50%+3px)] upto-500px:min-w-[17px] upto-500px:px-[3px] upto-500px:text-[10px] upto-500px:leading-[17px]",
 );
 
@@ -133,6 +133,7 @@ export function SettingsNavigation({ section, administrator, openReports = 0 }: 
     <nav
       ref={navigation}
       aria-label="Community settings"
+      data-page="navigation"
       className={cn(
         "min-h-0 overflow-y-auto border-r bg-background px-4 py-9",
         "max-md:flex max-md:gap-1.5 max-md:overflow-x-auto max-md:border-r-0 max-md:border-b max-md:py-2 max-md:pr-[max(12px,env(safe-area-inset-right))] max-md:pl-[max(12px,env(safe-area-inset-left))]",

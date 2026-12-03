@@ -110,6 +110,15 @@
   --search-match: #fbe7a1;
   /* A reaction you've added: the link blue at 10% over the canvas, as Slack fills yours, and at 22% in dark mode. */
   --reacted: color-mix(in srgb, var(--link) 10%, var(--background));
+  /*
+   * What a theme (themes.css) colors apart from the rest, each as Basic has it: an unread count's pill and
+   * Send, in ink, and the search field, on the canvas.
+   */
+  --badge: var(--foreground);
+  --badge-foreground: var(--background);
+  --send: var(--foreground);
+  --send-foreground: var(--background);
+  --field: var(--background);
   color-scheme: light;
 }
 
@@ -482,6 +491,11 @@
   --color-tooltip-shadow: var(--tooltip-shadow);
   --color-search-match: var(--search-match);
   --color-reacted: var(--reacted);
+  --color-badge: var(--badge);
+  --color-badge-foreground: var(--badge-foreground);
+  --color-send: var(--send);
+  --color-send-foreground: var(--send-foreground);
+  --color-field: var(--field);
   /* Workspace geometry: 44px top bar (52px `touch:`, none `no-top-bar:`), 80px rail, 280px sidebar (230px `narrow:`), 60px header. */
   --spacing-top-bar: var(--top-bar-height);
   --spacing-rail: 80px;

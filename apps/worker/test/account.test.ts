@@ -26,7 +26,7 @@ const ada = { name: "Ada Lovelace", emailAddress: "ada@example.com", password: "
 const grace = { name: "Grace Hopper", emailAddress: "grace@example.com", password: "compiler design" };
 
 /** The workspace named `name`, as pages show a new one: translation buttons hidden, no custom CSS, and rooms anyone can create. */
-const named = (name: string): Account => ({ name, tagline: "", hideTranslationButtons: true, customStyles: "", restrictRoomCreation: false, restrictChannelMentions: false, restrictEveryoneMention: false, warnBeforeNotifying: true, logo: null, customDomain: null, joinLink: true, openSignUp: false, memberfulJoin: false, memberfulSignIn: false, ssoJoin: false, ssoSignIn: false, emailDomainSignUp: false, emailDomains: [], navigationIcons: {}, huddles: false, huddleCameras: true, huddleScreens: true, huddleVideo: "hd" });
+const named = (name: string): Account => ({ name, tagline: "", hideTranslationButtons: true, customStyles: "", restrictRoomCreation: false, restrictChannelMentions: false, restrictEveryoneMention: false, warnBeforeNotifying: true, logo: null, customDomain: null, joinLink: true, openSignUp: false, memberfulJoin: false, memberfulSignIn: false, ssoJoin: false, ssoSignIn: false, emailDomainSignUp: false, emailDomains: [], navigationIcons: {}, huddles: false, huddleCameras: true, huddleScreens: true, huddleVideo: "hd", theme: "ember" });
 
 /** How a new workspace sends email: with the binding wrangler.jsonc declares, from no address yet. */
 const NEW_EMAIL: EmailSettings = { provider: "cloudflare", resendKey: null, cloudflare: true, from: null };
@@ -263,7 +263,7 @@ describe("Workspace tagline", () => {
     const response = await change(administrator, { tagline: TAGLINE });
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ account: tagged(TAGLINE) });
-    expect(JSON.parse((await storedSettings()).settings!)).toEqual({ restrict_room_creation_to_administrators: false, tagline: TAGLINE });
+    expect(JSON.parse((await storedSettings()).settings!)).toEqual({ restrict_room_creation_to_administrators: false, ember_theme: "ember", tagline: TAGLINE });
     expect((await bootstrap(member)).account).toEqual(tagged(TAGLINE));
     expect(((await (await settings(member)).json()) as WorkspaceSettings).account).toEqual(tagged(TAGLINE));
     // Signing in and joining have the whole account too.
@@ -277,7 +277,7 @@ describe("Workspace tagline", () => {
     const longest = "x".repeat(MAX_TAGLINE_LENGTH);
     expect(await (await change(administrator, { tagline: `  ${longest}\n` })).json()).toEqual({ account: tagged(longest) });
     expect(await (await change(administrator, { tagline: " \n " })).json()).toEqual({ account: named("Ember") });
-    expect(JSON.parse((await storedSettings()).settings!)).toEqual({ restrict_room_creation_to_administrators: false, tagline: "" });
+    expect(JSON.parse((await storedSettings()).settings!)).toEqual({ restrict_room_creation_to_administrators: false, ember_theme: "ember", tagline: "" });
   });
 
   it("saves it with the name, recording when only if either changed", async () => {
@@ -288,7 +288,7 @@ describe("Workspace tagline", () => {
     // As workspace settings send both, with the tagline blank before there's one.
     const unchanged = await change(administrator, { name: "Ember", tagline: "" });
     expect(await unchanged.json()).toEqual({ account: named("Ember") });
-    expect(await storedSettings()).toEqual({ settings: '{"restrict_room_creation_to_administrators":false}', updated_at: long });
+    expect(await storedSettings()).toEqual({ settings: '{"restrict_room_creation_to_administrators":false,"ember_theme":"ember"}', updated_at: long });
 
     const changed = await change(administrator, { name: "Ember", tagline: TAGLINE });
     expect(await changed.json()).toEqual({ account: tagged(TAGLINE) });
@@ -363,6 +363,7 @@ describe("Navigation icons", () => {
     expect(await response.json()).toEqual({ account: iconed({ home: "coffee", dark: "iconoir:solid:heart" }) });
     expect(JSON.parse((await storedSettings()).settings!)).toEqual({
       restrict_room_creation_to_administrators: false,
+      ember_theme: "ember",
       ember_navigation_icons: { home: "coffee", dark: "iconoir:solid:heart" },
     });
     expect((await bootstrap(member)).account).toEqual(iconed({ home: "coffee", dark: "iconoir:solid:heart" }));
@@ -489,13 +490,13 @@ describe("Translation buttons", () => {
     const response = await change(administrator, { settings: { hideTranslationButtons: false } });
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ account: shown });
-    expect(JSON.parse((await storedSettings()).settings!)).toEqual({ restrict_room_creation_to_administrators: false, hide_translation_buttons: false });
+    expect(JSON.parse((await storedSettings()).settings!)).toEqual({ restrict_room_creation_to_administrators: false, ember_theme: "ember", hide_translation_buttons: false });
     // Sign-in and join show them too.
     expect((await bootstrap()).account).toEqual(shown);
     expect(((await (await settings(grace)).json()) as WorkspaceSettings).account).toEqual(shown);
 
     await change(administrator, { settings: { hideTranslationButtons: true } });
-    expect(JSON.parse((await storedSettings()).settings!)).toEqual({ restrict_room_creation_to_administrators: false, hide_translation_buttons: true });
+    expect(JSON.parse((await storedSettings()).settings!)).toEqual({ restrict_room_creation_to_administrators: false, ember_theme: "ember", hide_translation_buttons: true });
     expect((await bootstrap(grace)).account).toEqual(named("Ember"));
   });
 
@@ -532,7 +533,7 @@ describe("Translation buttons", () => {
 
     const unchanged = await change(administrator, { name: "Ember", settings: { hideTranslationButtons: true } });
     expect(await unchanged.json()).toEqual({ account: named("Ember") });
-    expect(await storedSettings()).toEqual({ settings: '{"restrict_room_creation_to_administrators":false}', updated_at: long });
+    expect(await storedSettings()).toEqual({ settings: '{"restrict_room_creation_to_administrators":false,"ember_theme":"ember"}', updated_at: long });
 
     const changed = await change(administrator, { name: "Ember Studio", settings: { hideTranslationButtons: false } });
     expect(await changed.json()).toEqual({ account: { ...shown, name: "Ember Studio" } });

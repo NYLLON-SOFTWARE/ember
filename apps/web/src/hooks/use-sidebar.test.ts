@@ -13,7 +13,7 @@ const NOON = "2026-10-15T12:00:00.000Z";
 const general = { id: "r2", name: "general", kind: "open", icon: null, unread: false, involvement: "mentions" } satisfies SidebarRoom;
 /** Ada's sidebar with `rooms`, none of them starred. */
 const unstarred = (rooms: SidebarRoom[]): Sidebar => ({ rooms, favorites: { rooms: [], version: 0 }, sharedOrder: [], invitation: null, huddles: {}, blocks: { userIds: [], version: 0 } });
-const ember: Account = { name: "Ember", tagline: "", hideTranslationButtons: true, customStyles: "", restrictRoomCreation: false, restrictChannelMentions: false, restrictEveryoneMention: false, warnBeforeNotifying: true, logo: null, customDomain: null, joinLink: true, openSignUp: false, memberfulJoin: false, memberfulSignIn: false, ssoJoin: false, ssoSignIn: false, emailDomainSignUp: false, emailDomains: [], navigationIcons: {}, huddles: false, huddleCameras: true, huddleScreens: true, huddleVideo: "hd" };
+const ember: Account = { name: "Ember", tagline: "", hideTranslationButtons: true, customStyles: "", restrictRoomCreation: false, restrictChannelMentions: false, restrictEveryoneMention: false, warnBeforeNotifying: true, logo: null, customDomain: null, joinLink: true, openSignUp: false, memberfulJoin: false, memberfulSignIn: false, ssoJoin: false, ssoSignIn: false, emailDomainSignUp: false, emailDomains: [], navigationIcons: {}, huddles: false, huddleCameras: true, huddleScreens: true, huddleVideo: "hd", theme: "ember" };
 /** Someone as the directory lists them. */
 const listed = (me: Me, role: DirectoryUser["role"]): DirectoryUser => ({ id: me.id, name: me.name, bio: null, role, status: "active", avatarUrl: `/users/${me.id}/avatar` });
 
@@ -811,6 +811,77 @@ describe("Make or revoke administrators", () => {
     await showSidebar(onSessionChanged);
     socket().connect();
     expect(onSessionChanged).not.toHaveBeenCalled();
+  });
+});
+
+describe("Themes, which each person chooses for themselves", () => {
+  /** Ada's sidebar, connected, telling `onSessionChanged`. */
+  async function connected() {
+    const onSessionChanged = vi.fn();
+    const hook = renderHook(() => useSidebar(ada, onSessionChanged));
+    await settle();
+    socket().connect();
+    await settle();
+    return { onSessionChanged, result: hook.result };
+  }
+
+  it("says when the workspace socket says one of Ada's tabs chose a theme, or went back to the workspace's", async () => {
+    const { onSessionChanged } = await connected();
+    socket().receive({ type: "theme.changed", theme: "lagoon" });
+    expect(onSessionChanged).toHaveBeenLastCalledWith({ ...ada, theme: "lagoon" });
+    socket().receive({ type: "theme.changed", theme: null });
+    expect(onSessionChanged).toHaveBeenLastCalledWith(ada);
+    expect(onSessionChanged.mock.lastCall![0]).not.toHaveProperty("theme");
+
+    // Then nothing more for word of the theme she sees already.
+    socket().receive({ type: "theme.changed", theme: null });
+    expect(onSessionChanged).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps the theme she chose as she's made an administrator", async () => {
+    const { onSessionChanged } = await connected();
+    socket().receive({ type: "theme.changed", theme: "moss" });
+    socket().receive({ type: "user.updated", user: listed(ada, "administrator") });
+    expect(onSessionChanged).toHaveBeenLastCalledWith({ ...ada, administrator: true, theme: "moss" });
+  });
+
+  it("takes the welcome's theme, but not over one chosen since, which the welcome may have read before", async () => {
+    const onSessionChanged = vi.fn();
+    renderHook(() => useSidebar(ada, onSessionChanged));
+    await settle();
+    socket().open();
+    socket().receive({ type: "theme.changed", theme: "neon" });
+    socket().receive({ type: "welcome", you: { ...ada, administrator: true, theme: "sand" }, account: ember });
+    expect(onSessionChanged).toHaveBeenLastCalledWith({ ...ada, administrator: true, theme: "neon" });
+
+    // A change of role heard before the next welcome leaves it the theme.
+    socket().drop();
+    await wait(60_000);
+    socket().open();
+    socket().receive({ type: "user.updated", user: listed(ada, "member") });
+    socket().receive({ type: "welcome", you: { ...ada, administrator: true, theme: "dusk" }, account: ember });
+    expect(onSessionChanged).toHaveBeenLastCalledWith({ ...ada, theme: "dusk" });
+  });
+
+  it("has the page show the theme the server answers, unless the workspace socket has said which she chose since", async () => {
+    const { onSessionChanged, result } = await connected();
+    const chosen = result.current.askForTheme();
+    act(() => chosen("dusk"));
+    expect(onSessionChanged).toHaveBeenLastCalledWith({ ...ada, theme: "dusk" });
+
+    // She chooses Graphite, and the socket brings that, then Aurora chosen in another tab just after, before her answer.
+    const answered = result.current.askForTheme();
+    socket().receive({ type: "theme.changed", theme: "graphite" });
+    socket().receive({ type: "theme.changed", theme: "aurora" });
+    act(() => answered("graphite"));
+    expect(onSessionChanged).toHaveBeenLastCalledWith({ ...ada, theme: "aurora" });
+
+    // What the socket says of anything else leaves an answer to take its place.
+    const later = result.current.askForTheme();
+    socket().receive({ type: "room.unread", roomId: design.id, at: NOON });
+    act(() => later(null));
+    expect(onSessionChanged).toHaveBeenLastCalledWith(ada);
+    expect(onSessionChanged).toHaveBeenCalledTimes(4);
   });
 });
 

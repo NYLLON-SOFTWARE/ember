@@ -33,7 +33,7 @@ interface RailLinkProps {
 /** One of the rail's links, marked when it's the page shown, with a dot in ink when something's waiting there. */
 function RailLink({ slot, label, href, current, notice, onClick, className }: RailLinkProps) {
   return (
-    <PageLink href={href} aria-current={current ? "page" : undefined} aria-description={notice} onClick={onClick} className={cn(RAIL_LINK, className)}>
+    <PageLink href={href} data-item aria-current={current ? "page" : undefined} aria-description={notice} onClick={onClick} className={cn(RAIL_LINK, className)}>
       <NavigationIcon slot={slot} size={22} className="size-[22px]" />
       <span>{label}</span>
       {notice && <span aria-hidden="true" className="absolute top-[5px] right-[13px] size-[11px] rounded-full border-2 border-surface bg-foreground" />}
@@ -49,14 +49,15 @@ export interface Activity {
 }
 
 /**
- * Activity, which shows only unread conversations while it's pressed, with how many there are in an ink
- * pill at its corner, hidden at none. The count is said to screen readers as a description, so the
+ * Activity, which shows only unread conversations while it's pressed, with how many there are in a pill
+ * at its corner, in the theme's badge colors, hidden at none. The count is said to screen readers as a description, so the
  * button's name stays "Activity".
  */
 function ActivityButton({ on, unread, onToggle }: Activity) {
   return (
     <button
       type="button"
+      data-item
       aria-pressed={on}
       aria-description={unread > 0 ? `${unread} unread` : undefined}
       title="Show unread conversations"
@@ -68,7 +69,7 @@ function ActivityButton({ on, unread, onToggle }: Activity) {
       {unread > 0 && (
         <span
           aria-hidden="true"
-          className="absolute top-px right-[5px] inline-flex h-[17px] min-w-[17px] items-center justify-center rounded-[12px] border-2 border-surface bg-foreground px-[3px] text-[10px] leading-none font-semibold text-background"
+          className="absolute top-px right-[5px] inline-flex h-[17px] min-w-[17px] items-center justify-center rounded-[12px] border-2 border-surface bg-badge px-[3px] text-[10px] leading-none font-semibold text-badge-foreground"
         >
           {unread}
         </span>
@@ -124,6 +125,7 @@ export function Rail({ me, workspaceName, current, activity, newRelease, openRep
     // Scrolls when a short screen (a phone in landscape) can't fit it all; widens by the notch's inset.
     <nav
       aria-label="Workspace"
+      data-on-frame
       className="flex h-full w-[calc(var(--spacing-rail)+env(safe-area-inset-left))] flex-col items-center gap-3 overflow-y-auto overscroll-contain border-r bg-surface pt-4 pr-3 pb-[max(16px,env(safe-area-inset-bottom))] pl-[calc(12px+env(safe-area-inset-left))] [scrollbar-width:none]"
     >
       <PageLink

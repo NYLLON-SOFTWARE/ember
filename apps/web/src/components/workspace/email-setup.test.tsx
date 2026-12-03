@@ -30,6 +30,7 @@ const EMBER: Account = {
   huddleCameras: true,
   huddleScreens: true,
   huddleVideo: "hd",
+  theme: "ember",
 };
 
 /** How a new workspace sends email: with the binding wrangler.jsonc declares, from no address yet. */

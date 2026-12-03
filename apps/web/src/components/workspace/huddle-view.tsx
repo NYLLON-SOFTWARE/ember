@@ -326,6 +326,7 @@ export function HuddleView({ huddle, room, me, onFailed }: Props) {
       id={OPEN_HUDDLE}
       tabIndex={-1}
       aria-label={name}
+      data-page="huddle"
       // Every row the layout has, which on a phone is one more on a page of community settings.
       className="absolute inset-0 z-20 col-start-3 col-end-[-1] row-start-1 row-end-[-1] flex min-h-0 min-w-0 flex-col bg-surface pr-[env(safe-area-inset-right)] outline-none max-md:col-start-1 max-md:pl-[env(safe-area-inset-left)]"
     >

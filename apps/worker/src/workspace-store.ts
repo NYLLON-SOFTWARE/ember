@@ -8,11 +8,14 @@ import {
   MAX_SECTIONS,
   MAX_SHARED_ORDER,
   NAVIGATION_SLOTS,
+  NEW_WORKSPACE_THEME,
   PASSWORD_RESET_CODE_TRIES,
   RECENT_SEARCHES,
+  EARLIER_WORKSPACE_THEME,
   emailDomainOf,
   isHost,
   isRoomIcon,
+  isThemeName,
   mailboxOf,
   mailboxText,
   parseSearch,
@@ -48,6 +51,7 @@ import {
   type SharedRoom,
   type SidebarRoom,
   type SidebarSection,
+  type ThemeName,
   type User,
   type UserId,
   type UserStatus,
@@ -107,15 +111,19 @@ const BOT = 2;
 const ROLES: readonly Role[] = ["member", "administrator", "bot"];
 const STATUSES: readonly UserStatus[] = ["active", "deactivated", "banned", "suspended"];
 
-/** The settings a new account starts with. */
-const NEW_ACCOUNT_SETTINGS = JSON.stringify({ restrict_room_creation_to_administrators: false });
+/**
+ * The settings a new account starts with, Ember's theme among them, where an account set up before Ember
+ * had themes has none, and so keeps the look it had (`themeIn`).
+ */
+const NEW_ACCOUNT_SETTINGS = JSON.stringify({ restrict_room_creation_to_administrators: false, ember_theme: NEW_WORKSPACE_THEME });
 
 /**
  * What a new account's settings and custom CSS read as: no tagline, translation buttons hidden, no CSS,
  * anyone may create rooms and use @channel, @here and @everyone, which ask first in a room of six or
  * more, no custom domain, people join with the join link but can't sign up without it, nor join with
- * Memberful or an email domain, members sign in with passwords, the rail has its own icons, and in
- * huddles cameras may go on and screens be shared, at huddles' own video quality.
+ * Memberful or an email domain, members sign in with passwords, the rail has its own icons, in
+ * huddles cameras may go on and screens be shared, at huddles' own video quality, and pages have Ember's
+ * theme.
  */
 export const NEW_ACCOUNT_LOOKS = {
   tagline: "",
@@ -138,6 +146,7 @@ export const NEW_ACCOUNT_LOOKS = {
   emailDomainSignUp: false,
   emailDomains: [] as string[],
   navigationIcons: {},
+  theme: NEW_WORKSPACE_THEME,
 } as const;
 
 /**
@@ -279,7 +288,7 @@ export interface NewAccount {
 
 /**
  * What `WorkspaceStore.changeAccount` changes: the name, the tagline, the settings workspace settings'
- * switches change, huddles' video quality, the custom domain and the ones it moved away from, the
+ * switches change, huddles' video quality, the theme, the custom domain and the ones it moved away from, the
  * navigation icons whose slots change, the From address, the sealed Resend API key, Turnstile's keys,
  * Memberful's, the SFU app huddles run through, the domains Email domain lets in, and the words Blocked
  * words keeps out. Memberful's two settings change together, or not at all, as `memberful`.
@@ -297,6 +306,7 @@ export type AccountChange = Partial<
     | "huddleCameras"
     | "huddleScreens"
     | "huddleVideo"
+    | "theme"
     | "customDomain"
     | "otherAddresses"
     | "joinLink"
@@ -341,6 +351,8 @@ export interface StoredSession {
   guest: boolean;
   /** When the session was last refreshed, in milliseconds since the epoch. */
   lastActiveAt: number;
+  /** The theme the person chose on their profile, or null while they see the workspace's. */
+  theme: ThemeName | null;
 }
 
 /** Someone as the people directory lists them, with when they last changed, which their avatar's address follows. */
@@ -917,6 +929,7 @@ interface SessionRow {
   name: string;
   administrator: number;
   guest: number;
+  theme: string | null;
 }
 
 const INSERT_SESSION = `INSERT INTO sessions (id, user_id, token_digest, ip_address, user_agent, last_active_at, created_at, updated_at)
@@ -1321,7 +1334,7 @@ const INSERT_TRANSFERRED_SESSION = `INSERT INTO sessions (id, user_id, token_dig
 
 /** The session a token's digest names, if its person is still active. */
 const SESSION = `SELECT sessions.id AS session_id, sessions.last_active_at, users.id AS user_id, users.name,
-    users.role = ${ADMINISTRATOR} AS administrator, users.guest
+    users.role = ${ADMINISTRATOR} AS administrator, users.guest, users.theme
   FROM sessions JOIN users ON users.id = sessions.user_id
   WHERE sessions.token_digest = ? AND users.status = ${ACTIVE}`;
 
@@ -1674,6 +1687,13 @@ const showsHuddleCameras = (settings: Record<string, unknown> | null) => setting
 /** Whether they let screens be shared in huddles, which they keep as `huddle_screens`: unless that's stored as false, as the Screen sharing switch stores it. */
 const sharesHuddleScreens = (settings: Record<string, unknown> | null) => settings?.huddle_screens !== false;
 
+/**
+ * The theme they give everyone who hasn't chosen their own, which they keep as `ember_theme`: a new
+ * account's is Ember's (`NEW_ACCOUNT_SETTINGS`), and one set up before Ember had themes, which has none,
+ * keeps the look it had, as one Ember no longer has does.
+ */
+const themeIn = (settings: Record<string, unknown> | null): ThemeName => (isThemeName(settings?.ember_theme) ? settings.ember_theme : EARLIER_WORKSPACE_THEME);
+
 /** How sharp they have huddles' video, which they keep as `huddle_video`: huddles' own quality until Video quality stores one. */
 const huddleVideoIn = (settings: Record<string, unknown> | null): HuddleVideoQuality => (isHuddleVideoQuality(settings?.huddle_video) ? settings.huddle_video : DEFAULT_HUDDLE_VIDEO);
 
@@ -2025,6 +2045,8 @@ const storedSession = (row: SessionRow): StoredSession => ({
   administrator: row.administrator === 1,
   guest: row.guest === 1,
   lastActiveAt: Date.parse(row.last_active_at),
+  // A theme Ember no longer has is none, which shows the workspace's.
+  theme: isThemeName(row.theme) ? row.theme : null,
 });
 
 /** When a room was last active: when its latest message came, or when it was made, until one has. */
@@ -2988,6 +3010,7 @@ const SET_WARN_BEFORE_NOTIFYING = setSetting("warn_before_notifying");
 const SET_HUDDLE_CAMERAS = setSetting("huddle_cameras");
 const SET_HUDDLE_SCREENS = setSetting("huddle_screens");
 const SET_HUDDLE_VIDEO = setSetting("huddle_video");
+const SET_THEME = setSetting("ember_theme");
 const SET_CUSTOM_DOMAIN = setSetting("custom_domain");
 const SET_JOIN_LINK = setSetting("join_link");
 const SET_OPEN_SIGN_UP = setSetting("open_sign_up");
@@ -3108,6 +3131,12 @@ const turned = (on: boolean | undefined) => (on === undefined ? null : on ? 1 : 
  */
 const SET_HUDDLE_SOUNDS = `UPDATE users SET huddle_music = coalesce(?2, huddle_music), huddle_chimes = coalesce(?3, huddle_chimes), huddle_ring = coalesce(?4, huddle_ring)
   WHERE id = ?1 AND deleted_at IS NULL RETURNING ${HUDDLE_SOUNDS}`;
+
+/**
+ * Keeps ?2 as the theme ?1 chose, or null for the workspace's, answering it. Nothing is kept for someone
+ * who has deleted their account, whose row keeps none of their picks.
+ */
+const SET_THEME_OF = `UPDATE users SET theme = ?2 WHERE id = ?1 AND deleted_at IS NULL RETURNING theme`;
 
 /** Pauses ?2's notifications until ?1, an ISO time, or resumes them at null. */
 const PAUSE_NOTIFICATIONS = `UPDATE users SET notifications_paused_until = ?1 WHERE id = ?2`;
@@ -3676,7 +3705,7 @@ const DEACTIVATE = `UPDATE users SET status = ${DEACTIVATED}, email_address = re
  */
 const DELETE_ACCOUNT = `UPDATE users SET name = ?1, status = ${DEACTIVATED}, role = ${MEMBER}, email_address = NULL, email_verified_at = NULL, password_digest = NULL, username = NULL, bio = NULL,
   avatar_key = NULL, avatar_variant = NULL, assistant_thinking = NULL, assistant_answer_length = NULL, assistant_model = NULL,
-  huddle_music = 1, huddle_chimes = 1, huddle_ring = 1, notifications_paused_until = NULL, invitation_dismissed_at = NULL, deleted_at = ?2, updated_at = ?2 WHERE id = ?3`;
+  huddle_music = 1, huddle_chimes = 1, huddle_ring = 1, notifications_paused_until = NULL, invitation_dismissed_at = NULL, theme = NULL, deleted_at = ?2, updated_at = ?2 WHERE id = ?3`;
 
 /**
  * Takes what the reports of someone, ?2, kept of them (reports/store.ts) once they've deleted their
@@ -4153,6 +4182,7 @@ export class WorkspaceStore {
       huddleCameras: showsHuddleCameras(settings),
       huddleScreens: sharesHuddleScreens(settings),
       huddleVideo: huddleVideoIn(settings),
+      theme: themeIn(settings),
       customDomain: customDomainIn(settings),
       joinLink: joinsWithLinkIn(settings),
       openSignUp: signsUpOpenlyIn(settings),
@@ -4184,7 +4214,7 @@ export class WorkspaceStore {
   }
 
   /**
-   * Changes the workspace's name, tagline, settings, custom domain and the ones it moved away from,
+   * Changes the workspace's name, tagline, settings, theme, custom domain and the ones it moved away from,
    * navigation icons, From address, Resend API key, Turnstile's keys, Memberful's, huddles' SFU app, the
    * single sign-on provider, email domains and blocked words, as `change` has them, in one batch.
    * Memberful's settings are stored both at once, so that an account from before `memberful_join` reads
@@ -4203,6 +4233,7 @@ export class WorkspaceStore {
       huddleCameras,
       huddleScreens,
       huddleVideo,
+      theme,
       customDomain,
       otherAddresses,
       joinLink,
@@ -4233,6 +4264,7 @@ export class WorkspaceStore {
       ...(huddleCameras === undefined ? [] : [statement(SET_HUDDLE_CAMERAS, JSON.stringify(huddleCameras), now)]),
       ...(huddleScreens === undefined ? [] : [statement(SET_HUDDLE_SCREENS, JSON.stringify(huddleScreens), now)]),
       ...(huddleVideo === undefined ? [] : [statement(SET_HUDDLE_VIDEO, JSON.stringify(huddleVideo), now)]),
+      ...(theme === undefined ? [] : [statement(SET_THEME, JSON.stringify(theme), now)]),
       ...(customDomain === undefined ? [] : [statement(SET_CUSTOM_DOMAIN, JSON.stringify(customDomain), now)]),
       ...(otherAddresses === undefined ? [] : [statement(REMEMBER_OTHER_ADDRESSES, JSON.stringify(otherAddresses))]),
       ...(joinLink === undefined ? [] : [statement(SET_JOIN_LINK, JSON.stringify(joinLink), now)]),
@@ -5614,6 +5646,15 @@ export class WorkspaceStore {
   async setHuddleSounds(userId: UserId, changes: HuddleSoundChanges): Promise<HuddleSounds | null> {
     const [row] = await this.db.all<HuddleSoundsRow>(SET_HUDDLE_SOUNDS, userId, turned(changes.music), turned(changes.chimes), turned(changes.ring));
     return row ? huddleSoundsOf(row) : null;
+  }
+
+  /**
+   * Keeps `theme` as the one someone chose, or null for the workspace's, answering it, or undefined for
+   * nobody, or someone who has deleted their account.
+   */
+  async setTheme(userId: UserId, theme: ThemeName | null): Promise<ThemeName | null | undefined> {
+    const [row] = await this.db.all<{ theme: string | null }>(SET_THEME_OF, userId, theme);
+    return row && (isThemeName(row.theme) ? row.theme : null);
   }
 
   /**

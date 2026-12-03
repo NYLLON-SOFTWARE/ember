@@ -34,6 +34,7 @@ const account: Account = {
   huddleCameras: true,
   huddleScreens: true,
   huddleVideo: "hd",
+  theme: "ember",
 };
 
 /** The top bar, as Ada sees it on the page at `address`, with @ember to ask while `asked` is. */
@@ -63,7 +64,7 @@ describe("Top bar", () => {
     expect(controls(bar)).toEqual(["Back", "Forward", "History", "Search Analytical Engines"]);
     expect(bar).toHaveClass("h-top-bar", "border-b", "bg-surface", "grid-cols-[calc(var(--spacing-rail)+env(safe-area-inset-left))_var(--spacing-sidebar)_minmax(0,1fr)]");
     expect(screen.getByRole("button", { name: "History" }).parentElement).toHaveClass("col-start-2", "justify-end");
-    expect(screen.getByRole("button", { name: "Search Analytical Engines" })).toHaveClass("flex-1", "rounded-[9px]", "bg-background");
+    expect(screen.getByRole("button", { name: "Search Analytical Engines" })).toHaveClass("flex-1", "rounded-[9px]", "bg-field");
   });
 
   it("is left out at 900px and below and on a phone in landscape, where the drawer or the rail has Search, and leaves out Back and Forward for fingers, which have their own way back", () => {

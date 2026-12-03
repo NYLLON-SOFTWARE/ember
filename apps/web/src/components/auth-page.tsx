@@ -5,8 +5,8 @@ import { MainContent, SkipLink } from "@/components/main-content";
 import { Version } from "@/components/version";
 import { cn } from "@/lib/utils";
 
-// What the sign-in and join pages share: a card on the surface, holding a heading and a form, with
-// Ember's version under it.
+// What the sign-in and join pages share: a card on the surface, or on the theme's frame, holding a
+// heading and a form, with Ember's version under it.
 
 /** What the app knows about the workspace before anyone signs in. */
 export type SignedOutWorkspace = Omit<Bootstrap, "user">;
@@ -19,9 +19,9 @@ export function AuthPage({ workspace, children }: { workspace: SignedOutWorkspac
   return (
     <>
       <SkipLink />
-      <MainContent className="min-h-dvh bg-surface pt-header pr-[env(safe-area-inset-right)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] max-md:pt-[calc(56px+env(safe-area-inset-top))]">
+      <MainContent data-frame className="relative min-h-dvh bg-surface pt-header pr-[env(safe-area-inset-right)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] max-md:pt-[calc(56px+env(safe-area-inset-top))]">
         {children}
-        <Version version={workspace.version} className="my-8 text-center" />
+        <Version version={workspace.version} data-on-frame className="my-8 text-center" />
       </MainContent>
     </>
   );

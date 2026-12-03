@@ -24,7 +24,7 @@ type Props = ComponentProps<typeof Sidebar>;
 const agent = (id: string, name: string): DirectoryUser => ({ id, name, bio: null, role: "bot", status: "active", avatarUrl: `/users/${id}/avatar`, agent: true });
 
 /** The workspace, as it's set up. */
-const EMBER: Account = { name: "Ember", tagline: "", hideTranslationButtons: true, customStyles: "", restrictRoomCreation: false, restrictChannelMentions: false, restrictEveryoneMention: false, warnBeforeNotifying: true, logo: null, customDomain: null, joinLink: true, openSignUp: false, memberfulJoin: false, memberfulSignIn: false, ssoJoin: false, ssoSignIn: false, emailDomainSignUp: false, emailDomains: [], navigationIcons: {}, huddles: false, huddleCameras: true, huddleScreens: true, huddleVideo: "hd" };
+const EMBER: Account = { name: "Ember", tagline: "", hideTranslationButtons: true, customStyles: "", restrictRoomCreation: false, restrictChannelMentions: false, restrictEveryoneMention: false, warnBeforeNotifying: true, logo: null, customDomain: null, joinLink: true, openSignUp: false, memberfulJoin: false, memberfulSignIn: false, ssoJoin: false, ssoSignIn: false, emailDomainSignUp: false, emailDomains: [], navigationIcons: {}, huddles: false, huddleCameras: true, huddleScreens: true, huddleVideo: "hd", theme: "ember" };
 
 /**
  * The sidebar, with `props` in place of an unstarred one listing `rooms` with none open, in `account`'s
@@ -119,7 +119,7 @@ describe("Search in the drawer", () => {
     const { openSearch } = renderSidebar({ workspaceName: "Analytical Engines" });
     const search = screen.getByRole("button", { name: "Search Analytical Engines" });
     expect(search.previousElementSibling?.tagName).toBe("HGROUP");
-    expect(search).toHaveClass("md:hidden", "min-h-11", "text-base", "bg-background");
+    expect(search).toHaveClass("md:hidden", "min-h-11", "text-base", "bg-field");
     expect(search.querySelector("svg")).toHaveClass("iconoir-search");
     await userEvent.click(search);
     expect(openSearch).toHaveBeenCalledExactlyOnceWith({ opener: search });
@@ -964,7 +964,7 @@ describe("Unread rooms", () => {
     const counted = (room: SidebarRoom, unreadCount: number): SidebarRoom => ({ ...room, unreadCount });
     renderSidebar({ rooms: [counted(direct("d1", [ada!, grace!], true, at(3)), 1), counted(direct("d2", [ada!, linus!], true, at(2)), 120), direct("d3", [ada!, alan!], true, at(1))] });
     const [one, many, uncounted] = directRows();
-    expect(within(one!).getByText("1")).toHaveClass("rounded-full", "bg-foreground", "text-background", "tabular-nums");
+    expect(within(one!).getByText("1")).toHaveClass("rounded-full", "bg-badge", "text-badge-foreground", "tabular-nums");
     expect(one).toHaveClass("font-[650]");
     expect(one).toHaveAccessibleDescription("1 unread message");
     expect(within(many!).getByText("99+")).toHaveClass("rounded-full");
@@ -1148,7 +1148,7 @@ describe("Mute a room", () => {
     const [one, group, other] = directRows();
     expect(one).toHaveClass(...DIMMED);
     expect(one).not.toHaveClass("font-[650]");
-    expect(within(one!).getByText("2")).toHaveClass("rounded-full", "bg-foreground");
+    expect(within(one!).getByText("2")).toHaveClass("rounded-full", "bg-badge");
     expect(one).toHaveAccessibleDescription("2 unread messages Muted");
     expect(one!.querySelector("img")!.parentElement).toHaveClass("opacity-50", "group-hover:opacity-100", "group-aria-[current=page]:opacity-100");
     expect(group!.querySelector("img")!.parentElement).toHaveClass("grid-cols-2", "opacity-50");

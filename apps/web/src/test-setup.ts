@@ -46,8 +46,9 @@ afterEach(() => {
   cleanup();
   localStorage.clear();
   setPrefersDark(false);
-  // What the appearance puts on <html>.
+  // What the appearance and the theme put on <html>.
   document.documentElement.className = "";
   document.documentElement.removeAttribute("data-appearance");
+  document.documentElement.removeAttribute("data-theme");
   document.documentElement.removeAttribute("style");
 });

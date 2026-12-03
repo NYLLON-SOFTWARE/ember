@@ -51,7 +51,7 @@ const LEVELS: YourAssistant = {
   defaultModel: "@cf/zai-org/glm-4.7-flash",
   models: [{ id: "@cf/zai-org/glm-4.7-flash", name: "GLM-4.7 Flash", format: "chat" }],
 };
-const account: Account = { name: "Analytical Engines", tagline: "", hideTranslationButtons: true, customStyles: "", restrictRoomCreation: false, restrictChannelMentions: false, restrictEveryoneMention: false, warnBeforeNotifying: true, logo: null, customDomain: null, joinLink: true, openSignUp: false, memberfulJoin: false, memberfulSignIn: false, ssoJoin: false, ssoSignIn: false, emailDomainSignUp: false, emailDomains: [], navigationIcons: {}, huddles: false, huddleCameras: true, huddleScreens: true, huddleVideo: "hd" };
+const account: Account = { name: "Analytical Engines", tagline: "", hideTranslationButtons: true, customStyles: "", restrictRoomCreation: false, restrictChannelMentions: false, restrictEveryoneMention: false, warnBeforeNotifying: true, logo: null, customDomain: null, joinLink: true, openSignUp: false, memberfulJoin: false, memberfulSignIn: false, ssoJoin: false, ssoSignIn: false, emailDomainSignUp: false, emailDomains: [], navigationIcons: {}, huddles: false, huddleCameras: true, huddleScreens: true, huddleVideo: "hd", theme: "ember" };
 /** The sign-in links loading and saving the profile give. */
 const [LOADED_LINK, SAVED_LINK] = ["u1.mgk3x2a9.loaded", "u1.mgk3x2b0.saved"];
 
@@ -132,7 +132,7 @@ function serve({
  * and with the huddle sounds she hears as the list has them, or none while huddles are off.
  */
 function showPage(shown = account, rooms: SidebarRoom[] | null = null, platform: Platform = CHROME_MAC, huddleSounds: HuddleSounds | null = null) {
-  const [onSignOut, onFailed, answered, soundsAnswered, onPaused] = [vi.fn(), vi.fn(), vi.fn(), vi.fn(), vi.fn()];
+  const [onSignOut, onFailed, answered, soundsAnswered, onPaused, themeAnswered] = [vi.fn(), vi.fn(), vi.fn(), vi.fn(), vi.fn(), vi.fn()];
   const onDeleteAccount = vi.fn(async () => {});
   const setBlocked = vi.fn(async () => true);
   const page = (listed: SidebarRoom[] | null, people: People = new Map(), blocked: string[] = []) => (
@@ -149,6 +149,7 @@ function showPage(shown = account, rooms: SidebarRoom[] | null = null, platform:
                   huddleSounds={huddleSounds}
                   askForHuddleSounds={() => soundsAnswered}
                   askForPause={() => onPaused}
+                  askForTheme={() => themeAnswered}
                   onSignOut={onSignOut}
                   onDeleteAccount={onDeleteAccount}
                   onFailed={onFailed}

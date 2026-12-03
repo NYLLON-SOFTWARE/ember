@@ -293,7 +293,7 @@ export function Workspace({ me, workspaceName, onAccountChanged, onSignOut, onDe
   const directory = useDirectory();
   // The invitations into huddles that ring in this tab, as the workspace socket brings them and says they're answered.
   const [invitations, changeInvitations] = useReducer(invitationsReducer, NO_INVITATIONS);
-  const { list, answered, change: changeRooms, refresh, askForRoom, askForHuddleSounds, askForYou, active, huddleChanges, reportsHeard: heard } = useSidebar(me, onSessionChanged, directory, accountHeard, shownRoomGone, changeInvitations);
+  const { list, answered, change: changeRooms, refresh, askForRoom, askForHuddleSounds, askForYou, askForTheme, active, huddleChanges, reportsHeard: heard } = useSidebar(me, onSessionChanged, directory, accountHeard, shownRoomGone, changeInvitations);
   const [drawerOpen, setDrawerOpen] = useState(false);
   // New direct message, while it's open, with the link that opened it, which gets focus back, or null
   // when its address did.
@@ -865,7 +865,7 @@ export function Workspace({ me, workspaceName, onAccountChanged, onSignOut, onDe
           />
         ));
       case "custom-styles":
-        return rarePage(({ CustomStylesPage }) => <CustomStylesPage askForAccount={askForAccount} onFailed={failed} />);
+        return rarePage(({ CustomStylesPage }) => <CustomStylesPage me={me} askForAccount={askForAccount} onFailed={failed} />);
       case "bots":
         return rarePage(({ BotsPage }) => <BotsPage onFailed={failed} />);
       case "new-bot":
@@ -897,6 +897,7 @@ export function Workspace({ me, workspaceName, onAccountChanged, onSignOut, onDe
             huddleSounds={huddlesOn && answered ? soundsHeard : null}
             askForHuddleSounds={askForHuddleSounds}
             askForPause={askForYou}
+            askForTheme={askForTheme}
             onSignOut={onSignOut}
             onDeleteAccount={onDeleteAccount}
             onFailed={failed}
@@ -991,7 +992,8 @@ export function Workspace({ me, workspaceName, onAccountChanged, onSignOut, onDe
   const layout = (
     <Sheet open={drawerOpen} onOpenChange={setDrawerOpen}>
       <DrawerOpen value={drawerOpen}>
-        <div className={cn("relative flex h-dvh flex-col overflow-clip bg-surface", settings && "[--spacing-sidebar:244px]")}>
+        {/* The frame a theme colors, under the top bar, the rail and the conversations, with the page set on it (themes.css). */}
+        <div data-frame className={cn("relative flex h-dvh flex-col overflow-clip bg-surface", settings && "[--spacing-sidebar:244px]")}>
           {/* Shown under the page's header, which the top bar is over where it shows. */}
           <SkipLink to={huddle?.open ? OPEN_HUDDLE : undefined} className="md:focus:top-[calc(var(--spacing-top-bar)+var(--spacing-header)+4px)]" />
           <TopBar
@@ -1006,6 +1008,7 @@ export function Workspace({ me, workspaceName, onAccountChanged, onSignOut, onDe
             }}
           />
           <div
+            data-page-grid
             className={cn(
               "relative grid min-h-0 flex-1 grid-cols-[calc(var(--spacing-rail)+env(safe-area-inset-left))_var(--spacing-sidebar)_minmax(0,1fr)] grid-rows-[var(--spacing-header)_minmax(0,1fr)] overflow-clip max-md:grid-cols-[minmax(0,1fr)] max-md:grid-rows-[calc(56px+env(safe-area-inset-top))_minmax(0,1fr)]",
               settings && "max-md:grid-rows-[calc(56px+env(safe-area-inset-top))_auto_minmax(0,1fr)]",
@@ -1016,7 +1019,7 @@ export function Workspace({ me, workspaceName, onAccountChanged, onSignOut, onDe
             <div className="contents max-md:hidden [&>*]:row-span-2" onClick={showAllForLink}>
               {rail}
               {!settings && (
-                <aside aria-label="Conversations" className="min-h-0 overflow-hidden border-r">
+                <aside aria-label="Conversations" data-on-frame className="min-h-0 overflow-hidden border-r">
                   {sidebar}
                 </aside>
               )}
@@ -1025,6 +1028,9 @@ export function Workspace({ me, workspaceName, onAccountChanged, onSignOut, onDe
             <SheetContent
               side="left"
               showCloseButton={false}
+              // A frame of its own, the rail and the conversations on it.
+              data-frame
+              data-on-frame
               // Opening it focuses its close button, or with the rail alone, its first link.
               onOpenAutoFocus={(event) => {
                 event.preventDefault();

@@ -41,6 +41,7 @@ import { replaceInstallPromptsFor } from "@/lib/install-prompt";
 import { loadPage } from "@/lib/page";
 import { unsubscribeFromPush } from "@/lib/push";
 import { forgetReturnPath, rememberThisPage, takeReturnPath } from "@/lib/return-path";
+import { shownTheme, useTheme } from "@/lib/theme";
 
 const MAX_RETRY_MS = 15_000;
 /** Where the Set up Ember page is. */
@@ -72,7 +73,8 @@ const isSameAccount = (a: Account, b: Account) =>
   a.huddles === b.huddles &&
   a.huddleCameras === b.huddleCameras &&
   a.huddleScreens === b.huddleScreens &&
-  a.huddleVideo === b.huddleVideo;
+  a.huddleVideo === b.huddleVideo &&
+  a.theme === b.theme;
 
 export function App() {
   // Undefined until the server says whether Ember is set up.
@@ -97,6 +99,8 @@ export function App() {
   // And has the workspace's custom CSS and logo, once they're known, which is before any page shows.
   useCustomStyles(workspace?.account.customStyles ?? "", me?.administrator === true);
   useAccountLogo(workspace?.account.logo ?? null);
+  // And its theme, or the one they chose, where until then the page shows the one this browser last did.
+  useTheme(workspace && shownTheme(me, workspace.account));
 
   useEffect(() => {
     forgetStoredSession();
@@ -220,7 +224,7 @@ export function App() {
   );
 
   // Not flashing yet, so a flash the last page left shows on this one once it's known.
-  if (workspace === undefined) return <main aria-busy="true" className="min-h-dvh bg-surface" />;
+  if (workspace === undefined) return <main aria-busy="true" data-frame className="relative min-h-dvh bg-surface" />;
   // A sign-in link signs in whoever opens it, even someone signed in as someone else.
   const showsWorkspace = workspace.setup === "complete" && me !== null && !atSignIn && !atPasswordReset && !atTransfer && !atOutsideConnect && !atWelcome;
   const page = () => {
