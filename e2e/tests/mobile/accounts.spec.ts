@@ -301,6 +301,7 @@ const ASSISTANT: AssistantSettings = {
   webTools: [],
   instructions: "",
   promptTemplate: null,
+  welcomes: true,
   avatarUrl: "/assistant-avatar.svg",
   avatar: false,
 };
@@ -439,7 +440,7 @@ test("@ember's page fits the phone", async ({ page, screenIsFine }) => {
   await expect(ember.getByRole("textbox", { name: "Instructions" })).toBeVisible();
   await screenIsFine({ denseTargets: [SWITCHES] });
   await modifyingFits(ember, screenIsFine);
-  for (const heading of ["Instructions", "Models", "Search the web", "Limits"]) {
+  for (const heading of ["Instructions", "Models", "Search the web", "Welcome new members", "Limits"]) {
     await ember.getByRole("heading", { name: heading, exact: true }).scrollIntoViewIfNeeded();
     await screenIsFine({ denseTargets: [SWITCHES] });
   }

@@ -860,7 +860,7 @@ AI Gateway Run, until Ember AI is set up again, which has Ember ask them again.
 
 While Ember AI is on, the Agents card under it lists @ember, marked Built in, then the agents, each
 linking to its page. @ember's page, headed Ember, has the settings below: its avatar, its instructions,
-the models people can pick, Search the web and the limits.
+the models people can pick, Search the web, Welcome new members and the limits.
 
 @ember's avatar is Ember's flame until an administrator picks a picture in the Avatar section of
 @ember's page, which R2 keeps as it does people's avatars, and Use Ember's flame brings the flame back.
@@ -1028,6 +1028,16 @@ when the switch is turned on. A model that stops taking the tools is asked again
 it can't search this time. Its searches are written from the conversation, so the provider's search
 sees what the room was asking about. While it's off, @ember is told it can't search, and that an
 administrator can turn Search the web on.
+
+Welcome new members, on @ember's page, has @ember welcome each person who joins, as Slack says in
+#general who has joined: with the join link, an invitation or an email link, open sign-up, Memberful or
+single sign-on, though not a guest, who signs in by name alone. As they join, @ember posts "Please
+welcome @Grace Hopper, who just joined Fernwood! 👋" in the workspace's first room, general unless it's
+been renamed, by their name and the workspace's, mentioning them, so that everyone there can say hello
+and they hear of it as of any mention. It's posted as @ember's answers are, so no bot's webhook, agent or
+@ember itself answers it, and asks the model nothing. It's on until an administrator turns it off,
+which stays so while Ember AI is off, when @ember welcomes nobody, as it doesn't while the first room is
+private.
 
 ### AI agents
 

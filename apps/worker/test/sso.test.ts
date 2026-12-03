@@ -1,4 +1,5 @@
 import {
+  ASSISTANT_ID,
   MEMBERFUL_CALLBACK_PATH,
   MEMBERFUL_CONNECTIONS_PATH,
   memberfulSignInPath,
@@ -9,6 +10,7 @@ import {
   type MemberfulConnection,
   type NewWorkspace,
   type ProfileAnswer,
+  type RoomId,
   type Sidebar,
   type UserId,
   type UserStatus,
@@ -41,7 +43,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi, type MockIn
 import { toBase64url } from "../src/encoding";
 import { forgetProviders } from "../src/oidc";
 import { SSO_GIVE_UP_MS, type Workspace } from "../src/workspace";
-import { api, apiWith, cookieOf, freshDeploy, origin, shown, withWorkspaceEnv, workspaceSql, workspaceStub, type Session } from "./support";
+import { api, apiWith, connect, cookieOf, freshDeploy, origin, shown, withWorkspaceEnv, workspaceSql, workspaceStub, type Session } from "./support";
 
 // Single sign-on against a fake OpenID Connect provider, which signs its tokens with keys made for the
 // suite, as Zitadel, Keycloak or any other provider would.
@@ -523,6 +525,29 @@ describe("Sign in with SSO", () => {
     const me = await signedInAs(await signInWithSso(katherine));
     const { rooms } = (await (await api("/api/sidebar", { headers: as(administrator) })).json()) as Sidebar;
     expect(rooms.find((room) => room.kind === "direct")).toMatchObject({ joined: { userId: me.id }, members: expect.arrayContaining([{ id: me.id, name: "Katherine Johnson" }]) });
+  });
+
+  it("has @ember welcome someone new in general while Ember AI is on, as joining with the join link does", async () => {
+    const administrator = await setUpWithSso();
+    // Beside the provider, AI Gateway, answering as Claude does.
+    const answerAsProvider = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation(async (input, init) =>
+      (input instanceof Request ? input.url : String(input)).endsWith("/anthropic/v1/messages")
+        ? Response.json({ type: "message", role: "assistant", content: [{ type: "text", text: "Hello, team!" }], stop_reason: "end_turn" })
+        : answerAsProvider(input, init),
+    );
+    const setup = { accountId: "0123456789abcdef0123456789abcdef", apiToken: "an-api-token-with-ai-gateway-run_0123456", model: "anthropic/claude-sonnet-5.5" };
+    const on = await api("/api/account/assistant", { method: "PUT", headers: as(administrator), body: JSON.stringify(setup) });
+    expect(on.status, await on.clone().text()).toBe(200);
+    const [{ id: general }] = (await workspaceSql("SELECT id FROM rooms WHERE name = 'general'")) as [{ id: RoomId }];
+    const watching = await connect(general, administrator);
+    const me = await signedInAs(await signInWithSso(katherine));
+    for (;;) {
+      const { message } = await watching.next("message.created");
+      if (message.creator.id !== ASSISTANT_ID) continue;
+      expect(message.mentions).toEqual([{ id: me.id, name: "Katherine Johnson" }]);
+      break;
+    }
   });
 
   it("passes over a name with a word Blocked words keeps out, going by the next one the provider gives", async () => {
