@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Sheet, SheetClose, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/sheet";
 import { useAccount, useCamerasAllowed, useHuddleVideo, useScreensAllowed } from "@/hooks/use-account";
 import { useAppBadge } from "@/hooks/use-app-badge";
+import { useReadNotifications } from "@/hooks/use-read-notifications";
 import { BlockingContext, type Blocking } from "@/hooks/use-blocking";
 import { ActivePeople, DirectoryLoaded, PeopleContext, useDirectory, usePauseEnd } from "@/hooks/use-directory";
 import { RoomsContext, useRoomCards } from "@/hooks/use-rooms";
@@ -834,6 +835,9 @@ export function Workspace({ me, workspaceName, onAccountChanged, onSignOut, onDe
   // The app's badge counts what Activity does, as badge_dot_controller.js counts the sidebar's unread rows,
   // once the server's list has come: the empty one a failed first load leaves knows nothing of what's unread.
   useAppBadge(answered ? activity.unread : null);
+  // And the notifications of the rooms read here or anywhere else go: as the server marks them, since a
+  // hidden tab showing a room hasn't read what comes.
+  useReadNotifications(answered ? (rooms ?? NO_ROOMS).flatMap((r) => (r.unread ? [] : [r.id])) : null);
   // The desktop app shows notifications itself, and a click on one opens its page here, as a push's does in a browser.
   useEffect(() => desktopApp()?.onOpen((path) => navigate(path)), []);
   const rail = (

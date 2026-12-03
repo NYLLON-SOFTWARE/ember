@@ -2574,6 +2574,30 @@ describe("App icon badge", () => {
     expect(location.pathname).toBe("/rooms/random");
   });
 
+  it("closes the notifications of a room once it's read, here or on another device, and not before", async () => {
+    const shown = (path: string) => {
+      const notification = { data: { path, badge: 1 }, closed: false, close: () => void (notification.closed = true) };
+      return notification;
+    };
+    const [random, design] = [shown("/rooms/random"), shown("/rooms/design")];
+    Object.defineProperty(navigator, "serviceWorker", { value: { getRegistration: async () => ({ getNotifications: async () => [random, design] }) }, configurable: true });
+    try {
+      vi.stubGlobal("WebSocket", WorkspaceSocket);
+      serve({ "GET /api/sidebar": () => Response.json(roomList(rooms.map((r) => (r.id === "random" ? { ...r, unread: true, unreadSince: NOON } : r)))) });
+      showWorkspace("/rooms/general");
+      await roomHeading();
+      await workspaceSends({ type: "room.unread", roomId: "general", at: NOON });
+      expect(random.closed).toBe(false);
+
+      // Read on the laptop, it goes from the phone's notifications too.
+      await workspaceSends({ type: "room.read", roomId: "random" });
+      await waitFor(() => expect(random.closed).toBe(true));
+      expect(design.closed).toBe(false);
+    } finally {
+      Reflect.deleteProperty(navigator, "serviceWorker");
+    }
+  });
+
   it("leaves the badge as it is until the list has come, as a push may have set it", async () => {
     const badges = badgeTheApp();
     serve({ "GET /api/sidebar": () => new Promise<Response>(() => {}) });
