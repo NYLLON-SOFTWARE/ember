@@ -16,6 +16,10 @@ import { startFakeSfu } from "../workspace-settings/fake-sfu";
 // tests' to ask, so there the answer is Not now. The second asks the Realtime SFU the huddles spec fakes,
 // so there setup turns huddles on, and the test turns them off again once it has seen them on, which
 // leaves the workspace as the other suites expect a new one: huddles off.
+//
+// A new workspace has Ember's theme. The other suites measure the layout and colors Ember has without
+// one, so once the test has seen it, it gives the workspace Basic, as an administrator can in Custom
+// styles, and the themes' own specs choose the themes they look at.
 
 /** Answers setup's question by setting huddles up: the two steps, with the app's keys the faked SFU knows, and on to Ember. */
 async function setUpHuddles(page: Page) {
@@ -126,6 +130,11 @@ test.describe("Set up the workspace", () => {
       expect(forgotten.status(), await forgotten.text()).toBe(200);
     }
     await expect(startHuddle).toHaveCount(0);
+    const html = page.locator("html");
+    await expect(html).toHaveAttribute("data-theme", "ember");
+    const basic = await page.request.patch("/api/account", { headers: SAME_ORIGIN, data: { theme: "basic" } });
+    expect(basic.status(), await basic.text()).toBe(200);
+    await expect(html).not.toHaveAttribute("data-theme");
     // Their avatar is the variant their browser made of the photo, within 512×512.
     expect(await shownPicture(page.getByRole("link", { name: "Your profile" }).locator("img"))).toEqual({ type: await variantType(page), width: 341, height: 512 });
     // Setup made the rooms general and random, and nothing else.

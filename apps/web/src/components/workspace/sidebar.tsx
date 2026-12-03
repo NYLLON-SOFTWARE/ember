@@ -41,7 +41,7 @@ function DrawerSearchField({ workspaceName }: { workspaceName: string }) {
     <button
       type="button"
       onClick={(event) => openSearch({ opener: event.currentTarget })}
-      className="flex min-h-11 w-full shrink-0 cursor-text items-center gap-2 rounded-[10px] border bg-background px-3 text-start text-base text-muted-foreground md:hidden"
+      className="flex min-h-11 w-full shrink-0 cursor-text items-center gap-2 rounded-[10px] border bg-field px-3 text-start text-base text-muted-foreground md:hidden"
     >
       <NavigationIcon slot="search" size={18} className="size-[18px] shrink-0" />
       <span className="truncate">Search {workspaceName}</span>
@@ -181,6 +181,7 @@ export function Sidebar({
       <a
         key={room.id}
         data-room-id={room.id}
+        data-item
         href={roomPath(room.id)}
         draggable={false}
         aria-current={room.id === currentRoomId ? "page" : undefined}
@@ -215,7 +216,7 @@ export function Sidebar({
     );
   };
   return (
-    <div ref={scrollerRef} className="flex h-full flex-col gap-3.5 overflow-y-auto overflow-x-hidden bg-surface px-3 pt-5 pb-[max(20px,env(safe-area-inset-bottom))] [scrollbar-gutter:stable] narrow:px-2 max-md:gap-4 max-md:px-2.5 max-md:pt-4 max-md:pb-[max(16px,env(safe-area-inset-bottom))]">
+    <div ref={scrollerRef} data-on-frame className="flex h-full flex-col gap-3.5 overflow-y-auto overflow-x-hidden bg-surface px-3 pt-5 pb-[max(20px,env(safe-area-inset-bottom))] [scrollbar-gutter:stable] narrow:px-2 max-md:gap-4 max-md:px-2.5 max-md:pt-4 max-md:pb-[max(16px,env(safe-area-inset-bottom))]">
       {/* The workspace's heading, as an hgroup, HTML's element for a heading and its tagline. At 900px and
           below the drawer's close button sits at the end of the name's row, and the tagline keeps clear of it
           too. A long name wraps rather than running under the sidebar's edge, and so does a tagline in a
@@ -335,6 +336,7 @@ function HuddlesRow({ current, goingOn }: { current: boolean; goingOn: number })
   return (
     <PageLink
       href={HUDDLES_PATH}
+      data-item
       aria-current={current ? "page" : undefined}
       // Named in one piece with its count, which is hidden, since a number alone says nothing of what it counts.
       aria-label={goingOn > 0 ? `Huddles, ${goingOn} happening now` : undefined}
@@ -461,6 +463,7 @@ function DirectRow({ room, meId, current, unreadId, mutedId, huddle, onClick }: 
     <>
       <a
         href={roomPath(room.id)}
+        data-item
         aria-current={current ? "page" : undefined}
         aria-describedby={described || undefined}
         onClick={onClick}
@@ -539,10 +542,10 @@ function PresenceDot({ presence }: { presence: Presence }) {
 const COUNT = "inline-flex h-[18px] min-w-[18px] shrink-0 items-center justify-center rounded-full px-[5px] text-[11px] leading-none font-semibold tabular-nums";
 const shownCount = (count: number) => (count > 99 ? "99+" : count);
 
-/** How many messages have come in a DM since it was marked unread, on an ink pill, as the rail's Activity counts. */
+/** How many messages have come in a DM since it was marked unread, on a pill in the theme's badge colors, as the rail's Activity counts. */
 function UnreadCount({ count }: { count: number }) {
   return (
-    <span aria-hidden="true" className={cn(COUNT, "bg-foreground text-background")}>
+    <span aria-hidden="true" className={cn(COUNT, "bg-badge text-badge-foreground")}>
       {shownCount(count)}
     </span>
   );

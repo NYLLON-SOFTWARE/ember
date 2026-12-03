@@ -54,17 +54,17 @@ describe("Only administrators create rooms (setting)", () => {
     const administrator = await setUp();
     const grace = await signIn("Grace");
     const sockets = [await openWorkspaceSocket(administrator), await openWorkspaceSocket(grace)];
-    const restricted: Account = { name: "Ember", tagline: "", hideTranslationButtons: true, customStyles: "", restrictRoomCreation: true, restrictChannelMentions: false, restrictEveryoneMention: false, warnBeforeNotifying: true, logo: null, customDomain: null, joinLink: true, openSignUp: false, memberfulJoin: false, memberfulSignIn: false, ssoJoin: false, ssoSignIn: false, emailDomainSignUp: false, emailDomains: [], navigationIcons: {}, huddles: false, huddleCameras: true, huddleScreens: true, huddleVideo: "hd" };
+    const restricted: Account = { name: "Ember", tagline: "", hideTranslationButtons: true, customStyles: "", restrictRoomCreation: true, restrictChannelMentions: false, restrictEveryoneMention: false, warnBeforeNotifying: true, logo: null, customDomain: null, joinLink: true, openSignUp: false, memberfulJoin: false, memberfulSignIn: false, ssoJoin: false, ssoSignIn: false, emailDomainSignUp: false, emailDomains: [], navigationIcons: {}, huddles: false, huddleCameras: true, huddleScreens: true, huddleVideo: "hd", theme: "ember" };
 
     const response = await restrict(administrator, true);
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ account: restricted });
-    expect(await storedSettings()).toEqual({ restrict_room_creation_to_administrators: true });
+    expect(await storedSettings()).toEqual({ restrict_room_creation_to_administrators: true, ember_theme: "ember" });
     expect((await bootstrap(grace)).account).toEqual(restricted);
     for (const socket of sockets) expect(await socket.next()).toEqual({ type: "account.updated", account: restricted } satisfies WorkspaceServerFrame);
 
     expect(await (await restrict(administrator, false)).json()).toEqual({ account: { ...restricted, restrictRoomCreation: false } });
-    expect(await storedSettings()).toEqual({ restrict_room_creation_to_administrators: false });
+    expect(await storedSettings()).toEqual({ restrict_room_creation_to_administrators: false, ember_theme: "ember" });
     expect((await newRoomForm(grace)).status).toBe(200);
   });
 

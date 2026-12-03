@@ -1192,7 +1192,7 @@ export function Composer({
                     onMouseDown={(event) => event.preventDefault()}
                     className={cn(
                       BUTTON,
-                      "rounded-full bg-foreground text-background hover:not-active:brightness-70",
+                      "rounded-full bg-send text-send-foreground hover:not-active:brightness-70",
                       // Slack's paper plane is grey, with nothing behind it, until there's something to send.
                       "data-empty:bg-transparent data-empty:text-muted-foreground data-empty:hover:not-active:brightness-100",
                       "disabled:pointer-events-none disabled:opacity-50 disabled:grayscale disabled:contrast-50",
@@ -1214,7 +1214,7 @@ export function Composer({
                       SCHEDULE_BUTTON,
                       onCommand ? SCHEDULE_BUTTON_SHOWN : SCHEDULE_BUTTON_SHOWN_WITHOUT_SHORTCUT,
                       // Grey as Send is while there's nothing to schedule, and faded as it is while the room's away.
-                      schedulable ? "bg-foreground text-background hover:not-active:brightness-70" : "border-muted-foreground/25 bg-transparent text-muted-foreground",
+                      schedulable ? "bg-send text-send-foreground hover:not-active:brightness-70" : "border-muted-foreground/25 bg-transparent text-muted-foreground",
                       disabled && "opacity-50 grayscale contrast-50",
                     )}
                   />

@@ -87,6 +87,7 @@ const account = (changes: Partial<Account> = {}): Account => ({
   huddleCameras: true,
   huddleScreens: true,
   huddleVideo: "hd",
+  theme: "ember",
   ...changes,
 });
 
@@ -173,12 +174,12 @@ describe("Ways to join", () => {
     const opened = await change(administrator, { openSignUp: true });
     expect(opened.status).toBe(200);
     expect(await opened.json()).toEqual({ account: account({ openSignUp: true }) });
-    expect(await storedSettings()).toEqual({ restrict_room_creation_to_administrators: false, open_sign_up: true });
+    expect(await storedSettings()).toEqual({ restrict_room_creation_to_administrators: false, ember_theme: "ember", open_sign_up: true });
     for (const socket of sockets) expect(await socket.next()).toEqual({ type: "account.updated", account: account({ openSignUp: true }) } satisfies WorkspaceServerFrame);
 
     const linkOff = await change(administrator, { joinLink: false });
     expect(await linkOff.json()).toEqual({ account: account({ openSignUp: true, joinLink: false }) });
-    expect(await storedSettings()).toEqual({ restrict_room_creation_to_administrators: false, open_sign_up: true, join_link: false });
+    expect(await storedSettings()).toEqual({ restrict_room_creation_to_administrators: false, ember_theme: "ember", open_sign_up: true, join_link: false });
     for (const socket of sockets) expect(await socket.next()).toEqual({ type: "account.updated", account: account({ openSignUp: true, joinLink: false }) });
     expect((await bootstrap()).account).toEqual(account({ openSignUp: true, joinLink: false }));
 

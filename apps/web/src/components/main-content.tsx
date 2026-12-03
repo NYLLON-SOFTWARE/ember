@@ -28,9 +28,12 @@ export function SkipLink({ className, to = MAIN_CONTENT }: { className?: string;
   );
 }
 
-/** The page's main content, `main#main-content`, which takes focus from the skip link but not from Tab. */
+/**
+ * The page's main content, `main#main-content`, which takes focus from the skip link but not from Tab,
+ * and which a theme sets on its frame as part of the page (themes.css).
+ */
 export function MainContent(props: ComponentProps<"main">) {
-  return <main id={MAIN_CONTENT} tabIndex={-1} {...props} />;
+  return <main id={MAIN_CONTENT} tabIndex={-1} data-page="main" {...props} />;
 }
 
 /** Scrolls the page's main content back to its top. */

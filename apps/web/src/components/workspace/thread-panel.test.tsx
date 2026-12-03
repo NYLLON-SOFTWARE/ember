@@ -3,6 +3,7 @@ import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { RoomFrames } from "@/hooks/use-room";
+import { PageGrid } from "./page-grid";
 import { ThreadPanel } from "./thread-panel";
 
 const ada: Me = { id: "u1", name: "Ada", administrator: false };
@@ -66,6 +67,17 @@ describe("Threads", () => {
     const panel = screen.getByRole("complementary", { name: "Thread" });
     expect(within(panel).getByRole("heading", { name: "Thread" })).toBeInTheDocument();
     for (const name of ["general", "Close thread", "Back to general"]) expect(within(panel).getByRole("link", { name })).toHaveAttribute("href", "/rooms/general");
+  });
+
+  it("has the page's grid make room for it while it's open", () => {
+    const room = roomFrames();
+    const { unmount } = render(
+      <PageGrid>
+        <ThreadPanel room={general} name="general" me={ada} parentId="m1" frames={room.frames} status="open" offline={false} deleted={false} roomNotice={null} onDismissRoomNotice={() => {}} />
+      </PageGrid>,
+    );
+    expect(document.querySelector("[data-page-grid]")).toHaveAttribute("data-with-thread");
+    unmount();
   });
 
   it("tells the room as it closes, so its replies are pushed again", () => {

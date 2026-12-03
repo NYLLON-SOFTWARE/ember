@@ -57,6 +57,7 @@ const workspace: Omit<Bootstrap, "user"> = {
     huddleCameras: true,
     huddleScreens: true,
     huddleVideo: "hd",
+    theme: "ember",
   },
   version: "0.1",
   vapidPublicKey: null,

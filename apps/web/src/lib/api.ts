@@ -106,6 +106,8 @@ import {
   type SignOut,
   type SignUp,
   type StartedDirect,
+  type ThemeChoice,
+  type ThemeName,
   type TurnstileKeysChange,
   type TurnstileSettings,
   type UserId,
@@ -996,6 +998,14 @@ export async function changeYourAssistant(changes: YourAssistantChanges): Promis
  */
 export async function changeHuddleSounds(changes: HuddleSoundChanges): Promise<HuddleSounds> {
   return (await request<HuddleSoundsChanged>("/api/users/me/huddle-sounds", { method: "PATCH", body: JSON.stringify(changes) })).sounds;
+}
+
+/**
+ * Chooses the theme this person sees, wherever they're signed in, or with null, the workspace's,
+ * answering the one they chose.
+ */
+export async function chooseTheme(theme: ThemeName | null): Promise<ThemeName | null> {
+  return (await request<ThemeChoice>("/api/users/me/theme", { method: "PUT", body: JSON.stringify({ theme }) })).theme;
 }
 
 /**

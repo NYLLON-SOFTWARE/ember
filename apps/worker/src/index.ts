@@ -61,6 +61,7 @@ import {
   parseSendingDomainCheck,
   parseRoomChanges,
   parseSectionName,
+  parseThemeChoice,
   parseTurnstileKeysChange,
   PROFILE_PATH,
   SIGN_IN_LIMITED,
@@ -98,6 +99,7 @@ import {
   type Section,
   type SectionId,
   type SendingDomainCheck,
+  type ThemeChoice,
   type SentTestEmail,
   type Sidebar,
   type StartedDirect,
@@ -1201,6 +1203,19 @@ async function changeHuddleSounds(request: Request, env: Env): Promise<Response>
 }
 
 /**
+ * `PUT /api/users/me/theme`, `{ theme }`: keeps the theme the signed-in person chose on their profile, or
+ * null to see the workspace's, answering it: 422 for a theme Ember hasn't.
+ */
+async function chooseTheme(request: Request, env: Env): Promise<Response> {
+  const credentials = await credentialsOf(request, env);
+  if (!credentials) return problem(401, "Not signed in");
+  const choice = parseThemeChoice(await jsonBodyOf(request));
+  if (typeof choice === "string") return problem(422, choice);
+  const theme = await workspace(env).setTheme(credentials, choice.theme);
+  return theme === undefined ? problem(401, "Not signed in") : json({ theme } satisfies ThemeChoice);
+}
+
+/**
  * `PUT /api/users/me/notifications-pause`, `{ until }`: pauses the signed-in person's notifications until
  * `until`, an ISO time no more than a week on, or resumes them with null, as the rail's Pause
  * notifications does, answering them as the people directory lists them then: 422 for a time that has
@@ -1721,6 +1736,7 @@ function apiAction(request: Request, env: Env, pathname: string): (() => Respons
   if (pathname === "/api/users/me" && request.method === "DELETE") return () => deleteAccount(request, env);
   if (pathname === "/api/users/me/assistant" && request.method === "PATCH") return () => changeYourAssistant(request, env);
   if (pathname === "/api/users/me/huddle-sounds" && request.method === "PATCH") return () => changeHuddleSounds(request, env);
+  if (pathname === "/api/users/me/theme" && request.method === "PUT") return () => chooseTheme(request, env);
   if (pathname === "/api/users/me/notifications-pause" && request.method === "PUT") return () => pauseNotifications(request, env);
   if (pathname === "/api/huddles" && request.method === "GET") return () => pastHuddles(request, env);
   const ownAppSignIn = pathname.match(/^\/api\/users\/me\/apps\/([^/]+)\/sign-in$/);

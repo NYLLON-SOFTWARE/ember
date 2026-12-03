@@ -14,6 +14,7 @@ import type { SsoSettings, SsoStatus } from "./sso.ts";
 import { MAX_ID_LENGTH } from "./pages.ts";
 import { MAX_PUSH_ENDPOINT_LENGTH } from "./push.ts";
 import { ROOM_ICON_NAMES } from "./room-icons.ts";
+import { isThemeName, THEME_REFUSED, type ThemeName } from "./themes.ts";
 
 export { ROOM_ICON_NAMES };
 export {
@@ -185,6 +186,7 @@ export {
   type SavedPushSubscription,
   type SignOut,
 } from "./push.ts";
+export { EARLIER_WORKSPACE_THEME, isThemeName, NEW_WORKSPACE_THEME, parseThemeChoice, THEME_NAMES, THEME_REFUSED, type ThemeChoice, type ThemeName } from "./themes.ts";
 export { TRANSLATIONS, type TranslationKey } from "./translations.ts";
 export {
   CJK_CHARACTER,
@@ -221,9 +223,13 @@ export interface User {
   name: string;
 }
 
-/** Who's signed in, as the app keeps them: someone, and whether they're one of the workspace's administrators. */
+/**
+ * Who's signed in, as the app keeps them: someone, whether they're one of the workspace's administrators,
+ * and the theme they chose on their profile, which is left out while they see the workspace's.
+ */
 export interface Me extends User {
   administrator: boolean;
+  theme?: ThemeName;
 }
 
 /** What someone is in the workspace: Campfire's user roles (`User::Role`). */
@@ -743,6 +749,12 @@ export interface Account {
   huddleScreens: boolean;
   /** How sharp cameras and shared screens are in huddles, as the Huddles tab's Video quality says: `DEFAULT_HUDDLE_VIDEO` until an administrator chooses. */
   huddleVideo: HuddleVideoQuality;
+  /**
+   * The theme everyone sees until they choose their own on their profile, and pages show before anyone
+   * signs in, as an administrator chooses it in Custom styles: `NEW_WORKSPACE_THEME` for a workspace set
+   * up since Ember had themes, and `EARLIER_WORKSPACE_THEME` for one set up before, until one chooses.
+   */
+  theme: ThemeName;
 }
 
 /** What `GET /api/account` answers for workspace settings. */
@@ -995,13 +1007,15 @@ export interface NewJoinCode {
  * its settings, huddles' video quality, its custom domain, which can only be the address the request
  * comes to, or null for none, the icons of the rail's buttons and the appearance modes, the address
  * Ember's email comes from, or null for none, the domains Email domain lets in, in place of those it
- * had, and the words and phrases Blocked words keeps out, in place of those it had too.
+ * had, the words and phrases Blocked words keeps out, in place of those it had too, and the workspace's
+ * theme, as Custom styles saves it.
  */
 export interface AccountChanges {
   name?: string;
   tagline?: string;
   settings?: AccountSettings;
   huddleVideo?: HuddleVideoQuality;
+  theme?: ThemeName;
   customDomain?: string | null;
   navigationIcons?: NavigationIconChanges;
   emailFrom?: string | null;
@@ -2259,6 +2273,8 @@ export type WorkspaceServerFrame =
   | { type: "huddle.answered"; roomId: RoomId }
   /** They've turned one of a huddle's sounds on or off on their profile, in this tab or another: the ones they hear now. */
   | { type: "huddle.sounds"; sounds: HuddleSounds }
+  /** They've chosen a theme on their profile, in this tab or another: the one they chose, or null to see the workspace's. */
+  | { type: "theme.changed"; theme: ThemeName | null }
   /**
    * The huddles the Huddles page lists for a room of theirs have changed: one is over, or one that was
    * goes on after all, has gained or lost a reply, or has had its message deleted. It names none, so the
@@ -3110,18 +3126,19 @@ function navigationIconsOf(data: unknown): NavigationIconChanges | undefined {
  * Parses an untrusted change to the workspace. Returns why it's refused instead of the changes. The name
  * is saved as typed, even blank. The tagline is kept on one line without space at its ends, and blank is
  * none. Each setting is true or false, and one it doesn't know is refused. Huddles' video quality is one
- * of `HUDDLE_VIDEO_QUALITIES`. A custom domain is a host or null, which the Worker then checks is the
- * address the request came to. Navigation icons are as `navigationIconsOf` reads them, the From address
- * as `emailFromOf` does, Email domain's domains as `emailDomainsOf` does, and the blocked words as
- * `parseBlockedWords` does.
+ * of `HUDDLE_VIDEO_QUALITIES`, and the theme one of `THEME_NAMES`. A custom domain is a host or null,
+ * which the Worker then checks is the address the request came to. Navigation icons are as
+ * `navigationIconsOf` reads them, the From address as `emailFromOf` does, Email domain's domains as
+ * `emailDomainsOf` does, and the blocked words as `parseBlockedWords` does.
  */
 export function parseAccountChanges(data: unknown): AccountChanges | string {
   if (!isJsonObject(data)) return "Expected a JSON object";
-  const { name, tagline, settings, huddleVideo, customDomain, navigationIcons, emailFrom, emailDomains, blockedWords } = data;
+  const { name, tagline, settings, huddleVideo, theme, customDomain, navigationIcons, emailFrom, emailDomains, blockedWords } = data;
   if (name !== undefined && (typeof name !== "string" || name.length > MAX_ACCOUNT_NAME_LENGTH)) return `Name must be at most ${MAX_ACCOUNT_NAME_LENGTH} characters`;
   const kept = typeof tagline === "string" ? taglineOf(tagline) : undefined;
   if (tagline !== undefined && (kept === undefined || kept.length > MAX_TAGLINE_LENGTH)) return TAGLINE_TOO_LONG;
   if (huddleVideo !== undefined && !isHuddleVideoQuality(huddleVideo)) return HUDDLE_VIDEO_REFUSED;
+  if (theme !== undefined && !isThemeName(theme)) return THEME_REFUSED;
   const domain = customDomainOf(customDomain);
   if (customDomain !== undefined && domain === undefined) return CUSTOM_DOMAIN_NOT_A_HOST;
   const icons = navigationIconsOf(navigationIcons);
@@ -3136,6 +3153,7 @@ export function parseAccountChanges(data: unknown): AccountChanges | string {
     ...(name !== undefined && { name }),
     ...(kept !== undefined && { tagline: kept }),
     ...(huddleVideo !== undefined && { huddleVideo }),
+    ...(theme !== undefined && { theme }),
     ...(domain !== undefined && { customDomain: domain }),
     ...(icons !== undefined && { navigationIcons: icons }),
     ...(from !== undefined && { emailFrom: from }),

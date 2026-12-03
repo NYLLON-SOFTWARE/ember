@@ -55,6 +55,7 @@ const account: Account = {
   huddleCameras: true,
   huddleScreens: true,
   huddleVideo: "hd",
+  theme: "ember",
 };
 
 /** A mention of `person`, as the @ list writes it. */
