@@ -1983,7 +1983,7 @@ const roomSwitches = (row: HuddlesAllowedRow & ChannelMentionsAllowedRow & Liste
 const directOf = (id: RoomId, activeAt: string, members: DirectMemberRow[], start: StartRow): DirectRoom => ({ id, kind: "direct", members: membersOf(members), activeAt, ...joinedOf(start) });
 
 /** What `roomOf` reads of a room someone is in, as `ROOMS_FOR_USER` and `ROOM_FOR_USER` both read it. */
-type RoomRow = Pick<SidebarRow, "id" | "kind" | "name" | "icon" | "active_at" | "huddles_allowed" | "channel_mentions_allowed" | "newcomer_id" | "started_at">;
+type RoomRow = Pick<SidebarRow, "id" | "kind" | "name" | "icon" | "active_at" | "huddles_allowed" | "channel_mentions_allowed" | "listener" | "newcomer_id" | "started_at">;
 
 /** A room someone is in, with the people in it if it's a DM, whom `members` reads. */
 const roomOf = (row: RoomRow, members: DirectMemberRow[] = []): Room =>
@@ -2122,7 +2122,7 @@ export const ROOMS_FOR_USER = `SELECT rooms.id, rooms.kind, rooms.name, rooms.ic
   WHERE memberships.user_id = ? ORDER BY memberships.created_at, rooms.created_at, rooms.id`;
 
 /** One of someone's rooms, for a transcript of it: nothing unless they're in it. */
-export const ROOM_FOR_USER = `SELECT rooms.id, rooms.kind, rooms.name, rooms.icon, ${ACTIVE_AT}, ${START}, rooms.huddles_allowed, rooms.channel_mentions_allowed
+export const ROOM_FOR_USER = `SELECT rooms.id, rooms.kind, rooms.name, rooms.icon, ${ACTIVE_AT}, ${START}, rooms.huddles_allowed, rooms.channel_mentions_allowed, ${LISTENER}
   FROM memberships JOIN rooms ON rooms.id = memberships.room_id
   WHERE memberships.user_id = ? AND memberships.room_id = ?`;
 
