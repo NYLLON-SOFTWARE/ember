@@ -164,7 +164,7 @@ describe("Ember AI", () => {
       const response = await setUpAssistant(administrator, { ...SETUP, accountId: ` ${ACCOUNT_ID.toUpperCase()} `, apiToken: ` ${API_TOKEN}\n` });
       expect(response.status, await response.clone().text()).toBe(200);
       expect(response.headers.get("Cache-Control")).toBe("no-store");
-      expect(await response.json()).toEqual({ assistant: { accountId: ACCOUNT_ID, model: SETUP.model, models: [CLAUDE], most: TOP_LEVELS, webTools: [], instructions: "", promptTemplate: null, ...WITH_THE_FLAME }, greeting: HELLO } satisfies AssistantSaved);
+      expect(await response.json()).toEqual({ assistant: { accountId: ACCOUNT_ID, model: SETUP.model, models: [CLAUDE], most: TOP_LEVELS, webTools: [], instructions: "", promptTemplate: null, welcomes: true, ...WITH_THE_FLAME }, greeting: HELLO } satisfies AssistantSaved);
 
       // Claude takes Anthropic's Messages, through the gateway's Anthropic endpoint, with the instructions as its system prompt.
       // A token in Authorization would be taken as an Anthropic key of the account's own, and passed on to Anthropic.
@@ -194,7 +194,7 @@ describe("Ember AI", () => {
         provider_endpoints_tried_at: null,
       });
       expect(JSON.stringify(await workspaceSql("SELECT * FROM accounts"))).not.toContain(API_TOKEN);
-      expect(await assistantSettings(administrator)).toEqual({ accountId: ACCOUNT_ID, model: SETUP.model, models: [CLAUDE], most: TOP_LEVELS, webTools: [], instructions: "", promptTemplate: null, ...WITH_THE_FLAME });
+      expect(await assistantSettings(administrator)).toEqual({ accountId: ACCOUNT_ID, model: SETUP.model, models: [CLAUDE], most: TOP_LEVELS, webTools: [], instructions: "", promptTemplate: null, welcomes: true, ...WITH_THE_FLAME });
       expect(await assistantSettings(member)).toBeNull();
     });
 
@@ -280,6 +280,7 @@ describe("Ember AI", () => {
         webTools: [],
         instructions: "",
         promptTemplate: null,
+        welcomes: true,
         ...WITH_THE_FLAME,
       });
       expect(requests.map(({ url, aigAuthorization }) => [url, aigAuthorization])).toEqual([

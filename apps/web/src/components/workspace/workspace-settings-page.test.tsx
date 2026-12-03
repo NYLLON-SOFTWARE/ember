@@ -265,6 +265,7 @@ function serve(settings: WorkspaceSettings, { saved, regenerated, roleChanged, r
           webTools: [],
           instructions: assistant?.instructions ?? "",
           promptTemplate: assistant?.promptTemplate ?? null,
+          welcomes: assistant?.welcomes ?? true,
           avatarUrl: assistant?.avatarUrl ?? EMBER_FLAME,
           avatar: assistant?.avatar ?? false,
         };
@@ -2287,6 +2288,7 @@ describe("Ember AI", () => {
     webTools: [],
     instructions: "",
     promptTemplate: null,
+    welcomes: true,
     avatarUrl: EMBER_FLAME,
     avatar: false,
   };

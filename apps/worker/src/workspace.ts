@@ -136,6 +136,7 @@ import { PRIVATE_ROOM_NAME, type MentionRoom } from "@ember/richtext";
 import type { Gateway } from "./assistant/gateway";
 import { modelsFileUrlOf, type KeptModelsFile, type KeptWorkersAiModels } from "./assistant/offered";
 import { providerMovesOf } from "./assistant/model-tests";
+import { welcomeMarkup } from "./assistant/welcomes";
 import { eachAtMost, ROOMS_AT_ONCE } from "./at-once";
 import { directoryOf, TooSoon, tooSoonAfter, versionOf } from "./avatar-tokens";
 import { banProblem, type BanProblem } from "./bans";
@@ -547,10 +548,10 @@ const accountOf = (
 });
 
 /** The parts of the account that Ember AI's settings are made of. */
-type AssistantAccount = Pick<JoinableAccount, "assistant" | "assistantMost" | "assistantInstructions" | "assistantPromptTemplate">;
+type AssistantAccount = Pick<JoinableAccount, "assistant" | "assistantMost" | "assistantInstructions" | "assistantPromptTemplate" | "assistantWelcomes">;
 
 /** Ember AI as the AI assistant tab shows `account`'s to administrators, but for @ember's avatar, or null while it's off. */
-const assistantSettingsOf = ({ assistant, assistantMost, assistantInstructions, assistantPromptTemplate }: AssistantAccount): Omit<AssistantSettings, "avatarUrl" | "avatar"> | null =>
+const assistantSettingsOf = ({ assistant, assistantMost, assistantInstructions, assistantPromptTemplate, assistantWelcomes }: AssistantAccount): Omit<AssistantSettings, "avatarUrl" | "avatar"> | null =>
   assistant && {
     accountId: assistant.accountId,
     model: assistant.model,
@@ -559,6 +560,7 @@ const assistantSettingsOf = ({ assistant, assistantMost, assistantInstructions, 
     webTools: searchFormatOf(assistant.model, assistant.format) === null ? null : assistant.webTools,
     instructions: assistantInstructions,
     promptTemplate: assistantPromptTemplate,
+    welcomes: assistantWelcomes,
   };
 
 /**
@@ -1006,6 +1008,9 @@ function send(ws: WebSocket, frame: WorkspaceServerFrame): void {
 
 /** Who a session signs in, as the app keeps them. */
 const meOf = ({ user, administrator }: StoredSession): Me => ({ ...user, administrator });
+
+/** Logs why @ember couldn't welcome someone who joined, which leaves their joining as it is. */
+const welcomeFailed = (error: unknown) => console.error("Could not have @ember welcome someone who joined", error);
 
 /** Whether someone or a bot named `name` takes @ember's name by being renamed `rename`, which they can't, unless it was theirs already (`isReservedName`). */
 const takesReservedName = (name: string, rename: string) => rename !== name && isReservedName(rename) && !isReservedName(name);
@@ -2327,15 +2332,15 @@ export class Workspace extends DurableObject<Env> {
 
   /**
    * Changes the most each of @ember's dials goes to for anyone's questions, which of the models people
-   * can pick it answers everyone else with, what Ember adds to its instructions, and what it adds around
-   * them, by `changes`, as the administrator `credentials` signs in, answering Ember AI as the AI
-   * assistant tab then shows it: "off" while it's off, "not listed" for a model people can't pick,
-   * "forbidden" for anyone else, and null without a valid session. Choosing another model turns Search
-   * the web off, as Set up Ember AI choosing one does (`webToolsKept`).
+   * can pick it answers everyone else with, what Ember adds to its instructions, what it adds around them,
+   * and whether it welcomes the people who join, by `changes`, as the administrator `credentials` signs
+   * in, answering Ember AI as the AI assistant tab then shows it: "off" while it's off, "not listed" for a
+   * model people can't pick, "forbidden" for anyone else, and null without a valid session. Choosing
+   * another model turns Search the web off, as Set up Ember AI choosing one does (`webToolsKept`).
    */
   async changeAssistantSettings(
     credentials: Credentials,
-    { model, instructions, promptTemplate, ...levels }: AssistantChanges,
+    { model, instructions, promptTemplate, welcomes, ...levels }: AssistantChanges,
   ): Promise<{ assistant: AssistantSettings } | "off" | "not listed" | "forbidden" | null> {
     return this.administerAccount(credentials, async (account) => {
       if (!account.assistant) return "off";
@@ -2343,7 +2348,7 @@ export class Workspace extends DurableObject<Env> {
       if (chosen === undefined) return "not listed";
       const asked = chosen && { accountId: account.assistant.accountId, model: chosen.id, format: chosen.format };
       const assistant = asked ? { ...account.assistant, ...asked, ...webToolsKept(account.assistant, asked, new Date().toISOString()) } : account.assistant;
-      return this.storeAssistant(account, assistant, { ...account.assistantMost, ...levels }, instructions, promptTemplate);
+      return this.storeAssistant(account, assistant, { ...account.assistantMost, ...levels }, instructions, promptTemplate, welcomes);
     });
   }
 
@@ -2421,8 +2426,8 @@ export class Workspace extends DurableObject<Env> {
 
   /**
    * Stores Ember AI as `assistant` has it, while it's on, the most of each dial as `most`, what Ember adds
-   * to @ember's instructions as `instructions`, and what it adds around them as `promptTemplate`,
-   * answering Ember AI as the AI assistant tab then shows it.
+   * to @ember's instructions as `instructions`, what it adds around them as `promptTemplate`, and whether
+   * @ember welcomes the people who join as `welcomes`, answering Ember AI as the AI assistant tab then shows it.
    */
   private async storeAssistant(
     account: JoinableAccount,
@@ -2430,9 +2435,11 @@ export class Workspace extends DurableObject<Env> {
     most = account.assistantMost,
     instructions = account.assistantInstructions,
     promptTemplate = account.assistantPromptTemplate,
+    welcomes = account.assistantWelcomes,
   ): Promise<{ assistant: AssistantSettings }> {
-    const changed = await this.storeAccount({ ...account, assistant, assistantMost: most, assistantInstructions: instructions, assistantPromptTemplate: promptTemplate }, () =>
-      this.store.changeAssistant(assistant, most, instructions, promptTemplate),
+    const changed = await this.storeAccount(
+      { ...account, assistant, assistantMost: most, assistantInstructions: instructions, assistantPromptTemplate: promptTemplate, assistantWelcomes: welcomes },
+      () => this.store.changeAssistant(assistant, most, instructions, promptTemplate, welcomes),
     );
     return { assistant: (await this.assistantSettings(changed))! };
   }
@@ -2794,6 +2801,7 @@ export class Workspace extends DurableObject<Env> {
       assistantMost: TOP_LEVELS,
       assistantInstructions: "",
       assistantPromptTemplate: null,
+      assistantWelcomes: true,
       huddles: null,
       sso: null,
       outsideAi: false,
@@ -2993,6 +3001,7 @@ export class Workspace extends DurableObject<Env> {
     this.sessions.remember(tokenDigest, session);
     await this.publishPerson(session.user.id);
     this.tellWelcomed(session.user.id, welcomed);
+    await this.welcomeInFirstRoom(session.user);
     return meOf(session);
   }
 
@@ -3007,6 +3016,33 @@ export class Workspace extends DurableObject<Env> {
   /** Tells everyone a DM `welcomed` welcomes `newcomerId` to of their DM with them, which their sidebars show at once. */
   private tellWelcomed(newcomerId: UserId, welcomed: DirectRoom[]): void {
     for (const room of welcomed) this.tell(room.members.flatMap(({ id }) => (id === newcomerId ? [] : [id])), { type: "room.saved", room });
+  }
+
+  /**
+   * Has @ember welcome `newcomer`, who has just joined, in the workspace's first room, mentioning them, as
+   * Slack says in #general who has joined: while Ember AI is on and Welcome new members is, and the room
+   * is open to everyone, with @ember in it (`WELCOME_ROOM`). Whether it does is settled as they join, but
+   * the welcome is posted in the background, so that joining never waits on the room, and whatever goes
+   * wrong with it is only logged.
+   */
+  private async welcomeInFirstRoom(newcomer: User): Promise<void> {
+    try {
+      // Before anything is read, as `roomAccess` takes it.
+      const authorizedAt = Date.now();
+      const account = await this.joinableAccount();
+      if (!account?.assistant || !account.assistantWelcomes) return;
+      const roomId = await this.store.welcomeRoom();
+      if (roomId === null) return;
+      const access = { bot: { id: ASSISTANT_ID, name: ASSISTANT_NAME }, authorizedAt };
+      const posting = this.env.CHAT_ROOM.getByName(roomId).postWelcome(roomId, access, welcomeMarkup(newcomer.id, account.name));
+      this.ctx.waitUntil(
+        posting.then((refused) => {
+          if (refused !== null) console.warn("@ember's welcome to someone who joined wasn't posted:", refused);
+        }, welcomeFailed),
+      );
+    } catch (error) {
+      welcomeFailed(error);
+    }
   }
 
   /**
@@ -3209,6 +3245,7 @@ export class Workspace extends DurableObject<Env> {
       this.sessions.remember(tokenDigest, session);
       await this.publishPerson(session.user.id);
       this.tellWelcomed(session.user.id, welcomed);
+      await this.welcomeInFirstRoom(session.user);
       return "joined";
     });
   }

@@ -411,6 +411,16 @@ export async function addKeptModels(...models: KeptModel[]): Promise<void> {
   await restartWorkspace();
 }
 
+/**
+ * Turns Welcome new members off as `administrator`, while Ember AI is on, for a test that watches what
+ * people's sockets hear, or what @ember posts, as people join, which @ember's welcome in general would
+ * add to (member-welcomes.test.ts).
+ */
+export async function withoutWelcomes(administrator: Session): Promise<void> {
+  const off = await api("/api/account/assistant", { method: "PATCH", headers: { Cookie: administrator.cookie }, body: JSON.stringify({ welcomes: false }) });
+  expect(off.status, await off.clone().text()).toBe(200);
+}
+
 /** Has the agent `agentId` answer with `model`, which Ember no longer offers, as an agent made before Ember stopped offering it does. */
 export async function agentWithKeptModel(agentId: UserId, { id, name, format, thinkingLevels }: KeptModel): Promise<void> {
   await workspaceSql("UPDATE agents SET model = ?, model_name = ?, format = ?, thinking_levels = ? WHERE user_id = ?", id, name, format, JSON.stringify(thinkingLevels), agentId);

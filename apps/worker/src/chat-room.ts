@@ -889,6 +889,24 @@ export class ChatRoom extends DurableObject<Env> {
   }
 
   /**
+   * Posts `markup`, @ember's welcome to someone who has just joined, which mentions them, as the Workspace
+   * let @ember in (`Workspace.welcomeInFirstRoom`): as its answers are posted, as a reply, which reaches
+   * the room and the person it mentions as any message does, but goes to no bot, so that no webhook, no
+   * agent and not @ember itself answers it. Answers why the room keeps nothing of it, as when it's been
+   * deleted, or has heard that @ember left it, after the Workspace checked, or else null.
+   */
+  async postWelcome(roomId: RoomId, { bot, authorizedAt }: BotAccess, markup: string): Promise<string | null> {
+    return this.serially(async () => {
+      if (await this.isDeleted()) return "the room is gone";
+      if (await this.revocationsFor(roomId).refuse([bot.id], authorizedAt)) return answererGone(bot.id);
+      const body = await this.prepare(markup);
+      if (typeof body === "string") return body;
+      await this.create(this.storeFor(roomId), bot, crypto.randomUUID(), body, new Date().toISOString(), { kind: "reply" });
+      return null;
+    });
+  }
+
+  /**
    * A page of the room's messages for the bot API: the page `cursor` names, with how many messages the
    * room has, or null when the cursor isn't one of them.
    */

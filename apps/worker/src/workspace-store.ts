@@ -166,6 +166,8 @@ export interface JoinableAccount extends Omit<Account, "logo" | "huddles"> {
   assistantInstructions: string;
   /** What Ember adds around them, as administrators changed it, or null for Ember's own, whether Ember AI is on or not. */
   assistantPromptTemplate: string | null;
+  /** Whether @ember welcomes each person who joins, as administrators have Welcome new members, whether Ember AI is on or not. */
+  assistantWelcomes: boolean;
   /** The SFU app huddles run through, while an administrator has them on, or else null. */
   huddles: SavedHuddles | null;
   /** The single sign-on provider an administrator set up, or else null. */
@@ -1752,6 +1754,9 @@ function assistantPromptTemplateIn(settings: Record<string, unknown> | null): st
   return typeof kept === "string" ? kept : null;
 }
 
+/** Whether @ember welcomes the people who join, which the account's settings keep as `assistant_welcomes`: unless that's stored as false, as Welcome new members stores it. */
+const welcomesNewcomers = (settings: Record<string, unknown> | null) => settings?.assistant_welcomes !== false;
+
 /** `kept` as one of a dial's `levels`, or null when it isn't one. */
 const levelIn = <T extends string>(levels: readonly T[], kept: unknown): T | null => ((levels as readonly unknown[]).includes(kept) ? (kept as T) : null);
 
@@ -2131,6 +2136,13 @@ const sharedOrderOf = (rows: SidebarRow[]): RoomId[] =>
  * `ROOMS_FOR_USER`, so the old preview's is its general.
  */
 export const ORIGINAL_ROOM = `SELECT id FROM rooms ORDER BY created_at, id LIMIT 1`;
+
+/**
+ * The room @ember welcomes the people who join in: the workspace's first room (`ORIGINAL_ROOM`), while
+ * it's open to everyone, as joining puts them in it, and @ember is in it.
+ */
+const WELCOME_ROOM = `SELECT id FROM rooms WHERE id = (${ORIGINAL_ROOM}) AND kind = 'open'
+  AND EXISTS (SELECT 1 FROM memberships WHERE memberships.room_id = rooms.id AND memberships.user_id = '${ASSISTANT_ID}')`;
 
 /**
  * How many people with a role other than ?2 joined at or after ?1, counting no further than ?3, so that
@@ -3007,6 +3019,7 @@ const REMEMBER_ASSISTANT = rememberSetting("assistant");
 const REMEMBER_ASSISTANT_LIMITS = rememberSetting("assistant_limits");
 const REMEMBER_ASSISTANT_INSTRUCTIONS = rememberSetting("assistant_instructions");
 const REMEMBER_ASSISTANT_PROMPT_TEMPLATE = rememberSetting("assistant_prompt_template");
+const REMEMBER_ASSISTANT_WELCOMES = rememberSetting("assistant_welcomes");
 const REMEMBER_OTHER_ADDRESSES = rememberSetting("other_addresses");
 const REMEMBER_BLOCKED_WORDS = rememberSetting("blocked_words");
 
@@ -4160,6 +4173,7 @@ export class WorkspaceStore {
       assistantMost: assistantMostIn(settings),
       assistantInstructions: assistantInstructionsIn(settings),
       assistantPromptTemplate: assistantPromptTemplateIn(settings),
+      assistantWelcomes: welcomesNewcomers(settings),
       huddles: huddlesIn(settings),
       sso: ssoIn(settings),
       outsideAi: isPresent(settings?.outside_ai),
@@ -4397,6 +4411,12 @@ export class WorkspaceStore {
   /** Everyone already here whom a DM is to welcome someone who joins to (`WELCOMERS`). */
   async welcomers(): Promise<User[]> {
     return this.db.all<User>(WELCOMERS);
+  }
+
+  /** The room @ember welcomes the people who join in (`WELCOME_ROOM`), or null while there's none. */
+  async welcomeRoom(): Promise<RoomId | null> {
+    const [room] = await this.db.all<{ id: RoomId }>(WELCOME_ROOM);
+    return room?.id ?? null;
   }
 
   /**
@@ -6560,16 +6580,17 @@ export class WorkspaceStore {
 
   /**
    * Changes Ember AI while it's on to `assistant`, the most each of @ember's dials goes to for anyone's
-   * questions to `most`, what Ember adds to @ember's instructions to `instructions`, and what it adds
-   * around them to `promptTemplate`, null for its own, in one batch, without recording when, as no page's
-   * address goes by any of them.
+   * questions to `most`, what Ember adds to @ember's instructions to `instructions`, what it adds around
+   * them to `promptTemplate`, null for its own, and whether @ember welcomes the people who join to
+   * `welcomes`, in one batch, without recording when, as no page's address goes by any of them.
    */
-  async changeAssistant(assistant: SavedAssistant, most: AnswerLevels, instructions: string, promptTemplate: string | null): Promise<void> {
+  async changeAssistant(assistant: SavedAssistant, most: AnswerLevels, instructions: string, promptTemplate: string | null, welcomes: boolean): Promise<void> {
     await this.db.batch([
       statement(REMEMBER_ASSISTANT, assistantSetting(assistant)),
       statement(REMEMBER_ASSISTANT_LIMITS, JSON.stringify(most)),
       statement(REMEMBER_ASSISTANT_INSTRUCTIONS, JSON.stringify(instructions)),
       statement(REMEMBER_ASSISTANT_PROMPT_TEMPLATE, JSON.stringify(promptTemplate)),
+      statement(REMEMBER_ASSISTANT_WELCOMES, JSON.stringify(welcomes)),
     ]);
   }
 
