@@ -1,5 +1,5 @@
 import { THEME_NAMES, type Account, type Me, type ThemeName, type UserId } from "@ember/protocol";
-import { render, screen, waitFor } from "@testing-library/react";
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AccountContext } from "@/hooks/use-account";
@@ -40,14 +40,17 @@ afterEach(() => {
 });
 
 describe("Theme on your profile", () => {
+  /** Ada's profile in the workspace, and what has an administrator change its theme. */
   function showYourTheme(me: Me = ada) {
     const [answered, onFailed] = [vi.fn(), vi.fn()];
-    render(
-      <AccountContext value={lagoon}>
+    const profile = (account: Account) => (
+      <AccountContext value={account}>
         <YourTheme me={me} askForTheme={() => answered} onFailed={onFailed} />
-      </AccountContext>,
+      </AccountContext>
     );
-    return { answered, onFailed, user: userEvent.setup() };
+    const { rerender } = render(profile(lagoon));
+    const workspaceThemeChanged = (theme: ThemeName) => rerender(profile({ ...lagoon, theme }));
+    return { answered, onFailed, workspaceThemeChanged, user: userEvent.setup() };
   }
 
   it("offers every theme, Basic first, each a window in small, calling the workspace's its default", () => {
@@ -79,6 +82,41 @@ describe("Theme on your profile", () => {
     await user.click(screen.getByRole("radio", { name: "Lagoon" }));
     await waitFor(() => expect(answered).toHaveBeenCalledWith(null));
     expect(requests()).toEqual([["PUT", "/api/users/me/theme", { theme: null }]]);
+  });
+
+  it("puts her back on the workspace's as she chooses it again, when the one she chose became the workspace's", async () => {
+    const { answered, user } = showYourTheme({ ...ada, theme: "lagoon" });
+    expect(checked()).toHaveAttribute("value", "lagoon");
+    await user.click(screen.getByRole("radio", { name: "Lagoon" }));
+    await waitFor(() => expect(answered).toHaveBeenCalledWith(null));
+    expect(requests()).toEqual([["PUT", "/api/users/me/theme", { theme: null }]]);
+  });
+
+  it("asks nothing as she chooses again a theme she has, the workspace's she follows or her own", async () => {
+    const { user } = showYourTheme();
+    await user.click(screen.getByRole("radio", { name: "Lagoon" }));
+    await user.keyboard(" ");
+    cleanup();
+
+    showYourTheme({ ...ada, theme: "neon" });
+    await user.click(screen.getByRole("radio", { name: "Neon" }));
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("saves a theme chosen while another's saved as the page was as she chose it, though the workspace's changed since", async () => {
+    const { answered, workspaceThemeChanged, user } = showYourTheme();
+    const release = holdAnswers();
+    await user.click(screen.getByRole("radio", { name: "Ember" }));
+    // An administrator makes Moss the workspace's, and she chooses it, to follow the workspace's from then.
+    workspaceThemeChanged("moss");
+    expect(screen.getByRole("radio", { name: "Moss" })).toHaveAccessibleDescription("Workspace default");
+    await user.click(screen.getByRole("radio", { name: "Moss" }));
+    release();
+    await waitFor(() => expect(answered).toHaveBeenLastCalledWith(null));
+    expect(requests()).toEqual([
+      ["PUT", "/api/users/me/theme", { theme: "ember" }],
+      ["PUT", "/api/users/me/theme", { theme: null }],
+    ]);
   });
 
   it("saves only the last of the themes chosen while one's saved, as going through them with the arrow keys does", async () => {

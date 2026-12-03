@@ -46,13 +46,15 @@ interface PickerProps {
   /** Until there's a theme to choose for. */
   disabled?: boolean;
   onPick: (theme: ThemeName) => void;
+  /** Called as the theme it shows chosen is chosen again, which its radio button doesn't tell of. */
+  onPickAgain?: (theme: ThemeName) => void;
 }
 
 /**
  * Every theme, Basic first, each a window in small with a radio button and its name under it, as many
  * to a row as fit, or two on a phone. The arrow keys move between them, choosing each.
  */
-export function ThemePicker({ name, labelledBy, describedBy, picked, workspaceTheme, disabled = false, onPick }: PickerProps) {
+export function ThemePicker({ name, labelledBy, describedBy, picked, workspaceTheme, disabled = false, onPick, onPickAgain }: PickerProps) {
   return (
     <fieldset aria-labelledby={labelledBy} aria-describedby={describedBy} disabled={disabled} className="grid min-w-0 grid-cols-[repeat(auto-fill,minmax(8.5rem,1fr))] gap-x-3 gap-y-4 max-md:grid-cols-2">
       {THEME_NAMES.map((theme) => (
@@ -71,6 +73,7 @@ export function ThemePicker({ name, labelledBy, describedBy, picked, workspaceTh
               value={theme}
               checked={picked === theme}
               onChange={() => onPick(theme)}
+              onClick={() => picked === theme && onPickAgain?.(theme)}
               aria-labelledby={`${name}-${theme}`}
               aria-describedby={theme === workspaceTheme ? `${name}-${theme}-note` : undefined}
               className="mt-[0.2em] size-4 flex-none accent-foreground"
@@ -93,22 +96,25 @@ export function ThemePicker({ name, labelledBy, describedBy, picked, workspaceTh
 /**
  * The theme last picked, from when it's picked until it's saved, and what picks one, saving it at once.
  * One picked while another's saved is saved once that one is, the last of them only, so going through
- * them with the arrow keys saves the one gone to. A failure says why, and leaves the theme as saved.
+ * them with the arrow keys saves the one gone to. Each is saved as the page was as it was picked, with
+ * the workspace's theme then, which can change while it waits. A failure says why, and leaves the theme
+ * as saved.
  */
 function usePicking(save: (theme: ThemeName) => Promise<void>, onFailed: (error: unknown) => void) {
   const mounted = useMounted();
   const [picked, setPicked] = useState<ThemeName>();
-  const last = useRef<ThemeName>(undefined);
+  // What saves the last theme picked.
+  const last = useRef(async () => {});
   const saving = useRef(false);
 
   const pick = async (theme: ThemeName) => {
-    last.current = theme;
+    last.current = () => save(theme);
     setPicked(theme);
     if (saving.current) return;
     saving.current = true;
-    let saved: ThemeName | undefined;
+    let saved: (() => Promise<void>) | undefined;
     try {
-      while (saved !== last.current) await save((saved = last.current));
+      while (saved !== last.current) await (saved = last.current)();
     } catch (error) {
       if (mounted.current || isSignedOut(error)) onFailed(error);
     } finally {
@@ -157,6 +163,9 @@ export function YourTheme({ me, askForTheme, onFailed }: YourThemeProps) {
         picked={picked ?? shownTheme(me, account)}
         workspaceTheme={workspaceTheme}
         onPick={pick}
+        // You may have chosen the workspace's theme as your own before it was the workspace's, so that
+        // choosing it, already chosen, has you follow the workspace's from then.
+        onPickAgain={(theme) => theme === workspaceTheme && me.theme === theme && pick(theme)}
       />
     </section>
   );

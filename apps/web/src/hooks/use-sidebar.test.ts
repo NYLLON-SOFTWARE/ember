@@ -883,6 +883,17 @@ describe("Themes, which each person chooses for themselves", () => {
     expect(onSessionChanged).toHaveBeenLastCalledWith(ada);
     expect(onSessionChanged).toHaveBeenCalledTimes(4);
   });
+
+  it("keeps the theme a welcome says over the answer to a choice made before it, which the welcome may have read after", async () => {
+    const { onSessionChanged, result } = await connected();
+    // She chooses Graphite as the socket drops, and Aurora's chosen in another tab before her answer comes.
+    const answered = result.current.askForTheme();
+    socket().drop();
+    await wait(60_000);
+    socket().connect({ ...ada, theme: "aurora" });
+    act(() => answered("graphite"));
+    expect(onSessionChanged).toHaveBeenLastCalledWith({ ...ada, theme: "aurora" });
+  });
 });
 
 describe("Star rooms", () => {

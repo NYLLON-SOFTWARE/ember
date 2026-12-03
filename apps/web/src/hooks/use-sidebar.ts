@@ -247,6 +247,10 @@ export function useSidebar(
           workspace.connected();
           workspace.send({ type: "presence.active", active: use.inUse() });
           tellVisibility();
+          // The theme it says may be newer than the answer to a choice made before it, as with another
+          // chosen in another tab while the socket was down, so that answer is passed over, as after a
+          // theme.changed.
+          if (!toldOf.theme) themeFrames.current++;
           if (!toldOf.you) signsIn(toldOf.theme ? withTheme(frame.you, heard.current.theme ?? null) : frame.you);
           else if (!toldOf.theme) signsIn(withTheme(heard.current, frame.you.theme ?? null));
           if (!toldOf.account) accountChanged(frame.account);
