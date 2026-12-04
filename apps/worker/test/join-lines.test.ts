@@ -227,6 +227,22 @@ describe("A join line", () => {
     sending.go();
     expect(await joinedIn(leads.id)).toEqual([]);
   });
+
+  it("still reaches each room when someone joins as the Workspace finishes sending a deleted room's line", async () => {
+    const { ada, general, random } = await setUp();
+    const grace = await join("Grace Hopper");
+    expect(await joinedIn(general)).toEqual(["Grace Hopper"]);
+    const leads = await createRoom("leads", { closedTo: [ada.user.id], as: ada });
+    const settling = holding(WorkspaceStore.prototype, "settleJoinLines");
+    await changeMembers(ada, leads.id, { added: [grace] });
+    await settling.reached();
+    // The room has its line, and deleting it forgets the line before the Workspace does, leaving its id free
+    // for one of Lin's, which the Workspace mustn't take for the one it sent.
+    expect((await api(`/api/rooms/${leads.id}`, { method: "DELETE", headers: as(ada) })).status).toBe(204);
+    await join("Lin Wei");
+    settling.go();
+    for (const room of [general, random]) expect(await joinedIn(room)).toEqual(["Grace Hopper", "Lin Wei"]);
+  });
 });
 
 describe("Show a message when people join rooms", () => {

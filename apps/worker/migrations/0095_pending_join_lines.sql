@@ -3,7 +3,10 @@
 -- same batch, when the room is to show it, and the Workspace's alarm sends each room its own, trying
 -- again later when a room can't be reached (src/workspace.ts).
 CREATE TABLE IF NOT EXISTS pending_join_lines (
-  id INTEGER PRIMARY KEY,
+  -- What the alarm settles each line by once its room has answered. AUTOINCREMENT never hands out an id
+  -- again, so someone joining while it waits can't give a new line the id of the one it's sending, which
+  -- deleting that line's room deletes.
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
   room_id TEXT NOT NULL,
   -- Who joined.
   user_id TEXT NOT NULL,
