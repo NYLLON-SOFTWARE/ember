@@ -71,9 +71,9 @@ test.describe("Search field", () => {
     const box = searchBox(ada.page);
     await expect(box.getByRole("combobox", { name: "Search" })).toBeFocused();
     await opened(box);
-    // The bar's field is at 360, 7, 908px wide: the box lies over it, 16px wider, 8px inside the window.
+    // The bar's field is at 350, 6, 918px wide: the box lies over it, 16px wider, 8px inside the window.
     const place = (await box.boundingBox())!;
-    expect([place.x, place.y, place.width].map(Math.round)).toEqual([348, 4, 924]);
+    expect([place.x, place.y, place.width].map(Math.round)).toEqual([338, 4, 934]);
     await expect(ada.page.locator("[data-slot=dialog-overlay]")).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
     await box.getByRole("combobox", { name: "Search" }).press("Escape");
     await expect(box).toBeHidden();

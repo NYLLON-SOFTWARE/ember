@@ -62,7 +62,7 @@ function SearchField({ me, workspaceName, rooms, field }: Pick<Props, "me" | "wo
       type="button"
       aria-label={showing ? `Change search: ${searchLabel(shown.search, names)}` : undefined}
       onClick={(event) => openSearch({ opener: event.currentTarget, ...(shown && { search: shown.search, sort: shown.sort }) })}
-      className="flex h-[30px] min-w-0 flex-1 cursor-text items-center gap-2 rounded-[9px] border bg-field px-2.5 text-start text-[14px] text-muted-foreground hover:border-muted-foreground touch:h-11"
+      className="flex h-7 min-w-0 flex-1 cursor-text items-center gap-2 rounded-sm border bg-field px-2.5 text-start text-[14px] text-muted-foreground hover:border-muted-foreground touch:h-11"
     >
       <NavigationIcon slot="search" size={17} className="size-[17px] shrink-0" />
       {showing ? <SearchLine search={shown.search} names={names} className="text-foreground" /> : <span className="truncate">Search {workspaceName}</span>}
@@ -74,8 +74,8 @@ function SearchField({ me, workspaceName, rooms, field }: Pick<Props, "me" | "wo
 function AskEmberButton({ ember, onClick }: { ember: DirectoryUser; onClick: () => void }) {
   return (
     <ShortcutTooltip label="Ask @ember">
-      <button type="button" aria-label="Ask @ember" onClick={onClick} className="grid size-[34px] shrink-0 place-items-center rounded-[10px] border bg-field hover:bg-hover touch:size-11">
-        <UserAvatar user={ember} className="size-6" />
+      <button type="button" aria-label="Ask @ember" onClick={onClick} className="grid size-7 shrink-0 place-items-center rounded-sm border bg-field hover:bg-hover touch:size-11">
+        <UserAvatar user={ember} className="size-5 touch:size-6" />
       </button>
     </ShortcutTooltip>
   );

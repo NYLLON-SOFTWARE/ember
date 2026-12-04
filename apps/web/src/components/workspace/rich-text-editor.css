@@ -45,9 +45,12 @@ lexxy-editor {
 }
 
 /* The mentions menu needs a solid surface — the editor's transparent canvas
-   would let messages show through it */
+   would let messages show through it — and Ember's typeface, where Lexxy's
+   is the system's */
 .lexxy-prompt-menu {
   --lexxy-color-canvas: var(--background);
+
+  font-family: inherit;
 
   border: 1px solid var(--border);
   /* As wide as a name and @username side by side, up to 44ch where Lexxy's stops at 20ch, while the editor has room. */
@@ -108,6 +111,7 @@ lexxy-editor {
 lexxy-editor lexxy-code-language-picker select {
   background-color: var(--background);
   color: var(--foreground);
+  font-family: inherit;
 
   option {
     background-color: var(--background);
@@ -508,9 +512,9 @@ action-text-attachment[content-type~="application/vnd.actiontext.opengraph-embed
 }
 
 /*
- * The composer: 14px text, between 40px and min(32dvh, 300px) tall, then scrolling. At 900px wide and
- * below it's at least 30px, and there and on touch screens its text is 16px, as `touch:` sizes fields,
- * so iOS doesn't zoom in.
+ * The composer: 15px text, as Slack's and a message's are, between 40px and min(32dvh, 300px) tall, then
+ * scrolling. At 900px wide and below it's at least 30px, and there and on touch screens its text is 16px,
+ * as `touch:` sizes fields, so iOS doesn't zoom in.
  *
  * The text takes the card's padding around it and all the room above the buttons, so a tap anywhere
  * there lands in it, 44px tall on phones. The sizes above are the text's, inside that padding. Under the
@@ -523,7 +527,7 @@ action-text-attachment[content-type~="application/vnd.actiontext.opengraph-embed
     display: flex;
     flex: 1;
     flex-direction: column;
-    font-size: 14px;
+    font-size: 15px;
     margin: 0;
     padding: 0;
   }
