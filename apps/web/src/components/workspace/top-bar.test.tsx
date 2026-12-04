@@ -1,5 +1,5 @@
 import { searchPath, type Account, type DirectoryUser, type Me, type Room } from "@ember/protocol";
-import { render, screen, within } from "@testing-library/react";
+import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createRef } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -37,8 +37,8 @@ const account: Account = {
   theme: "ember",
 };
 
-/** The top bar, as Ada sees it on the page at `address`, with @ember to ask while `asked` is. */
-function showBar({ address = "/rooms/general", asked = null as DirectoryUser | null, workspace = account } = {}) {
+/** The top bar, as Ada sees it on the page at `address`, home or not, with @ember to ask while `asked` is. */
+function showBar({ address = "/rooms/general", home = false, asked = null as DirectoryUser | null, workspace = account } = {}) {
   history.replaceState(null, "", address);
   const field = createRef<HTMLButtonElement>();
   const openSearch = vi.fn();
@@ -46,7 +46,7 @@ function showBar({ address = "/rooms/general", asked = null as DirectoryUser | n
   render(
     <AccountContext value={workspace}>
       <OpenSearchContext value={openSearch}>
-        <TopBar me={ada} workspaceName={workspace.name} rooms={[general]} field={field} ember={asked} onAskEmber={onAskEmber} />
+        <TopBar me={ada} workspaceName={workspace.name} home={home} rooms={[general]} field={field} ember={asked} onAskEmber={onAskEmber} />
       </OpenSearchContext>
     </AccountContext>,
   );
@@ -59,11 +59,15 @@ const controls = (bar: HTMLElement) => within(bar).getAllByRole("button").map((b
 afterEach(() => history.replaceState(null, "", "/"));
 
 describe("Top bar", () => {
-  it("puts Back, Forward and History at the end of the sidebar's column, and the search field across the page's", () => {
+  it("puts the workspace's logo over the rail, Back, Forward and History at the end of the sidebar's column, and the search field across the page's", () => {
     const { bar } = showBar();
     expect(controls(bar)).toEqual(["Back", "Forward", "History", "Search Analytical Engines"]);
     expect(bar).toHaveClass("h-top-bar", "border-b", "bg-surface", "grid-cols-[calc(var(--spacing-rail)+env(safe-area-inset-left))_var(--spacing-sidebar)_minmax(0,1fr)]");
-    expect(screen.getByRole("button", { name: "History" }).parentElement).toHaveClass("col-start-2", "justify-end");
+    const [overRail, arrows] = bar.children;
+    expect(overRail).toContainElement(screen.getByRole("link", { name: "Ember home" }));
+    expect(overRail).toHaveClass("justify-center", "pl-[env(safe-area-inset-left)]");
+    expect(arrows).toContainElement(screen.getByRole("button", { name: "History" }));
+    expect(arrows).toHaveClass("justify-end");
     expect(screen.getByRole("button", { name: "Search Analytical Engines" })).toHaveClass("flex-1", "rounded-[9px]", "bg-field");
   });
 
@@ -79,6 +83,31 @@ describe("Top bar", () => {
     const { bar } = showBar();
     const icons = Object.fromEntries(within(bar).getAllByRole("button").map((button) => [button.getAttribute("aria-label") ?? button.textContent, button.querySelector("svg")?.classList[0]]));
     expect(icons).toEqual({ Back: "iconoir-arrow-left", Forward: "iconoir-arrow-right", History: "iconoir-clock", "Search Analytical Engines": "iconoir-search" });
+  });
+
+  it("links the logo home, as big as the bar's buttons, with the workspace's name, marked at home", () => {
+    showBar();
+    const logo = screen.getByRole("link", { name: "Ember home" });
+    expect(logo).toHaveAttribute("href", "/");
+    expect(logo).toHaveAttribute("title", "Analytical Engines");
+    expect(logo).not.toHaveAttribute("aria-current");
+    expect(logo).toHaveClass("size-8", "rounded-lg", "touch:size-11");
+    expect(screen.getByRole("button", { name: "History" })).toHaveClass("size-8", "touch:size-11");
+    cleanup();
+
+    showBar({ address: "/", home: true });
+    expect(screen.getByRole("link", { name: "Ember home" })).toHaveAttribute("aria-current", "page");
+  });
+
+  it("shows Ember's flame for the logo, or the workspace's own", () => {
+    showBar();
+    expect(screen.getByRole("link", { name: "Ember home" }).querySelector("img")).toHaveAttribute("src", "/ember-icon.png");
+    cleanup();
+
+    showBar({ workspace: { ...account, logo: "/account/logo?v=20261017120000" } });
+    const logo = screen.getByRole("link", { name: "Ember home" }).querySelector("img");
+    expect(logo).toHaveAttribute("src", "/account/logo?v=20261017120000");
+    expect(logo).toHaveClass("size-full", "rounded-[inherit]", "object-cover");
   });
 
   it("draws the icon an administrator chose for Search in the field", () => {

@@ -37,7 +37,10 @@ test.describe("Workspace layout", () => {
     const roomsBox = await box(rooms);
     expect(roomsBox.x).toBeGreaterThan(80);
     expect(roomsBox.x + roomsBox.width).toBeLessThanOrEqual(360);
-    expect(await box(rail.getByRole("link", { name: "Home", exact: true }))).toMatchObject({ width: 56, height: 56 });
+    // The workspace's logo starts the bar, over the rail, as big as History, so the rail starts with Home.
+    expect(await box(bar.getByRole("link", { name: "Ember home" }))).toMatchObject({ x: 24, y: 6, width: 32, height: 32 });
+    await expect(rail.getByRole("link", { name: "Ember home", includeHidden: true })).toBeHidden();
+    expect(await box(rail.getByRole("link", { name: "Home", exact: true }))).toMatchObject({ x: 12, y: 60, width: 56, height: 56 });
     await expect(ada.page.getByRole("button", { name: "Open conversations" })).toBeHidden();
     await expect(ada.composer()).toBeInViewport({ ratio: 1 });
   });

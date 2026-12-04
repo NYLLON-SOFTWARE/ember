@@ -182,6 +182,8 @@ const sidebarRooms = () =>
     .map((link) => link.textContent!.replace(/^#/, "") + (within(link).queryByRole("img", { name: "Favorite" }) ? "★" : ""));
 /** The top bar's search field. */
 const topBarSearch = () => within(screen.getByRole("banner")).getByRole("button", { name: "Search Analytical Engines" });
+/** The workspace's logo at the top bar's start. */
+const topBarLogo = () => within(screen.getByRole("banner")).getByRole("link", { name: "Ember home" });
 /** The rail's links for the page shown, if any. */
 const railCurrent = () =>
   within(screen.getByRole("navigation", { name: "Workspace" }))
@@ -319,6 +321,7 @@ describe("Go back to the last room", () => {
     expect(screen.getByRole("main").querySelector("svg")).toHaveAttribute("aria-hidden", "true");
     expect(location.pathname).toBe("/");
     expect(railCurrent()).toEqual(["Ember home", "Home"]);
+    expect(topBarLogo()).toHaveAttribute("aria-current", "page");
   });
 
   it("goes back from workspace settings to the room visited last, by way of a room's settings", async () => {
@@ -1027,10 +1030,13 @@ describe("Saved notices", () => {
 });
 
 describe("Rail", () => {
-  it("titles the logo with the workspace's name", async () => {
+  it("titles the logo with the workspace's name, at the top bar's start and at the top of the rail, where the bar is left out", async () => {
     showWorkspace("/rooms/general");
     await roomHeading();
-    expect(screen.getByRole("link", { name: "Ember home" })).toHaveAttribute("title", "Analytical Engines");
+    expect(topBarLogo()).toHaveAttribute("title", "Analytical Engines");
+    expect(within(screen.getByRole("navigation", { name: "Workspace" })).getByRole("link", { name: "Ember home" })).toHaveAttribute("title", "Analytical Engines");
+    // Home is the room's, not the logo's.
+    expect(topBarLogo()).not.toHaveAttribute("aria-current");
   });
 
   it("marks Home on a room's page, and Workspace on community settings' pages, a room's settings among them", async () => {

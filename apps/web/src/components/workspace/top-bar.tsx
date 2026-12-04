@@ -7,11 +7,14 @@ import { NavigationIcon } from "./navigation-icon";
 import { OpenSearchContext, SearchLine, searchLabel, useSearchNames } from "./search-box";
 import { ShortcutTooltip } from "./shortcut-tooltip";
 import { UserAvatar } from "./user-avatar";
+import { WorkspaceLogo } from "./workspace-logo";
 
 interface Props {
   me: Me;
-  /** The workspace's name, which the search field says it searches. */
+  /** The workspace's name, which the search field says it searches, and the logo's tooltip shows. */
   workspaceName: string;
+  /** Whether home is the page shown, which marks the logo, as it does the rail's Home. */
+  home: boolean;
   /** The rooms and DMs the sidebar lists, which name what History and a search show. */
   rooms: readonly Room[];
   /** The search field, which the search box opens over. */
@@ -23,16 +26,20 @@ interface Props {
 }
 
 /**
- * The top bar across the window, after Slack's: Back, Forward and History at the end of the sidebar's
- * column, the search field across the page's, and Ask @ember at its end while Ember AI is on. It's left
- * out (`no-top-bar:`) at 900px and below, where the drawer starts with the search field, and on a phone
- * in landscape, where the rail keeps Search, and fingers have their own way back, as they do at any
- * width, where Back and Forward are left out.
+ * The top bar across the window, after Slack's: the workspace's logo over the rail, as big as the bar's
+ * buttons, Back, Forward and History at the end of the sidebar's column, the search field across the
+ * page's, and Ask @ember at its end while Ember AI is on. It's left out (`no-top-bar:`) at 900px and
+ * below, where the drawer starts with the search field, and on a phone in landscape, where the rail
+ * keeps the logo and Search, and fingers have their own way back, as they do at any width, where Back
+ * and Forward are left out.
  */
-export function TopBar({ me, workspaceName, rooms, field, ember, onAskEmber }: Props) {
+export function TopBar({ me, workspaceName, home, rooms, field, ember, onAskEmber }: Props) {
   return (
     <header data-on-frame className="grid h-top-bar shrink-0 grid-cols-[calc(var(--spacing-rail)+env(safe-area-inset-left))_var(--spacing-sidebar)_minmax(0,1fr)] items-center border-b bg-surface no-top-bar:hidden">
-      <div className="col-start-2 flex justify-end gap-1 pr-3">
+      <div className="flex justify-center pl-[env(safe-area-inset-left)]">
+        <WorkspaceLogo workspaceName={workspaceName} current={home} className="size-8 rounded-lg touch:size-11 touch:rounded-[10px]" />
+      </div>
+      <div className="flex justify-end gap-1 pr-3">
         <HistoryButtons className="touch:hidden" />
         <HistoryMenu me={me} rooms={rooms} className={HISTORY_BUTTON} />
       </div>
