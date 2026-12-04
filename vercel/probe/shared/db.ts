@@ -152,7 +152,7 @@ export function fenceStatement(lease: LeaseState, now = Date.now()): InStatement
 
 function isFenceFailure(error: unknown): boolean {
   const text = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
-  return /NOT NULL constraint failed:\s*probe_lease\.holder|SQLITE_CONSTRAINT_NOTNULL|SQLITE_CONSTRAINT/i.test(text);
+  return /NOT NULL constraint failed:\s*probe_lease\.holder\b|SQLITE_CONSTRAINT_NOTNULL/i.test(text);
 }
 
 /**

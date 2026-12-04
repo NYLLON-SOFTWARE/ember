@@ -40,7 +40,7 @@ async function runQueuePoller(relay: RedisStreamsRelay, signal: AbortSignal): Pr
             tDaemonReplied: Date.now(),
           });
         },
-        { limit: 10, cursorFallback: "latest" },
+        { limit: 10, cursorFallback: "earliest" },
       );
       if (!result.ok) {
         await new Promise((r) => setTimeout(r, 20));

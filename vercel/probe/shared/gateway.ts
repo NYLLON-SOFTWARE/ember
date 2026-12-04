@@ -11,11 +11,15 @@ export interface GatewayOptions {
   maxDurationSec?: number;
   cutoffLeadSec?: number;
   heartbeatIntervalMs?: number;
+  authSecret?: string;
 }
 
 interface PendingSend {
   gwStart: number;
+  expiresAt: number;
 }
+
+const PENDING_SEND_TTL_MS = 60_000;
 
 export class ProbeGateway {
   readonly gatewayId: string;
@@ -27,8 +31,10 @@ export class ProbeGateway {
 
   private readonly sockets = new Map<string, WebSocket>();
   private readonly socketChannels = new Map<string, Set<string>>();
-  private readonly pendingSends = new Map<string, PendingSend>();
+  private readonly socketCutoffTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly pendingSendsBySocket = new Map<string, Map<string, PendingSend>>();
   private readonly abort = new AbortController();
+  private readonly authSecret: string | undefined;
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
   private started = false;
   /** Highest lease generation observed from the Daemon; older generations are fenced out. */
@@ -42,8 +48,10 @@ export class ProbeGateway {
     this.region = options.region ?? process.env.VERCEL_REGION ?? "iad1";
     this.gatewayId = options.gatewayId ?? `gw-${this.deploymentId.slice(0, 8)}-${randomUUID().slice(0, 8)}`;
     this.maxDurationSec = options.maxDurationSec ?? Number(process.env.PROBE_MAX_DURATION_SEC ?? 800);
-    this.cutoffLeadSec = options.cutoffLeadSec ?? Number(process.env.PROBE_CUTOFF_LEAD_SEC ?? 60);
+    // Default 75s gives 15s breathing room above Gate 0's 60s cutoff warning requirement.
+    this.cutoffLeadSec = options.cutoffLeadSec ?? Number(process.env.PROBE_CUTOFF_LEAD_SEC ?? 75);
     this.heartbeatIntervalMs = options.heartbeatIntervalMs ?? 5_000;
+    this.authSecret = options.authSecret;
   }
 
   private readonly heartbeatIntervalMs: number;
@@ -56,12 +64,19 @@ export class ProbeGateway {
     if (this.started) return;
     this.started = true;
 
-    void this.relay.consumeOut(this.gatewayId, this.abort.signal, (msg) => {
-      this.handleRelayOut(msg);
-    });
+    void this.relay
+      .consumeOut(this.gatewayId, this.abort.signal, (msg) => {
+        this.handleRelayOut(msg);
+      })
+      .catch((error) => {
+        if (!this.abort.signal.aborted) {
+          console.error("[gateway] consumeOut error:", error instanceof Error ? error.message : String(error));
+        }
+      });
 
     void this.publishHeartbeat();
     this.heartbeatTimer = setInterval(() => {
+      this.pruneExpiredPendingSends();
       void this.publishHeartbeat();
     }, this.heartbeatIntervalMs);
     this.heartbeatTimer.unref?.();
@@ -75,7 +90,7 @@ export class ProbeGateway {
   }
 
   handleConnection(ws: WebSocket, req: IncomingMessage): void {
-    if (!isAuthorized(req.headers.authorization, req.url)) {
+    if (!isAuthorized(req.headers.authorization, req.url, this.authSecret)) {
       ws.close(4401, "Unauthorized");
       return;
     }
@@ -85,8 +100,9 @@ export class ProbeGateway {
     const connectedAt = Date.now();
     this.sockets.set(socketId, ws);
     this.socketChannels.set(socketId, new Set());
+    this.pendingSendsBySocket.set(socketId, new Map());
 
-    // Optional per-socket cutoff override via query param (?cutoffLeadSec=60) for M6 tests.
+    // Optional per-socket cutoff override via query param (?warnAfterSec=10) for M6 tests.
     let warnAfterMs = Math.max(1_000, (this.maxDurationSec - this.cutoffLeadSec) * 1_000);
     if (req.url) {
       try {
@@ -126,6 +142,7 @@ export class ProbeGateway {
       });
     }, warnAfterMs);
     cutoffTimer.unref?.();
+    this.socketCutoffTimers.set(socketId, cutoffTimer);
 
     ws.on("message", (raw, isBinary) => {
       if (isBinary) {
@@ -138,25 +155,50 @@ export class ProbeGateway {
         this.sendFrame(ws, { type: "error", message: "Unrecognized frame" });
         return;
       }
-      void this.handleClientFrame(socketId, ws, frame);
+      void this.handleClientFrame(socketId, ws, frame).catch((error) => {
+        if (frame.type === "send") this.pendingSendsBySocket.get(socketId)?.delete(frame.id);
+        this.sendFrame(ws, {
+          type: "error",
+          ...(frame.type === "send" ? { id: frame.id } : {}),
+          message: error instanceof Error ? error.message : "Relay operation failed",
+        });
+      });
     });
 
     const cleanup = () => {
-      clearTimeout(cutoffTimer);
-      if (!this.sockets.delete(socketId)) return;
-      this.socketChannels.delete(socketId);
-      void this.relay
-        .publishIn({
-          kind: "socket.close",
-          gatewayId: this.gatewayId,
-          socketId,
-          sentAt: Date.now(),
-        })
-        .catch(() => {});
+      void this.cleanupSocket(socketId);
     };
 
     ws.on("close", cleanup);
     ws.on("error", cleanup);
+  }
+
+  private async cleanupSocket(socketId: string): Promise<void> {
+    const timer = this.socketCutoffTimers.get(socketId);
+    if (timer) {
+      clearTimeout(timer);
+      this.socketCutoffTimers.delete(socketId);
+    }
+    if (!this.sockets.delete(socketId)) return;
+    this.socketChannels.delete(socketId);
+    this.pendingSendsBySocket.delete(socketId);
+    await this.relay
+      .publishIn({
+        kind: "socket.close",
+        gatewayId: this.gatewayId,
+        socketId,
+        sentAt: Date.now(),
+      })
+      .catch(() => {});
+  }
+
+  private pruneExpiredPendingSends(): void {
+    const now = Date.now();
+    for (const map of this.pendingSendsBySocket.values()) {
+      for (const [id, entry] of map) {
+        if (entry.expiresAt <= now) map.delete(id);
+      }
+    }
   }
 
   private async handleClientFrame(socketId: string, ws: WebSocket, frame: NonNullable<ReturnType<typeof parseClientFrame>>): Promise<void> {
@@ -218,7 +260,7 @@ export class ProbeGateway {
 
       case "send": {
         const gwStart = performance.now();
-        this.pendingSends.set(frame.id, { gwStart });
+        this.pendingSendsBySocket.get(socketId)?.set(frame.id, { gwStart, expiresAt: Date.now() + PENDING_SEND_TTL_MS });
         const payloadBytes = frame.payloadBytes ?? (frame.pad ? Buffer.byteLength(frame.pad, "utf8") : 0);
         await this.relay.publishIn({
           kind: "send",
@@ -238,6 +280,12 @@ export class ProbeGateway {
     // Fence out outbound frames from any stale Daemon with a lower lease generation.
     if (msg.leaseGen < this.highestLeaseGen) return;
     if (msg.leaseGen > this.highestLeaseGen) this.highestLeaseGen = msg.leaseGen;
+
+    const pendingMap = this.pendingSendsBySocket.get(msg.socketId);
+    const pending = (msg.kind === "ack" || (msg.kind === "error" && msg.id)) && pendingMap ? pendingMap.get(msg.id!) : undefined;
+    if (pendingMap && (msg.kind === "ack" || (msg.kind === "error" && msg.id))) {
+      pendingMap.delete(msg.id!);
+    }
 
     const ws = this.sockets.get(msg.socketId);
     if (!ws || ws.readyState !== WebSocket.OPEN) return;
@@ -281,8 +329,6 @@ export class ProbeGateway {
         return;
 
       case "ack": {
-        const pending = this.pendingSends.get(msg.id);
-        this.pendingSends.delete(msg.id);
         const timing = this.buildTiming(msg.tClient, msg.dbMs, msg.daemonTotalMs, pending?.gwStart);
         this.sendFrame(ws, {
           type: "ack",
@@ -359,10 +405,11 @@ export class ProbeGateway {
       clearInterval(this.heartbeatTimer);
       this.heartbeatTimer = null;
     }
-    for (const ws of this.sockets.values()) {
+    const closing = [...this.sockets.entries()].map(async ([socketId, ws]) => {
       ws.close(1001, "Gateway shutting down");
-    }
-    this.sockets.clear();
+      await this.cleanupSocket(socketId);
+    });
+    await Promise.allSettled(closing);
   }
 }
 

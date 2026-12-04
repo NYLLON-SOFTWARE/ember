@@ -224,9 +224,13 @@ export function extractBearerOrQueryToken(authHeader: string | undefined, url: s
   return "";
 }
 
-export function isAuthorized(authHeader: string | undefined, url: string | undefined): boolean {
-  const expected = process.env.PROBE_AUTH_SECRET?.trim();
-  if (!expected) return true;
+export function isAuthorized(
+  authHeader: string | undefined,
+  url: string | undefined,
+  expectedOverride?: string,
+): boolean {
+  const expected = (expectedOverride ?? process.env.PROBE_AUTH_SECRET)?.trim();
+  if (!expected) return false;
   const given = extractBearerOrQueryToken(authHeader, url);
   if (!given) return false;
   return constantTimeEqual(given, expected);

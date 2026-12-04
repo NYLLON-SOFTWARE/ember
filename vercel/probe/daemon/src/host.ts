@@ -34,12 +34,16 @@ export class ProbeHost {
   readonly bootAt = Date.now();
   private lease: LeaseState | null = null;
   private readonly channels = new Map<string, ChannelBinding>();
+  private readonly knownSocketChannels = new Map<string, Set<string>>();
   private readonly channelQueues = new Map<string, Promise<void>>();
   private readonly inFlight = new Set<Promise<void>>();
   private readonly abort = new AbortController();
   private renewTimer: ReturnType<typeof setInterval> | null = null;
+  private renewInFlight: Promise<void> | null = null;
   private processedFrames = 0;
+  private accepting = true;
   private stopping = false;
+  private leaseLost = false;
   private acquiredAt = 0;
 
   private readonly leaseTtlMs: number;
@@ -59,7 +63,7 @@ export class ProbeHost {
   }
 
   get isHealthy(): boolean {
-    return !this.stopping && this.lease !== null;
+    return this.accepting && !this.stopping && !this.leaseLost && this.lease !== null;
   }
 
   /** Initializes schema, waits until it holds the single-writer lease, and starts consuming `probe:in`. */
@@ -67,7 +71,7 @@ export class ProbeHost {
     await initProbeSchema(this.db);
     const retryMs = options.acquireRetryMs ?? 500;
 
-    while (!this.stopping) {
+    while (this.accepting && !this.stopping) {
       const acquired = await acquireLease(this.db, this.options.holder, this.leaseTtlMs, {
         force: options.forceAcquire,
       });
@@ -101,19 +105,66 @@ export class ProbeHost {
     }, this.leaseRenewMs);
     this.renewTimer.unref?.();
 
-    void this.relay.consumeIn(this.abort.signal, (msg) => {
-      if (this.stopping) return;
-      const task = this.enqueueForChannel(this.channelKeyOf(msg), () => this.handleMessage(msg));
-      this.trackInFlight(task);
-    });
+    void this.relay
+      .consumeIn(this.abort.signal, (msg) => {
+        if (!this.accepting || this.leaseLost) return;
+        const arrivedAt = performance.now();
+        this.dispatchMessage(msg, arrivedAt);
+      })
+      .catch((error) => {
+        if (!this.abort.signal.aborted) {
+          console.error("[daemon] consumeIn error:", error instanceof Error ? error.message : String(error));
+        }
+      });
 
     return this.lease;
   }
 
+  /** Routes an incoming relay message onto the appropriate per-channel serial queue(s). */
+  private dispatchMessage(msg: RelayInMessage, arrivedAt: number): void {
+    if (msg.kind === "socket.close") {
+      const sockKey = this.socketKeyOf(msg.gatewayId, msg.socketId);
+      const affected = new Set<string>(this.knownSocketChannels.get(sockKey) ?? []);
+      for (const [channel, binding] of this.channels) {
+        if (binding.socketId === msg.socketId && binding.gatewayId === msg.gatewayId) {
+          affected.add(channel);
+        }
+      }
+      this.knownSocketChannels.delete(sockKey);
+      for (const channel of affected) {
+        const task = this.enqueueForChannel(channel, () => this.closeSocketChannel(channel, msg.gatewayId, msg.socketId));
+        this.trackInFlight(task);
+      }
+      return;
+    }
+
+    const sockKey = this.socketKeyOf(msg.gatewayId, msg.socketId);
+    if (msg.kind === "channel.open" || msg.kind === "channel.handover" || msg.kind === "send") {
+      let set = this.knownSocketChannels.get(sockKey);
+      if (!set) {
+        set = new Set();
+        this.knownSocketChannels.set(sockKey, set);
+      }
+      set.add(msg.channel);
+    }
+
+    const task = this.enqueueForChannel(msg.channel, () => this.handleMessage(msg, arrivedAt));
+    this.trackInFlight(task);
+  }
+
+  private async closeSocketChannel(channel: string, gatewayId: string, socketId: string): Promise<void> {
+    if (!this.lease || this.leaseLost) return;
+    const binding = this.channels.get(channel);
+    if (binding && binding.socketId === socketId && binding.gatewayId === gatewayId) {
+      this.channels.delete(channel);
+    }
+  }
+
   /** Processes one message directly (also exposed for deterministic unit tests). */
-  async handleMessage(msg: RelayInMessage): Promise<void> {
+  async handleMessage(msg: RelayInMessage, arrivedAt = performance.now()): Promise<void> {
     const lease = this.lease;
-    if (!lease || this.stopping) return;
+    // Allow accepted frames queued before shutdown() to drain; abort immediately only on lease loss.
+    if (!lease || this.leaseLost) return;
 
     switch (msg.kind) {
       case "channel.open": {
@@ -194,6 +245,7 @@ export class ProbeHost {
         if (binding && binding.socketId === msg.socketId && binding.gatewayId === msg.gatewayId) {
           this.channels.delete(msg.channel);
         }
+        this.knownSocketChannels.get(this.socketKeyOf(msg.gatewayId, msg.socketId))?.delete(msg.channel);
         return;
       }
 
@@ -203,11 +255,12 @@ export class ProbeHost {
             this.channels.delete(channel);
           }
         }
+        this.knownSocketChannels.delete(this.socketKeyOf(msg.gatewayId, msg.socketId));
         return;
       }
 
       case "send": {
-        const daemonStart = performance.now();
+        const daemonStart = arrivedAt;
         let binding = this.channels.get(msg.channel);
         if (!binding) {
           binding = {
@@ -283,10 +336,11 @@ export class ProbeHost {
     }
   }
 
-  /** Stops accepting frames, drains in-flight DB batches, releases the lease, and logs timing (M9). */
+  /** Stops accepting frames, drains in-flight DB batches, waits for any active lease renewal, releases the lease, and logs timing (M9). */
   async shutdown(reason: string): Promise<{ drainMs: number }> {
     if (this.stopping) return { drainMs: 0 };
     const sigtermAt = Date.now();
+    this.accepting = false;
     this.stopping = true;
     this.abort.abort();
     if (this.renewTimer) {
@@ -294,10 +348,14 @@ export class ProbeHost {
       this.renewTimer = null;
     }
 
-    await Promise.allSettled([...this.inFlight]);
+    // Drain every accepted channel task AND wait for any in-flight renewal before releasing the lease
+    // so a concurrent renewLease() cannot extend the lease after releaseLease().
+    const pending: Promise<unknown>[] = [...this.inFlight];
+    if (this.renewInFlight) pending.push(this.renewInFlight);
+    await Promise.allSettled(pending);
     const drainMs = Date.now() - sigtermAt;
 
-    if (this.lease) {
+    if (this.lease && !this.leaseLost) {
       const lease = this.lease;
       await releaseLease(this.db, lease).catch(() => {});
       await recordProbeEvent(this.db, {
@@ -331,13 +389,20 @@ export class ProbeHost {
     return { drainMs };
   }
 
-  private channelKeyOf(msg: RelayInMessage): string {
-    return msg.kind === "socket.close" ? `__socket__:${msg.gatewayId}:${msg.socketId}` : msg.channel;
+  private socketKeyOf(gatewayId: string, socketId: string): string {
+    return `${gatewayId}:${socketId}`;
   }
 
   private enqueueForChannel(key: string, work: () => Promise<void>): Promise<void> {
     const prev = this.channelQueues.get(key) ?? Promise.resolve();
-    const next = prev.then(work, work);
+    const run = async () => {
+      try {
+        await work();
+      } catch (error) {
+        console.error(`[daemon] channel task error (${key}):`, error instanceof Error ? error.message : String(error));
+      }
+    };
+    const next = prev.then(run, run);
     const cleanup = next.finally(() => {
       if (this.channelQueues.get(key) === cleanup) this.channelQueues.delete(key);
     });
@@ -347,26 +412,43 @@ export class ProbeHost {
 
   private trackInFlight(task: Promise<void>): void {
     this.inFlight.add(task);
-    void task.finally(() => this.inFlight.delete(task));
+    void task
+      .catch(() => {})
+      .finally(() => {
+        this.inFlight.delete(task);
+      });
   }
 
-  private async tickRenew(): Promise<void> {
-    if (this.stopping || !this.lease) return;
-    try {
-      const renewed = await renewLease(this.db, this.lease, this.leaseTtlMs);
-      if (!renewed) {
-        await this.handleLeaseLost("lease renewal returned 0 rows");
-        return;
+  private tickRenew(): Promise<void> {
+    if (!this.accepting || this.stopping || this.leaseLost || !this.lease) return Promise.resolve();
+    if (this.renewInFlight) return this.renewInFlight;
+    const activeLease = this.lease;
+    const p = (async () => {
+      try {
+        const renewed = await renewLease(this.db, activeLease, this.leaseTtlMs);
+        if (!renewed) {
+          await this.handleLeaseLost("lease renewal returned 0 rows");
+          return;
+        }
+        if (!this.leaseLost) {
+          this.lease = renewed;
+          await this.publishHostStatus();
+        }
+      } catch (error) {
+        console.error("[daemon] lease renewal error:", error instanceof Error ? error.message : String(error));
       }
-      this.lease = renewed;
-      await this.publishHostStatus();
-    } catch (error) {
-      console.error("[daemon] lease renewal error:", error instanceof Error ? error.message : String(error));
-    }
+    })();
+    const tracked = p.finally(() => {
+      if (this.renewInFlight === tracked) this.renewInFlight = null;
+    });
+    this.renewInFlight = tracked;
+    return tracked;
   }
 
   private async handleLeaseLost(reason: string): Promise<void> {
-    if (this.stopping) return;
+    if (this.leaseLost) return;
+    this.leaseLost = true;
+    this.accepting = false;
     this.stopping = true;
     this.abort.abort();
     if (this.renewTimer) {

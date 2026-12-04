@@ -13,15 +13,19 @@ async function main(): Promise<void> {
   const url = arg("url") ?? process.env.TURSO_DATABASE_URL?.trim();
   const authToken = arg("token") ?? process.env.TURSO_AUTH_TOKEN?.trim();
   const iterations = Number(arg("iterations") ?? 50);
+  const allowDestructive = process.argv.includes("--allow-destructive");
 
   if (!url) {
-    console.error("Usage: pnpm probe:turso-sql --plan free|developer|scaler --url libsql://... [--token ...] [--iterations 50]");
+    console.error(
+      "Usage: pnpm probe:turso-sql --plan free|developer|scaler --url libsql://... [--token ...] [--iterations 50] [--allow-destructive]\n" +
+        "Note: Target a disposable throwaway database; existing rows are refused unless --allow-destructive is passed.",
+    );
     process.exit(1);
   }
 
   const client = createClient({ url, ...(authToken ? { authToken } : {}) });
   try {
-    const report = await runEmberSqlCheck(client, { writeBatchIterations: iterations });
+    const report = await runEmberSqlCheck(client, { writeBatchIterations: iterations, allowDestructive });
     const out = { plan, measuredAt: new Date().toISOString(), ...report };
     await mkdir("results", { recursive: true });
     const outFile = path.join("results", `turso-ember-sql-${plan}.json`);

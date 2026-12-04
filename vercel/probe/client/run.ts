@@ -354,10 +354,32 @@ async function probeIdleAndSize(baseUrl: string): Promise<Record<string, unknown
 async function probeHandover(baseUrl: string): Promise<Record<string, unknown>> {
   const handovers = Number(arg("handovers") ?? 1_000);
   const framesPerCycle = Number(arg("framesPerCycle") ?? 2);
+  const requireDistinct = process.argv.includes("--require-distinct-gateways");
   const channel = `handover-${randomUUID().slice(0, 8)}`;
 
   const sockA = await openProbeSocket(baseUrl);
-  const sockB = await openProbeSocket(baseUrl);
+  let sockB = await openProbeSocket(baseUrl);
+
+  // If Vercel Fluid Compute landed both sockets on one warm instance, open a small batch of
+  // concurrent sockets (<=8, well within K9's 50-socket cap) to seek a second instance.
+  if (sockB.hello.gatewayId === sockA.hello.gatewayId) {
+    const candidates = await Promise.all(Array.from({ length: 6 }, () => openProbeSocket(baseUrl)));
+    const distinct = candidates.find((c) => c.hello.gatewayId !== sockA.hello.gatewayId);
+    if (distinct) {
+      sockB.close();
+      sockB = distinct;
+    }
+    for (const c of candidates) {
+      if (c !== sockB) c.close();
+    }
+  }
+
+  const distinctGateways = sockA.hello.gatewayId !== sockB.hello.gatewayId;
+  if (requireDistinct && !distinctGateways) {
+    sockA.close();
+    sockB.close();
+    throw new Error(`Could not obtain two distinct gateway instances (both landed on ${sockA.hello.gatewayId})`);
+  }
 
   const deliveredIds = new Map<string, number>();
   const deliveredSeqs: number[] = [];
@@ -442,10 +464,12 @@ async function probeHandover(baseUrl: string): Promise<Record<string, unknown>> 
       if (deliveredSeqs[i]! !== deliveredSeqs[i - 1]! + 1) outOfOrder++;
     }
 
+    const zeroLossZeroDuplicate = lost === 0 && wireDuplicates === 0 && outOfOrder === 0;
     const result = {
       channel,
       gatewayA: sockA.hello.gatewayId,
       gatewayB: sockB.hello.gatewayId,
+      distinctGateways,
       handovers,
       totalFramesSent: expectedIds.size,
       totalFramesDelivered: deliveredIds.size,
@@ -453,7 +477,9 @@ async function probeHandover(baseUrl: string): Promise<Record<string, unknown>> 
       wireDuplicates,
       outOfOrder,
       elapsedMs: Math.round(performance.now() - tStart),
-      gate0_zeroLossZeroDuplicate: lost === 0 && wireDuplicates === 0 && outOfOrder === 0,
+      gate0_zeroLossZeroDuplicate: zeroLossZeroDuplicate,
+      gate0_crossGatewayVerified: distinctGateways && zeroLossZeroDuplicate,
+      ...(distinctGateways ? {} : { warning: "Both sockets landed on the same Function instance; cross-gateway relay was not exercised." }),
     };
     await saveResult("m11-handover", result);
     return result;

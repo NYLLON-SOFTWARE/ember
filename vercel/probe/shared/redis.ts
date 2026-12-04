@@ -103,7 +103,14 @@ export class RedisStreamsRelay implements RelayTransport {
     signal: AbortSignal,
     onMessage: (msg: RelayOutMessage, streamId: string) => Promise<void> | void,
   ): Promise<void> {
-    await this.consumeStream<RelayOutMessage>(streamOutOf(gatewayId), "$", signal, onMessage);
+    // Each gatewayId has a fresh random UUID, so its output stream starts empty; reading from "0-0"
+    // guarantees replies published while the reader connects are never missed.
+    await this.consumeStream<RelayOutMessage>(streamOutOf(gatewayId), "0-0", signal, onMessage);
+  }
+
+  private async resolveTailCursor(sub: Redis, streamKey: string): Promise<string> {
+    const latest = (await sub.xrevrange(streamKey, "+", "-", "COUNT", 1)) as [string, string[]][] | null;
+    return latest && latest.length > 0 ? latest[0]![0] : "0-0";
   }
 
   private async consumeStream<T>(
@@ -114,7 +121,9 @@ export class RedisStreamsRelay implements RelayTransport {
   ): Promise<void> {
     const sub = createRedisConnection(this.redisUrl, `sub:${streamKey}`);
     this.subs.add(sub);
-    let cursor = startId;
+    // Resolve "$" once to a concrete stream ID before blocking reads; passing "$" repeatedly across
+    // empty XREAD timeouts would skip messages written between calls.
+    let cursor: string | null = startId === "$" ? null : startId;
 
     const onAbort = () => {
       sub.disconnect();
@@ -124,6 +133,9 @@ export class RedisStreamsRelay implements RelayTransport {
     try {
       while (!signal.aborted) {
         try {
+          if (cursor === null) {
+            cursor = await this.resolveTailCursor(sub, streamKey);
+          }
           const reply = (await sub.xread("COUNT", 64, "BLOCK", BLOCK_MS, "STREAMS", streamKey, cursor)) as
             | [string, [string, string[]][]][]
             | null;

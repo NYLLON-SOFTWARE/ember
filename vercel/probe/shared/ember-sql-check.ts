@@ -92,6 +92,7 @@ export async function runEmberSqlCheck(
   options: {
     emberWorkerDir?: string;
     writeBatchIterations?: number;
+    allowDestructive?: boolean;
   } = {},
 ): Promise<EmberSqlCheckReport> {
   const defaultWorkerDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../apps/worker");
@@ -101,6 +102,23 @@ export async function runEmberSqlCheck(
 
   const versionRes = await client.execute(`SELECT sqlite_version() AS v`);
   const sqliteVersion = String(versionRes.rows[0]?.v ?? "unknown");
+
+  if (!options.allowDestructive) {
+    const protectedTables = ["users", "messages", "search_messages", "search_rooms"];
+    const existingRes = await client.execute(
+      `SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('users', 'messages', 'search_messages', 'search_rooms')`,
+    );
+    const existing = new Set(existingRes.rows.map((r) => String(r.name)));
+    for (const table of protectedTables) {
+      if (!existing.has(table)) continue;
+      const countRes = await client.execute(`SELECT COUNT(*) AS n FROM ${table}`);
+      if (Number(countRes.rows[0]?.n ?? 0) > 0) {
+        throw new Error(
+          `Refusing to run destructive SQL probe against a database with existing rows in '${table}'. Use a disposable Turso database or pass --allow-destructive.`,
+        );
+      }
+    }
+  }
 
   await client.execute(`CREATE TABLE IF NOT EXISTS d1_migrations (
     id INTEGER PRIMARY KEY AUTOINCREMENT,

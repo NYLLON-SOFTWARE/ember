@@ -37,7 +37,7 @@ pnpm typecheck && pnpm test && pnpm build
    - **Upstash Redis** (fixed plan in `iad1`) → sets `REDIS_URL`
    - **Vercel Blob** (private store in `iad1`) → connects via OIDC (`BLOB_STORE_ID` + `VERCEL_OIDC_TOKEN`)
 
-4. Set a random `PROBE_AUTH_SECRET` on the project (`openssl rand -hex 32`), then deploy to production (Daemons run only on production deployments):
+4. Set a random `PROBE_AUTH_SECRET` on the project (`openssl rand -hex 32` — required; all probe endpoints fail closed if unset), then deploy to production (Daemons run only on production deployments):
    ```bash
    pnpm vercel deploy --prod
    ```
@@ -57,6 +57,7 @@ pnpm probe deploy-watch    # M8 & M9 (trigger a second `vercel deploy --prod` wh
 pnpm probe daemon-soak     # M10 (72h replacement count)
 
 # Ember's full 93+7 migrations, FTS5 porter, recursive filters, and 200-msg rekey batch on each Turso plan
+# (Target disposable throwaway databases; pass --allow-destructive to re-run against a previously seeded DB.)
 pnpm probe:turso-sql --plan free --url "$TURSO_FREE_URL" --token "$TURSO_FREE_TOKEN"
 pnpm probe:turso-sql --plan developer --url "$TURSO_DEV_URL" --token "$TURSO_DEV_TOKEN"
 pnpm probe:turso-sql --plan scaler --url "$TURSO_SCALER_URL" --token "$TURSO_SCALER_TOKEN"
