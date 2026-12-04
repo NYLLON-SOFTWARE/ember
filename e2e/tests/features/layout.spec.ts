@@ -37,7 +37,11 @@ test.describe("Workspace layout", () => {
     const roomsBox = await box(rooms);
     expect(roomsBox.x).toBeGreaterThan(80);
     expect(roomsBox.x + roomsBox.width).toBeLessThanOrEqual(360);
-    expect(await box(rail.getByRole("link", { name: "Home", exact: true }))).toMatchObject({ width: 56, height: 56 });
+    // The rail starts with the workspace's logo, 56px square, 8px under the bar, as Slack's rail starts, and
+    // Home under it.
+    await expect(bar.getByRole("link", { name: "Ember home" })).toHaveCount(0);
+    expect(await box(rail.getByRole("link", { name: "Ember home" }))).toMatchObject({ x: 12, y: 52, width: 56, height: 56 });
+    expect(await box(rail.getByRole("link", { name: "Home", exact: true }))).toMatchObject({ x: 12, y: 124, width: 56, height: 56 });
     await expect(ada.page.getByRole("button", { name: "Open conversations" })).toBeHidden();
     await expect(ada.composer()).toBeInViewport({ ratio: 1 });
   });
