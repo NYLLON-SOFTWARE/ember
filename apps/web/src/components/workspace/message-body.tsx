@@ -131,10 +131,11 @@ function RoomMention({ roomId, inLink }: { roomId: RoomId; inLink: boolean }) {
 /**
  * A link preview, as Campfire's _opengraph_embed.html.erb lays one out and its embeds.css styles it: a card
  * with the page's title in semibold, linking to it, and its description, cut at six lines, then its image,
- * 16:9 under the text, or beside it at 100ch wide and up. An X avatar is small and round, beside the text at
- * any width. Unlike Campfire's, the image loads as it nears the screen, as a room can hold a lot of them,
- * and without a referrer (`RemoteImage`).
- * In a link, the title is only text, as a link can't hold another.
+ * 16:9 under the text, or beside it at 100ch wide and up where that leaves the text 24ch, which a card in a
+ * thread beside the room doesn't. An X avatar is small and round, beside the text at any width. Unlike
+ * Campfire's, the image links to the page too, and loads as it nears the screen, as a room can hold a lot
+ * of them, and without a referrer (`RemoteImage`).
+ * In a link, the title and image don't link, as a link can't hold another.
  */
 function LinkPreview({ preview, mentions, inLink }: { preview: DisplayPreview; mentions: User[]; inLink: boolean }) {
   const linked = preview.href !== undefined && !inLink;
@@ -143,24 +144,33 @@ function LinkPreview({ preview, mentions, inLink }: { preview: DisplayPreview; m
     <div
       className={cn(
         "mt-4 mb-2 flex gap-x-[1ch] gap-y-4 overflow-clip rounded-[0.5em] border bg-background px-[1.5ch] py-4 min-[100ch]:items-start",
-        preview.avatar ? "flex-row" : "flex-col min-[100ch]:flex-row",
+        preview.avatar ? "flex-row" : "flex-col min-[100ch]:flex-row min-[100ch]:flex-wrap",
       )}
     >
-      <div className="line-clamp-6 whitespace-normal">
+      {/* Beside the image, it takes what the image leaves but no more than its text needs, so a short one
+          keeps the image beside it. */}
+      <div className="line-clamp-6 whitespace-normal min-[100ch]:max-w-max min-[100ch]:grow min-[100ch]:basis-[24ch]">
         <div className="font-semibold">{linked ? createElement(MessageLink, { href: preview.href }, ...title) : title}</div>
         <div className="text-foreground">{preview.description.map((node) => nodeOf(node, mentions, undefined, inLink))}</div>
       </div>
-      {preview.image !== undefined && (
-        <div
-          className={cn(
-            "flex max-w-full shrink-0 overflow-clip",
-            preview.avatar ? "aspect-square size-[2lh] rounded-full" : "aspect-video min-[100ch]:w-[15dvw]",
-          )}
-        >
-          <RemoteImage src={preview.image} alt="" className="h-auto w-full rounded-none object-contain object-right-top max-[100ch]:object-left-top" />
-        </div>
-      )}
+      {preview.image !== undefined && <PreviewImage image={preview.image} href={linked ? preview.href : undefined} avatar={preview.avatar} />}
     </div>
+  );
+}
+
+/**
+ * A link preview's image, linking to the page as its title does, where the title links: for a pointer only,
+ * as the title is the link to it a keyboard or screen reader reaches, and without the brightening a link's
+ * text gets under a pointer.
+ */
+function PreviewImage({ image, href, avatar }: { image: string; href?: string; avatar: boolean }) {
+  const className = cn("flex max-w-full shrink-0 overflow-clip", avatar ? "aspect-square size-[2lh] rounded-full" : "aspect-video min-[100ch]:w-[15dvw]");
+  const shown = <RemoteImage src={image} alt="" className="h-auto w-full rounded-none object-contain object-right-top max-[100ch]:object-left-top" />;
+  if (href === undefined) return <div className={className}>{shown}</div>;
+  return (
+    <MessageLink href={href} tabIndex={-1} aria-hidden className={cn(className, "filter-none")}>
+      {shown}
+    </MessageLink>
   );
 }
 
