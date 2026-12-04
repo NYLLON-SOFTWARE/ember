@@ -3,6 +3,7 @@ import {
   ASSISTANT_NAME,
   DEFAULT_THEME,
   DELETED_PERSON_NAME,
+  JOIN_LINE_ROOM_SIZE,
   MAX_FAVORITES,
   MAX_OTHER_ADDRESSES,
   MAX_PUSH_SUBSCRIPTIONS,
@@ -116,7 +117,7 @@ const NEW_ACCOUNT_SETTINGS = JSON.stringify({ restrict_room_creation_to_administ
 /**
  * What a new account's settings and custom CSS read as: no tagline, translation buttons hidden, no CSS,
  * anyone may create rooms and use @channel, @here and @everyone, which ask first in a room of six or
- * more, no custom domain, people join with the join link but can't sign up without it, nor join with
+ * more, every room shows who joins it, no custom domain, people join with the join link but can't sign up without it, nor join with
  * Memberful or an email domain, members sign in with passwords, the rail has its own icons, in
  * huddles cameras may go on and screens be shared, at huddles' own video quality, and pages have Ember's
  * theme.
@@ -129,6 +130,7 @@ export const NEW_ACCOUNT_LOOKS = {
   restrictChannelMentions: false,
   restrictEveryoneMention: false,
   warnBeforeNotifying: true,
+  joinMessages: true,
   huddleCameras: true,
   huddleScreens: true,
   huddleVideo: DEFAULT_HUDDLE_VIDEO as HuddleVideoQuality,
@@ -299,6 +301,7 @@ export type AccountChange = Partial<
     | "restrictChannelMentions"
     | "restrictEveryoneMention"
     | "warnBeforeNotifying"
+    | "joinMessages"
     | "huddleCameras"
     | "huddleScreens"
     | "huddleVideo"
@@ -916,6 +919,23 @@ export interface PendingPurge {
 /** A purge as `DUE_PURGES` reads it. */
 interface PendingPurgeRow extends Omit<PendingPurge, "deletedAccount"> {
   deletedAccount: number;
+}
+
+/** A join line the outbox has yet to send its room: who joined it, and when, as their membership records it. */
+export interface PendingJoinLine {
+  id: number;
+  roomId: RoomId;
+  user: User;
+  joinedAt: string;
+}
+
+/** A join line as `DUE_JOIN_LINES` reads it. */
+interface JoinLineRow {
+  id: number;
+  roomId: RoomId;
+  userId: UserId;
+  name: string;
+  joinedAt: string;
 }
 
 interface SessionRow {
@@ -1563,6 +1583,15 @@ const restrictsEveryoneMention = (settings: Record<string, unknown> | null) => i
 function warnsBeforeNotifying(settings: Record<string, unknown> | null): boolean {
   const warn = settings ? settings.warn_before_notifying : true;
   return warn === undefined || isPresent(warn);
+}
+
+/**
+ * Whether the account's settings have every room show who joins it: until the setting is stored, then
+ * only while it's present, as for the question before notifying a room. Settings that don't parse show it.
+ */
+function showsJoinMessages(settings: Record<string, unknown> | null): boolean {
+  const show = settings ? settings.join_messages : true;
+  return show === undefined || isPresent(show);
 }
 
 /** The account's tagline, which its settings keep as `tagline`, or empty while it has none. */
@@ -2565,6 +2594,21 @@ const LONGEST_RETRY_MS = 5 * 60 * 1000;
  */
 const RETRY_DOUBLINGS = 10;
 
+/**
+ * Which of the join lines a JSON array ?2 lists, each `[user id, when they joined]`, room ?1 is still to
+ * show: whoever joined is still in the room by the membership the line was queued with, and still active,
+ * as they aren't once they're banned. Read through the memberships' primary key.
+ */
+const STANDING_JOIN_LINES = `SELECT memberships.user_id AS userId, memberships.created_at AS joinedAt
+  FROM memberships JOIN users ON users.id = memberships.user_id
+  WHERE memberships.room_id = ?1 AND users.status = ${ACTIVE}
+    AND (memberships.user_id, memberships.created_at) IN (SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]') FROM json_each(?2))`;
+
+/** The join lines due by ?1, those due longest first, up to ?2, each with its joiner's name as it is now. */
+const DUE_JOIN_LINES = `SELECT pending_join_lines.id, pending_join_lines.room_id AS roomId, users.id AS userId, users.name, pending_join_lines.joined_at AS joinedAt
+  FROM pending_join_lines JOIN users ON users.id = pending_join_lines.user_id
+  WHERE pending_join_lines.due_at <= ?1 ORDER BY pending_join_lines.due_at, pending_join_lines.id LIMIT ?2`;
+
 /** Whether someone is in a room. */
 export const MEMBERSHIP = `SELECT 1 FROM memberships WHERE room_id = ? AND user_id = ?`;
 
@@ -3003,6 +3047,7 @@ const SET_RESTRICT_ROOM_CREATION = setSetting("restrict_room_creation_to_adminis
 const SET_RESTRICT_CHANNEL_MENTIONS = setSetting("restrict_channel_mentions_to_administrators");
 const SET_RESTRICT_EVERYONE_MENTION = setSetting("restrict_everyone_mention_to_administrators");
 const SET_WARN_BEFORE_NOTIFYING = setSetting("warn_before_notifying");
+const SET_JOIN_MESSAGES = setSetting("join_messages");
 const SET_HUDDLE_CAMERAS = setSetting("huddle_cameras");
 const SET_HUDDLE_SCREENS = setSetting("huddle_screens");
 const SET_HUDDLE_VIDEO = setSetting("huddle_video");
@@ -3914,6 +3959,32 @@ const GRANT_ROOM_TO_USERS = `INSERT INTO memberships (room_id, user_id, created_
   SELECT ?, id, ?, ? FROM users WHERE id IN (SELECT value FROM json_each(?)) AND agent_access IS NOT 'admin-dms'
   ON CONFLICT DO NOTHING RETURNING user_id`;
 
+/**
+ * Whether someone just put in a room is to have a join line there (`Message.joined`), as Slack says who
+ * joins a channel: an active person, not a bot, an AI agent or a guest, in a room that isn't a DM, while
+ * ?4 says every room shows them, as Show a message when people join rooms does, or else in a private
+ * room, or an open one of `JOIN_LINE_ROOM_SIZE` people or fewer, which counts no further.
+ */
+const SHOWS_JOIN_LINE = `users.status = ${ACTIVE} AND users.role <> ${BOT} AND users.guest = 0 AND rooms.kind <> 'direct'
+  AND (?4 OR rooms.kind = 'closed' OR (SELECT 1 FROM memberships AS everyone WHERE everyone.room_id = rooms.id LIMIT 1 OFFSET ${JOIN_LINE_ROOM_SIZE}) IS NULL)`;
+
+/** Queues the join lines, due at ?3, of newcomer ?1 in the rooms they were put in at ?2 (`SHOWS_JOIN_LINE`). */
+const QUEUE_JOIN_LINES_OF_NEWCOMER = `INSERT INTO pending_join_lines (room_id, user_id, joined_at, due_at)
+  SELECT rooms.id, users.id, ?2, ?3 FROM memberships JOIN rooms ON rooms.id = memberships.room_id JOIN users ON users.id = memberships.user_id
+  WHERE memberships.user_id = ?1 AND memberships.created_at = ?2 AND ${SHOWS_JOIN_LINE}`;
+
+/** Queues the join lines, due at ?3, of the people a JSON list ?5 names whom room ?1 took in at ?2 (`SHOWS_JOIN_LINE`). */
+const QUEUE_JOIN_LINES_IN_ROOM = `INSERT INTO pending_join_lines (room_id, user_id, joined_at, due_at)
+  SELECT rooms.id, users.id, ?2, ?3 FROM memberships JOIN rooms ON rooms.id = memberships.room_id JOIN users ON users.id = memberships.user_id
+  WHERE memberships.room_id = ?1 AND memberships.user_id IN (SELECT value FROM json_each(?5)) AND memberships.created_at = ?2 AND ${SHOWS_JOIN_LINE}`;
+
+/** Queues `userId`'s join lines in the rooms they were put in at `now` as they joined (`QUEUE_JOIN_LINES_OF_NEWCOMER`), due then. */
+const queueingJoinLinesOf = (userId: UserId, now: string, everywhere: boolean) => statement(QUEUE_JOIN_LINES_OF_NEWCOMER, userId, now, Date.parse(now), Number(everywhere));
+
+/** Queues the join lines of the people `userIds`, a JSON list, names whom room `roomId` took in at `now` (`QUEUE_JOIN_LINES_IN_ROOM`), due then. */
+const queueingJoinLinesIn = (roomId: RoomId, userIds: string, now: string, everywhere: boolean) =>
+  statement(QUEUE_JOIN_LINES_IN_ROOM, roomId, now, Date.parse(now), Number(everywhere), userIds);
+
 /** Takes everyone but the people a JSON list names and anyone suspended whose membership it keeps (`KEPT_SUSPENDED_MEMBERSHIP`) out of a room, and answers whom. */
 export const REVOKE_ROOM_FROM_OTHERS = `DELETE FROM memberships WHERE room_id = ? AND user_id NOT IN (SELECT value FROM json_each(?)) AND NOT ${KEPT_SUSPENDED_MEMBERSHIP}
   RETURNING user_id`;
@@ -4175,6 +4246,7 @@ export class WorkspaceStore {
       restrictChannelMentions: restrictsChannelMentions(settings),
       restrictEveryoneMention: restrictsEveryoneMention(settings),
       warnBeforeNotifying: warnsBeforeNotifying(settings),
+      joinMessages: showsJoinMessages(settings),
       huddleCameras: showsHuddleCameras(settings),
       huddleScreens: sharesHuddleScreens(settings),
       huddleVideo: huddleVideoIn(settings),
@@ -4226,6 +4298,7 @@ export class WorkspaceStore {
       restrictChannelMentions,
       restrictEveryoneMention,
       warnBeforeNotifying,
+      joinMessages,
       huddleCameras,
       huddleScreens,
       huddleVideo,
@@ -4257,6 +4330,7 @@ export class WorkspaceStore {
       ...(restrictChannelMentions === undefined ? [] : [statement(SET_RESTRICT_CHANNEL_MENTIONS, JSON.stringify(restrictChannelMentions), now)]),
       ...(restrictEveryoneMention === undefined ? [] : [statement(SET_RESTRICT_EVERYONE_MENTION, JSON.stringify(restrictEveryoneMention), now)]),
       ...(warnBeforeNotifying === undefined ? [] : [statement(SET_WARN_BEFORE_NOTIFYING, JSON.stringify(warnBeforeNotifying), now)]),
+      ...(joinMessages === undefined ? [] : [statement(SET_JOIN_MESSAGES, JSON.stringify(joinMessages), now)]),
       ...(huddleCameras === undefined ? [] : [statement(SET_HUDDLE_CAMERAS, JSON.stringify(huddleCameras), now)]),
       ...(huddleScreens === undefined ? [] : [statement(SET_HUDDLE_SCREENS, JSON.stringify(huddleScreens), now)]),
       ...(huddleVideo === undefined ? [] : [statement(SET_HUDDLE_VIDEO, JSON.stringify(huddleVideo), now)]),
@@ -4356,13 +4430,22 @@ export class WorkspaceStore {
 
   /**
    * Adds someone who joined with the join link as a member, with their session, in every open room,
-   * recording who invited them, if they joined with an invitation, and starts the DMs `welcomes` lists
-   * to welcome them, answering the ones it started. Any invitation to their email address is accepted,
-   * and the links to it spent, whichever way they joined. If someone has their email address already,
-   * the address's unique index refuses the first statement, and so the whole batch, which leaves the
-   * links as they were.
+   * queueing their join lines there, which every room shows while `joinLinesEverywhere` says so
+   * (`SHOWS_JOIN_LINE`), recording who invited them, if they joined with an invitation, and starts the
+   * DMs `welcomes` lists to welcome them, answering the ones it started. Any invitation to their email
+   * address is accepted, and the links to it spent, whichever way they joined. If someone has their
+   * email address already, the address's unique index refuses the first statement, and so the whole
+   * batch, which leaves the links as they were.
    */
-  async createMember(person: NewPerson, welcomes: Welcome[], sessionId: string, tokenDigest: string, client: Client, now: string): Promise<DirectRoom[]> {
+  async createMember(
+    person: NewPerson,
+    welcomes: Welcome[],
+    sessionId: string,
+    tokenDigest: string,
+    client: Client,
+    now: string,
+    joinLinesEverywhere: boolean,
+  ): Promise<DirectRoom[]> {
     const results = await this.db.batch([
       statement(
         `INSERT INTO users (id, name, email_address, password_digest, avatar_key, avatar_variant, invited_by, email_verified_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -4380,6 +4463,7 @@ export class WorkspaceStore {
       ...keeping(person.avatar),
       statement(INSERT_SESSION, sessionId, person.id, tokenDigest, client.ip, client.userAgent, now, now, now),
       statement(GRANT_OPEN_ROOMS_TO_USER, person.id, now, now),
+      queueingJoinLinesOf(person.id, now, joinLinesEverywhere),
       statement(SPEND_EMAIL_LINKS, person.emailAddress),
       ...welcoming(person.id, welcomes, now),
     ]);
@@ -4388,8 +4472,9 @@ export class WorkspaceStore {
 
   /**
    * Adds someone who signed in with `account`, an account elsewhere, by `via`, as a member with no
-   * password, linked to it, with their session, in every open room, spending the links to their email
-   * address and starting the DMs `welcomes` lists, as `createMember` adds someone who joins. If someone
+   * password, linked to it, with their session, in every open room, queueing their join lines there,
+   * spending the links to their email address and starting the DMs `welcomes` lists, as `createMember`
+   * adds someone who joins. If someone
    * has their email address already, or the account is linked to someone already, a unique index refuses
    * its statement, and so the whole batch.
    */
@@ -4404,6 +4489,7 @@ export class WorkspaceStore {
     client: Client,
     now: string,
     kept: SignInKept,
+    joinLinesEverywhere: boolean,
   ): Promise<DirectRoom[]> {
     const results = await this.db.batch([
       statement(
@@ -4430,6 +4516,7 @@ export class WorkspaceStore {
       ...this.keepingRefresh(account, kept),
       statement(INSERT_IDENTITY_SESSION, sessionId, person.id, tokenDigest, client.ip, client.userAgent, now, account.issuer, kept.sid),
       statement(GRANT_OPEN_ROOMS_TO_USER, person.id, now, now),
+      queueingJoinLinesOf(person.id, now, joinLinesEverywhere),
       statement(SPEND_EMAIL_LINKS, person.emailAddress),
       ...welcoming(person.id, welcomes, now),
     ]);
@@ -5275,6 +5362,44 @@ export class WorkspaceStore {
     ]);
   }
 
+  /** Up to `limit` of the join lines due by `now`, those due longest first. */
+  async dueJoinLines(now: number, limit: number): Promise<PendingJoinLine[]> {
+    const rows = await this.db.all<JoinLineRow>(DUE_JOIN_LINES, now, limit);
+    return rows.map(({ id, roomId, userId, name, joinedAt }) => ({ id, roomId, user: { id: userId, name }, joinedAt }));
+  }
+
+  /** Those of room `roomId`'s join lines `lines` that it's still to show (`STANDING_JOIN_LINES`). */
+  async standingJoinLines(roomId: RoomId, lines: PendingJoinLine[]): Promise<PendingJoinLine[]> {
+    const listed = JSON.stringify(lines.map(({ user, joinedAt }) => [user.id, joinedAt]));
+    const rows = await this.db.all<{ userId: UserId; joinedAt: string }>(STANDING_JOIN_LINES, roomId, listed);
+    const standing = new Set(rows.map(({ userId, joinedAt }) => `${userId} ${joinedAt}`));
+    return lines.filter(({ user, joinedAt }) => standing.has(`${user.id} ${joinedAt}`));
+  }
+
+  /**
+   * Forgets the join lines `delivered` names, and puts off the ones `failed` names, each for twice as long
+   * as the time before, up to the longest wait, as a revocation's.
+   */
+  async settleJoinLines(delivered: number[], failed: number[], now: number): Promise<void> {
+    await this.db.batch([
+      statement(`DELETE FROM pending_join_lines WHERE id IN (SELECT value FROM json_each(?))`, JSON.stringify(delivered)),
+      statement(
+        `UPDATE pending_join_lines SET attempts = attempts + 1, due_at = ? + min(?, ? << min(attempts, ?)) WHERE id IN (SELECT value FROM json_each(?))`,
+        now,
+        LONGEST_RETRY_MS,
+        FIRST_RETRY_MS,
+        RETRY_DOUBLINGS,
+        JSON.stringify(failed),
+      ),
+    ]);
+  }
+
+  /** When `userId` joined room `roomId`, as the join line the outbox holds for them there says, or null when it holds none. */
+  async pendingJoinLine(roomId: RoomId, userId: UserId): Promise<string | null> {
+    const [row] = await this.db.all<{ joined_at: string }>(`SELECT joined_at FROM pending_join_lines WHERE room_id = ? AND user_id = ? ORDER BY id DESC LIMIT 1`, roomId, userId);
+    return row?.joined_at ?? null;
+  }
+
   /** Up to `limit` of the rooms due by `now` to have the search index take all their messages, those due longest first. */
   async dueReindexes(now: number, limit: number): Promise<RoomId[]> {
     const rows = await this.db.all<{ room_id: RoomId }>(`SELECT room_id FROM pending_reindexes WHERE due_at <= ? ORDER BY due_at, room_id LIMIT ?`, now, limit);
@@ -5397,15 +5522,16 @@ export class WorkspaceStore {
   }
 
   /**
-   * When the outbox's next revocation, purge, reindex, change of who can read a room, picture deletion,
-   * membership check or refresh is due, if any is waiting, leaving out the purges waiting on their rooms'
-   * revocations, which are due no sooner.
+   * When the outbox's next revocation, purge, reindex, join line, change of who can read a room, picture
+   * deletion, membership check or refresh is due, if any is waiting, leaving out the purges waiting on
+   * their rooms' revocations, which are due no sooner.
    */
   async nextDeliveryDue(): Promise<number | null> {
     const [row] = await this.db.all<{
       revocation: number | null;
       purge: number | null;
       reindex: number | null;
+      joinLine: number | null;
       readers: number | null;
       picture: number | null;
       membership: number | null;
@@ -5413,10 +5539,10 @@ export class WorkspaceStore {
       refresh: number | null;
     }>(
       `SELECT (SELECT min(due_at) FROM pending_revocations) AS revocation, (${NEXT_PURGE_DUE}) AS purge, (SELECT min(due_at) FROM pending_reindexes) AS reindex,
-        (SELECT min(due_at) FROM pending_readers) AS readers, (SELECT min(due_at) FROM pending_picture_deletions) AS picture, (SELECT min(due_at) FROM membership_checks) AS membership,
+        (SELECT min(due_at) FROM pending_join_lines) AS joinLine, (SELECT min(due_at) FROM pending_readers) AS readers, (SELECT min(due_at) FROM pending_picture_deletions) AS picture, (SELECT min(due_at) FROM membership_checks) AS membership,
         (SELECT min(due_at) FROM membership_catch_ups) AS catchUp, (SELECT min(refresh_due_at) FROM identities) AS refresh`,
     );
-    const due = [row?.revocation, row?.purge, row?.reindex, row?.readers, row?.picture, row?.membership, row?.catchUp, row?.refresh].filter((time) => typeof time === "number");
+    const due = [row?.revocation, row?.purge, row?.reindex, row?.joinLine, row?.readers, row?.picture, row?.membership, row?.catchUp, row?.refresh].filter((time) => typeof time === "number");
     return due.length > 0 ? Math.min(...due) : null;
   }
 
@@ -6773,10 +6899,20 @@ export class WorkspaceStore {
    * and makes it open to everyone active, or private to just the people `memberIds` names, taking anyone
    * else out but those suspended in a room that was private already, whom its settings don't list, and
    * queueing closing their sockets there with `code`, due at `dueAt`, and telling the search index who
-   * can read it if its kind changes. Answers what it changed, who's in the room then, and whether the
+   * can read it if its kind changes. Whoever a private room's settings put in has a join line queued
+   * there, as Slack says who was added to a channel; nobody making a room open does, as converting a
+   * Slack channel to public adds nobody. Answers what it changed, who's in the room then, and whether the
    * shared order ranks it.
    */
-  async changeRoom(roomId: RoomId, changes: RoomChanges, section: ChosenSection | null, code: CloseCode, dueAt: number, now: string): Promise<SavedRoomChange> {
+  async changeRoom(
+    roomId: RoomId,
+    changes: RoomChanges,
+    section: ChosenSection | null,
+    code: CloseCode,
+    dueAt: number,
+    now: string,
+    joinLinesEverywhere: boolean,
+  ): Promise<SavedRoomChange> {
     const update = statement(
       UPDATE_ROOM,
       changes.name ?? null,
@@ -6827,7 +6963,7 @@ export class WorkspaceStore {
     const memberIds = JSON.stringify(changes.memberIds);
     // Whether it was open, and whom it takes out, are read before the room's kind changes, which says whether anyone suspended stays.
     const {
-      answers: [madePrivate, , removed, , updated, added, after, rank, listener],
+      answers: [madePrivate, , removed, , updated, added, , after, rank, listener],
       sectionChanged,
     } = await changing([
       statement(QUEUE_OPEN_ROOMS_ONLY_REVOCATION, OPEN_ROOMS_ONLY, code, dueAt, roomId),
@@ -6836,6 +6972,7 @@ export class WorkspaceStore {
       statement(QUEUE_READERS_OF_KIND, roomId, "closed"),
       update,
       statement(GRANT_ROOM_TO_USERS, roomId, now, now, memberIds),
+      queueingJoinLinesIn(roomId, memberIds, now, joinLinesEverywhere),
       members,
       ranked,
       listening,
@@ -6853,17 +6990,27 @@ export class WorkspaceStore {
   }
 
   /**
-   * Puts the people `addedIds` names in private room `roomId`, and takes those `removedIds` names out, but
-   * anyone suspended whose membership it keeps, in one transaction, leaving everyone else as they are, and
-   * queues closing the sockets there of whoever it takes out with `code`, due at `dueAt`. Answers whom it
-   * changed, who's in the room then, and whether the shared order ranks it.
+   * Puts the people `addedIds` names in private room `roomId`, queueing their join lines there, and takes
+   * those `removedIds` names out, but anyone suspended whose membership it keeps, in one transaction,
+   * leaving everyone else as they are, and queues closing the sockets there of whoever it takes out with
+   * `code`, due at `dueAt`. Answers whom it changed, who's in the room then, and whether the shared order
+   * ranks it.
    */
-  async changeMembers(roomId: RoomId, { addedIds, removedIds }: MembersChange, code: CloseCode, dueAt: number, now: string): Promise<SavedRoomChange> {
+  async changeMembers(
+    roomId: RoomId,
+    { addedIds, removedIds }: MembersChange,
+    code: CloseCode,
+    dueAt: number,
+    now: string,
+    joinLinesEverywhere: boolean,
+  ): Promise<SavedRoomChange> {
     const removing = JSON.stringify(removedIds);
-    const [, removed, added, after, rank, listener] = (await this.db.batch([
+    const adding = JSON.stringify(addedIds);
+    const [, removed, added, , after, rank, listener] = (await this.db.batch([
       statement(QUEUE_REVOCATIONS_OF_MEMBERS, code, dueAt, roomId, removing),
       statement(REVOKE_ROOM_FROM_USERS, roomId, removing),
-      statement(GRANT_ROOM_TO_USERS, roomId, now, now, JSON.stringify(addedIds)),
+      statement(GRANT_ROOM_TO_USERS, roomId, now, now, adding),
+      queueingJoinLinesIn(roomId, adding, now, joinLinesEverywhere),
       statement(ROOM_MEMBERS, roomId),
       statement(ROOM_RANKED, roomId),
       statement(ROOM_LISTENER, roomId),
@@ -6918,6 +7065,7 @@ export class WorkspaceStore {
       statement(`DELETE FROM pending_purges WHERE room_id = ?`, roomId),
       statement(`DELETE FROM pending_reindexes WHERE room_id = ?`, roomId),
       statement(`DELETE FROM pending_readers WHERE room_id = ?`, roomId),
+      statement(`DELETE FROM pending_join_lines WHERE room_id = ?`, roomId),
       statement(`DELETE FROM rooms WHERE id = ?`, roomId),
       statement(`INSERT INTO deleted_rooms (id, deleted_at) VALUES (?, ?) ON CONFLICT DO NOTHING`, roomId, now),
     ])) as UserIdRow[][];

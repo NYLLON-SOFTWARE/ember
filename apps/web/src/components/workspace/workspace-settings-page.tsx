@@ -1,5 +1,6 @@
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import {
+  JOIN_LINE_ROOM_SIZE,
   LOGO_TOO_LARGE,
   MAX_ACCOUNT_NAME_LENGTH,
   MAX_LOGO_SIZE,
@@ -79,6 +80,9 @@ const RESTRICTIONS: { setting: Restriction; label: string }[] = [
 
 /** What General's switch for the composer's question before a room-wide mention says, as Slack's warning. */
 const WARN_BEFORE_NOTIFYING = "Warn before notifying a room of six or more";
+
+/** What General's switch for join lines says, as Slack's Channel Join & Leave Messages does of channels. */
+const JOIN_MESSAGES = "Show a message when people join rooms";
 
 interface Props {
   me: Me;
@@ -175,10 +179,11 @@ export function WorkspaceSettingsPage({
   const [pickedLogo, setPickedLogo] = useState<string | null>(null);
   const [savingLogo, setSavingLogo] = useState(false);
   const [regenerating, setRegenerating] = useState(false);
-  // Where the Hide translation buttons and Warn before notifying switches were moved to, until Save
-  // changes saves them with the name.
+  // Where the Hide translation buttons, Warn before notifying and join messages switches were moved to,
+  // until Save changes saves them with the name.
   const [hidingTranslations, setHidingTranslations] = useState<boolean | null>(null);
   const [warning, setWarning] = useState<boolean | null>(null);
+  const [showingJoins, setShowingJoins] = useState<boolean | null>(null);
   // Where each of Room order and permissions' switches was moved to, while that's saved.
   const [restricting, setRestricting] = useState<Partial<Record<Restriction, boolean>>>({});
   // Set up email, while it's open, with what to go on to once it closes with Ember able to send email.
@@ -282,7 +287,12 @@ export function WorkspaceSettingsPage({
     const sent = { name, tagline };
     const hideTranslationButtons = hidingTranslations;
     const warnBeforeNotifying = warning;
-    const moved = { ...(hideTranslationButtons !== null && { hideTranslationButtons }), ...(warnBeforeNotifying !== null && { warnBeforeNotifying }) };
+    const joinMessages = showingJoins;
+    const moved = {
+      ...(hideTranslationButtons !== null && { hideTranslationButtons }),
+      ...(warnBeforeNotifying !== null && { warnBeforeNotifying }),
+      ...(joinMessages !== null && { joinMessages }),
+    };
     changeAccount({ ...sent, ...(Object.keys(moved).length > 0 && { settings: moved }) }).then(
       (account) => {
         answered(account);
@@ -291,6 +301,7 @@ export function WorkspaceSettingsPage({
         // Unless they've been moved again since.
         setHidingTranslations((hiding) => (hiding === hideTranslationButtons ? null : hiding));
         setWarning((warn) => (warn === warnBeforeNotifying ? null : warn));
+        setShowingJoins((showing) => (showing === joinMessages ? null : showing));
         setSettings((settings) => settings && { ...settings, account });
         // Each shows as it's kept, the tagline with no space at its ends, unless it's been typed over since.
         setTypedName((typed) => (typed === sent.name ? null : typed));
@@ -557,6 +568,20 @@ export function WorkspaceSettingsPage({
                       onCheckedChange={setWarning}
                       aria-label={WARN_BEFORE_NOTIFYING}
                       aria-describedby="mention-warning-description"
+                    />
+                  </div>
+                  <div id="join-message-settings" className="flex items-center gap-x-[1ch] gap-y-4 rounded-[10px] border bg-surface p-5">
+                    <div className="min-w-0 flex-1 text-start">
+                      <div>{JOIN_MESSAGES}</div>
+                      <p id="join-message-description" className="text-[0.8em] text-muted-foreground max-md:text-[12px]">
+                        Post a line in each room as someone joins it. When it's off, only private rooms and rooms of {JOIN_LINE_ROOM_SIZE} people or fewer do.
+                      </p>
+                    </div>
+                    <Switch
+                      checked={showingJoins ?? account.joinMessages}
+                      onCheckedChange={setShowingJoins}
+                      aria-label={JOIN_MESSAGES}
+                      aria-describedby="join-message-description"
                     />
                   </div>
                 </div>

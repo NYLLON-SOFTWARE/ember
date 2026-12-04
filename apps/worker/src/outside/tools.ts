@@ -64,11 +64,13 @@ interface ShownMessage {
   replies?: number;
   /** For a message deleted while its thread has replies left, which keeps its place with nothing else of it. */
   deleted?: true;
+  /** For the line a room shows as someone joins it, in their name, which says only that they joined. */
+  joined?: true;
 }
 
 const cut = (text: string) => (text.length > MAX_SHOWN_LENGTH ? `${text.slice(0, MAX_SHOWN_LENGTH - 1).trimEnd()}…` : text);
 
-function shownMessage({ id, createdAt, creator, body, plainText, cards, attachment, editedAt, parentId, thread, deleted }: Message): ShownMessage {
+function shownMessage({ id, createdAt, creator, body, plainText, cards, attachment, editedAt, parentId, thread, deleted, joined }: Message): ShownMessage {
   // A file message's plain text is only its file's name, which `file` says.
   const onlyFile = attachment !== undefined && body === "" && !cards;
   return {
@@ -81,6 +83,7 @@ function shownMessage({ id, createdAt, creator, body, plainText, cards, attachme
     ...(parentId !== undefined && { reply_to: parentId }),
     ...(thread && { replies: thread.count }),
     ...(deleted && { deleted: true as const }),
+    ...(joined && { joined: true as const }),
   };
 }
 

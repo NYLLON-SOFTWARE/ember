@@ -42,6 +42,7 @@ const workspace: Omit<Bootstrap, "user"> = {
     restrictChannelMentions: false,
     restrictEveryoneMention: false,
     warnBeforeNotifying: true,
+    joinMessages: true,
     logo: null,
     customDomain: null,
     joinLink: false,

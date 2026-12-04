@@ -45,6 +45,12 @@ describe("Group messages by author", () => {
     expect(items.map((i) => i.threaded)).toEqual([false, false, false]);
   });
 
+  it("groups nothing under a join line, nor it under anything, as Slack shows each on its own", () => {
+    const joined: Message = { ...at("2026-10-12T09:01:00"), plainText: "joined the room", joined: true };
+    const items = timeline([at("2026-10-12T09:00:00"), joined, at("2026-10-12T09:02:00")]);
+    expect(items.map((i) => i.threaded)).toEqual([false, false, false]);
+  });
+
   it("puts each message only you see after those that came before it, ahead of any still sending, and groups nothing under it, nor it under anything", () => {
     const shownAlone = (iso: string, creatorId = "u1"): EphemeralMessage => ({ ...at(iso, creatorId), id: `e${iso}`, cards: [] });
     const sending = { ...at("2026-10-12T09:00:30"), pending: true as const };
@@ -64,12 +70,13 @@ describe("Group messages by author", () => {
 });
 
 describe("Edit your newest message", () => {
-  it("finds the newest message someone wrote, which the message of a huddle they started isn't", () => {
+  it("finds the newest message someone wrote, which neither the message of a huddle they started nor their join line is", () => {
     const [first, theirs, second] = [at("2026-10-12T09:00:00"), at("2026-10-12T09:01:00", "u2"), at("2026-10-12T09:02:00")];
     const huddle: Message = { ...at("2026-10-12T09:03:00"), huddle: { startedAt: "2026-10-12T09:03:00.000Z" } };
-    expect(newestWrittenBy([first, theirs, second, huddle], "u1")).toBe(second);
-    expect(newestWrittenBy([first, theirs, second, huddle], "u2")).toBe(theirs);
-    expect(newestWrittenBy([huddle], "u1")).toBeUndefined();
+    const joined: Message = { ...at("2026-10-12T09:04:00"), plainText: "joined the room", joined: true };
+    expect(newestWrittenBy([first, theirs, second, huddle, joined], "u1")).toBe(second);
+    expect(newestWrittenBy([first, theirs, second, huddle, joined], "u2")).toBe(theirs);
+    expect(newestWrittenBy([huddle, joined], "u1")).toBeUndefined();
   });
 });
 
