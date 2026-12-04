@@ -800,7 +800,8 @@ export class ChatRoom extends DurableObject<Env> {
    * then deletes up to `limit` of their messages here, whenever they wrote them, as `removeMessagesBy`
    * does, then once none are left, up to `limit` of the boosts they gave others' messages, telling
    * everyone in the room of each, and answers whether any of theirs are left. Once none are, what's kept
-   * of their messages for their threads' replies takes the name a deleted account goes by.
+   * of their messages for their threads' replies takes the name a deleted account goes by, and the room
+   * forgets the join lines it wrote for them.
    */
   async removeEverythingBy(roomId: RoomId, userId: UserId, limit: number): Promise<boolean> {
     return this.serially(async () => {
@@ -820,6 +821,7 @@ export class ChatRoom extends DurableObject<Env> {
         if (boosts.length > limit) return true;
       }
       await store.renameAuthor(userId, DELETED_PERSON_NAME);
+      await store.forgetJoinLinesOf(userId);
       return false;
     });
   }

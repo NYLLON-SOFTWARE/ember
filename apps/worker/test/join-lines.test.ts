@@ -197,6 +197,21 @@ describe("A join line", () => {
     expect(await joinedIn(general)).toEqual(["Grace Hopper"]);
   });
 
+  it("stays deleted, though the Workspace sends it again, as it does when the room's answer was lost", async () => {
+    const { general } = await setUp();
+    const grace = await join("Grace Hopper");
+    expect(await joinedIn(general)).toEqual(["Grace Hopper"]);
+    const [{ created_at: joinedAt }] = (await workspaceSql("SELECT created_at FROM memberships WHERE room_id = ? AND user_id = ?", general, grace.user.id)) as [{ created_at: string }];
+    const tab = await connect(general, grace);
+    const line = tab.welcome.messages.find(({ joined }) => joined)!;
+    tab.send({ type: "message.delete", messageId: line.id });
+    expect(await tab.next("message.deleted")).toMatchObject({ messageId: line.id });
+    await roomStub(general).postJoinLines(general, [{ user: grace.user, joinedAt }]);
+    await settle(tab);
+    expect(tab.pending("message.created")).toEqual([]);
+    expect(await joinedIn(general)).toEqual([]);
+  });
+
   it("can't be edited, even by whoever joined, and no search finds it, even once it's boosted", async () => {
     const { ada, general } = await setUp();
     const grace = await join("Grace Hopper");
@@ -242,6 +257,23 @@ describe("A join line", () => {
     await join("Lin Wei");
     settling.go();
     for (const room of [general, random]) expect(await joinedIn(room)).toEqual(["Grace Hopper", "Lin Wei"]);
+  });
+
+  it("is forgotten once written as its room is deleted, or the account of whoever joined", async () => {
+    const { ada, general } = await setUp();
+    const [grace, lin] = [await join("Grace Hopper"), await join("Lin Wei")];
+    const leads = await createRoom("leads", { closedTo: [ada.user.id], as: ada });
+    await changeMembers(ada, leads.id, { added: [grace] });
+    expect(await joinedIn(leads.id)).toEqual(["Grace Hopper"]);
+    const recorded = async (room: RoomId) =>
+      ((await roomSql(room, "SELECT user_id FROM join_lines WHERE room_id = ? ORDER BY user_id", room)) as Array<{ user_id: string }>).map(({ user_id }) => user_id);
+    expect(await recorded(general)).toEqual([grace.user.id, lin.user.id].sort());
+
+    expect((await api(`/api/rooms/${leads.id}`, { method: "DELETE", headers: as(ada) })).status).toBe(204);
+    await vi.waitFor(async () => expect(await recorded(leads.id)).toEqual([]), { timeout: 5_000 });
+    const deleted = await api("/api/users/me", { method: "DELETE", headers: as(lin), body: JSON.stringify({ currentPassword: "correct horse battery" }) });
+    expect(deleted.status, await deleted.clone().text()).toBe(204);
+    await vi.waitFor(async () => expect(await recorded(general)).toEqual([grace.user.id]), { timeout: 10_000 });
   });
 });
 
