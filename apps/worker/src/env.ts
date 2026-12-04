@@ -1,5 +1,6 @@
 import type { AppConnector } from "./apps/connector";
 import type { ChatRoom } from "./chat-room";
+import type { DbDriver } from "./db";
 import type { OutsideAi } from "./outside/endpoint";
 import type { PasswordHasher } from "./passwords";
 import type { SearchIndex } from "./search-index";
@@ -19,6 +20,8 @@ export interface Env {
   OUTSIDE_AI: DurableObjectNamespace<OutsideAi>;
   /** Only bound when D1 is configured in wrangler.jsonc. */
   DB?: D1Database;
+  /** An alternative SQL driver for hosts that supply their own database in place of Durable Object storage and D1 (db.ts). Unset on Cloudflare. */
+  DB_DRIVER?: DbDriver;
   /**
    * The R2 bucket that keeps the files people upload to rooms. Unbound, Ember keeps none: uploading
    * answers 503 and a file's address 404.
