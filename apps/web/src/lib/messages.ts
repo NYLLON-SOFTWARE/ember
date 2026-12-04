@@ -117,7 +117,7 @@ function among(messages: Message[], ephemeral: EphemeralMessage[]): Entry[] {
 }
 
 /** Whether `entry` shows its author, as its own heading, so that nothing threads under it, and it threads under nothing. */
-const standsApart = ({ message, ephemeral }: Entry) => ephemeral || message.deleted || message.huddle !== undefined;
+const standsApart = ({ message, ephemeral }: Entry) => ephemeral || message.deleted || message.huddle !== undefined || message.joined === true;
 
 /**
  * The messages as message_formatter.js lays them out, with those only the reader sees, `ephemeral`, among
@@ -126,8 +126,9 @@ const standsApart = ({ message, ephemeral }: Entry) => ephemeral || message.dele
  * more than five minutes before or after, even across midnight, when it has a separator and still no
  * header. A message deleted while its thread has replies shows neither its author nor its time, so nothing
  * threads under it, and it threads under nothing. The same goes for a huddle's message, which shows the
- * headphones and what it says of its huddle where its author would be, and for one only the reader sees,
- * which says so under its author.
+ * headphones and what it says of its huddle where its author would be, for a join line, which says only
+ * that its author joined, as Slack's stand apart, and for one only the reader sees, which says so under
+ * its author.
  */
 export function timeline(messages: Message[], ephemeral: EphemeralMessage[] = []): TimelineItem[] {
   const entries = among(messages, ephemeral);
@@ -149,9 +150,11 @@ export function timeline(messages: Message[], ephemeral: EphemeralMessage[] = []
 
 /**
  * The newest of `messages` that the person `userId` signs in wrote, which Up Arrow edits. A huddle's
- * message is in the name of whoever started the huddle, who didn't write it.
+ * message is in the name of whoever started the huddle, who didn't write it, and a join line in the name
+ * of whoever joined, who didn't either.
  */
-export const newestWrittenBy = <T extends Message>(messages: T[], userId: UserId): T | undefined => messages.findLast((message) => message.creator.id === userId && !message.huddle);
+export const newestWrittenBy = <T extends Message>(messages: T[], userId: UserId): T | undefined =>
+  messages.findLast((message) => message.creator.id === userId && !message.huddle && !message.joined);
 
 /**
  * What Quote writes in the composer (reply_controller.js): what the message shows but its link previews,

@@ -41,7 +41,7 @@ export function PageHeader({ children }: { children?: ReactNode }) {
           <Menu className="size-[22px]" />
         </SheetTrigger>
         {children}
-        {settings && <h1 className="min-w-0 flex-1 text-[17px] leading-[1.4] font-[650] max-md:text-base">Community settings</h1>}
+        {settings && <h1 className="min-w-0 flex-1 text-[18px] leading-[1.4] font-extrabold max-md:text-base">Community settings</h1>}
       </nav>
       {settings && <SettingsNavigation {...settings} />}
     </>

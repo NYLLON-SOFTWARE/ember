@@ -241,6 +241,7 @@ export function EmailSettings({ email, shown = true, askForAccount, onEmailChang
     let currentFrom = email.from;
     try {
       // Change provider before saving From so Ember never briefly activates under the old provider.
+      // Finish both writes even if the administrator leaves settings mid-save, skipping only local state updates.
       if (nextKey !== null) {
         checkingKey = true;
         setSaving("checking");
@@ -248,34 +249,37 @@ export function EmailSettings({ email, shown = true, askForAccount, onEmailChang
         checkingKey = false;
         currentFrom = changed.from;
         onEmailChanged(changed);
-        if (!mounted.current) return;
-        setTypedKey("");
-        setKeySavedCount((count) => count + 1);
+        if (mounted.current) {
+          setTypedKey("");
+          setKeySavedCount((count) => count + 1);
+        }
       } else if (switchingToCloudflare) {
         setSaving("saving");
         const changed = await forgetResendApiKey();
         currentFrom = changed.from;
         onEmailChanged(changed);
-        if (!mounted.current) return;
-        setTypedKey("");
+        if (mounted.current) setTypedKey("");
       }
 
       if (nextFrom !== currentFrom) {
-        setSaving("saving");
+        if (mounted.current) setSaving("saving");
         const answered = askForAccount();
         const account = await changeAccount({ emailFrom: nextFrom });
         answered(account);
         onFromSaved(nextFrom);
-        if (!mounted.current) return;
       }
 
+      if (!mounted.current) return;
       setTypedKey("");
       setTypedFrom(null);
       setPickedProvider(null);
       setSaving(null);
       onSaved();
     } catch (error: unknown) {
-      if (!mounted.current && !isSignedOut(error)) return;
+      if (!mounted.current) {
+        if (isSignedOut(error)) onFailed(error);
+        return;
+      }
       setSaving(null);
       // What Resend said of the key, or that it didn't answer, which the field says itself.
       if (checkingKey && error instanceof ApiError && [422, 502].includes(error.status)) {

@@ -70,7 +70,7 @@ vi.mock("@/lib/previews", () => ({
 const JOIN_CODE = "aB3d-Ef5h-iJ7k";
 const NEW_JOIN_CODE = "Zy9x-Wv8u-Ts7r";
 const asAdministrator: WorkspaceSettings = {
-  account: { name: "Analytical Engines", tagline: "", hideTranslationButtons: true, customStyles: "", restrictRoomCreation: false, restrictChannelMentions: false, restrictEveryoneMention: false, warnBeforeNotifying: true, logo: null, customDomain: null, joinLink: true, openSignUp: false, memberfulJoin: false, memberfulSignIn: false, ssoJoin: false, ssoSignIn: false, emailDomainSignUp: false, emailDomains: [], navigationIcons: {}, huddles: false, huddleCameras: true, huddleScreens: true, huddleVideo: "hd", theme: "ember" },
+  account: { name: "Analytical Engines", tagline: "", hideTranslationButtons: true, customStyles: "", restrictRoomCreation: false, restrictChannelMentions: false, restrictEveryoneMention: false, warnBeforeNotifying: true, joinMessages: true, logo: null, customDomain: null, joinLink: true, openSignUp: false, memberfulJoin: false, memberfulSignIn: false, ssoJoin: false, ssoSignIn: false, emailDomainSignUp: false, emailDomains: [], navigationIcons: {}, huddles: false, huddleCameras: true, huddleScreens: true, huddleVideo: "hd", theme: "ember" },
   joinCode: JOIN_CODE,
   canAdminister: true,
   memberfulSite: null,
@@ -209,6 +209,7 @@ function serve(settings: WorkspaceSettings, { saved, regenerated, roleChanged, r
           restrictChannelMentions: changed?.restrictChannelMentions ?? account.restrictChannelMentions,
           restrictEveryoneMention: changed?.restrictEveryoneMention ?? account.restrictEveryoneMention,
           warnBeforeNotifying: changed?.warnBeforeNotifying ?? account.warnBeforeNotifying,
+          joinMessages: changed?.joinMessages ?? account.joinMessages,
           huddleCameras: changed?.huddleCameras ?? account.huddleCameras,
           huddleScreens: changed?.huddleScreens ?? account.huddleScreens,
           huddleVideo,
@@ -1121,6 +1122,30 @@ describe("Warn before notifying a room of six or more", () => {
       { name: "Analytical Engines", tagline: "", settings: { warnBeforeNotifying: true } },
     ]);
     expect(warn).toBeChecked();
+  });
+});
+
+describe("Show a message when people join rooms", () => {
+  it("lets an administrator turn off join lines in open rooms of more than 20 people, as Slack's switch does, and on again, saved by Save changes", async () => {
+    const { onAccountChanged, user } = showPage();
+    const joins = await screen.findByRole("switch", { name: "Show a message when people join rooms" });
+    expect(joins).toBeChecked();
+    expect(joins).toHaveAccessibleDescription("Post a line in each room as someone joins it. When it's off, only private rooms and rooms of 20 people or fewer do.");
+
+    await user.click(joins);
+    expect(saved()).toEqual([]);
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    await waitFor(() => expect(onAccountChanged).toHaveBeenLastCalledWith({ ...asAdministrator.account, joinMessages: false }));
+    expect(joins).not.toBeChecked();
+
+    await user.click(joins);
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    await waitFor(() => expect(onAccountChanged).toHaveBeenLastCalledWith(asAdministrator.account));
+    expect(saved()).toEqual([
+      { name: "Analytical Engines", tagline: "", settings: { joinMessages: false } },
+      { name: "Analytical Engines", tagline: "", settings: { joinMessages: true } },
+    ]);
+    expect(joins).toBeChecked();
   });
 });
 

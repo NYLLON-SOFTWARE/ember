@@ -277,6 +277,7 @@ const account = (memberful: Partial<Pick<Account, "memberfulJoin" | "memberfulSi
   restrictChannelMentions: false,
   restrictEveryoneMention: false,
   warnBeforeNotifying: true,
+  joinMessages: true,
   logo: null,
   customDomain: null,
   joinLink: true,

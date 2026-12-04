@@ -22,6 +22,7 @@ const EMBER: Account = {
   restrictChannelMentions: false,
   restrictEveryoneMention: false,
   warnBeforeNotifying: true,
+  joinMessages: true,
   logo: null,
   customDomain: null,
   joinLink: true,
@@ -122,10 +123,11 @@ function showSettings(start: Email, { shown = true } = {}) {
       />
     );
   }
-  const { rerender } = render(<Harness visible={shown} />);
+  const { rerender, unmount } = render(<Harness visible={shown} />);
   return {
     ...callbacks,
     setShown: (visible: boolean) => rerender(<Harness visible={visible} />),
+    unmount,
     user: userEvent.setup(),
   };
 }
@@ -584,5 +586,46 @@ describe("Sending email", () => {
     await user.type(fromField(), "{Enter}");
     expect(onSaved).not.toHaveBeenCalled();
     expect(asked()).toEqual([]);
+  });
+
+  it("finishes saving From if EmailSettings unmounts while saving a Resend API key", async () => {
+    const key = held(() => Response.json({ provider: "resend", resendKey: "saved", cloudflare: true, from: null }));
+    serve(NEW_EMAIL, { keySaved: key.answered });
+    const { user, unmount, onAccountChanged, onFromSaved, onSaved } = showSettings(NEW_EMAIL);
+    await user.click(choice("Resend"));
+    await user.type(keyField(), RESEND_KEY);
+    await user.type(fromField(), "Ember <ember@example.com>");
+    await user.click(saveButton());
+
+    unmount();
+    await key.answer();
+    await waitFor(() => expect(onFromSaved).toHaveBeenCalledWith("Ember <ember@example.com>"));
+    expect(onAccountChanged).toHaveBeenCalledWith(EMBER);
+    expect(onSaved).not.toHaveBeenCalled();
+    expect(asked()).toEqual([
+      ["PUT /api/account/resend_api_key", { apiKey: RESEND_KEY }],
+      ["PATCH /api/account", { emailFrom: "Ember <ember@example.com>" }],
+    ]);
+  });
+
+  it("finishes saving From if EmailSettings unmounts while forgetting a Resend API key", async () => {
+    const start: Email = { provider: "resend", resendKey: "saved", cloudflare: true, from: "old@example.com" };
+    const forgot = held(() => Response.json({ provider: "cloudflare", resendKey: null, cloudflare: true, from: "old@example.com" }));
+    serve(start, { keyForgotten: forgot.answered });
+    const { user, unmount, onAccountChanged, onFromSaved, onSaved } = showSettings(start);
+    await user.click(choice("Cloudflare Email Service"));
+    await user.clear(fromField());
+    await user.type(fromField(), "new@example.com");
+    await user.click(saveButton());
+
+    unmount();
+    await forgot.answer();
+    await waitFor(() => expect(onFromSaved).toHaveBeenCalledWith("new@example.com"));
+    expect(onAccountChanged).toHaveBeenCalledWith(EMBER);
+    expect(onSaved).not.toHaveBeenCalled();
+    expect(asked().filter(([req]) => req !== "POST /api/account/sending_domain_checks")).toEqual([
+      ["DELETE /api/account/resend_api_key", undefined],
+      ["PATCH /api/account", { emailFrom: "new@example.com" }],
+    ]);
   });
 });
