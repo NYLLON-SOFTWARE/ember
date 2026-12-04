@@ -1385,13 +1385,13 @@ describe("Themes", () => {
     expect(JSON.parse(localStorage.getItem("ember:theme")!)).toMatchObject({ theme: "dusk" });
   });
 
-  it("shows Basic for a workspace an older Worker tells of, which says nothing of themes", async () => {
+  it("shows Ember for a workspace an older Worker tells of, which says nothing of themes", async () => {
     const { theme: _, ...unthemed } = EMBER;
     serve({ signedIn: false, account: unthemed as Account });
-    document.documentElement.dataset.theme = "ember";
+    document.documentElement.dataset.theme = "dusk";
     render(<App />);
     await signInPage();
-    expect(shown()).toBe("basic");
+    expect(shown()).toBe("ember");
   });
 
   it("shows the theme someone chose over the workspace's, following each as the workspace socket says they change", async () => {

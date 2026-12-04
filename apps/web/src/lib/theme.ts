@@ -1,5 +1,5 @@
 import { useLayoutEffect } from "react";
-import { EARLIER_WORKSPACE_THEME, isThemeName, type Account, type Me, type ThemeName } from "@ember/protocol";
+import { DEFAULT_THEME, isThemeName, type Account, type Me, type ThemeName } from "@ember/protocol";
 
 // The theme the page shows, which `<html data-theme>` carries for themes.css, all but Basic, which has
 // none. This browser keeps the last one it showed, which index.html's script shows before the page knows
@@ -41,10 +41,10 @@ export const BROWSER_COLORS: Record<ThemeName, readonly [light: string, dark: st
 };
 
 /**
- * The workspace's theme, which everyone sees until they choose their own: Basic where an older Worker
+ * The workspace's theme, which everyone sees until they choose their own: Ember's where an older Worker
  * tells of the workspace, as while Ember updates, and says nothing of themes.
  */
-export const themeOf = (account: Account): ThemeName => (isThemeName(account.theme) ? account.theme : EARLIER_WORKSPACE_THEME);
+export const themeOf = (account: Account): ThemeName => (isThemeName(account.theme) ? account.theme : DEFAULT_THEME);
 
 /** The theme someone sees: the one they chose, or the workspace's. */
 export const shownTheme = (me: Me | null, account: Account): ThemeName => (me && isThemeName(me.theme) ? me.theme : themeOf(account));

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { parseAccountChanges } from "./index";
-import { EARLIER_WORKSPACE_THEME, isThemeName, NEW_WORKSPACE_THEME, parseThemeChoice, THEME_NAMES, THEME_REFUSED } from "./themes";
+import { DEFAULT_THEME, isThemeName, parseThemeChoice, THEME_NAMES, THEME_REFUSED } from "./themes";
 
 describe("Themes", () => {
   it("offers Basic first, then the ten themes, each once", () => {
@@ -9,9 +9,8 @@ describe("Themes", () => {
     expect(new Set(THEME_NAMES).size).toBe(THEME_NAMES.length);
   });
 
-  it("gives a new workspace Ember, and keeps one set up before themes as it looked, Basic", () => {
-    expect(NEW_WORKSPACE_THEME).toBe("ember");
-    expect(EARLIER_WORKSPACE_THEME).toBe("basic");
+  it("gives every workspace Ember until an administrator chooses another", () => {
+    expect(DEFAULT_THEME).toBe("ember");
   });
 
   it("knows only its own themes' names", () => {

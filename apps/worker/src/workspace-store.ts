@@ -1,6 +1,7 @@
 import {
   ASSISTANT_ID,
   ASSISTANT_NAME,
+  DEFAULT_THEME,
   DELETED_PERSON_NAME,
   MAX_FAVORITES,
   MAX_OTHER_ADDRESSES,
@@ -8,10 +9,8 @@ import {
   MAX_SECTIONS,
   MAX_SHARED_ORDER,
   NAVIGATION_SLOTS,
-  NEW_WORKSPACE_THEME,
   PASSWORD_RESET_CODE_TRIES,
   RECENT_SEARCHES,
-  EARLIER_WORKSPACE_THEME,
   emailDomainOf,
   isHost,
   isRoomIcon,
@@ -111,11 +110,8 @@ const BOT = 2;
 const ROLES: readonly Role[] = ["member", "administrator", "bot"];
 const STATUSES: readonly UserStatus[] = ["active", "deactivated", "banned", "suspended"];
 
-/**
- * The settings a new account starts with, Ember's theme among them, where an account set up before Ember
- * had themes has none, and so keeps the look it had (`themeIn`).
- */
-const NEW_ACCOUNT_SETTINGS = JSON.stringify({ restrict_room_creation_to_administrators: false, ember_theme: NEW_WORKSPACE_THEME });
+/** The settings a new account starts with. */
+const NEW_ACCOUNT_SETTINGS = JSON.stringify({ restrict_room_creation_to_administrators: false });
 
 /**
  * What a new account's settings and custom CSS read as: no tagline, translation buttons hidden, no CSS,
@@ -146,7 +142,7 @@ export const NEW_ACCOUNT_LOOKS = {
   emailDomainSignUp: false,
   emailDomains: [] as string[],
   navigationIcons: {},
-  theme: NEW_WORKSPACE_THEME,
+  theme: DEFAULT_THEME,
 } as const;
 
 /**
@@ -1688,11 +1684,11 @@ const showsHuddleCameras = (settings: Record<string, unknown> | null) => setting
 const sharesHuddleScreens = (settings: Record<string, unknown> | null) => settings?.huddle_screens !== false;
 
 /**
- * The theme they give everyone who hasn't chosen their own, which they keep as `ember_theme`: a new
- * account's is Ember's (`NEW_ACCOUNT_SETTINGS`), and one set up before Ember had themes, which has none,
- * keeps the look it had, as one Ember no longer has does.
+ * The theme they give everyone who hasn't chosen their own, which they keep as `ember_theme` once an
+ * administrator chooses it: Ember's until then, as for an account set up before Ember had themes, or
+ * one whose theme Ember no longer has.
  */
-const themeIn = (settings: Record<string, unknown> | null): ThemeName => (isThemeName(settings?.ember_theme) ? settings.ember_theme : EARLIER_WORKSPACE_THEME);
+const themeIn = (settings: Record<string, unknown> | null): ThemeName => (isThemeName(settings?.ember_theme) ? settings.ember_theme : DEFAULT_THEME);
 
 /** How sharp they have huddles' video, which they keep as `huddle_video`: huddles' own quality until Video quality stores one. */
 const huddleVideoIn = (settings: Record<string, unknown> | null): HuddleVideoQuality => (isHuddleVideoQuality(settings?.huddle_video) ? settings.huddle_video : DEFAULT_HUDDLE_VIDEO);

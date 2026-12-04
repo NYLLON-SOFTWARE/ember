@@ -59,12 +59,12 @@ describe("Only administrators create rooms (setting)", () => {
     const response = await restrict(administrator, true);
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ account: restricted });
-    expect(await storedSettings()).toEqual({ restrict_room_creation_to_administrators: true, ember_theme: "ember" });
+    expect(await storedSettings()).toEqual({ restrict_room_creation_to_administrators: true });
     expect((await bootstrap(grace)).account).toEqual(restricted);
     for (const socket of sockets) expect(await socket.next()).toEqual({ type: "account.updated", account: restricted } satisfies WorkspaceServerFrame);
 
     expect(await (await restrict(administrator, false)).json()).toEqual({ account: { ...restricted, restrictRoomCreation: false } });
-    expect(await storedSettings()).toEqual({ restrict_room_creation_to_administrators: false, ember_theme: "ember" });
+    expect(await storedSettings()).toEqual({ restrict_room_creation_to_administrators: false });
     expect((await newRoomForm(grace)).status).toBe(200);
   });
 
