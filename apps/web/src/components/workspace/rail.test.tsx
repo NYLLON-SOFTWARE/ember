@@ -241,25 +241,27 @@ describe("Initials avatars", () => {
 });
 
 describe("Workspace logo", () => {
-  it("shows Ember's flame, or the workspace's logo, filling a 56px square with rounded corners, where the top bar, which has it otherwise, is left out", () => {
+  it("shows Ember's flame, or the workspace's logo, filling a 56px square with rounded corners", () => {
     const account = { name: "Analytical Engines", tagline: "", hideTranslationButtons: true, customStyles: "", restrictRoomCreation: false, restrictChannelMentions: false, restrictEveryoneMention: false, warnBeforeNotifying: true, logo: null, customDomain: null, joinLink: true, openSignUp: false, memberfulJoin: false, memberfulSignIn: false, ssoJoin: false, ssoSignIn: false, emailDomainSignUp: false, emailDomains: [], navigationIcons: {}, huddles: false, huddleCameras: true, huddleScreens: true, huddleVideo: "hd" as const, theme: "ember" as const };
     const { rerender } = render(<AccountContext value={account}>{railAt("home")}</AccountContext>);
     const brand = screen.getByRole("link", { name: "Ember home" });
     expect(brand.querySelector("img")).toHaveAttribute("src", "/ember-icon.png");
-    expect(brand).toHaveClass("size-14", "rounded-[10px]", "hidden", "no-top-bar:flex");
-    expect(brand.querySelector("img")).toHaveClass("size-full", "rounded-[inherit]", "object-contain");
+    expect(brand).toHaveClass("size-14", "rounded-[10px]");
+    expect(brand.querySelector("img")).toHaveClass("size-14", "rounded-[inherit]", "object-contain");
 
     rerender(<AccountContext value={{ ...account, logo: "/account/logo?v=20261017120000" }}>{railAt("home")}</AccountContext>);
     expect(brand.querySelector("img")).toHaveAttribute("src", "/account/logo?v=20261017120000");
     expect(brand.querySelector("img")).toHaveAttribute("alt", "");
-    expect(brand.querySelector("img")).toHaveClass("size-full", "rounded-[inherit]", "object-cover");
+    expect(brand.querySelector("img")).toHaveClass("size-14", "rounded-[inherit]", "object-cover");
     // On no background of its own.
     expect(brand).not.toHaveClass("bg-background");
   });
 
-  it("starts the rail 16px under the top bar's logo, which reaches below the bar, or 16px down where the bar is left out", () => {
+  it("starts the rail with it 8px under the top bar, as Slack's rail starts, or 16px down where the bar is left out", () => {
     render(railAt("home"));
-    expect(screen.getByRole("navigation", { name: "Workspace" })).toHaveClass("pt-[calc(16px+var(--logo-overhang))]");
+    const rail = screen.getByRole("navigation", { name: "Workspace" });
+    expect(rail.firstElementChild).toBe(screen.getByRole("link", { name: "Ember home" }));
+    expect(rail).toHaveClass("pt-2", "no-top-bar:pt-4");
   });
 });
 

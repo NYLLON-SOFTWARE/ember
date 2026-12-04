@@ -1,6 +1,7 @@
 import { useContext, type MouseEvent } from "react";
 import type { DirectoryUser, Me, NavigationSlot } from "@ember/protocol";
 import { PageLink } from "@/components/page-link";
+import { useAccount } from "@/hooks/use-account";
 import { usePausedUntil } from "@/hooks/use-directory";
 import { NEW_DIRECT_PATH, PROFILE_PATH, SEARCHES_PATH, WORKSPACE_SETTINGS_PATH } from "@/hooks/use-route";
 import { cn } from "@/lib/utils";
@@ -12,7 +13,6 @@ import { PausedMark } from "./paused-mark";
 import { OpenSearchContext, opensSearch } from "./search-box";
 import { openReportsNamed } from "./settings-navigation";
 import { UserAvatar } from "./user-avatar";
-import { WorkspaceLogo } from "./workspace-logo";
 
 const RAIL_LINK = cn(
   "relative flex size-14 shrink-0 flex-col items-center justify-center gap-[5px] rounded-[10px] px-[3px] py-1.5 text-[11px] text-muted-foreground",
@@ -111,26 +111,38 @@ interface Props {
  * The persistent navigation rail, drawn with the icons an administrator chose in Community settings, or
  * else with Iconoir's, as the project's owner chose. Admin has a dot while a newer release of Ember is
  * out, which General, where it goes, tells of, or while reports are open, which Membership counts.
- * The logo, Search and the arrows that go back and forward are the top bar's, over it (top-bar.tsx), and
- * the rail starts under the logo, which reaches below the bar, but where the bar is left out, at 900px
- * and below and on a phone in landscape, the rail starts with the logo, and has Search where nothing
- * else does: on a phone in landscape, and in the drawer when it holds the rail alone. Your avatar has a
- * half-moon while you've paused your notifications.
+ * Search and the arrows that go back and forward are the top bar's, over it (top-bar.tsx), but for
+ * Search where nothing else has it: on a phone in landscape, which has no top bar, and in the drawer
+ * when it holds the rail alone. Your avatar has a half-moon while you've paused your notifications.
  */
 export function Rail({ me, workspaceName, current, activity, newRelease, openReports = 0, onNewDirect, searchInDrawer = false, askForPause, onFailed }: Props) {
+  const { logo } = useAccount();
   const paused = usePausedUntil(me.id) !== null;
   const openSearch = useContext(OpenSearchContext);
   const marked = activity.on ? null : current;
   const notices = [newRelease !== null && `Ember ${newRelease} is available`, openReports > 0 && openReportsNamed(openReports)].filter((notice) => notice !== false);
   return (
-    // Scrolls when a short screen (a phone in landscape) can't fit it all; widens by the notch's inset.
+    // Starts 8px under the top bar, as Slack's rail does, or 16px down where the bar's left out. Scrolls
+    // when a short screen (a phone in landscape) can't fit it all; widens by the notch's inset.
     <nav
       aria-label="Workspace"
       data-on-frame
-      className="flex h-full w-[calc(var(--spacing-rail)+env(safe-area-inset-left))] flex-col items-center gap-3 overflow-y-auto overscroll-contain border-r bg-surface pt-[calc(16px+var(--logo-overhang))] pr-3 pb-[max(16px,env(safe-area-inset-bottom))] pl-[calc(12px+env(safe-area-inset-left))] [scrollbar-width:none]"
+      className="flex h-full w-[calc(var(--spacing-rail)+env(safe-area-inset-left))] flex-col items-center gap-3 overflow-y-auto overscroll-contain border-r bg-surface pt-2 pr-3 pb-[max(16px,env(safe-area-inset-bottom))] pl-[calc(12px+env(safe-area-inset-left))] [scrollbar-width:none] no-top-bar:pt-4"
     >
-      {/* A 56px square, where the top bar is left out. */}
-      <WorkspaceLogo workspaceName={workspaceName} current={marked === "home"} className="mb-1 hidden size-14 rounded-[10px] no-top-bar:flex" />
+      <PageLink
+        href="/"
+        aria-label="Ember home"
+        title={workspaceName}
+        aria-current={marked === "home" ? "page" : undefined}
+        className="mb-1 flex size-14 shrink-0 items-center justify-center rounded-[10px]"
+      >
+        {/* The logo, or the flame, fills the 56px square, its corners rounded, on no background of its own. */}
+        {logo ? (
+          <img src={logo} alt="" width={56} height={56} className="size-14 rounded-[inherit] object-cover" />
+        ) : (
+          <img src="/ember-icon.png" alt="" width={56} height={56} className="size-14 rounded-[inherit] object-contain" />
+        )}
+      </PageLink>
       <RailLink slot="home" label="Home" href="/" current={marked === "home" || marked === "room"} />
       {/* Never marked, since its address opens New direct message over the last room visited. */}
       <RailLink slot="dms" label="DMs" href={NEW_DIRECT_PATH} current={false} onClick={opensNewDirect(onNewDirect)} />

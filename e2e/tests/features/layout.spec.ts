@@ -37,22 +37,13 @@ test.describe("Workspace layout", () => {
     const roomsBox = await box(rooms);
     expect(roomsBox.x).toBeGreaterThan(80);
     expect(roomsBox.x + roomsBox.width).toBeLessThanOrEqual(360);
-    // The workspace's logo starts the bar, over the rail, level with History and 56px square, so it reaches
-    // below the bar, over the rail, which starts with Home under it.
-    expect(await box(bar.getByRole("link", { name: "Ember home" }))).toMatchObject({ x: 12, y: 6, width: 56, height: 56 });
-    expect(await ada.page.evaluate(() => document.elementFromPoint(40, 56)?.closest("a")?.getAttribute("aria-label"))).toBe("Ember home");
-    await expect(rail.getByRole("link", { name: "Ember home", includeHidden: true })).toBeHidden();
-    expect(await box(rail.getByRole("link", { name: "Home", exact: true }))).toMatchObject({ x: 12, y: 78, width: 56, height: 56 });
+    // The rail starts with the workspace's logo, 56px square, 8px under the bar, as Slack's rail starts, and
+    // Home under it.
+    await expect(bar.getByRole("link", { name: "Ember home" })).toHaveCount(0);
+    expect(await box(rail.getByRole("link", { name: "Ember home" }))).toMatchObject({ x: 12, y: 52, width: 56, height: 56 });
+    expect(await box(rail.getByRole("link", { name: "Home", exact: true }))).toMatchObject({ x: 12, y: 124, width: 56, height: 56 });
     await expect(ada.page.getByRole("button", { name: "Open conversations" })).toBeHidden();
     await expect(ada.composer()).toBeInViewport({ ratio: 1 });
-  });
-
-  test("starts the rail under the logo on a tablet too, where the bar's taller for fingers", async ({ members }) => {
-    const ada = await members.signIn("Ada", { context: { viewport: { width: 1180, height: 820 }, hasTouch: true, isMobile: true } });
-    const bar = ada.page.getByRole("banner");
-    expect(await box(bar)).toMatchObject({ y: 0, height: 52 });
-    expect(await box(bar.getByRole("link", { name: "Ember home" }))).toMatchObject({ x: 12, y: 4, width: 56, height: 56 });
-    expect(await box(ada.page.getByRole("navigation", { name: "Workspace" }).getByRole("link", { name: "Home", exact: true }))).toMatchObject({ x: 12, y: 76 });
   });
 
   test("keeps the desktop layout just above 900px wide", async ({ members }) => {

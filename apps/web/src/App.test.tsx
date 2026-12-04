@@ -267,8 +267,6 @@ async function openYourProfile() {
 }
 
 const logOut = () => userEvent.setup().click(screen.getByRole("button", { name: "Log out" }));
-/** The workspace's logos: the top bar's, and the rail's, which shows only where the bar is left out. */
-const logos = () => screen.getAllByRole("link", { name: "Ember home" });
 
 beforeEach(() => {
   vi.stubGlobal("WebSocket", QuietSocket);
@@ -536,10 +534,10 @@ describe("Rename the workspace", () => {
     act(() => WorkspaceSocket.all[0]!.welcome(ada));
     act(() => WorkspaceSocket.all[0]!.receive({ type: "account.updated", account: { ...EMBER, name: "Analytical Engines" } }));
     expect(screen.getByRole("heading", { level: 2, name: "Analytical Engines" })).toBeInTheDocument();
-    expect(logos().map((logo) => logo.title)).toEqual(["Analytical Engines", "Analytical Engines"]);
+    expect(screen.getByRole("link", { name: "Ember home" })).toHaveAttribute("title", "Analytical Engines");
   });
 
-  it("renames the workspace from its settings, and the logo takes the new name, and the sidebar back in a room", async () => {
+  it("renames the workspace from its settings, and the rail takes the new name, and the sidebar back in a room", async () => {
     history.replaceState(null, "", "/account/edit");
     serve({ signedIn: true });
     render(<App />);
@@ -550,7 +548,7 @@ describe("Rename the workspace", () => {
     await user.type(name, "Analytical Engines{Enter}");
 
     expect(await screen.findByRole("alert")).toHaveTextContent("Changes saved.");
-    expect(logos().map((logo) => logo.title)).toEqual(["Analytical Engines", "Analytical Engines"]);
+    expect(screen.getByRole("link", { name: "Ember home" })).toHaveAttribute("title", "Analytical Engines");
     expect(screen.getByRole("link", { name: "Admin" })).toHaveAttribute("aria-current", "page");
     // Community settings take the sidebar's place.
     await user.click(screen.getByRole("link", { name: "Go Back" }));
@@ -571,7 +569,7 @@ describe("Rename the workspace", () => {
 
     // The field too, which follows the workspace until it's typed in.
     await waitFor(() => expect(screen.getByRole("textbox", { name: "Community name" })).toHaveValue("Analytical Engines"));
-    expect(logos().map((logo) => logo.title)).toEqual(["Analytical Engines", "Analytical Engines"]);
+    expect(screen.getByRole("link", { name: "Ember home" })).toHaveAttribute("title", "Analytical Engines");
   });
 
   it("keeps a name the workspace socket says over a save answered after it said so, which may be older", async () => {
@@ -592,7 +590,7 @@ describe("Rename the workspace", () => {
     answerSave();
 
     expect(await screen.findByRole("alert")).toHaveTextContent("Changes saved.");
-    expect(logos().map((logo) => logo.title)).toEqual(["Analytical Engines", "Analytical Engines"]);
+    expect(screen.getByRole("link", { name: "Ember home" })).toHaveAttribute("title", "Analytical Engines");
   });
 });
 
@@ -832,7 +830,7 @@ describe("Huddles", () => {
 
 describe("Workspace logo", () => {
   const LOGO = "/account/logo?v=20261017120000";
-  const pictures = () => logos().map((logo) => logo.querySelector("img")?.getAttribute("src"));
+  const brand = () => screen.getByRole("link", { name: "Ember home" }).querySelector("img");
 
   it("shows the workspace's logo before anyone signs in", async () => {
     serve({ signedIn: false, account: { ...EMBER, logo: LOGO } });
@@ -848,13 +846,13 @@ describe("Workspace logo", () => {
     serve({ signedIn: true });
     const { unmount } = render(<App />);
     await roomHeading();
-    expect(pictures()).toEqual(["/ember-icon.png", "/ember-icon.png"]);
+    expect(brand()).toHaveAttribute("src", "/ember-icon.png");
     await waitFor(() => expect(WorkspaceSocket.all).toHaveLength(1));
     act(() => WorkspaceSocket.all[0]!.receive({ type: "account.updated", account: { ...EMBER, logo: LOGO } }));
-    expect(pictures()).toEqual([LOGO, LOGO]);
+    expect(brand()).toHaveAttribute("src", LOGO);
     expect(document.body).toHaveClass("account-has-logo");
     act(() => WorkspaceSocket.all[0]!.receive({ type: "account.updated", account: EMBER }));
-    expect(pictures()).toEqual(["/ember-icon.png", "/ember-icon.png"]);
+    expect(brand()).toHaveAttribute("src", "/ember-icon.png");
     expect(document.body).not.toHaveClass("account-has-logo");
     unmount();
   });

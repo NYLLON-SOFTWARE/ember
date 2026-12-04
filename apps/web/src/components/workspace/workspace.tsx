@@ -97,12 +97,11 @@ export function loadPageAhead(pathname: string): Promise<unknown> {
 }
 
 /**
- * What the rail marks on each page, as the top bar does its logo: the logo and Home at home, Home on a
- * room's page, the pages that go on to one and the Huddles page, Search on search, Admin or Workspace on
- * every page of community settings (a room's forms, the bot and agent pages and the Custom CSS page among
- * them), your avatar on your profile, and nothing on a DM's settings or your push subscriptions, whose
- * addresses none of its links have, nor on New direct message's, which goes on to the last room visited
- * at once.
+ * What the rail marks on each page: the logo and Home at home, Home on a room's page, the pages that
+ * go on to one and the Huddles page, Search on search, Admin or Workspace on every page of community
+ * settings (a room's forms, the bot and agent pages and the Custom CSS page among them), your avatar on
+ * your profile, and nothing on a DM's settings or your push subscriptions, whose addresses none of its
+ * links have, nor on New direct message's, which goes on to the last room visited at once.
  */
 const RAIL_PAGES = {
   home: "home",
@@ -698,9 +697,9 @@ export function Workspace({ me, workspaceName, onAccountChanged, onSignOut, onDe
     const link = (event.target as Element).closest("a[href]");
     if (link instanceof HTMLAnchorElement && link.pathname === location.pathname) setDrawerOpen(false);
   };
-  // Following a link in the rail or the sidebar, or the top bar's logo, turns Activity off once the app
-  // goes there, so keeping unsaved changes, which holds it here, keeps Activity on. One the browser opens
-  // somewhere else leaves this page as it was, as it leaves the drawer.
+  // Following a link in the rail or the sidebar turns Activity off once the app goes there, so keeping
+  // unsaved changes, which holds it here, keeps Activity on. One the browser opens somewhere else leaves
+  // this page as it was, as it leaves the drawer.
   const showAllForLink = (event: MouseEvent) => {
     if (event.defaultPrevented && (event.target as Element).closest("a[href]")) afterNavigating(() => setUnreadOnly(false));
   };
@@ -1001,8 +1000,6 @@ export function Workspace({ me, workspaceName, onAccountChanged, onSignOut, onDe
           <TopBar
             me={me}
             workspaceName={workspaceName}
-            home={!activity.on && RAIL_PAGES[route.page] === "home"}
-            onLogoClick={showAllForLink}
             rooms={rooms ?? NO_ROOMS}
             field={searchField}
             ember={ember}
