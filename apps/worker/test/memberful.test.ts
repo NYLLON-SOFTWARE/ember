@@ -344,9 +344,9 @@ describe("Sign in with Memberful", () => {
     ])("read %s", async (_, stored, memberful) => {
       await setUp();
       await workspaceSql("UPDATE accounts SET settings = ?", stored);
-      // Started afresh, the Workspace has to read the account again, which, stored before Ember had themes, has Basic.
+      // Started afresh, the Workspace has to read the account again, which, stored before Ember had themes, has Ember's.
       await evictDurableObject(workspaceStub());
-      expect((await bootstrap()).account).toEqual({ ...account(memberful), theme: "basic" });
+      expect((await bootstrap()).account).toEqual(account(memberful));
     });
 
     it("save both together, so that turning Members only off leaves Memberful on in a workspace from before it had a switch", async () => {
@@ -356,7 +356,7 @@ describe("Sign in with Memberful", () => {
       expect((await change(administrator, { settings: { memberfulSignIn: false } })).status).toBe(200);
       expect(await storedSettings()).toEqual({ memberful_join: true, memberful_sign_in: false });
       await evictDurableObject(workspaceStub());
-      expect((await bootstrap()).account).toEqual({ ...account({ memberfulJoin: true }), theme: "basic" });
+      expect((await bootstrap()).account).toEqual(account({ memberfulJoin: true }));
     });
 
     it("names the Memberful site to administrators' settings once the deployment has all three keys, its address's origin", async () => {
