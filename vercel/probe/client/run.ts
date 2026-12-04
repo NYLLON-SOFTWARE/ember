@@ -204,6 +204,7 @@ async function probeQueue(baseUrl: string): Promise<Record<string, unknown>> {
 /** M5 & M14: socket spread across Function instances (hard capped at 50 unless K9 flag passed). */
 async function probeSpread(baseUrl: string): Promise<Record<string, unknown>> {
   const requested = Number(arg("sockets") ?? 50);
+  const staggerMs = Number(arg("staggerMs") ?? 0);
   const allowOver50 = hasFlag("allow-over-50-with-k9");
   if (requested > DEFAULT_MAX_SOCKETS_WITHOUT_K9 && !allowOver50) {
     throw new Error(
@@ -215,8 +216,15 @@ async function probeSpread(baseUrl: string): Promise<Record<string, unknown>> {
   const byGateway = new Map<string, { count: number; bootAt: number; deploymentId: string; region: string }>();
 
   try {
-    const batch = await Promise.all(Array.from({ length: requested }, () => openProbeSocket(baseUrl)));
-    opened.push(...batch);
+    if (staggerMs > 0) {
+      for (let i = 0; i < requested; i++) {
+        opened.push(await openProbeSocket(baseUrl));
+        if (i + 1 < requested) await new Promise((r) => setTimeout(r, staggerMs));
+      }
+    } else {
+      const batch = await Promise.all(Array.from({ length: requested }, () => openProbeSocket(baseUrl)));
+      opened.push(...batch);
+    }
     for (const s of opened) {
       const cur = byGateway.get(s.hello.gatewayId) ?? {
         count: 0,
@@ -238,11 +246,12 @@ async function probeSpread(baseUrl: string): Promise<Record<string, unknown>> {
 
     const result = {
       requestedSockets: requested,
+      staggerMs,
       openedSockets: opened.length,
       uniqueInstances: instances.length,
       instances,
     };
-    await saveResult("m5-socket-spread", result);
+    await saveResult(staggerMs > 0 ? `m5-socket-spread-stagger-${staggerMs}ms` : "m5-socket-spread", result);
     return result;
   } finally {
     for (const s of opened) s.close();

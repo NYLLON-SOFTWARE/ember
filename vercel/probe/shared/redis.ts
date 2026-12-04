@@ -1,8 +1,10 @@
 import Redis from "ioredis";
 import type { RelayInMessage, RelayOutMessage } from "./protocol.js";
 
-export const STREAM_IN = "probe:in";
-export const streamOutOf = (gatewayId: string) => `probe:out:${gatewayId}`;
+export const STREAM_IN = "probe:{in}";
+export const streamOutOf = (gatewayId: string) => `probe:{out:${gatewayId}}`;
+const pubsubOf = (streamKey: string) => `${streamKey}:ps`;
+const seqKeyOf = (streamKey: string) => `${streamKey}:seq`;
 export const GATEWAY_HB_KEY = "probe:gw:hb";
 export const HOST_STATUS_KEY = "probe:host:status";
 export const QUEUE_REPLY_PREFIX = "probe:qreply:";
@@ -44,7 +46,23 @@ export interface RelayTransport {
 }
 
 const STREAM_MAXLEN = 20_000;
-const BLOCK_MS = 2_000;
+
+/**
+ * Atomically appends to the durable Redis Stream with a monotonic sequence number AND
+ * publishes the payload on Pub/Sub in one RTT. Avoids Upstash's ~16-50ms XREAD BLOCK
+ * internal polling penalty (~1.6ms Pub/Sub wakeup) while preserving full Streams replay.
+ */
+const PUBLISH_STREAM_LUA = `
+local seq = redis.call('INCR', KEYS[3])
+local id = redis.call('XADD', KEYS[1], 'MAXLEN', '~', ARGV[1], '*', 's', tostring(seq), 'p', ARGV[2])
+local ttl = tonumber(ARGV[3])
+if ttl and ttl > 0 then
+  redis.call('EXPIRE', KEYS[1], ttl)
+  redis.call('EXPIRE', KEYS[3], ttl)
+end
+redis.call('PUBLISH', KEYS[2], tostring(seq) .. '\\t' .. id .. '\\t' .. ARGV[2])
+return id
+`;
 
 function createRedisConnection(url: string, label: string): Redis {
   const client = new Redis(url, {
@@ -61,37 +79,78 @@ function createRedisConnection(url: string, label: string): Redis {
   return client;
 }
 
-function parseStreamPayload<T>(fields: string[]): T | null {
+function parseStreamEntry<T>(fields: string[]): { seq: number; payload: T } | null {
+  let seq = 0;
+  let raw: string | null = null;
   for (let i = 0; i < fields.length - 1; i += 2) {
-    if (fields[i] === "p" && fields[i + 1]) {
-      try {
-        return JSON.parse(fields[i + 1]!) as T;
-      } catch {
-        return null;
-      }
-    }
+    if (fields[i] === "s" && fields[i + 1]) seq = Number(fields[i + 1]);
+    if (fields[i] === "p" && fields[i + 1]) raw = fields[i + 1]!;
   }
-  return null;
+  if (!raw) return null;
+  try {
+    return { seq, payload: JSON.parse(raw) as T };
+  } catch {
+    return null;
+  }
 }
 
+function parsePubSubFrame<T>(message: string): { seq: number; id: string; payload: T } | null {
+  const tab1 = message.indexOf("\t");
+  if (tab1 <= 0) return null;
+  const tab2 = message.indexOf("\t", tab1 + 1);
+  if (tab2 <= tab1 + 1) return null;
+  const seq = Number(message.slice(0, tab1));
+  const id = message.slice(tab1 + 1, tab2);
+  if (!Number.isFinite(seq) || !id) return null;
+  try {
+    return { seq, id, payload: JSON.parse(message.slice(tab2 + 1)) as T };
+  } catch {
+    return null;
+  }
+}
+
+type RedisWithPublish = Redis & {
+  publishStream(
+    streamKey: string,
+    pubsubChannel: string,
+    seqKey: string,
+    maxLen: string,
+    payload: string,
+    ttlSec: string,
+  ): Promise<string>;
+};
+
 export class RedisStreamsRelay implements RelayTransport {
-  private readonly pub: Redis;
+  private readonly pub: RedisWithPublish;
   private readonly subs = new Set<Redis>();
 
   constructor(private readonly redisUrl: string) {
-    this.pub = createRedisConnection(redisUrl, "pub");
+    const pub = createRedisConnection(redisUrl, "pub") as RedisWithPublish;
+    pub.defineCommand("publishStream", {
+      numberOfKeys: 3,
+      lua: PUBLISH_STREAM_LUA,
+    });
+    this.pub = pub;
+  }
+
+  private async publishStream(streamKey: string, payload: unknown, ttlSec = 0): Promise<string> {
+    const id = await this.pub.publishStream(
+      streamKey,
+      pubsubOf(streamKey),
+      seqKeyOf(streamKey),
+      String(STREAM_MAXLEN),
+      JSON.stringify(payload),
+      String(ttlSec),
+    );
+    return String(id);
   }
 
   async publishIn(msg: RelayInMessage): Promise<string> {
-    const id = await this.pub.xadd(STREAM_IN, "MAXLEN", "~", STREAM_MAXLEN, "*", "p", JSON.stringify(msg));
-    return String(id);
+    return this.publishStream(STREAM_IN, msg, 0);
   }
 
   async publishOut(gatewayId: string, msg: RelayOutMessage): Promise<string> {
-    const key = streamOutOf(gatewayId);
-    const id = await this.pub.xadd(key, "MAXLEN", "~", STREAM_MAXLEN, "*", "p", JSON.stringify(msg));
-    void this.pub.expire(key, 3600).catch(() => {});
-    return String(id);
+    return this.publishStream(streamOutOf(gatewayId), msg, 3600);
   }
 
   async consumeIn(signal: AbortSignal, onMessage: (msg: RelayInMessage, streamId: string) => Promise<void> | void): Promise<void> {
@@ -108,56 +167,147 @@ export class RedisStreamsRelay implements RelayTransport {
     await this.consumeStream<RelayOutMessage>(streamOutOf(gatewayId), "0-0", signal, onMessage);
   }
 
-  private async resolveTailCursor(sub: Redis, streamKey: string): Promise<string> {
-    const latest = (await sub.xrevrange(streamKey, "+", "-", "COUNT", 1)) as [string, string[]][] | null;
-    return latest && latest.length > 0 ? latest[0]![0] : "0-0";
-  }
-
   private async consumeStream<T>(
     streamKey: string,
     startId: string,
     signal: AbortSignal,
     onMessage: (msg: T, streamId: string) => Promise<void> | void,
   ): Promise<void> {
-    const sub = createRedisConnection(this.redisUrl, `sub:${streamKey}`);
+    const sub = createRedisConnection(this.redisUrl, `ps:${streamKey}`);
     this.subs.add(sub);
-    // Resolve "$" once to a concrete stream ID before blocking reads; passing "$" repeatedly across
-    // empty XREAD timeouts would skip messages written between calls.
-    let cursor: string | null = startId === "$" ? null : startId;
+    const channel = pubsubOf(streamKey);
 
-    const onAbort = () => {
-      sub.disconnect();
+    let cursor = startId === "$" ? "0-0" : startId;
+    let expectedSeq = 1;
+    let initialized = false;
+    let sawMessageBeforeInit = false;
+    let drainRunning = false;
+    let drainAgain = false;
+
+    // All deliveries (fast-path Pub/Sub + XREAD catch-up) run sequentially through `deliverChain`.
+    let deliverChain: Promise<void> = Promise.resolve();
+    const enqueueDelivery = (fn: () => Promise<void>) => {
+      deliverChain = deliverChain.then(fn, fn).catch((error) => {
+        if (!signal.aborted) {
+          console.error(`[redis:deliver:${streamKey}] error:`, error instanceof Error ? error.message : String(error));
+        }
+      });
     };
-    signal.addEventListener("abort", onAbort, { once: true });
 
-    try {
-      while (!signal.aborted) {
+    const drainStream = () => {
+      if (signal.aborted || !initialized) return;
+      if (drainRunning) {
+        drainAgain = true;
+        return;
+      }
+      drainRunning = true;
+      enqueueDelivery(async () => {
         try {
-          if (cursor === null) {
-            cursor = await this.resolveTailCursor(sub, streamKey);
-          }
-          const reply = (await sub.xread("COUNT", 64, "BLOCK", BLOCK_MS, "STREAMS", streamKey, cursor)) as
-            | [string, [string, string[]][]][]
-            | null;
-          if (!reply) continue;
-          for (const [, entries] of reply) {
-            for (const [id, fields] of entries) {
-              cursor = id;
-              const parsed = parseStreamPayload<T>(fields);
-              if (parsed) await onMessage(parsed, id);
+          do {
+            drainAgain = false;
+            while (!signal.aborted) {
+              const reply = (await this.pub.xread("COUNT", 128, "STREAMS", streamKey, cursor)) as
+                | [string, [string, string[]][]][]
+                | null;
+              if (!reply || reply.length === 0) break;
+              let readCount = 0;
+              for (const [, entries] of reply) {
+                for (const [id, fields] of entries) {
+                  readCount++;
+                  cursor = id;
+                  const parsed = parseStreamEntry<T>(fields);
+                  if (!parsed) continue;
+                  if (parsed.seq > 0 && parsed.seq < expectedSeq) continue;
+                  if (parsed.seq > 0) expectedSeq = parsed.seq + 1;
+                  await onMessage(parsed.payload, id);
+                }
+              }
+              if (readCount < 128) break;
             }
+          } while (drainAgain && !signal.aborted);
+        } finally {
+          drainRunning = false;
+        }
+      });
+    };
+
+    sub.on("message", (ch: string, raw: string) => {
+      if (signal.aborted || ch !== channel) return;
+      if (!initialized) {
+        sawMessageBeforeInit = true;
+        return;
+      }
+      const frame = parsePubSubFrame<T>(raw);
+      if (!frame) {
+        drainStream();
+        return;
+      }
+      enqueueDelivery(async () => {
+        if (signal.aborted) return;
+        if (frame.seq < expectedSeq) return;
+        if (frame.seq === expectedSeq && !drainRunning) {
+          cursor = frame.id;
+          expectedSeq = frame.seq + 1;
+          await onMessage(frame.payload, frame.id);
+          return;
+        }
+        // Gap detected (or drain active) — replay strictly from the durable Redis Stream.
+        drainStream();
+      });
+    });
+
+    let sawReady = false;
+    sub.on("ready", () => {
+      if (signal.aborted) return;
+      if (sawReady) {
+        // Reconnected after transient drop: re-subscribe and catch up any missed stream entries.
+        void sub.subscribe(channel).then(() => drainStream()).catch(() => {});
+      }
+      sawReady = true;
+    });
+
+    await new Promise<void>((resolve) => {
+      const cleanup = () => {
+        this.subs.delete(sub);
+        sub.disconnect();
+        resolve();
+      };
+      if (signal.aborted) {
+        cleanup();
+        return;
+      }
+      signal.addEventListener("abort", cleanup, { once: true });
+
+      void (async () => {
+        try {
+          await sub.subscribe(channel);
+          if (signal.aborted) return;
+          if (startId === "$") {
+            const latest = (await this.pub.xrevrange(streamKey, "+", "-", "COUNT", 1)) as [string, string[]][] | null;
+            if (latest && latest.length > 0) {
+              const [id, fields] = latest[0]!;
+              cursor = id;
+              const parsed = parseStreamEntry<T>(fields);
+              if (parsed && parsed.seq > 0) expectedSeq = parsed.seq + 1;
+            } else {
+              const currentSeq = Number((await this.pub.get(seqKeyOf(streamKey))) ?? 0);
+              expectedSeq = currentSeq + 1;
+              cursor = "0-0";
+            }
+            initialized = true;
+            if (sawMessageBeforeInit) drainStream();
+          } else {
+            initialized = true;
+            // Drain anything published while SUBSCRIBE was establishing.
+            drainStream();
           }
         } catch (error) {
-          if (signal.aborted) break;
-          console.error(`[redis:xread:${streamKey}] retrying:`, error instanceof Error ? error.message : String(error));
-          await new Promise((r) => setTimeout(r, 250));
+          if (!signal.aborted) {
+            console.error(`[redis:init:${streamKey}] error:`, error instanceof Error ? error.message : String(error));
+          }
         }
-      }
-    } finally {
-      signal.removeEventListener("abort", onAbort);
-      this.subs.delete(sub);
-      sub.disconnect();
-    }
+      })();
+    });
   }
 
   async setGatewayHeartbeat(hb: GatewayHeartbeat): Promise<void> {

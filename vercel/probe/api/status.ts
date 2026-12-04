@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { createClient } from "@libsql/client/web";
+import Redis from "ioredis";
 import {
   acquireLease,
   countMessagesByWriter,
@@ -12,6 +13,7 @@ import {
 } from "../shared/db.js";
 import { isAuthorized } from "../shared/protocol.js";
 import { RedisStreamsRelay } from "../shared/redis.js";
+import { summarize } from "../shared/stats.js";
 
 const instanceId = `api-${(process.env.VERCEL_DEPLOYMENT_ID ?? "local").slice(0, 8)}-${randomUUID().slice(0, 8)}`;
 const instanceBootAt = Date.now();
@@ -28,6 +30,111 @@ function sendJson(res: ServerResponse, status: number, body: unknown): void {
   res.end(JSON.stringify(body));
 }
 
+async function runRedisBench(redisUrl: string, count: number) {
+  const pub = new Redis(redisUrl, { maxRetriesPerRequest: 3, enableReadyCheck: true });
+  const sub = new Redis(redisUrl, { maxRetriesPerRequest: 3, enableReadyCheck: true });
+  const xsub = new Redis(redisUrl, { maxRetriesPerRequest: 3, enableReadyCheck: true });
+  const streamKey = `probe:bench:${randomUUID().slice(0, 8)}`;
+  const channel = `probe:ps:${randomUUID().slice(0, 8)}`;
+
+  try {
+    // Warm up connections
+    await Promise.all([pub.ping(), xsub.ping(), sub.subscribe(channel)]);
+
+    // 1) Raw PING RTT
+    const pingMs: number[] = [];
+    for (let i = 0; i < count; i++) {
+      const t0 = performance.now();
+      await pub.ping();
+      pingMs.push(performance.now() - t0);
+    }
+
+    // 2) Non-blocking XADD + XREAD
+    const nonBlockMs: number[] = [];
+    let cursor = "0-0";
+    for (let i = 0; i < count; i++) {
+      const t0 = performance.now();
+      const id = String(await pub.xadd(streamKey, "MAXLEN", "~", 100, "*", "i", String(i)));
+      await xsub.xread("COUNT", 1, "STREAMS", streamKey, cursor);
+      cursor = id;
+      nonBlockMs.push(performance.now() - t0);
+    }
+
+    // 3) Blocking XREAD BLOCK 2000 wakeup after XADD
+    const xreadBlockMs: number[] = [];
+    for (let i = 0; i < count; i++) {
+      const reader = xsub.xread("COUNT", 1, "BLOCK", 2_000, "STREAMS", streamKey, cursor);
+      // Give the XREAD command a brief head start so it's actually blocked on the server.
+      await new Promise((r) => setTimeout(r, 15));
+      const t0 = performance.now();
+      const id = String(await pub.xadd(streamKey, "MAXLEN", "~", 100, "*", "b", String(i)));
+      await reader;
+      xreadBlockMs.push(performance.now() - t0);
+      cursor = id;
+    }
+
+    // 4) Pub/Sub PUBLISH -> SUBSCRIBE wakeup
+    const pubsubMs: number[] = [];
+    for (let i = 0; i < count; i++) {
+      const token = `ps-${i}`;
+      const waited = new Promise<void>((resolve) => {
+        const onMsg = (ch: string, msg: string) => {
+          if (ch === channel && msg === token) {
+            sub.off("message", onMsg);
+            resolve();
+          }
+        };
+        sub.on("message", onMsg);
+      });
+      const t0 = performance.now();
+      await pub.publish(channel, token);
+      await waited;
+      pubsubMs.push(performance.now() - t0);
+    }
+
+    // 5) Hybrid: pipelined (XADD + PUBLISH) -> SUBSCRIBE wakeup + non-blocking XREAD
+    const hybridMs: number[] = [];
+    for (let i = 0; i < count; i++) {
+      const token = `hyb-${i}`;
+      const waited = new Promise<void>((resolve) => {
+        const onMsg = (ch: string, msg: string) => {
+          if (ch === channel && msg === token) {
+            sub.off("message", onMsg);
+            resolve();
+          }
+        };
+        sub.on("message", onMsg);
+      });
+      const t0 = performance.now();
+      const pipe = pub.pipeline();
+      pipe.xadd(streamKey, "MAXLEN", "~", 100, "*", "h", token);
+      pipe.publish(channel, token);
+      const pipeRes = await pipe.exec();
+      await waited;
+      await xsub.xread("COUNT", 16, "STREAMS", streamKey, cursor);
+      hybridMs.push(performance.now() - t0);
+      const addedId = pipeRes?.[0]?.[1];
+      if (addedId) cursor = String(addedId);
+    }
+
+    await pub.del(streamKey).catch(() => {});
+    return {
+      ok: true,
+      region: process.env.VERCEL_REGION ?? "local",
+      count,
+      pingMs: summarize(pingMs),
+      xaddPlusNonBlockingXreadMs: summarize(nonBlockMs),
+      xreadBlockWakeupMs: summarize(xreadBlockMs),
+      pubsubWakeupMs: summarize(pubsubMs),
+      hybridStreamPlusPubsubMs: summarize(hybridMs),
+    };
+  } finally {
+    sub.disconnect();
+    xsub.disconnect();
+    pub.disconnect();
+  }
+}
+
 export default async function handler(req: IncomingMessage, res: ServerResponse): Promise<void> {
   if (!isAuthorized(req.headers.authorization, req.url)) {
     return sendJson(res, 401, { error: "Unauthorized" });
@@ -37,6 +144,13 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
   const action = parsed.searchParams.get("action");
 
   try {
+    if (action === "redis-bench") {
+      const redisUrl = process.env.REDIS_URL?.trim();
+      if (!redisUrl) return sendJson(res, 500, { error: "Missing REDIS_URL" });
+      const count = Math.min(30, Math.max(5, Number(parsed.searchParams.get("count") ?? 20)));
+      return sendJson(res, 200, await runRedisBench(redisUrl, count));
+    }
+
     const db = getDb();
     try {
       if (action === "fence-test") {
