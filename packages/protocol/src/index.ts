@@ -186,7 +186,7 @@ export {
   type SavedPushSubscription,
   type SignOut,
 } from "./push.ts";
-export { EARLIER_WORKSPACE_THEME, isThemeName, NEW_WORKSPACE_THEME, parseThemeChoice, THEME_NAMES, THEME_REFUSED, type ThemeChoice, type ThemeName } from "./themes.ts";
+export { DEFAULT_THEME, isThemeName, parseThemeChoice, THEME_NAMES, THEME_REFUSED, type ThemeChoice, type ThemeName } from "./themes.ts";
 export { TRANSLATIONS, type TranslationKey } from "./translations.ts";
 export {
   CJK_CHARACTER,
@@ -751,8 +751,7 @@ export interface Account {
   huddleVideo: HuddleVideoQuality;
   /**
    * The theme everyone sees until they choose their own on their profile, and pages show before anyone
-   * signs in, as an administrator chooses it in Custom styles: `NEW_WORKSPACE_THEME` for a workspace set
-   * up since Ember had themes, and `EARLIER_WORKSPACE_THEME` for one set up before, until one chooses.
+   * signs in, as an administrator chooses it in Custom styles: `DEFAULT_THEME` until one chooses.
    */
   theme: ThemeName;
 }

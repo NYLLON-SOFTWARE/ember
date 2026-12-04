@@ -213,7 +213,7 @@ describe("Custom domain", () => {
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ account: { ...withDomain(null), hideTranslationButtons: false } });
     // The domain it stops using reaches it still, until it's removed in Cloudflare.
-    expect(await storedSettings()).toEqual({ restrict_room_creation_to_administrators: false, ember_theme: "ember", hide_translation_buttons: false, custom_domain: null, other_addresses: [DOMAIN] });
+    expect(await storedSettings()).toEqual({ restrict_room_creation_to_administrators: false, hide_translation_buttons: false, custom_domain: null, other_addresses: [DOMAIN] });
 
     // And uses another once more.
     await use(administrator, "ember.example.org");
