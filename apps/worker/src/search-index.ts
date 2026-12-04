@@ -1,5 +1,5 @@
 import { CJK_CHARACTER, SEARCH_LIMIT, type RoomId, type SearchSort, type UserId } from "@ember/protocol";
-import { DurableObject } from "cloudflare:workers";
+import { DurableObject } from "./runtime";
 import type { Env } from "./env";
 import { migrate } from "./migrations";
 import { keyedText, matchOf, pairedKeyedText, plainText, runsOf, termsOf, unkeyed, wordsOf, type Readers, type RoomReaders } from "./search-words";

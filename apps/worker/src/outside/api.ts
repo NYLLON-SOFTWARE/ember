@@ -123,7 +123,7 @@ async function described(request: Request, env: Env, document: (origin: string, 
 async function registerApp(request: Request, env: Env): Promise<Response> {
   const registration = registrationOf(await jsonBodyOf(request));
   if ("error" in registration) return oauthError(registration.error, registration.error_description);
-  const registered = await workspace(env).registerOutsideClient(registration, clientOf(request).ip);
+  const registered = await workspace(env).registerOutsideClient(registration, clientOf(request, env).ip);
   if (registered === "off") return notFound();
   if (registered === "limited") return oauthError("too_many_requests", "Too many apps have registered from this address. Try again in an hour.", 429);
   if (registered === "full") return oauthError("temporarily_unavailable", "Ember has as many apps registered as it keeps. Try again later.", 503);

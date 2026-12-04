@@ -1,4 +1,4 @@
-import { DurableObject } from "cloudflare:workers";
+import { DurableObject, timingSafeEqual } from "./runtime";
 import {
   ASSISTANT_ID,
   ASSISTANT_NAME,
@@ -997,7 +997,7 @@ const encoder = new TextEncoder();
 /** Whether `code` is the join code, compared in constant time. Every code is as long as the next, so that much needn't be hidden. */
 function isCode(code: string, joinCode: string): boolean {
   const [given, expected] = [encoder.encode(code), encoder.encode(joinCode)];
-  return given.length === expected.length && crypto.subtle.timingSafeEqual(given, expected);
+  return timingSafeEqual(given, expected);
 }
 
 /** Sends `frame` on a workspace socket, unless it has closed since. */

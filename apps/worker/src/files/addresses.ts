@@ -1,6 +1,7 @@
 import type { StoredFile } from "@ember/protocol";
 import { toBase64url } from "../encoding";
 import { hmacKey } from "../hmac";
+import { timingSafeEqual } from "../runtime";
 import { escapePath } from "./filename";
 
 // The addresses that show and download a room's files, /files/<key>/<signature>/<name>: the signature
@@ -28,7 +29,7 @@ async function signature(hmac: CryptoKey, key: string): Promise<string> {
 /** Whether `given` is file `key`'s signature under `secret`. */
 export async function isFileSignature(secret: string, key: string, given: string): Promise<boolean> {
   const [a, b] = [encoder.encode(given), encoder.encode(await signature(await hmacKey(secret), key))];
-  return a.length === b.length && crypto.subtle.timingSafeEqual(a, b);
+  return timingSafeEqual(a, b);
 }
 
 /**

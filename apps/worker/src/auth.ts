@@ -3,6 +3,7 @@ import { toBase64url } from "./encoding";
 import { guestSignIn, type Env } from "./env";
 import { hmacKey } from "./hmac";
 import { urlOf } from "./request-url";
+import { clientIpOf } from "./runtime";
 import { workspace, type Credentials } from "./workspace";
 import type { Client } from "./workspace-store";
 
@@ -65,15 +66,15 @@ export async function tokenDigest(token: string, secret: string): Promise<string
 }
 
 /** The browser and IP a session records. */
-export const clientOf = (request: Request): Client => ({
-  ip: request.headers.get("CF-Connecting-IP"),
+export const clientOf = (request: Request, env?: Pick<Env, "CLIENT_IP_HEADER">): Client => ({
+  ip: clientIpOf(request, env),
   userAgent: request.headers.get("User-Agent"),
 });
 
 /** What a request whose cookie carries `token` brings to say who it's from. */
 export const credentialsFor = async (token: string, request: Request, env: Env): Promise<Credentials> => ({
   tokenDigest: await tokenDigest(token, env.SESSION_SECRET),
-  client: clientOf(request),
+  client: clientOf(request, env),
   guests: guestSignIn(env),
 });
 
