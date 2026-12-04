@@ -437,12 +437,12 @@ interface DirectRowProps {
 
 /**
  * A DM's row: the avatar of the one other person in it, with whether they're active or away, and a
- * half-moon for the dot while they've paused their notifications, or of up to four in a group, at 24px or
- * 14px each, then their names, or yours in a DM with yourself, and the agent badge in a DM with an AI
- * agent alone. It ends with who's in its huddle while one is going on, as a room's does, and one marked
- * unread with how many messages it counts, or a dot for one the server didn't count. Muted, it's dimmed,
- * its avatars too, and never bold, as a room's row is. Its presence, pause, count and being muted are said
- * to screen readers too.
+ * half-moon for the dot while they've paused their notifications, or of up to four in a group, at 20px or
+ * 12px each, which keeps the row 28px tall as a room's is, or 24px or 14px for fingers, then their names,
+ * or yours in a DM with yourself, and the agent badge in a DM with an AI agent alone. It ends with who's in
+ * its huddle while one is going on, as a room's does, and one marked unread with how many messages it
+ * counts, or a dot for one the server didn't count. Muted, it's dimmed, its avatars too, and never bold, as
+ * a room's row is. Its presence, pause, count and being muted are said to screen readers too.
  */
 function DirectRow({ room, meId, current, unreadId, mutedId, huddle, onClick }: DirectRowProps) {
   const nameOf = useNameOf();
@@ -470,20 +470,21 @@ function DirectRow({ room, meId, current, unreadId, mutedId, huddle, onClick }: 
         className={cn(ROW, "group", mutedId ? MUTED : unreadId && "font-[650]")}
       >
         {members.length > 1 ? (
-          // Campfire's `.avatar__group` (avatars.css): two to a row, centered on the 24px a single avatar takes.
-          <span aria-hidden="true" className={cn("grid size-6 shrink-0 grid-cols-2 grid-rows-[min-content] place-content-center gap-px", mutedId && MUTED_FACES)}>
+          // Campfire's `.avatar__group` (avatars.css): two to a row, centered on the 20px a single avatar takes,
+          // each round at its full size, as columns sized to them keep it.
+          <span aria-hidden="true" className={cn("grid size-5 shrink-0 grid-cols-[repeat(2,min-content)] grid-rows-[min-content] place-content-center gap-px touch:size-6", mutedId && MUTED_FACES)}>
             {members.slice(0, MAX_FACES).map((member) => (
-              <UserAvatar key={member.id} user={member} className="size-3.5" />
+              <UserAvatar key={member.id} user={member} className="size-3 max-w-none touch:size-3.5" />
             ))}
           </span>
         ) : (
           members.map((member) => (
-            <span key={member.id} className={cn("relative shrink-0", mutedId && MUTED_FACES)}>
-              <UserAvatar user={member} className="size-6" />
+            <span key={member.id} className={cn("relative flex shrink-0", mutedId && MUTED_FACES)}>
+              <UserAvatar user={member} className="size-5 touch:size-6" />
               {paused ? (
                 <PausedMark
                   presence={presence}
-                  className="-right-1 -bottom-1 size-3.5 ring-2 ring-surface group-hover:ring-hover group-aria-[current=page]:ring-hover"
+                  className="-right-1 -bottom-1 size-3 ring-2 ring-surface group-hover:ring-hover group-aria-[current=page]:ring-hover touch:size-3.5"
                 />
               ) : (
                 presence && <PresenceDot presence={presence} />
@@ -531,7 +532,7 @@ function PresenceDot({ presence }: { presence: Presence }) {
       aria-hidden="true"
       data-presence={presence}
       className={cn(
-        "absolute -right-0.5 -bottom-0.5 size-2.5 rounded-full ring-2 ring-surface group-hover:ring-hover group-aria-[current=page]:ring-hover",
+        "absolute -right-0.5 -bottom-0.5 size-2 rounded-full ring-2 ring-surface group-hover:ring-hover group-aria-[current=page]:ring-hover touch:size-2.5",
         presence === "active" ? "bg-positive" : "border-[1.5px] border-muted-foreground bg-surface group-hover:bg-hover group-aria-[current=page]:bg-hover",
       )}
     />

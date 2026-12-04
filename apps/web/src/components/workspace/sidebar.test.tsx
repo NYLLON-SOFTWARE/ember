@@ -844,15 +844,17 @@ describe("Group DMs and DM names", () => {
     expect(listed()).toEqual(["#general", "#random"]);
   });
 
-  it("shows the other person's avatar at 24px, or up to four of a group's at 14px", () => {
+  it("shows the other person's avatar at 20px, or up to four of a group's at 12px, which keep the row 28px tall, and at 24px or 14px for fingers", () => {
     renderSidebar({ rooms: [direct("d1", [ada!, grace!], false, at(2)), direct("d2", [ada!, grace!, linus!, alan!, edsger!, barbara!], false, at(1))] });
     const [one, group] = directRows();
-    expect([...one!.querySelectorAll("img")].map((img) => img.getAttribute("class"))).toEqual([expect.stringContaining("size-6")]);
+    expect([...one!.querySelectorAll("img")]).toHaveLength(1);
+    expect(one!.querySelector("img")).toHaveClass("size-5", "touch:size-6");
     const faces = [...group!.querySelectorAll("img")];
     expect(faces).toHaveLength(4);
-    for (const face of faces) expect(face).toHaveClass("size-3.5");
+    // Each round at its full size, in columns sized to them, which the grid centers on the single avatar's 20px.
+    for (const face of faces) expect(face).toHaveClass("size-3", "max-w-none", "touch:size-3.5");
     expect(faces[0]!.parentElement).toHaveAttribute("aria-hidden", "true");
-    expect(faces[0]!.parentElement).toHaveClass("size-6", "grid-cols-2");
+    expect(faces[0]!.parentElement).toHaveClass("size-5", "touch:size-6", "grid-cols-[repeat(2,min-content)]", "place-content-center");
   });
 
   it("names people as the people directory lists them now, which follows a rename", () => {
@@ -984,7 +986,7 @@ describe("Who's active", () => {
     const [withGrace, withLinus] = directRows();
     expect(presences()).toEqual(["active", "away"]);
     expect(withGrace!.querySelector("[data-presence]")).toHaveClass("absolute", "rounded-full", "bg-positive", "ring-2", "ring-surface");
-    expect(withGrace!.querySelector("[data-presence]")!.parentElement!.firstElementChild).toHaveClass("size-6");
+    expect(withGrace!.querySelector("[data-presence]")!.parentElement!.firstElementChild).toHaveClass("size-5");
     expect(withGrace).toHaveAccessibleDescription("Active");
     expect(withLinus!.querySelector("[data-presence]")).toHaveClass("border-muted-foreground", "bg-surface", "ring-surface");
     expect(withLinus).toHaveAccessibleDescription("Away Unread");
@@ -1151,7 +1153,7 @@ describe("Mute a room", () => {
     expect(within(one!).getByText("2")).toHaveClass("rounded-full", "bg-badge");
     expect(one).toHaveAccessibleDescription("2 unread messages Muted");
     expect(one!.querySelector("img")!.parentElement).toHaveClass("opacity-50", "group-hover:opacity-100", "group-aria-[current=page]:opacity-100");
-    expect(group!.querySelector("img")!.parentElement).toHaveClass("grid-cols-2", "opacity-50");
+    expect(group!.querySelector("img")!.parentElement).toHaveClass("grid-cols-[repeat(2,min-content)]", "opacity-50");
     expect(group).toHaveAccessibleDescription("Muted");
 
     expect(other).not.toHaveClass("text-muted-foreground");

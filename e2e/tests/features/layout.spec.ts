@@ -1,6 +1,6 @@
 import type { Locator, Page } from "@playwright/test";
-import { signInAsAdministrator, useOwnAddress } from "../../fixtures";
-import { expect, test } from "./fixtures";
+import { cookieHeader, createSession, signInAsAdministrator, useOwnAddress } from "../../fixtures";
+import { expect, test, unique } from "./fixtures";
 
 const box = async (locator: Locator) => {
   const rect = await locator.boundingBox();
@@ -18,7 +18,7 @@ const overflow = (page: Page) => page.evaluate(() => document.documentElement.sc
 const slidIn = (drawer: Locator) => drawer.evaluate((element) => Promise.all(element.getAnimations().map((animation) => animation.finished)));
 
 test.describe("Workspace layout", () => {
-  test("puts the top bar over the rail, the conversations and the room, side by side on a desktop", async ({ members }) => {
+  test("puts the top bar over the rail, the conversations and the room, side by side on a desktop", async ({ members, request }) => {
     const ada = await members.signIn("Ada", { context: { viewport: { width: 1280, height: 800 } } });
     const bar = ada.page.getByRole("banner");
     const rail = ada.page.getByRole("navigation", { name: "Workspace" });
@@ -43,6 +43,18 @@ test.describe("Workspace layout", () => {
     const [first, second] = await Promise.all([0, 1].map(async (index) => box(rooms.getByRole("link").nth(index))));
     expect(first!.height).toBe(28);
     expect(second!.y - first!.y).toBe(28);
+    // A DM's row is 28px tall too, with the other person's avatar, or a group's faces, 20px across.
+    const [grace, linus] = await Promise.all(["Grace", "Linus"].map((name) => createSession(request, unique(name))));
+    for (const others of [[grace!], [grace!, linus!]]) {
+      const response = await request.post("/api/directs", { data: { userIds: others.map(({ user }) => user.id) }, headers: { Cookie: cookieHeader(ada.session) } });
+      expect(response.status(), await response.text()).toBe(201);
+    }
+    const directs = ada.page.getByRole("region", { name: "DMs" }).getByRole("link", { name: /^Direct message with / });
+    await expect(directs).toHaveCount(2);
+    for (const row of await directs.all()) {
+      expect((await box(row)).height).toBe(28);
+      expect(await box(row.locator(":scope > span").first())).toMatchObject({ width: 20, height: 20 });
+    }
     // The rail starts with the workspace's logo, 56px square, 8px under the bar, as Slack's rail starts, and
     // Home under it, its icon in a 36px tile with its name under the tile.
     await expect(bar.getByRole("link", { name: "Ember home" })).toHaveCount(0);
