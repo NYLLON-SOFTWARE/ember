@@ -14,6 +14,7 @@ import { FIELD_INPUT, Field } from "@/components/field";
 import { Xmark } from "@/components/icons/iconoir";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { useHost } from "@/hooks/use-host";
 import { useMounted } from "@/hooks/use-mounted";
 import { useSecretField } from "@/hooks/use-secret-field";
 import { ApiError, changeAccount, checkSendingDomain, forgetResendApiKey, isSignedOut, saveResendApiKey } from "@/lib/api";
@@ -122,9 +123,13 @@ interface Props {
 
 /** Set up email: what sends it, the From address, and a test email, a step at a time. */
 export function EmailSetup({ email, askForAccount, onEmailChanged, onFromSaved, onClose, onFailed }: Props) {
-  const [step, setStep] = useState<Step>(email.resendKey === "secret" ? "from" : "provider");
+  const host = useHost();
+  const resendOnly = host?.nativeEmail === false;
+  const [step, setStep] = useState<Step>(email.resendKey === "secret" ? "from" : resendOnly ? "resend" : "provider");
   // What it was set up to send with, which its own steps follow.
-  const [provider, setProvider] = useState<EmailProvider | null>(email.resendKey === "saved" ? "resend" : sendsEmail(email) ? email.provider : null);
+  const [provider, setProvider] = useState<EmailProvider | null>(
+    resendOnly ? "resend" : email.resendKey === "saved" ? "resend" : sendsEmail(email) ? email.provider : null,
+  );
   // A step that's saving holds the dialog open until it's answered.
   const [saving, setSaving] = useState(false);
   const title = useRef<HTMLHeadingElement>(null);
@@ -147,7 +152,8 @@ export function EmailSetup({ email, askForAccount, onEmailChanged, onFromSaved, 
         setSaving={setSaving}
         onEmailChanged={onEmailChanged}
         onContinue={() => setStep("from")}
-        onBack={() => setStep("provider")}
+        onBack={resendOnly ? close : () => setStep("provider")}
+        backLabel={resendOnly ? "Cancel" : "Back"}
         onFailed={onFailed}
       />
     ),
@@ -171,7 +177,7 @@ export function EmailSetup({ email, askForAccount, onEmailChanged, onFromSaved, 
         onFromSaved={onFromSaved}
         onContinue={() => setStep("test")}
         // The deployment's secret leaves nothing to choose before it.
-        onBack={email.resendKey === "secret" ? null : () => setStep(email.provider ?? "provider")}
+        onBack={email.resendKey === "secret" ? null : () => setStep(resendOnly ? "resend" : (email.provider ?? "provider"))}
         onFailed={onFailed}
       />
     ),
@@ -335,8 +341,9 @@ function ResendStep({
   onEmailChanged,
   onContinue,
   onBack,
+  backLabel = "Back",
   onFailed,
-}: Saving & { email: Email; onEmailChanged: (email: Email) => void; onContinue: () => void; onBack: () => void }) {
+}: Saving & { email: Email; onEmailChanged: (email: Email) => void; onContinue: () => void; onBack: () => void; backLabel?: string }) {
   const [typed, setTyped] = useState("");
   const [refusal, setRefusal] = useState<string | null>(null);
   const keyField = useSecretField(typed);
@@ -409,7 +416,7 @@ function ResendStep({
           </p>
         )
       )}
-      <Actions back={onBack} next={null} nextLabel={saving ? "Checking…" : "Continue"} disabled={typed.trim() === "" && !hasKey} saving={saving} />
+      <Actions back={onBack} backLabel={backLabel} next={null} nextLabel={saving ? "Checking…" : "Continue"} disabled={typed.trim() === "" && !hasKey} saving={saving} />
     </form>
   );
 }

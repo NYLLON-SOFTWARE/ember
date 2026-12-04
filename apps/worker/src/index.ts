@@ -193,7 +193,7 @@ import { failed, notFound } from "./error-pages";
 import { jsonWithETag } from "./etag";
 import { fileAddressOf, serveFile } from "./files/serving";
 import { pictureFormOf } from "./files/pictures";
-import { NO_STORAGE, startUpload, uploadPart, uploadPreview } from "./files/uploads";
+import { completeUpload, NO_STORAGE, startUpload, uploadPart, uploadPreview } from "./files/uploads";
 import { CSP_REPORT_PATH, cspReport } from "./csp";
 import { addressRefusal, answerProbe, deployedAddressOf, lookUpDns, originFor, probeOf, reachOf } from "./custom-domain";
 import { redirectToHttps, requiresHttps, withHeaders } from "./headers";
@@ -363,6 +363,7 @@ async function bootstrap(request: Request, env: Env): Promise<Response> {
     version: versionOf(env),
     vapidPublicKey: push.on ? push.keys.publicKey : null,
     platform: platformOf(request.headers.get("User-Agent")),
+    ...(env.HOST && { host: env.HOST }),
     user,
   };
   const headers = new Headers({ "Cache-Control": "no-store" });
@@ -1832,6 +1833,9 @@ function apiAction(request: Request, env: Env, pathname: string): (() => Respons
   const preview = pathname.match(/^\/api\/rooms\/([^/]+)\/uploads\/([^/]+)\/preview$/);
   if (preview && request.method === "PUT")
     return () => (isRoomId(preview[1]!) ? uploadPreview(request, env, preview[1]!, preview[2]!) : problem(404, ROOM_NOT_FOUND));
+  const complete = pathname.match(/^\/api\/rooms\/([^/]+)\/uploads\/([^/]+)\/complete$/);
+  if (complete && request.method === "POST")
+    return () => (isRoomId(complete[1]!) ? completeUpload(request, env, complete[1]!, complete[2]!) : problem(404, ROOM_NOT_FOUND));
   const messageReport = pathname.match(/^\/api\/rooms\/([^/]+)\/messages\/([^/]+)\/report$/);
   if (messageReport && request.method === "POST")
     return () => (isRoomId(messageReport[1]!) ? reportMessage(request, env, messageReport[1]!, segmentText(messageReport[2]!)) : problem(404, ROOM_NOT_FOUND));

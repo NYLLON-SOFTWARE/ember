@@ -1,9 +1,12 @@
 import {
   FILE_TOO_LARGE,
   MAX_PREVIEW_SIZE,
+  parseCompleteUpload,
   parseNewUpload,
   PREVIEW_MAX_HEIGHT,
   PREVIEW_MAX_WIDTH,
+  type DirectUpload,
+  type DirectUploadPartReceipt,
   type Message,
   type RoomId,
   type Upload,
@@ -27,9 +30,61 @@ import { isPreviewType, keepPreview, previewFromImages } from "./previews";
 // Before the last part, the uploader's browser may send the file's preview, an image's thumbnail or a
 // video's poster, and the message shows it. Where it sends none of a picture the message would otherwise
 // show as a file, Cloudflare Images makes one (previews.ts).
+//
+// When a host binds `env.DIRECT_UPLOADS`, `startUpload` can return a direct-to-storage plan (`Upload.direct`)
+// so the browser uploads bytes straight to storage and calls `POST .../complete` for server-side size/magic
+// verification and posting.
 
 /** How much of a file each part but the last carries: more than R2's least, 5 MiB, and few enough parts for the largest file. */
 export const UPLOAD_PART_SIZE = 10 * 1024 * 1024;
+
+/** Prefix bytes read from a directly-uploaded file to sniff its real MIME type and image dimensions. */
+const DIRECT_SNIFF_BYTES = 256 * 1024;
+
+/** Direct-to-storage plan returned by a host's `DirectUploadPlanner`. */
+export interface DirectUploadPlan {
+  /** Size of each part for direct multipart uploads; defaults to `Math.max(1, byteSize)` for single-PUT uploads. */
+  partSize?: number;
+  /** Number of parts; defaults to `1` for single-PUT uploads. */
+  parts?: number;
+  /** Upload target(s) handed to the browser. */
+  direct: DirectUpload;
+  /** Provider multipart upload id, stored on the blob row for completion and unfinished-upload purge. */
+  multipartUploadId?: string;
+}
+
+/** Optional host hook enabling direct browser-to-storage file uploads without proxying file bytes through the server. */
+export interface DirectUploadPlanner {
+  /**
+   * Produces a direct-to-storage upload plan for `objectKey` (and optionally `previewKey`), or returns
+   * `null` to fall back to the standard server-proxied part upload path for this file.
+   */
+  plan(input: {
+    key: string;
+    objectKey: string;
+    previewKey: string;
+    filename: string;
+    contentType: string;
+    byteSize: number;
+  }): Promise<DirectUploadPlan | null>;
+
+  /** Assembles a direct multipart upload from part receipts before `completeUpload` verifies the stored object. */
+  completeMultipart?(input: {
+    key: string;
+    objectKey: string;
+    multipartUploadId: string;
+    parts: DirectUploadPartReceipt[];
+  }): Promise<void>;
+
+  /** Records server-verified content type and filename on the stored object once magic-byte sniffing finishes. */
+  finalize?(input: {
+    key: string;
+    objectKey: string;
+    contentType: string;
+    filename: string;
+    byteSize: number;
+  }): Promise<void>;
+}
 
 /** How many parts a file of `size` bytes goes in: at least one, for an empty file. */
 export const uploadParts = (size: number) => Math.max(1, Math.ceil(size / UPLOAD_PART_SIZE));
@@ -59,6 +114,7 @@ const NOT_SIGNED_IN = "Not signed in";
 const ROOM_NOT_FOUND = "Room not found or inaccessible";
 const UPLOAD_NOT_FOUND = "Upload not found";
 const ALREADY_POSTED = "The file is posted already";
+const UPLOAD_INCOMPLETE = "The file hasn't finished uploading";
 /** What a request that would store a file answers without an R2 bucket bound as FILES. */
 export const NO_STORAGE = "Ember isn't set up to store files";
 
@@ -94,8 +150,8 @@ async function uploaderIn(env: Env, credentials: Credentials, roomId: RoomId): P
 
 /**
  * `POST /api/rooms/<room>/uploads`, a `NewUpload`: starts uploading a file to the room, answering 201
- * with where its parts go. As for other changes, who's asking and whether they're in the room are
- * checked before what they sent.
+ * with where its parts go (or a direct-to-storage upload plan when `env.DIRECT_UPLOADS` provides one).
+ * As for other changes, who's asking and whether they're in the room are checked before what they sent.
  */
 export async function startUpload(request: Request, env: Env, roomId: RoomId): Promise<Response> {
   const credentials = await credentialsOf(request, env);
@@ -105,10 +161,132 @@ export async function startUpload(request: Request, env: Env, roomId: RoomId): P
   if (uploader instanceof Response) return uploader;
   const file = parseNewUpload(await jsonBodyOf(request));
   if (typeof file === "string") return problem(file === FILE_TOO_LARGE ? 413 : 422, file);
-  const started = await env.CHAT_ROOM.getByName(roomId).startUpload(roomId, uploader, file);
+  const room = env.CHAT_ROOM.getByName(roomId);
+  const started = await room.startUpload(roomId, uploader, file);
   if (!started) return problem(404, ROOM_NOT_FOUND);
   if (typeof started === "string") return problem(422, started);
+  if (env.DIRECT_UPLOADS) {
+    const plan = await env.DIRECT_UPLOADS.plan({
+      key: started.key,
+      objectKey: objectKey(started.key),
+      previewKey: previewKey(started.key),
+      filename: file.name,
+      contentType: file.type,
+      byteSize: file.size,
+    });
+    if (plan) {
+      if (plan.multipartUploadId) await room.recordDirectMultipart(roomId, uploader, started.key, plan.multipartUploadId);
+      const parts = plan.parts ?? plan.direct.parts?.length ?? 1;
+      const partSize = plan.partSize ?? Math.max(1, file.size);
+      return Response.json({ id: started.key, partSize, parts, direct: plan.direct } satisfies Upload, { status: 201 });
+    }
+  }
   return Response.json({ id: started.key, partSize: UPLOAD_PART_SIZE, parts: uploadParts(file.size) } satisfies Upload, { status: 201 });
+}
+
+/**
+ * `POST /api/rooms/<room>/uploads/<key>/complete`, an optional `CompleteUpload`: verifies a file
+ * uploaded directly to storage (exact byte size, server-side MIME/dimension sniffing, optional direct
+ * preview validation) and posts it as the uploader's message. Answers 404 when `env.DIRECT_UPLOADS`
+ * isn't configured.
+ */
+export async function completeUpload(request: Request, env: Env, roomId: RoomId, key: string): Promise<Response> {
+  const credentials = await credentialsOf(request, env);
+  if (!credentials) return problem(401, NOT_SIGNED_IN);
+  const files = env.FILES;
+  if (!files) return problem(503, NO_STORAGE);
+  const planner = env.DIRECT_UPLOADS;
+  if (!planner) return problem(404, UPLOAD_NOT_FOUND);
+  const uploader = await uploaderIn(env, credentials, roomId);
+  if (uploader instanceof Response) return uploader;
+  const parsed = parseCompleteUpload(await jsonBodyOf(request));
+  if (typeof parsed === "string") return problem(422, parsed);
+
+  const room = env.CHAT_ROOM.getByName(roomId);
+  let upload = await room.uploadOf(roomId, uploader.user.id, key);
+  if (!upload) return problem(404, UPLOAD_NOT_FOUND);
+  if (upload.completedAt) return posted(await room.finishUpload(roomId, uploader, key));
+
+  if (upload.multipartUploadId !== null && !(await isWhole(files, upload))) {
+    if (!parsed.parts || !planner.completeMultipart) return problem(409, UPLOAD_INCOMPLETE);
+    try {
+      await planner.completeMultipart({
+        key,
+        objectKey: objectKey(key),
+        multipartUploadId: upload.multipartUploadId,
+        parts: parsed.parts,
+      });
+    } catch (error) {
+      if (!(await isWhole(files, upload))) throw error;
+    }
+  }
+
+  const head = await files.head(objectKey(key));
+  if (!head) return problem(409, UPLOAD_INCOMPLETE);
+  if (head.size !== upload.byteSize) {
+    await files.delete([objectKey(key), previewKey(key)]).catch(() => {});
+    return problem(head.size > upload.byteSize ? 413 : 400, `File is ${upload.byteSize} bytes`);
+  }
+
+  let sample: Uint8Array;
+  if (upload.byteSize === 0) {
+    sample = new Uint8Array();
+  } else {
+    const slice = await files.get(objectKey(key), { range: { offset: 0, length: Math.min(upload.byteSize, DIRECT_SNIFF_BYTES) } });
+    if (!slice) return problem(409, UPLOAD_INCOMPLETE);
+    sample = new Uint8Array(await slice.arrayBuffer());
+  }
+  const identified = identifiedOf(sample, upload.filename, upload.contentType);
+
+  if (upload.preview === null) {
+    const validated = await validateDirectPreview(files, key, upload.filename);
+    if (validated) {
+      const recorded = await room.recordUploadPreview(roomId, uploader, key, validated);
+      if (recorded) upload = recorded;
+    }
+  }
+
+  await planner.finalize?.({
+    key,
+    objectKey: objectKey(key),
+    contentType: identified.contentType,
+    filename: upload.filename,
+    byteSize: upload.byteSize,
+  });
+
+  const [arrived, current] = await Promise.all([uploaderIn(env, credentials, roomId), room.uploadOf(roomId, uploader.user.id, key)]);
+  if (arrived instanceof Response) return arrived;
+  if (!current) {
+    await files.delete([objectKey(key), previewKey(key)]).catch(() => {});
+    return problem(404, UPLOAD_NOT_FOUND);
+  }
+  if (current.completedAt) return posted(await room.finishUpload(roomId, arrived, key));
+  return finish(env, files, roomId, arrived, current, identified);
+}
+
+/** Validates a preview uploaded directly to `previewKey(key)`, deleting it if invalid or oversized. */
+async function validateDirectPreview(files: R2Bucket, key: string, filename: string) {
+  const pKey = previewKey(key);
+  const head = await files.head(pKey);
+  if (!head) return null;
+  if (head.size > MAX_PREVIEW_SIZE) {
+    await files.delete(pKey).catch(() => {});
+    return null;
+  }
+  const stored = await files.get(pKey);
+  if (!stored) return null;
+  const bytes = new Uint8Array(await stored.arrayBuffer());
+  const contentType = byMagic(bytes) ?? "";
+  const size = isPreviewType(contentType) ? imageSize(bytes, contentType) : null;
+  if (!size || size.width > PREVIEW_MAX_WIDTH || size.height > PREVIEW_MAX_HEIGHT) {
+    await files.delete(pKey).catch(() => {});
+    return null;
+  }
+  // Ensure stored preview metadata matches server-verified type and filename rather than client headers.
+  if (stored.httpMetadata?.contentType !== contentType || stored.customMetadata?.filename !== filename) {
+    await keepPreview(files, key, filename, bytes, contentType);
+  }
+  return size;
 }
 
 /**

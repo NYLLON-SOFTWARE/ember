@@ -30,6 +30,7 @@ import { Workspace, loadPageAhead } from "@/components/workspace/workspace";
 import { AccountContext } from "@/hooks/use-account";
 import { useAccountLogo } from "@/hooks/use-account-logo";
 import { useCustomStyles } from "@/hooks/use-custom-styles";
+import { HostContext } from "@/hooks/use-host";
 import { PushProvider } from "@/hooks/use-push";
 import { openRoomSocketAhead } from "@/hooks/use-room";
 import { joinCodeFromPath, navigate, useIsAt, useJoinRoute } from "@/hooks/use-route";
@@ -256,10 +257,12 @@ export function App() {
   };
   // Keyed by who's signed in, so whoever signs in, or in another tab, doesn't see the last page's flash.
   return (
-    <AccountContext value={workspace.account}>
-      <FlashProvider key={showsWorkspace ? me.id : "signed out"} workspace={showsWorkspace}>
-        {page()}
-      </FlashProvider>
-    </AccountContext>
+    <HostContext value={workspace.host}>
+      <AccountContext value={workspace.account}>
+        <FlashProvider key={showsWorkspace ? me.id : "signed out"} workspace={showsWorkspace}>
+          {page()}
+        </FlashProvider>
+      </AccountContext>
+    </HostContext>
   );
 }

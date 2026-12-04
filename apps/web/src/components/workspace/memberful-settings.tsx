@@ -1,5 +1,6 @@
-import type { WorkspaceSettings } from "@ember/protocol";
+import type { HostInfo, WorkspaceSettings } from "@ember/protocol";
 import { Switch } from "@/components/ui/switch";
+import { hostDashboardUrl, useHost } from "@/hooks/use-host";
 import { cn } from "@/lib/utils";
 import { WORKERS_DASHBOARD } from "./custom-domain-settings";
 import { BUTTON } from "./email-settings";
@@ -76,6 +77,7 @@ export function MemberfulSettings({
   closed = null,
   codes = null,
 }: Props) {
+  const host = useHost();
   const { redirectUrl, webhookUrl } = useMemberfulAddresses();
   // Without the keys, which the server would refuse it for, turning it on sets it up first.
   const switchTo = (on: boolean) => (on && site === null ? onSetUp(() => onCheckedChange(true)) : onCheckedChange(on));
@@ -146,7 +148,7 @@ export function MemberfulSettings({
         </div>
       ) : (
         <>
-          {keys === "secret" && !webhooks && <WebhookSteps site={site} webhookUrl={webhookUrl} />}
+          {keys === "secret" && !webhooks && <WebhookSteps site={site} webhookUrl={webhookUrl} host={host} />}
           <p className={NOTE}>
             {webhooks ? (
               <>
@@ -159,7 +161,10 @@ export function MemberfulSettings({
                 address changes, change it there too.
               </>
             )}
-            {keys === "secret" && " The site and its keys are this Worker's secrets, MEMBERFUL_URL and the rest."}
+            {keys === "secret" &&
+              (host?.secretsLocation
+                ? " The site and its keys are set in this deployment's environment variables, MEMBERFUL_URL and the rest."
+                : " The site and its keys are this Worker's secrets, MEMBERFUL_URL and the rest.")}
           </p>
           {(keys === "saved" || codes === "unsendable") && (
             <div className="flex flex-wrap gap-3">
@@ -188,7 +193,8 @@ function SetUpButton({ onSetUp, label }: { onSetUp: () => void; label: string })
  * says, then two more secrets, its own, to check it came from Memberful, and the custom app's API key, to
  * check what it says.
  */
-function WebhookSteps({ site, webhookUrl }: { site: string | null; webhookUrl: string }) {
+function WebhookSteps({ site, webhookUrl, host }: { site: string | null; webhookUrl: string; host?: HostInfo }) {
+  const dashboard = hostDashboardUrl(host);
   return (
     <>
       <p>A member whose membership lapses can't sign in again, but stays signed in where they are until Ember hears Memberful's webhooks.</p>
@@ -202,11 +208,28 @@ function WebhookSteps({ site, webhookUrl }: { site: string | null; webhookUrl: s
           event under <em>Member</em>, <em>Order</em>, <em>Subscription</em>, and <em>Plan</em>. <em>Download</em> isn't needed.
         </li>
         <li>
-          Give this Worker two more secrets: the webhook's secret key as <code>MEMBERFUL_WEBHOOK_SECRET</code>, and the custom app's API Key as{" "}
-          <code>MEMBERFUL_API_KEY</code>.{" "}
-          <a href={WORKERS_DASHBOARD} target="_blank" rel="noopener" className="underline">
-            Open the Cloudflare dashboard
-          </a>
+          {host?.secretsLocation ? (
+            <>
+              Set two more environment variables {host.secretsLocation}: the webhook's secret key as <code>MEMBERFUL_WEBHOOK_SECRET</code>, and the custom
+              app's API Key as <code>MEMBERFUL_API_KEY</code>.
+              {dashboard && (
+                <>
+                  {" "}
+                  <a href={dashboard} target="_blank" rel="noopener" className="underline">
+                    {host.name ? `Open ${host.name}` : "Open dashboard"}
+                  </a>
+                </>
+              )}
+            </>
+          ) : (
+            <>
+              Give this Worker two more secrets: the webhook's secret key as <code>MEMBERFUL_WEBHOOK_SECRET</code>, and the custom app's API Key as{" "}
+              <code>MEMBERFUL_API_KEY</code>.{" "}
+              <a href={WORKERS_DASHBOARD} target="_blank" rel="noopener" className="underline">
+                Open the Cloudflare dashboard
+              </a>
+            </>
+          )}
         </li>
       </ol>
     </>
