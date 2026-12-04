@@ -77,6 +77,28 @@ describe("runtime", () => {
       await writing;
       expect(received).toEqual(payload);
     });
+
+    it("falls back to TransformStream when FixedLengthStream is unavailable", async () => {
+      const globals = globalThis as unknown as { FixedLengthStream?: unknown };
+      const descriptor = Object.getOwnPropertyDescriptor(globals, "FixedLengthStream");
+      Object.defineProperty(globals, "FixedLengthStream", { value: undefined, configurable: true, writable: true });
+      try {
+        const payload = new TextEncoder().encode("fallback stream");
+        const stream = byteStream(payload.byteLength);
+        expect(stream).toBeInstanceOf(TransformStream);
+        const writing = (async () => {
+          const writer = stream.writable.getWriter();
+          await writer.write(payload);
+          await writer.close();
+        })();
+        const received = new Uint8Array(await new Response(stream.readable).arrayBuffer());
+        await writing;
+        expect(received).toEqual(payload);
+      } finally {
+        if (descriptor) Object.defineProperty(globals, "FixedLengthStream", descriptor);
+        else delete globals.FixedLengthStream;
+      }
+    });
   });
 
   describe("CLIENT_IP_HEADER integration", () => {
