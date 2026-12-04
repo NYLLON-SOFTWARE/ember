@@ -1613,7 +1613,7 @@ describe("Activity filter", () => {
     expect(rows.map((row) => row.dataset.roomId)).toEqual(["design"]);
   });
 
-  it("turns off when you follow a rail or sidebar link, and stays on through other navigation", async () => {
+  it("turns off when you follow a rail or sidebar link, or the top bar's logo, and stays on through other navigation", async () => {
     serve({
       "GET /api/sidebar": () => Response.json(roomList(marked)),
       "GET /api/searches?q=": () => Response.json({ search: null, matches: [], next: null, rooms: [], recent: [] }),
@@ -1631,6 +1631,11 @@ describe("Activity filter", () => {
 
     await user.click(roomLink(/random/));
     expect(await roomHeading()).toHaveTextContent("random");
+    expect(activity()).toHaveAttribute("aria-pressed", "false");
+
+    // The logo starts the top bar, over the rail, which it used to start.
+    await user.click(activity());
+    await user.click(topBarLogo());
     expect(activity()).toHaveAttribute("aria-pressed", "false");
 
     await user.click(activity());

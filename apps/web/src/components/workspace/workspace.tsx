@@ -698,9 +698,9 @@ export function Workspace({ me, workspaceName, onAccountChanged, onSignOut, onDe
     const link = (event.target as Element).closest("a[href]");
     if (link instanceof HTMLAnchorElement && link.pathname === location.pathname) setDrawerOpen(false);
   };
-  // Following a link in the rail or the sidebar turns Activity off once the app goes there, so keeping
-  // unsaved changes, which holds it here, keeps Activity on. One the browser opens somewhere else leaves
-  // this page as it was, as it leaves the drawer.
+  // Following a link in the rail or the sidebar, or the top bar's logo, turns Activity off once the app
+  // goes there, so keeping unsaved changes, which holds it here, keeps Activity on. One the browser opens
+  // somewhere else leaves this page as it was, as it leaves the drawer.
   const showAllForLink = (event: MouseEvent) => {
     if (event.defaultPrevented && (event.target as Element).closest("a[href]")) afterNavigating(() => setUnreadOnly(false));
   };
@@ -1002,6 +1002,7 @@ export function Workspace({ me, workspaceName, onAccountChanged, onSignOut, onDe
             me={me}
             workspaceName={workspaceName}
             home={!activity.on && RAIL_PAGES[route.page] === "home"}
+            onLogoClick={showAllForLink}
             rooms={rooms ?? NO_ROOMS}
             field={searchField}
             ember={ember}

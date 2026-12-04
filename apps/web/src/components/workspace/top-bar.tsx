@@ -1,4 +1,4 @@
-import { useContext, useMemo, type Ref } from "react";
+import { useContext, useMemo, type MouseEvent, type Ref } from "react";
 import { hasFilters, searchOfQuery, type DirectoryUser, type Me, type Room } from "@ember/protocol";
 import { useQuery, useRoute } from "@/hooks/use-route";
 import { HISTORY_BUTTON, HistoryButtons } from "./history-buttons";
@@ -15,6 +15,8 @@ interface Props {
   workspaceName: string;
   /** Whether home is the page shown, which marks the logo, as it does the rail's Home. */
   home: boolean;
+  /** Has a click on the logo once its link has had it, as the layout has the rail's links', to turn Activity off. */
+  onLogoClick: (event: MouseEvent) => void;
   /** The rooms and DMs the sidebar lists, which name what History and a search show. */
   rooms: readonly Room[];
   /** The search field, which the search box opens over. */
@@ -33,10 +35,10 @@ interface Props {
  * keeps the logo and Search, and fingers have their own way back, as they do at any width, where Back
  * and Forward are left out.
  */
-export function TopBar({ me, workspaceName, home, rooms, field, ember, onAskEmber }: Props) {
+export function TopBar({ me, workspaceName, home, onLogoClick, rooms, field, ember, onAskEmber }: Props) {
   return (
     <header data-on-frame className="grid h-top-bar shrink-0 grid-cols-[calc(var(--spacing-rail)+env(safe-area-inset-left))_var(--spacing-sidebar)_minmax(0,1fr)] items-center border-b bg-surface no-top-bar:hidden">
-      <div className="flex justify-center pl-[env(safe-area-inset-left)]">
+      <div className="flex justify-center pl-[env(safe-area-inset-left)]" onClick={onLogoClick}>
         <WorkspaceLogo workspaceName={workspaceName} current={home} className="size-8 rounded-lg touch:size-11 touch:rounded-[10px]" />
       </div>
       <div className="flex justify-end gap-1 pr-3">

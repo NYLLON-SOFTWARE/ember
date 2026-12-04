@@ -43,14 +43,15 @@ function showBar({ address = "/rooms/general", home = false, asked = null as Dir
   const field = createRef<HTMLButtonElement>();
   const openSearch = vi.fn();
   const onAskEmber = vi.fn();
+  const onLogoClick = vi.fn();
   render(
     <AccountContext value={workspace}>
       <OpenSearchContext value={openSearch}>
-        <TopBar me={ada} workspaceName={workspace.name} home={home} rooms={[general]} field={field} ember={asked} onAskEmber={onAskEmber} />
+        <TopBar me={ada} workspaceName={workspace.name} home={home} onLogoClick={onLogoClick} rooms={[general]} field={field} ember={asked} onAskEmber={onAskEmber} />
       </OpenSearchContext>
     </AccountContext>,
   );
-  return { bar: screen.getByRole("banner"), field, openSearch, onAskEmber, user: userEvent.setup() };
+  return { bar: screen.getByRole("banner"), field, openSearch, onAskEmber, onLogoClick, user: userEvent.setup() };
 }
 
 /** What the bar has to press, in order, each by its name. */
@@ -97,6 +98,13 @@ describe("Top bar", () => {
 
     showBar({ address: "/", home: true });
     expect(screen.getByRole("link", { name: "Ember home" })).toHaveAttribute("aria-current", "page");
+  });
+
+  it("passes a click on the logo on once its link has followed it in place, as the rail's links pass theirs", async () => {
+    const { onLogoClick, user } = showBar();
+    await user.click(screen.getByRole("link", { name: "Ember home" }));
+    expect(location.pathname).toBe("/");
+    expect(onLogoClick).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ defaultPrevented: true }));
   });
 
   it("shows Ember's flame for the logo, or the workspace's own", () => {
