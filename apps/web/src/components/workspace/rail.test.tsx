@@ -256,6 +256,11 @@ describe("Workspace logo", () => {
     // On no background of its own.
     expect(brand).not.toHaveClass("bg-background");
   });
+
+  it("starts the rail 16px under the top bar's logo, which reaches below the bar, or 16px down where the bar is left out", () => {
+    render(railAt("home"));
+    expect(screen.getByRole("navigation", { name: "Workspace" })).toHaveClass("pt-[calc(16px+var(--logo-overhang))]");
+  });
 });
 
 describe("Navigation icons", () => {

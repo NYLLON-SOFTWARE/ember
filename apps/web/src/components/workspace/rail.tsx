@@ -111,10 +111,11 @@ interface Props {
  * The persistent navigation rail, drawn with the icons an administrator chose in Community settings, or
  * else with Iconoir's, as the project's owner chose. Admin has a dot while a newer release of Ember is
  * out, which General, where it goes, tells of, or while reports are open, which Membership counts.
- * The logo, Search and the arrows that go back and forward are the top bar's, over it (top-bar.tsx), but
- * where the bar is left out, at 900px and below and on a phone in landscape, the rail starts with the
- * logo, and has Search where nothing else does: on a phone in landscape, and in the drawer when it holds
- * the rail alone. Your avatar has a half-moon while you've paused your notifications.
+ * The logo, Search and the arrows that go back and forward are the top bar's, over it (top-bar.tsx), and
+ * the rail starts under the logo, which reaches below the bar, but where the bar is left out, at 900px
+ * and below and on a phone in landscape, the rail starts with the logo, and has Search where nothing
+ * else does: on a phone in landscape, and in the drawer when it holds the rail alone. Your avatar has a
+ * half-moon while you've paused your notifications.
  */
 export function Rail({ me, workspaceName, current, activity, newRelease, openReports = 0, onNewDirect, searchInDrawer = false, askForPause, onFailed }: Props) {
   const paused = usePausedUntil(me.id) !== null;
@@ -126,7 +127,7 @@ export function Rail({ me, workspaceName, current, activity, newRelease, openRep
     <nav
       aria-label="Workspace"
       data-on-frame
-      className="flex h-full w-[calc(var(--spacing-rail)+env(safe-area-inset-left))] flex-col items-center gap-3 overflow-y-auto overscroll-contain border-r bg-surface pt-4 pr-3 pb-[max(16px,env(safe-area-inset-bottom))] pl-[calc(12px+env(safe-area-inset-left))] [scrollbar-width:none]"
+      className="flex h-full w-[calc(var(--spacing-rail)+env(safe-area-inset-left))] flex-col items-center gap-3 overflow-y-auto overscroll-contain border-r bg-surface pt-[calc(16px+var(--logo-overhang))] pr-3 pb-[max(16px,env(safe-area-inset-bottom))] pl-[calc(12px+env(safe-area-inset-left))] [scrollbar-width:none]"
     >
       {/* A 56px square, where the top bar is left out. */}
       <WorkspaceLogo workspaceName={workspaceName} current={marked === "home"} className="mb-1 hidden size-14 rounded-[10px] no-top-bar:flex" />

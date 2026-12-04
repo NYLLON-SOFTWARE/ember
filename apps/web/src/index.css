@@ -417,19 +417,23 @@
 /*
  * The sidebar's width, which `narrow:` takes from 280px to 230px, where the drawer keeps 280px, and the
  * top bar's height, which `touch:` takes from 44px to 52px, for buttons as big as fingers, and which is
- * nothing where `no-top-bar:` leaves the bar out.
+ * nothing where `no-top-bar:` leaves the bar out. The workspace's logo, 56px square from the top of the
+ * bar's buttons, reaches below the bar by `--logo-overhang`, and the rail starts under it.
  */
 :root {
   --sidebar-width: 280px;
   --top-bar-height: 44px;
+  --logo-overhang: 18px;
   @variant narrow {
     --sidebar-width: 230px;
   }
   @variant touch {
     --top-bar-height: 52px;
+    --logo-overhang: 8px;
   }
   @variant no-top-bar {
     --top-bar-height: 0px;
+    --logo-overhang: 0px;
   }
 }
 

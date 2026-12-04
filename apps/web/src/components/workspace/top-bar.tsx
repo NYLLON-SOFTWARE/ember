@@ -28,24 +28,26 @@ interface Props {
 }
 
 /**
- * The top bar across the window, after Slack's: the workspace's logo over the rail, as big as the bar's
- * buttons, Back, Forward and History at the end of the sidebar's column, the search field across the
- * page's, and Ask @ember at its end while Ember AI is on. It's left out (`no-top-bar:`) at 900px and
- * below, where the drawer starts with the search field, and on a phone in landscape, where the rail
- * keeps the logo and Search, and fingers have their own way back, as they do at any width, where Back
- * and Forward are left out.
+ * The top bar across the window, after Slack's: the workspace's logo over the rail, Back, Forward and
+ * History at the end of the sidebar's column, the search field across the page's, and Ask @ember at its
+ * end while Ember AI is on. The logo is as big as it was at the top of the rail, level with the bar's
+ * buttons, so it reaches below the bar, over the top of the rail (`--logo-overhang`, index.css), and the
+ * line under the bar starts beside it, in the bar's color for lines, which a theme clears. The bar's
+ * left out (`no-top-bar:`) at 900px and below, where the drawer starts with the search field, and on a
+ * phone in landscape, where the rail keeps the logo and Search, and fingers have their own way back, as
+ * they do at any width, where Back and Forward are left out.
  */
 export function TopBar({ me, workspaceName, home, onLogoClick, rooms, field, ember, onAskEmber }: Props) {
   return (
-    <header data-on-frame className="grid h-top-bar shrink-0 grid-cols-[calc(var(--spacing-rail)+env(safe-area-inset-left))_var(--spacing-sidebar)_minmax(0,1fr)] items-center border-b bg-surface no-top-bar:hidden">
-      <div className="flex justify-center pl-[env(safe-area-inset-left)]" onClick={onLogoClick}>
-        <WorkspaceLogo workspaceName={workspaceName} current={home} className="size-8 rounded-lg touch:size-11 touch:rounded-[10px]" />
+    <header data-on-frame className="grid h-top-bar shrink-0 grid-cols-[calc(var(--spacing-rail)+env(safe-area-inset-left))_var(--spacing-sidebar)_minmax(0,1fr)] grid-rows-1 items-center bg-surface no-top-bar:hidden">
+      <div className="flex justify-center self-stretch pt-1.5 pl-[env(safe-area-inset-left)] touch:pt-1" onClick={onLogoClick}>
+        <WorkspaceLogo workspaceName={workspaceName} current={home} className="relative z-[1] size-14 rounded-[10px]" />
       </div>
-      <div className="flex justify-end gap-1 pr-3">
+      <div className="flex items-center justify-end gap-1 self-stretch border-b border-inherit pr-3">
         <HistoryButtons className="touch:hidden" />
         <HistoryMenu me={me} rooms={rooms} className={HISTORY_BUTTON} />
       </div>
-      <div className="flex min-w-0 items-center gap-2.5 pr-[max(12px,env(safe-area-inset-right))]">
+      <div className="flex min-w-0 items-center gap-2.5 self-stretch border-b border-inherit pr-[max(12px,env(safe-area-inset-right))]">
         <SearchField me={me} workspaceName={workspaceName} rooms={rooms} field={field} />
         {ember && <AskEmberButton ember={ember} onClick={onAskEmber} />}
       </div>

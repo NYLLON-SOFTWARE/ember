@@ -63,13 +63,18 @@ describe("Top bar", () => {
   it("puts the workspace's logo over the rail, Back, Forward and History at the end of the sidebar's column, and the search field across the page's", () => {
     const { bar } = showBar();
     expect(controls(bar)).toEqual(["Back", "Forward", "History", "Search Analytical Engines"]);
-    expect(bar).toHaveClass("h-top-bar", "border-b", "bg-surface", "grid-cols-[calc(var(--spacing-rail)+env(safe-area-inset-left))_var(--spacing-sidebar)_minmax(0,1fr)]");
-    const [overRail, arrows] = bar.children;
+    expect(bar).toHaveClass("h-top-bar", "grid-rows-1", "bg-surface", "grid-cols-[calc(var(--spacing-rail)+env(safe-area-inset-left))_var(--spacing-sidebar)_minmax(0,1fr)]");
+    const [overRail, arrows, across] = bar.children;
     expect(overRail).toContainElement(screen.getByRole("link", { name: "Ember home" }));
     expect(overRail).toHaveClass("justify-center", "pl-[env(safe-area-inset-left)]");
     expect(arrows).toContainElement(screen.getByRole("button", { name: "History" }));
     expect(arrows).toHaveClass("justify-end");
+    expect(across).toContainElement(screen.getByRole("button", { name: "Search Analytical Engines" }));
     expect(screen.getByRole("button", { name: "Search Analytical Engines" })).toHaveClass("flex-1", "rounded-[9px]", "bg-field");
+    // The line under the bar starts beside the logo, which reaches below it, in the bar's color for lines.
+    expect(bar).not.toHaveClass("border-b");
+    expect(overRail).not.toHaveClass("border-b");
+    for (const cell of [arrows, across]) expect(cell).toHaveClass("self-stretch", "border-b", "border-inherit");
   });
 
   it("is left out at 900px and below and on a phone in landscape, where the drawer or the rail has Search, and leaves out Back and Forward for fingers, which have their own way back", () => {
@@ -86,13 +91,15 @@ describe("Top bar", () => {
     expect(icons).toEqual({ Back: "iconoir-arrow-left", Forward: "iconoir-arrow-right", History: "iconoir-clock", "Search Analytical Engines": "iconoir-search" });
   });
 
-  it("links the logo home, as big as the bar's buttons, with the workspace's name, marked at home", () => {
+  it("links the logo home, as big as at the top of the rail, level with the bar's buttons and over the rail, with the workspace's name, marked at home", () => {
     showBar();
     const logo = screen.getByRole("link", { name: "Ember home" });
     expect(logo).toHaveAttribute("href", "/");
     expect(logo).toHaveAttribute("title", "Analytical Engines");
     expect(logo).not.toHaveAttribute("aria-current");
-    expect(logo).toHaveClass("size-8", "rounded-lg", "touch:size-11");
+    expect(logo).toHaveClass("size-14", "rounded-[10px]", "relative", "z-[1]");
+    // From the top of the bar's buttons: 32px in its 44px, or 44px in its 52px for fingers.
+    expect(logo.parentElement).toHaveClass("self-stretch", "pt-1.5", "touch:pt-1");
     expect(screen.getByRole("button", { name: "History" })).toHaveClass("size-8", "touch:size-11");
     cleanup();
 
