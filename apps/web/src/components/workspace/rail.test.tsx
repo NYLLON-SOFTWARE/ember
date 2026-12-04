@@ -256,6 +256,13 @@ describe("Workspace logo", () => {
     // On no background of its own.
     expect(brand).not.toHaveClass("bg-background");
   });
+
+  it("starts the rail with it 8px under the top bar, as Slack's rail starts, or 16px down where the bar is left out", () => {
+    render(railAt("home"));
+    const rail = screen.getByRole("navigation", { name: "Workspace" });
+    expect(rail.firstElementChild).toBe(screen.getByRole("link", { name: "Ember home" }));
+    expect(rail).toHaveClass("pt-2", "no-top-bar:pt-4");
+  });
 });
 
 describe("Navigation icons", () => {

@@ -122,11 +122,12 @@ export function Rail({ me, workspaceName, current, activity, newRelease, openRep
   const marked = activity.on ? null : current;
   const notices = [newRelease !== null && `Ember ${newRelease} is available`, openReports > 0 && openReportsNamed(openReports)].filter((notice) => notice !== false);
   return (
-    // Scrolls when a short screen (a phone in landscape) can't fit it all; widens by the notch's inset.
+    // Starts 8px under the top bar, as Slack's rail does, or 16px down where the bar's left out. Scrolls
+    // when a short screen (a phone in landscape) can't fit it all; widens by the notch's inset.
     <nav
       aria-label="Workspace"
       data-on-frame
-      className="flex h-full w-[calc(var(--spacing-rail)+env(safe-area-inset-left))] flex-col items-center gap-3 overflow-y-auto overscroll-contain border-r bg-surface pt-4 pr-3 pb-[max(16px,env(safe-area-inset-bottom))] pl-[calc(12px+env(safe-area-inset-left))] [scrollbar-width:none]"
+      className="flex h-full w-[calc(var(--spacing-rail)+env(safe-area-inset-left))] flex-col items-center gap-3 overflow-y-auto overscroll-contain border-r bg-surface pt-2 pr-3 pb-[max(16px,env(safe-area-inset-bottom))] pl-[calc(12px+env(safe-area-inset-left))] [scrollbar-width:none] no-top-bar:pt-4"
     >
       <PageLink
         href="/"

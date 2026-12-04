@@ -115,6 +115,10 @@ test.describe("Search field", () => {
     // conversations beside it start with their rooms.
     expect((await ada.page.getByRole("navigation", { name: "Page" }).boundingBox())!.y).toBe(0);
     await expect(ada.page.getByRole("complementary", { name: "Conversations" }).getByRole("button", { name: /^Search /, includeHidden: true })).toBeHidden();
+    // The rail starts with the workspace's logo 16px down, with no bar over it.
+    const logo = ada.page.getByRole("navigation", { name: "Workspace" }).getByRole("link", { name: "Ember home" });
+    await expect(logo).toBeVisible();
+    expect((await logo.boundingBox())!.y).toBe(16);
     await ada.page.getByRole("navigation", { name: "Workspace" }).getByRole("link", { name: "Search" }).tap();
     await expect(searchBox(ada.page).getByRole("combobox", { name: "Search" })).toBeFocused();
     await expect(ada.page.locator("[data-slot=dialog-overlay]")).not.toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
