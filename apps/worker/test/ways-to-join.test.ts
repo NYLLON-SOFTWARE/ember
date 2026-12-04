@@ -72,6 +72,7 @@ const account = (changes: Partial<Account> = {}): Account => ({
   restrictChannelMentions: false,
   restrictEveryoneMention: false,
   warnBeforeNotifying: true,
+  joinMessages: true,
   logo: null,
   customDomain: null,
   joinLink: true,

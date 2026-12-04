@@ -37,6 +37,7 @@ const TABLES: Record<Exclude<Scope, "search">, string[]> = {
     "password_resets",
     "past_huddles",
     "pending_identities",
+    "pending_join_lines",
     "pending_picture_deletions",
     "pending_purges",
     "pending_readers",

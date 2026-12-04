@@ -91,6 +91,8 @@ import memberfulCodes from "../migrations/0090_memberful_codes.sql";
 import memberfulConnectionCodes from "../migrations/0091_memberful_connection_codes.sql";
 import roomListeners from "../migrations/0092_room_listeners.sql";
 import userThemes from "../migrations/0093_user_themes.sql";
+import joinLines from "../migrations/0094_join_lines.sql";
+import pendingJoinLines from "../migrations/0095_pending_join_lines.sql";
 import searchIndex from "../search-migrations/0001_search_index.sql";
 import searchResults from "../search-migrations/0002_search_results.sql";
 import searchFilters from "../search-migrations/0003_search_filters.sql";
@@ -212,6 +214,8 @@ export const MIGRATIONS: Migration[] = [
   { name: "0091_memberful_connection_codes.sql", scope: "workspace", sql: memberfulConnectionCodes },
   { name: "0092_room_listeners.sql", scope: "workspace", sql: roomListeners },
   { name: "0093_user_themes.sql", scope: "workspace", sql: userThemes },
+  { name: "0094_join_lines.sql", scope: "room", sql: joinLines },
+  { name: "0095_pending_join_lines.sql", scope: "workspace", sql: pendingJoinLines },
 ];
 
 /**

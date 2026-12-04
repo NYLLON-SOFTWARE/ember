@@ -17,6 +17,7 @@ import { hasLinkable, type PreparedBody } from "@ember/richtext";
 import { statement, type Db, type Statement } from "./db";
 import { fileSigner, type FileUrls } from "./files/addresses";
 import { deletingAllFiles, deletingFilesOf, type AttachedFile } from "./files/blobs";
+import { sortableId } from "./ids";
 import { logEvent, logHuddle, logHuddlesOver, logIndexing, logIndexingEach, logIndexingReplies } from "./room-log";
 import type { IndexedMessage, SearchFacts } from "./search-index";
 
@@ -27,7 +28,8 @@ import type { IndexedMessage, SearchFacts } from "./search-index";
 // bot's message its cards (migrations/0034_message_cards.sql). A reply in a thread names its parent, and shows
 // in the room's timeline only when it was also sent there, and a parent is read with its thread's summary
 // (migrations/0044_threads.sql). A huddle's message keeps what it says of its huddle
-// (migrations/0066_huddle_messages.sql).
+// (migrations/0066_huddle_messages.sql), and a join line says who joined the room
+// (migrations/0094_join_lines.sql).
 
 interface MessageRow {
   id: string;
@@ -73,6 +75,8 @@ interface MessageRow {
    * or missing from a row the search index kept before huddles had messages.
    */
   huddle?: string | null;
+  /** 1 for a join line, 0 for any other message, or missing from a row the search index kept before join lines. */
+  joined?: number;
 }
 
 /** How many replies a message's thread has, and when the newest was written, if it has any. */
@@ -94,6 +98,27 @@ interface BoostRow {
   content: string;
   created_at: string;
 }
+
+/**
+ * Which of the join lines a JSON array lists, each `[creator id, client message id]`, the room has, read
+ * through the index `STORED_CLIENT_MESSAGE_IDS` reads.
+ */
+const STORED_JOIN_LINES = `SELECT creator_id, client_message_id FROM messages
+  WHERE room_id = ? AND (creator_id, client_message_id) IN (SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]') FROM json_each(?))`;
+
+/** What a join line has for text, which a bot or a tab from before join lines reads. */
+export const JOINED_THE_ROOM = "joined the room";
+
+const JOIN_LINE_BODY: StoredBody = { html: `<p>${JOINED_THE_ROOM}</p>`, plainText: JOINED_THE_ROOM, mentions: [] };
+
+/** A join line to write: who joined the room, and when, as their membership records it. */
+export interface JoinLine {
+  user: User;
+  joinedAt: string;
+}
+
+/** The client message id the room keeps a join line by: when its joiner joined, which is theirs alone in the room. */
+export const joinLineKey = (joinedAt: string) => `joined:${joinedAt}`;
 
 /** The ids go as one JSON value, since both backends bind at most 100 values a statement. */
 export const STORED_CLIENT_MESSAGE_IDS = `SELECT client_message_id FROM messages
@@ -143,8 +168,8 @@ const REPLIES_LEFT = `SELECT id, parent_id, deleted, huddle IS NOT NULL AS huddl
   ) AS replies_left
   FROM messages WHERE room_id = ?1 AND id IN (SELECT value FROM json_each(?3))`;
 
-/** Keeps the messages of room `?` a JSON array names for their threads, at a time, without their text, file, cards or huddle, notifying nobody. */
-const KEEP_FOR_THREADS = `UPDATE messages SET body = '', plain_text = '', mentions = '[]', notifies = NULL, attachment = NULL, cards = NULL, huddle = NULL, deleted = 1, updated_at = ?3
+/** Keeps the messages of room `?` a JSON array names for their threads, at a time, without their text, file, cards, huddle or join, notifying nobody. */
+const KEEP_FOR_THREADS = `UPDATE messages SET body = '', plain_text = '', mentions = '[]', notifies = NULL, attachment = NULL, cards = NULL, huddle = NULL, joined = 0, deleted = 1, updated_at = ?3
   WHERE room_id = ?1 AND id IN (SELECT value FROM json_each(?2))`;
 
 /** Numbers changes to the messages of room ?1 a JSON array ?2 names from ?3, in the order it names them. */
@@ -251,6 +276,7 @@ function toMessage(row: MessageRow): Message {
     ...(row.parent_id != null && { parentId: row.parent_id, alsoSent: row.in_room === 1, parentText: row.parent_text ?? "" }),
     ...(thread && { thread }),
     ...(row.huddle != null && { huddle: JSON.parse(row.huddle) as MessageHuddle }),
+    ...(row.joined === 1 && { joined: true as const }),
     ...(row.deleted === 1 && { deleted: true }),
   };
 }
@@ -546,7 +572,8 @@ export class MessageStore {
   async indexable(ids: string[]): Promise<IndexedMessage[]> {
     const rows = await this.db.all<MessageRow>(MESSAGES_WITH_IDS, this.roomId, JSON.stringify(ids));
     return rows.flatMap((row) => {
-      if (row.deleted === 1) return [];
+      // A join line says nothing a search should find, as Slack's aren't found.
+      if (row.deleted === 1 || row.joined === 1) return [];
       const message = JSON.stringify(row);
       return [{ id: row.id, createdAt: row.created_at, text: row.plain_text, message: message.length <= MAX_INDEXED_ROW ? message : null, ...searchFactsOf(row) }];
     });
@@ -672,6 +699,47 @@ export class MessageStore {
     ]);
     const message = { id, clientMessageId, roomId: this.roomId, creator: starter, body: body.html, plainText: body.plainText, mentions: body.mentions, createdAt: now, updatedAt: now, editedAt: null, boosts: [], huddle };
     return { message, seq };
+  }
+
+  /**
+   * Stores the join lines of `lines` the room doesn't have yet, each in its joiner's name, which say
+   * that they joined the room, and answers them with their changes' numbers, in order. They're logged
+   * for nobody: a join line marks no room unread, reaches nobody as a push or a webhook, and isn't
+   * found by a search. Each is kept by its client message id (`joinLineKey`), which is how the room
+   * knows one it has, so a line sent again, as the Workspace's outbox may send one, is written once.
+   */
+  async createJoinLines(lines: JoinLine[], now: string): Promise<Array<{ message: Message; seq: number }>> {
+    // Once each, should the same line be sent twice at once.
+    const keyed = new Map(lines.map(({ user, joinedAt }) => [`${user.id} ${joinLineKey(joinedAt)}`, { user, clientMessageId: joinLineKey(joinedAt) }]));
+    const listed = JSON.stringify([...keyed.values()].map(({ user, clientMessageId }) => [user.id, clientMessageId]));
+    const stored = await this.db.all<{ creator_id: UserId; client_message_id: string }>(STORED_JOIN_LINES, this.roomId, listed);
+    for (const row of stored) keyed.delete(`${row.creator_id} ${row.client_message_id}`);
+    if (keyed.size === 0) return [];
+    const made = [...keyed.values()].map(({ user, clientMessageId }) => ({ id: sortableId(), user, clientMessageId }));
+    const seq = await this.change(
+      (seq) =>
+        made.map(({ id, user, clientMessageId }, index) =>
+          statement(
+            `INSERT INTO messages (id, room_id, client_message_id, creator_id, creator_name, body, plain_text, mentions, created_at, updated_at, change_seq, joined)
+             VALUES (?, ?, ?, ?, ?, ?, ?, '[]', ?, ?, ?, 1)`,
+            id,
+            this.roomId,
+            clientMessageId,
+            user.id,
+            user.name,
+            JOIN_LINE_BODY.html,
+            JOIN_LINE_BODY.plainText,
+            now,
+            now,
+            seq + index,
+          ),
+        ),
+      made.length,
+    );
+    return made.map(({ id, user, clientMessageId }, index) => ({
+      message: { id, clientMessageId, roomId: this.roomId, creator: user, body: JOIN_LINE_BODY.html, plainText: JOIN_LINE_BODY.plainText, mentions: [], createdAt: now, updatedAt: now, editedAt: null, boosts: [], joined: true },
+      seq: seq + index,
+    }));
   }
 
   /**

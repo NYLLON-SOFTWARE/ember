@@ -290,14 +290,15 @@ async function readFrom(env: Env, roomId: RoomId, text: string): Promise<string 
  * A message as the tools answer with it, on a line: when it was written, in UTC, its id, which they take,
  * the thread it's a reply in, unless it's the thread `shown`, how many replies its own thread has, who
  * wrote it, and its text, or its file's name, cut to `longest` characters, or that it was deleted, as one
- * with replies keeps its place for them.
+ * with replies keeps its place for them, or for a join line, who joined.
  */
 function lineOf(message: Message, longest: number, shown?: string): string {
-  const { id, createdAt, creator, plainText, attachment, parentId, thread, deleted } = message;
+  const { id, createdAt, creator, plainText, attachment, parentId, thread, deleted, joined } = message;
   const facts = [`${createdAt.slice(0, 10)} ${createdAt.slice(11, 16)} UTC`, `id ${id}`];
   if (parentId !== undefined && parentId !== shown) facts.push(`a reply in the thread under ${parentId}`);
   if (thread) facts.push(thread.count === 1 ? "1 reply in its thread" : `${thread.count} replies in its thread`);
   if (deleted) return `[${facts.join(", ")}] (This message was deleted.)`;
+  if (joined) return `[${facts.join(", ")}] (${creator.name} joined the room.)`;
   const text = attachment ? `(shares a file, ${plainText})` : plainText.trim();
   return `[${facts.join(", ")}] ${creator.name}: ${text.length > longest ? `${text.slice(0, longest - 1).trimEnd()}…` : text}`;
 }

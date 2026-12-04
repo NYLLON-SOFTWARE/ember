@@ -115,7 +115,7 @@ import { listed, ScheduledMessages, type KeptScheduled } from "./scheduled-messa
 import { searchIndex } from "./search-index";
 import { narrowed, widestOf } from "./special-mentions";
 import { CLOSE_REASONS, closedAtOnce, closeTooLarge, isTooLarge, MAX_ROOM_FRAME_SIZE, RESERVED_CLOSE_CODES } from "./sockets";
-import { MessageStore, type Deletion, type InThread, type PageCursor, type PostedFile, type StoredBody } from "./store";
+import { MessageStore, type Deletion, type InThread, type JoinLine, type PageCursor, type PostedFile, type StoredBody } from "./store";
 import { unfurler } from "./unfurl";
 import { viewersOf, type Viewing } from "./viewing";
 import { workspace, type AssistantAccess, type BotAccess, type OutsideSender, type WebhookAccess } from "./workspace";
@@ -183,6 +183,8 @@ export const EMPTY = "Your message is empty.";
 const HAS_CARDS = "Messages with cards can't be edited.";
 /** Why it changes nothing of a huddle's message that a person edits: the room writes it, and it shows its huddle rather than its text. */
 const OF_A_HUDDLE = "A huddle's message can't be edited.";
+/** Why it changes nothing of a join line that a person edits: the room writes it, and it shows who joined rather than its text. */
+const A_JOIN_LINE = "A join line can't be edited.";
 /** What the room tells a tab running an app older than its protocol, whose messages and edits it refuses. */
 const OUTDATED = "Ember has been updated. Reload the page to keep chatting.";
 /**
@@ -235,7 +237,7 @@ const isOutdated = (ws: WebSocket) => ((ws.deserializeAttachment() as Attachment
  * `LATE_PREVIEW_MS` of `now`.
  */
 function takesLatePreview(message: Message, now: string): boolean {
-  if (message.deleted || message.editedAt !== null || message.attachment || message.cards || message.huddle) return false;
+  if (message.deleted || message.editedAt !== null || message.attachment || message.cards || message.huddle || message.joined) return false;
   return Date.parse(now) - Date.parse(message.createdAt) <= LATE_PREVIEW_MS && !hasPreview(message.body);
 }
 
@@ -892,17 +894,31 @@ export class ChatRoom extends DurableObject<Env> {
    * Posts `markup`, @ember's welcome to someone who has just joined, which mentions them, as the Workspace
    * let @ember in (`Workspace.welcomeInFirstRoom`): as its answers are posted, as a reply, which reaches
    * the room and the person it mentions as any message does, but goes to no bot, so that no webhook, no
-   * agent and not @ember itself answers it. Answers why the room keeps nothing of it, as when it's been
-   * deleted, or has heard that @ember left it, after the Workspace checked, or else null.
+   * agent and not @ember itself answers it. Their join line, `joined`, when the room is to show one,
+   * comes first, as Slack says who joined before anyone welcomes them, and the Workspace's outbox finds
+   * it written already. Answers why the room keeps nothing of the welcome, as when it's been deleted, or
+   * has heard that @ember left it, after the Workspace checked, or else null.
    */
-  async postWelcome(roomId: RoomId, { bot, authorizedAt }: BotAccess, markup: string): Promise<string | null> {
+  async postWelcome(roomId: RoomId, { bot, authorizedAt }: BotAccess, markup: string, joined: JoinLine | null = null): Promise<string | null> {
     return this.serially(async () => {
       if (await this.isDeleted()) return "the room is gone";
+      const store = this.storeFor(roomId);
+      if (joined) await this.writeJoinLines(store, [joined]);
       if (await this.revocationsFor(roomId).refuse([bot.id], authorizedAt)) return answererGone(bot.id);
       const body = await this.prepare(markup);
       if (typeof body === "string") return body;
-      await this.create(this.storeFor(roomId), bot, crypto.randomUUID(), body, new Date().toISOString(), { kind: "reply" });
+      await this.create(store, bot, crypto.randomUUID(), body, new Date().toISOString(), { kind: "reply" });
       return null;
+    });
+  }
+
+  /**
+   * Writes the join lines of `lines` the room doesn't have yet, as the Workspace's outbox sends them
+   * (`Workspace.deliverJoinLines`), and tells everyone in the room. A room deleted since keeps none.
+   */
+  async postJoinLines(roomId: RoomId, lines: JoinLine[]): Promise<void> {
+    return this.serially(async () => {
+      if (!(await this.isDeleted())) await this.writeJoinLines(this.storeFor(roomId), lines);
     });
   }
 
@@ -1279,6 +1295,7 @@ export class ChatRoom extends DurableObject<Env> {
         if (isOutdated(ws)) return this.send(ws, { type: "error", message: OUTDATED, failed: frame.type });
         if (message.cards) return this.send(ws, { type: "error", message: HAS_CARDS, failed: frame.type });
         if (message.huddle) return this.send(ws, { type: "error", message: OF_A_HUDDLE, failed: frame.type });
+        if (message.joined) return this.send(ws, { type: "error", message: A_JOIN_LINE, failed: frame.type });
         const body = await this.prepare(frame.body);
         if (typeof body === "string") return this.send(ws, { type: "error", message: body, failed: frame.type });
         await this.edit(store, message, body, now);
@@ -1553,6 +1570,15 @@ export class ChatRoom extends DurableObject<Env> {
     // A reply in a huddle's thread is counted in the list of the huddles that are over, once it is.
     if (inThread?.parent.huddle) couriers.huddles.deliver();
     return message;
+  }
+
+  /**
+   * Stores the join lines of `lines` the room doesn't have yet (`MessageStore.createJoinLines`) and tells
+   * everyone in the room of each. Nothing goes to the Workspace or the search index, since a join line
+   * marks no room unread, notifies nobody, and isn't found by a search.
+   */
+  private async writeJoinLines(store: MessageStore, lines: JoinLine[]): Promise<void> {
+    for (const created of await store.createJoinLines(lines, new Date().toISOString())) this.broadcast({ type: "message.created", ...created });
   }
 
   /**
