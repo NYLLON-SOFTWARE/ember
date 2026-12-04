@@ -80,6 +80,8 @@ describe("Top bar", () => {
     const { bar } = showBar();
     const icons = Object.fromEntries(within(bar).getAllByRole("button").map((button) => [button.getAttribute("aria-label") ?? button.textContent, button.querySelector("svg")?.classList[0]]));
     expect(icons).toEqual({ Back: "iconoir-arrow-left", Forward: "iconoir-arrow-right", History: "iconoir-clock", "Search Analytical Engines": "iconoir-search" });
+    // Search's icon keeps Iconoir's 1.5, which only the rail's own icons draw bolder.
+    expect(screen.getByRole("button", { name: "Search Analytical Engines" }).querySelector("svg")).toHaveAttribute("stroke-width", "1.5");
   });
 
   it("draws the icon an administrator chose for Search in the field", () => {

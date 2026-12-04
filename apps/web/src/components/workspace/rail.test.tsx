@@ -117,6 +117,9 @@ describe("Rail", () => {
     // Its lines 1.5px wide at 20px, as Slack's, where Iconoir's 1.5 on its 24px grid draws 1.25px.
     expect(tile!.querySelector("svg")).toHaveAttribute("stroke-width", "1.8");
     expect(screen.getByRole("button", { name: "Activity" }).querySelector("svg")).toHaveAttribute("stroke-width", "1.8");
+    // The round buttons at its foot keep Iconoir's 1.5, as the top bar's and the menus' icons do.
+    expect(screen.getByRole("button", { name: "Pause notifications" }).querySelector("svg")).toHaveAttribute("stroke-width", "1.5");
+    expect(screen.getByRole("button", { name: "Appearance: System" }).querySelector("svg")).toHaveAttribute("stroke-width", "1.5");
     expect(label).toHaveTextContent("Home");
     expect(home).not.toHaveAttribute("data-item");
   });

@@ -21,13 +21,13 @@ interface Props {
   slot: NavigationSlot;
   /** The icon's width and height in pixels. */
   size: number;
-  /** How wide the slot's own icon draws its lines, on Iconoir's 24px grid, rather than its 1.5; an icon an administrator chose is drawn as it is. */
+  /** How wide the slot's own icon draws its lines, on Iconoir's 24px grid, Iconoir's 1.5 unless given; an icon an administrator chose is drawn as it is. */
   strokeWidth?: number;
   className?: string;
 }
 
 /** `icon` as one of the rail's buttons or an appearance mode draws it, or `slot`'s own for null. */
-export function SlotIcon({ slot, icon, size, strokeWidth, className }: Props & { icon: RoomIconName | null }) {
+export function SlotIcon({ slot, icon, size, strokeWidth = 1.5, className }: Props & { icon: RoomIconName | null }) {
   const Own = OWN_ICONS[slot];
   return icon ? <RoomIcon icon={icon} size={size} className={className} /> : <Own strokeWidth={strokeWidth} className={className} />;
 }
