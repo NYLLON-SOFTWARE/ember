@@ -1023,6 +1023,25 @@ describe("@ember's answer", () => {
     expect(answer.firstLink).toBe("https://example.com/guide");
   });
 
+  it("ends a block at its closing fence though a citation follows on the fence's line, as GPT cites a card's page, and shows the citation under its words", () => {
+    const cited = "([example.com](https://example.com/news))";
+    // Last in the answer, where CommonMark would read the fence's line as more of the block's code.
+    expect(answerOf(`The headline is urgent.\n\n${slackBlock(STATUS)} ${cited}`)).toEqual({ markup: markdownHtml(`The headline is urgent.\n\n${cited}`), cards: [STATUS_CARD], firstLink: null });
+    // Words after it, and a block after them that ends as CommonMark's do, which the first would otherwise run on into.
+    const checks = { attachments: [{ color: "good", title: "Checks", text: "All green" }] };
+    const tildes = `~~~slack\n${JSON.stringify(STATUS)}\n~~~  ${cited}\nAsk me again tomorrow.`;
+    const answer = answerOf(`Two cards:\n\n${tildes}\n\n${slackBlock(checks)}`, [], ["News at https://example.com/news"]);
+    expect(answer.markup).toBe(markdownHtml(`Two cards:\n\n${cited}\nAsk me again tomorrow.`));
+    expect(answer.cards).toEqual([STATUS_CARD, { source: "attachment", color: "good", parts: [{ kind: "title", text: "Checks" }, { kind: "text", html: "<p>All green</p>" }] }]);
+    expect(answer.firstLink).toBe("https://example.com/news");
+    // A block that stays code ends at that fence too, and the citation shows after it.
+    const broken = '```slack\n{ "blocks": [ }\n```';
+    expect(answerOf(`Here:\n\n${broken} ${cited}`)).toEqual({ markup: markdownHtml(`Here:\n\n${broken}\n${cited}`), cards: [], firstLink: null });
+    // Another language's block is CommonMark's, run on to the end.
+    const other = `Here:\n\n${slackBlock(STATUS, "json")} ${cited}\n\nMore.`;
+    expect(answerOf(other)).toEqual({ markup: markdownHtml(other), cards: [], firstLink: null });
+  });
+
   it("leaves a block as the code it's written as when its payload doesn't parse or posts no card the room keeps, or it's another language's, or in a list or a quote", () => {
     const blocks = [
       '```slack\n{ "blocks": [ }\n```',

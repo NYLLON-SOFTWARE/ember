@@ -9,6 +9,7 @@ import { anchor, escapeText, linkHref } from "../bots/mrkdwn";
 import { payloadOf, slackMessage } from "../bots/slack";
 import { keptCards } from "../cards";
 import { isOnHost } from "../unfurl";
+import { CARD_FENCES, endsMidLine, isCardsBlock } from "./card-fences";
 import { MAX_SOURCES, type Question, type RefusalReason, type Source, type Turn } from "./gateway";
 
 // What @ember and the AI agents ask their models when someone asks them something, and what they answer
@@ -209,6 +210,9 @@ interface Fetchable {
 
 const markdown = new Marked({ gfm: true }, MARKDOWN_LIMITS);
 
+/** The Markdown an answer is written in, as it's read for its cards, whose ```slack blocks end at their first fence (`CARD_FENCES`). */
+const cardsMarkdown = new Marked({ gfm: true }, MARKDOWN_LIMITS, CARD_FENCES);
+
 /** The most characters of a page's title that its link among an answer's sources shows. */
 const MAX_SOURCE_TITLE_LENGTH = 80;
 
@@ -259,28 +263,25 @@ function fetchableIn(written: readonly string[], sources: readonly Source[], own
   return { picture, preview: (url) => picture(url) && !isOnHost(url, ownHosts) };
 }
 
-/** The language of a fenced code block in which an answer writes a Slack payload, for its cards. */
-const CARDS_LANGUAGE = "slack";
-
 /**
  * The Markdown answer `text` writes outside its ```slack blocks, its prose, and the cards of the Slack
  * payloads they hold, as a bot's webhook posts them (`slackMessage`), with only the pictures that are
- * `fetchable`. A payload's own text goes, as the prose is the answer's text. A block whose payload
- * doesn't parse, or posts no card the room keeps, stays the code it's written as, as does one inside a
- * list or a quote.
+ * `fetchable`. A payload's own text goes, as the prose is the answer's text. A block ends at its first
+ * fence, even with words after it on its line, which the prose has after it (`CARD_FENCES`). A block
+ * whose payload doesn't parse, or posts no card the room keeps, stays the code it's written as, as does
+ * one inside a list or a quote.
  */
 function cardsIn(text: string, fetchable: Fetchable): { prose: string; cards: Card[] } {
-  const tokens = markdown.lexer(text);
-  const posted = tokens.map((token) => (token.type === "code" && languageOf(token.lang) === CARDS_LANGUAGE ? slackCardsOf(token.text, fetchable) : null));
-  if (posted.every((cards) => cards === null)) return { prose: text, cards: [] };
+  const tokens = cardsMarkdown.lexer(text);
+  const posted = tokens.map((token) => (isCardsBlock(token) ? slackCardsOf(token.text, fetchable) : null));
+  const midLine = tokens.map((token, index) => endsMidLine(token, tokens[index + 1]));
+  if (posted.every((cards) => cards === null) && !midLine.includes(true)) return { prose: text, cards: [] };
   // The lexer's blocks are the text as it's written, a block at a time. A blank line in place of each
-  // payload keeps the blocks around it apart, as a line after a paragraph or a table would join it.
-  const prose = tokens.map(({ raw }, index) => (posted[index] === null ? raw : "\n\n")).join("");
+  // payload keeps the blocks around it apart, as a line after a paragraph or a table would join it, and a
+  // line break after a block that stays code, where it ended mid-line, ends it there as it's shown too.
+  const prose = tokens.map(({ raw }, index) => (posted[index] !== null ? "\n\n" : midLine[index] ? `${raw}\n` : raw)).join("");
   return { prose, cards: posted.flatMap((cards) => cards ?? []) };
 }
-
-/** A fenced code block's language: the first word after its fence, in lowercase, as `slack` in ```Slack json. */
-const languageOf = (info: string | undefined) => (info ?? "").trim().split(/\s/)[0]?.toLowerCase();
 
 /**
  * The cards the Slack payload `json` posts, with only the pictures that are `fetchable`, or null when it
