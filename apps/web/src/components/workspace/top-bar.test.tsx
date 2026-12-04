@@ -59,12 +59,13 @@ const controls = (bar: HTMLElement) => within(bar).getAllByRole("button").map((b
 afterEach(() => history.replaceState(null, "", "/"));
 
 describe("Top bar", () => {
-  it("puts Back, Forward and History at the end of the sidebar's column, and the search field across the page's", () => {
+  it("puts Back, Forward and History at the end of the sidebar's column, and the search field across the page's, as big as Slack's, and for fingers", () => {
     const { bar } = showBar();
     expect(controls(bar)).toEqual(["Back", "Forward", "History", "Search Analytical Engines"]);
     expect(bar).toHaveClass("h-top-bar", "border-b", "bg-surface", "grid-cols-[calc(var(--spacing-rail)+env(safe-area-inset-left))_var(--spacing-sidebar)_minmax(0,1fr)]");
     expect(screen.getByRole("button", { name: "History" }).parentElement).toHaveClass("col-start-2", "justify-end");
-    expect(screen.getByRole("button", { name: "Search Analytical Engines" })).toHaveClass("flex-1", "rounded-[9px]", "bg-field");
+    expect(screen.getByRole("button", { name: "History" })).toHaveClass("size-[26px]", "rounded-[4px]", "touch:size-11");
+    expect(screen.getByRole("button", { name: "Search Analytical Engines" })).toHaveClass("flex-1", "h-7", "rounded-sm", "bg-field", "touch:h-11");
   });
 
   it("is left out at 900px and below and on a phone in landscape, where the drawer or the rail has Search, and leaves out Back and Forward for fingers, which have their own way back", () => {
@@ -120,7 +121,7 @@ describe("Ask @ember", () => {
     expect(controls(bar)).toEqual(["Back", "Forward", "History", "Search Analytical Engines", "Ask @ember"]);
     const ask = screen.getByRole("button", { name: "Ask @ember" });
     expect(ask.querySelector("img")).toHaveAttribute("src", "/assistant-avatar.svg");
-    expect(ask).toHaveClass("size-[34px]", "border", "touch:size-11");
+    expect(ask).toHaveClass("size-7", "border", "touch:size-11");
     await user.click(ask);
     expect(onAskEmber).toHaveBeenCalledOnce();
   });

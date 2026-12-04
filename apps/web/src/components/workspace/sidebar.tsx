@@ -21,9 +21,9 @@ import { PausedMark } from "./paused-mark";
 import { OpenSearchContext } from "./search-box";
 import { UserAvatar } from "./user-avatar";
 
-/** A row of the list, a room's or a DM's. */
+/** A row of the list, a room's or a DM's: 28px tall, with 15px words, one under another, as Slack's are, and 44px for fingers. */
 const ROW =
-  "flex min-h-9 items-center gap-2.5 rounded-lg px-[9px] py-[7px] text-sm leading-[22px] text-foreground no-underline touch:min-h-11 hover:bg-hover aria-[current=page]:bg-hover aria-[current=page]:font-semibold";
+  "flex min-h-7 items-center gap-2.5 rounded-sm px-[9px] py-[3px] text-[15px] leading-[22px] text-foreground no-underline touch:min-h-11 hover:bg-hover aria-[current=page]:bg-hover aria-[current=page]:font-semibold";
 
 /** A muted row's name, dimmed, as Slack dims a muted channel's, but under the pointer and while it's open. */
 const MUTED = "text-muted-foreground hover:text-foreground aria-[current=page]:text-foreground";
@@ -216,13 +216,13 @@ export function Sidebar({
     );
   };
   return (
-    <div ref={scrollerRef} data-on-frame className="flex h-full flex-col gap-3.5 overflow-y-auto overflow-x-hidden bg-surface px-3 pt-5 pb-[max(20px,env(safe-area-inset-bottom))] [scrollbar-gutter:stable] narrow:px-2 max-md:gap-4 max-md:px-2.5 max-md:pt-4 max-md:pb-[max(16px,env(safe-area-inset-bottom))]">
+    <div ref={scrollerRef} data-on-frame className="flex h-full flex-col gap-3.5 overflow-y-auto overflow-x-hidden bg-surface px-2 pt-5 pb-[max(20px,env(safe-area-inset-bottom))] [scrollbar-gutter:stable] max-md:gap-4 max-md:px-2.5 max-md:pt-4 max-md:pb-[max(16px,env(safe-area-inset-bottom))]">
       {/* The workspace's heading, as an hgroup, HTML's element for a heading and its tagline. At 900px and
           below the drawer's close button sits at the end of the name's row, and the tagline keeps clear of it
           too. A long name wraps rather than running under the sidebar's edge, and so does a tagline in a
           narrower sidebar or wider letters than its length allows for. */}
       <hgroup className="px-1.5 max-md:pr-10">
-        <h2 className="flex min-h-7 items-center gap-2 text-[17px] leading-6 font-[650] wrap-anywhere">{workspaceName}</h2>
+        <h2 className="flex min-h-7 items-center gap-2 text-[18px] leading-6 font-extrabold wrap-anywhere">{workspaceName}</h2>
         {tagline && <p className="text-[13px] leading-[18px] text-muted-foreground wrap-anywhere">{tagline}</p>}
       </hgroup>
       <DrawerSearchField workspaceName={workspaceName} />
@@ -239,7 +239,7 @@ export function Sidebar({
         <span id={mutedId} hidden>
           Muted
         </span>
-        <div ref={listRef} {...listProps} className={cn("flex flex-col gap-[3px]", moving && "select-none")}>
+        <div ref={listRef} {...listProps} className={cn("flex flex-col", moving && "select-none")}>
           {grouped.loose.map((room) => roomRow(room))}
           {grouped.sections.map(({ section, rooms }) => {
             const isFolded = folded.has(section.id);
@@ -258,8 +258,8 @@ export function Sidebar({
         </p>
       </section>
 
-      <section aria-labelledby="directs-heading" className="flex flex-col gap-[3px]">
-        <div className="mb-[5px] flex items-center gap-2 px-[9px] text-xs font-medium text-muted-foreground">
+      <section aria-labelledby="directs-heading" className="flex flex-col">
+        <div className="mb-2 flex items-center gap-2 px-[9px] text-xs font-medium text-muted-foreground">
           <h3 id="directs-heading">DMs</h3>
           <a
             href={NEW_DIRECT_PATH}
@@ -308,7 +308,7 @@ interface SectionRoomsProps {
 function SectionRooms({ section, folded, onFold, children }: SectionRoomsProps) {
   const nameId = useId();
   return (
-    <div role="group" aria-labelledby={nameId} className="mt-3 flex flex-col gap-[3px] first:mt-0">
+    <div role="group" aria-labelledby={nameId} className="mt-3 flex flex-col first:mt-0">
       <h3>
         <button
           type="button"
@@ -370,7 +370,7 @@ function AgentsRow({ count, open, onOpen }: { count: number; open: boolean; onOp
         aria-haspopup="dialog"
         aria-expanded={open}
         onClick={(event) => onOpen(event.currentTarget)}
-        className="flex min-h-7 w-full cursor-pointer items-center gap-2 rounded-lg px-[9px] text-start text-xs font-medium text-muted-foreground touch:min-h-11 hover:bg-hover hover:text-foreground aria-expanded:bg-hover aria-expanded:text-foreground"
+        className="flex min-h-7 w-full cursor-pointer items-center gap-2 rounded-sm px-[9px] text-start text-xs font-medium text-muted-foreground touch:min-h-11 hover:bg-hover hover:text-foreground aria-expanded:bg-hover aria-expanded:text-foreground"
       >
         <span>Available Agents</span>
         <span aria-hidden="true" className="grid h-[18px] min-w-[18px] place-items-center rounded-full bg-foreground/8 px-1.5 text-[11px] leading-none font-semibold tabular-nums text-message-muted">

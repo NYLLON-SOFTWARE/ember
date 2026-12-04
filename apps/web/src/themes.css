@@ -571,8 +571,8 @@
   background: transparent;
 }
 
-/* The open room, and the page the rail marks: a pill that stands up off the frame. */
-:root[data-theme] [data-on-frame] [data-item]:is([aria-current="page"], [aria-pressed="true"]) {
+/* The open room, and the page the rail marks, by the tile round its icon: a pill that stands up off the frame. */
+:root[data-theme] [data-on-frame] [data-item]:is([aria-current="page"], [aria-pressed="true"], :is([aria-current="page"], [aria-pressed="true"]) > *) {
   --foreground: var(--theme-current-ink);
   --muted-foreground: color-mix(in srgb, var(--theme-current-ink) 62%, transparent);
   /* What presence dots are cut out of. */
@@ -751,7 +751,7 @@
 }
 
 /* Notebook (Sand): the open room is marked by a ribbon of the accent, and headings are set in a serif. */
-:root[data-theme="sand"] [data-on-frame] [data-item][aria-current="page"] {
+:root[data-theme="sand"] [data-on-frame] [data-item]:is([aria-current="page"], [aria-current="page"] > *) {
   box-shadow: inset 3px 0 0 var(--theme-accent), var(--theme-current-shadow);
   border-radius: 4px 8px 8px 4px;
 }

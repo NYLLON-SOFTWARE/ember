@@ -65,12 +65,14 @@ describe("Rail", () => {
     const { rerender } = render(railAt("home", activityOff, grace, () => {}, "0.2"));
     const admin = screen.getByRole("link", { name: "Admin" });
     expect(admin).toHaveAccessibleDescription("Ember 0.2 is available");
-    const dot = admin.lastElementChild;
+    // On the tile round the icon, by the icon's corner.
+    const tile = admin.firstElementChild!;
+    const dot = tile.lastElementChild;
     expect(dot).toHaveAttribute("aria-hidden", "true");
-    expect(dot).toHaveClass("absolute", "rounded-full", "border-2", "border-surface", "bg-foreground");
+    expect(dot).toHaveClass("absolute", "top-[5px]", "right-[5px]", "rounded-full", "border-2", "border-surface", "bg-foreground");
     rerender(railAt("home", activityOff, grace));
     expect(admin).not.toHaveAccessibleDescription();
-    expect(admin.lastElementChild).toHaveTextContent("Admin");
+    expect(tile.children).toHaveLength(1);
   });
 
   it("marks Admin with a dot while reports are open too, saying how many", () => {
@@ -91,11 +93,25 @@ describe("Rail", () => {
     const { rerender } = render(rail(1));
     const admin = screen.getByRole("link", { name: "Admin" });
     expect(admin).toHaveAccessibleDescription("1 open report");
-    expect(admin.lastElementChild).toHaveClass("absolute", "rounded-full", "bg-foreground");
+    expect(admin.firstElementChild!.lastElementChild).toHaveClass("absolute", "rounded-full", "bg-foreground");
     rerender(rail(3, "0.2"));
     expect(admin).toHaveAccessibleDescription("Ember 0.2 is available. 3 open reports");
     rerender(rail(0));
     expect(admin).not.toHaveAccessibleDescription();
+  });
+
+  it("draws each link as Slack's rail does: its icon in a 36px tile, which the page shown fills, and its name in bold under the tile", () => {
+    render(railAt("home"));
+    const home = screen.getByRole("link", { name: "Home" });
+    expect(home).toHaveAttribute("aria-current", "page");
+    expect(home).toHaveClass("w-[52px]", "flex-col", "gap-1", "text-[11px]", "font-bold", "aria-[current=page]:text-foreground");
+    const [tile, label] = home.children;
+    // The tile is what a theme marks as open, as it does the open room's row.
+    expect(tile).toHaveAttribute("data-item");
+    expect(tile).toHaveClass("size-9", "rounded-md", "group-hover:bg-hover", "group-aria-[current=page]:bg-hover");
+    expect(tile!.querySelector("svg")).toHaveClass("size-5");
+    expect(label).toHaveTextContent("Home");
+    expect(home).not.toHaveAttribute("data-item");
   });
 
   it("titles the logo with the workspace's name", () => {
@@ -215,7 +231,8 @@ describe("Activity filter", () => {
 
     rerender(railAt("home", { ...activityOff, on: true, onToggle }));
     expect(activity).toHaveAttribute("aria-pressed", "true");
-    expect(activity).toHaveClass("aria-pressed:bg-hover", "aria-pressed:text-foreground");
+    expect(activity).toHaveClass("aria-pressed:text-foreground");
+    expect(activity.firstElementChild).toHaveClass("group-aria-pressed:bg-hover");
   });
 
   it("counts unread conversations in a pill at its corner, hidden at none", () => {
@@ -296,9 +313,9 @@ describe("Navigation icons", () => {
     render(<AccountContext value={account}>{railAt("home", activityOff, { ...ada, administrator: true })}</AccountContext>);
     const icon = (name: string) => screen.getByRole(name === "Activity" ? "button" : "link", { name }).querySelector("[data-icon], svg");
     expect(icon("Home")).toHaveAttribute("data-icon", "coffee");
-    expect(icon("Home")).toHaveStyle({ maskImage: "url(/lucide/icons/coffee.svg)", width: "22px", height: "22px" });
+    expect(icon("Home")).toHaveStyle({ maskImage: "url(/lucide/icons/coffee.svg)", width: "20px", height: "20px" });
     expect(icon("Search")).toHaveStyle({ maskImage: "url(/iconoir/icons/solid/heart.svg)" });
-    expect(icon("DMs")).toHaveClass("iconoir-multi-bubble", "size-[22px]");
+    expect(icon("DMs")).toHaveClass("iconoir-multi-bubble", "size-5");
     expect(icon("Activity")).toHaveClass("iconoir-bell");
     expect(icon("Admin")).toHaveClass("iconoir-box");
   });

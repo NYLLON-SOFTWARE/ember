@@ -528,8 +528,8 @@ describe("Huddles, over the rooms", () => {
     expect(row.previousElementSibling).toBe(screen.getByRole("button", { name: "Search Ember" }));
     expect(row.previousElementSibling?.previousElementSibling?.tagName).toBe("HGROUP");
     expect(row.nextElementSibling).toBe(screen.getByRole("region", { name: "Rooms" }));
-    // As tall as a room's row, and for a fingertip.
-    expect(row).toHaveClass("min-h-9", "touch:min-h-11");
+    // As a room's row is: 28px tall with 15px words, as Slack's are, and 44px for a fingertip.
+    expect(row).toHaveClass("min-h-7", "text-[15px]", "touch:min-h-11");
 
     await userEvent.click(row);
     expect(location.pathname).toBe("/huddles");
