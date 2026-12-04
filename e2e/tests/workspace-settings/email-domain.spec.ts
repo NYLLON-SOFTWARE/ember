@@ -57,21 +57,22 @@ test.describe("Join with an email domain", () => {
     const card = page.getByRole("region", { name: "Email domain" });
     const emailDomain = card.getByRole("switch", { name: "Email domain" });
     await expect(emailDomain).not.toBeChecked();
+    await expect(emailDomain).toBeDisabled();
     await expect(emailDomain).toHaveAccessibleDescription(
-      "People with an email address at your domains join with a link Ember emails them. Ember can't send email yet, so turning this on sets that up first.",
+      "People with an email address at your domains join with a link Ember emails them. Set up email first to turn this on.",
     );
-    // Ember can't send email yet, so turning it on sets that up first.
+    // Ember can't send email yet, so follow Set up email to the Email tab in Admin first.
+    await card.getByRole("link", { name: "Set up email" }).click();
+    const emailPanel = page.getByRole("region", { name: "Email", exact: true });
+    await emailPanel.getByRole("radio", { name: "Resend" }).check();
+    await emailPanel.getByRole("textbox", { name: "API key" }).fill(RESEND_KEY);
+    await emailPanel.getByRole("textbox", { name: "From" }).fill(FROM);
+    await emailPanel.getByRole("button", { name: "Save changes" }).click();
+    await expect(emailPanel).toContainText(`Ember sends email from ${FROM} with Resend.`);
+
+    await page.getByRole("link", { name: "Membership" }).click();
+    await expect(emailDomain).toBeEnabled();
     await emailDomain.click();
-    const setup = page.getByRole("dialog", { name: "Set up email" });
-    await setup.getByRole("radio", { name: "Resend" }).check();
-    await setup.getByRole("button", { name: "Continue" }).click();
-    await page.getByRole("textbox", { name: "API key" }).fill(RESEND_KEY);
-    await page.getByRole("button", { name: "Continue" }).click();
-    await page.getByRole("textbox", { name: "From" }).fill(FROM);
-    await page.getByRole("button", { name: "Continue" }).click();
-    await expect(page.getByRole("dialog").getByRole("status")).toHaveText(/^Sent to /);
-    await page.getByRole("button", { name: "Done" }).click();
-    await expect(page.getByRole("dialog")).toBeHidden();
     // It can't be on without a domain either, so then it opens the list, and saving that turns it on.
     await card.getByRole("textbox", { name: "Add a domain" }).fill(`@${DOMAIN.toUpperCase()}`);
     await card.getByRole("button", { name: "Add", exact: true }).click();

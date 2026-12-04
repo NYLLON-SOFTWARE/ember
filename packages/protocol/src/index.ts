@@ -805,7 +805,7 @@ export interface WorkspaceSettings {
    * network stand in for the check.
    */
   turnstile: "secret" | "saved" | null;
-  /** How Ember sends email, which Membership's Email card shows administrators. */
+  /** How Ember sends email, which Admin's Email tab shows administrators. */
   email: EmailSettings;
   /** The invitations no one has accepted yet, newest first, for administrators, and none for anyone else. */
   invitations: EmailInvitation[];
@@ -884,7 +884,7 @@ export interface EmailSettings {
   provider: EmailProvider | null;
   /**
    * Where Resend's API key comes from: the deployment's secret `RESEND_API_KEY`, which takes the place
-   * of any other, the one an administrator gave Ember in Membership's Set up email, or null for none.
+   * of any other, the one an administrator gave Ember under Email in Admin, or null for none.
    */
   resendKey: "secret" | "saved" | null;
   /** Whether the Worker has Cloudflare Email Service's `EMAIL` binding, which sends while Ember has no Resend API key. */
@@ -950,7 +950,7 @@ export function parseTurnstileKeysChange(data: unknown): TurnstileKeysChange | {
 }
 
 /** Why Ember can't send email while it has neither a Resend API key nor Cloudflare's binding. */
-export const CANT_SEND_EMAIL = "Ember can't send email yet. An administrator can set it up under Email in Membership.";
+export const CANT_SEND_EMAIL = "Ember can't send email yet. An administrator can set it up under Email in Admin.";
 
 /** The longest Resend API key Ember takes, which goes in a header of each request to Resend. */
 const MAX_RESEND_API_KEY_LENGTH = 256;
@@ -964,7 +964,7 @@ export function resendApiKeyOf(text: string): string | null {
   return apiKey.length <= MAX_RESEND_API_KEY_LENGTH && /^re_[\x21-\x7e]+$/.test(apiKey) ? apiKey : null;
 }
 
-/** What `PUT /api/account/resend_api_key` gives Ember, as Set up email sends it: `{ apiKey }`, or why it can't be one. */
+/** What `PUT /api/account/resend_api_key` gives Ember, as Admin's Email tab sends it: `{ apiKey }`, or why it can't be one. */
 export function parseResendApiKey(data: unknown): { apiKey: string } | string {
   const apiKey = isJsonObject(data) && typeof data.apiKey === "string" ? resendApiKeyOf(data.apiKey) : null;
   return apiKey === null ? RESEND_API_KEY_REFUSED : { apiKey };
@@ -1079,7 +1079,7 @@ export const EMAIL_DOMAINS_REFUSED = `Email domains must be a list of at most ${
 export const NO_EMAIL_DOMAINS = "Add a domain whose email addresses can join.";
 
 /** Why Email domain can't be turned on while Ember can't send email, since it emails people the links they join with. */
-export const EMAIL_DOMAIN_NEEDS_EMAIL = "Email domain emails people a link to join with, so Ember has to send email first. Set up email in Membership.";
+export const EMAIL_DOMAIN_NEEDS_EMAIL = "Email domain emails people a link to join with, so Ember has to send email first. Set up email under Email in Admin.";
 
 /**
  * Domains anyone can have an email address at, for free, which Email domain warns would let almost

@@ -28,7 +28,7 @@ const as = (session?: Session | null): Record<string, string> => (session ? { Co
 
 const emailSettings = async (session: Session) => ((await (await api("/api/account", { headers: as(session) })).json()) as WorkspaceSettings).email;
 
-/** Gives the workspace the From address `emailFrom` as `session`, as the Email card's Save does. */
+/** Gives the workspace the From address `emailFrom` as `session`, as Admin's Email tab's Save changes does. */
 const giveFrom = (session: Session | null, emailFrom: unknown) => api("/api/account", { method: "PATCH", headers: as(session), body: JSON.stringify({ emailFrom }) });
 
 /** Gives the workspace the From address `emailFrom` as `administrator`, which has to work. */
@@ -86,16 +86,16 @@ const sendingOnly = () => Response.json({ statusCode: 401, name: "restricted_api
 /** Stands in for Resend's API as a key that can only send has it: refused the domains, but sending. */
 const fakeSendingKey = () => fakeResend((url) => (url.endsWith("/domains") ? sendingOnly() : Response.json({ id: crypto.randomUUID() })));
 
-/** Gives Ember the Resend API key `apiKey` as `session`, as Set up email does. */
+/** Gives Ember the Resend API key `apiKey` as `session`, as Admin's Email tab does. */
 const giveResendKey = (session: Session | null, apiKey: unknown) => api("/api/account/resend_api_key", { method: "PUT", headers: as(session), body: JSON.stringify({ apiKey }) });
 
-/** Takes Ember's Resend API key away as `session`, as Set up email does when Cloudflare Email Service is chosen. */
+/** Takes Ember's Resend API key away as `session`, as Admin's Email tab does when Cloudflare Email Service is chosen. */
 const forgetResendKey = (session: Session | null) => api("/api/account/resend_api_key", { method: "DELETE", headers: as(session) });
 
 /** How a workspace sends email from `from` with the Resend API key an administrator gave it. */
 const withSavedKey = (from: string | null): EmailSettings => ({ provider: "resend", resendKey: "saved", cloudflare: true, from });
 
-/** Asks, as `session`, whether `domain` is onboarded to Cloudflare Email Sending, as Set up email's From step does. */
+/** Asks, as `session`, whether `domain` is onboarded to Cloudflare Email Sending, as Admin's Email tab does. */
 const checkDomain = (session: Session | null, domain: unknown) =>
   api("/api/account/sending_domain_checks", { method: "POST", headers: as(session), body: JSON.stringify({ domain }) });
 
@@ -554,7 +554,7 @@ describe("Sending email", () => {
     await expectRefused(
       await sendTest(administrator),
       502,
-      "Resend doesn't take Ember's API key anymore. Make another under API Keys in Resend, and give it to Ember under Email in Membership.",
+      "Resend doesn't take Ember's API key anymore. Make another under API Keys in Resend, and give it to Ember under Email in Admin.",
     );
   });
 });
