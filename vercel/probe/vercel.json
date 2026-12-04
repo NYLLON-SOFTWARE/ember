@@ -4,8 +4,7 @@
   "outputDirectory": "public",
   "functions": {
     "api/*.ts": {
-      "maxDuration": 800,
-      "memory": 1024
+      "maxDuration": 800
     }
   },
   "daemons": {

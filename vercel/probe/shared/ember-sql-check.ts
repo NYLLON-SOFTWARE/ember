@@ -2,7 +2,7 @@ import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Client, InStatement } from "@libsql/client";
-import { summarize, type SummaryStats } from "./stats";
+import { summarize, type SummaryStats } from "./stats.js";
 
 export interface EmberSqlCheckReport {
   ok: boolean;

@@ -9,9 +9,9 @@ import {
   recentProbeEvents,
   StaleLeaseError,
   writeProbeMessageFenced,
-} from "../shared/db";
-import { isAuthorized } from "../shared/protocol";
-import { RedisStreamsRelay } from "../shared/redis";
+} from "../shared/db.js";
+import { isAuthorized } from "../shared/protocol.js";
+import { RedisStreamsRelay } from "../shared/redis.js";
 
 const instanceId = `api-${(process.env.VERCEL_DEPLOYMENT_ID ?? "local").slice(0, 8)}-${randomUUID().slice(0, 8)}`;
 const instanceBootAt = Date.now();

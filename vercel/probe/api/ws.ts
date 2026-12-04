@@ -1,8 +1,8 @@
 import http from "node:http";
 import { WebSocketServer } from "ws";
-import { ProbeGateway } from "../shared/gateway";
-import { isAuthorized } from "../shared/protocol";
-import { RedisStreamsRelay } from "../shared/redis";
+import { ProbeGateway } from "../shared/gateway.js";
+import { isAuthorized } from "../shared/protocol.js";
+import { RedisStreamsRelay } from "../shared/redis.js";
 
 let gateway: ProbeGateway | null = null;
 

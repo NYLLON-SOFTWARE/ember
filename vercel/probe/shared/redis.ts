@@ -1,5 +1,5 @@
 import Redis from "ioredis";
-import type { RelayInMessage, RelayOutMessage } from "./protocol";
+import type { RelayInMessage, RelayOutMessage } from "./protocol.js";
 
 export const STREAM_IN = "probe:in";
 export const streamOutOf = (gatewayId: string) => `probe:out:${gatewayId}`;

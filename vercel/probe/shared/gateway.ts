@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
 import type { IncomingMessage } from "node:http";
 import { WebSocket, type WebSocketServer } from "ws";
-import { isAuthorized, parseClientFrame, type RelayOutMessage, type SendTiming, type ServerFrame } from "./protocol";
-import type { RelayTransport } from "./redis";
+import { isAuthorized, parseClientFrame, type RelayOutMessage, type SendTiming, type ServerFrame } from "./protocol.js";
+import type { RelayTransport } from "./redis.js";
 
 export interface GatewayOptions {
   gatewayId?: string;

@@ -1,9 +1,9 @@
 import { randomUUID } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { PollingQueueClient } from "@vercel/queue";
-import { isAuthorized } from "../shared/protocol";
-import { RedisStreamsRelay } from "../shared/redis";
-import { summarize } from "../shared/stats";
+import { isAuthorized } from "../shared/protocol.js";
+import { RedisStreamsRelay } from "../shared/redis.js";
+import { summarize } from "../shared/stats.js";
 
 const REGION = (process.env.VERCEL_REGION ?? "iad1") as "iad1";
 const QUEUE_TOPIC_IN = process.env.PROBE_QUEUE_TOPIC ?? "probe-queue-in";

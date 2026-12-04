@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { del, head, issueSignedToken, presignUrl } from "@vercel/blob";
-import { isAuthorized } from "../shared/protocol";
+import { isAuthorized } from "../shared/protocol.js";
 
 function sendJson(res: ServerResponse, status: number, body: unknown): void {
   res.writeHead(status, { "Content-Type": "application/json", "Cache-Control": "no-store" });
