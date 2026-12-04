@@ -2595,13 +2595,14 @@ const LONGEST_RETRY_MS = 5 * 60 * 1000;
 const RETRY_DOUBLINGS = 10;
 
 /**
- * Forgets the join lines due by ?1 that their rooms are no longer to show: whoever joined has left since,
- * or stopped being active, as once they're banned.
+ * Which of the join lines a JSON array ?2 lists, each `[user id, when they joined]`, room ?1 is still to
+ * show: whoever joined is still in the room by the membership the line was queued with, and still active,
+ * as they aren't once they're banned. Read through the memberships' primary key.
  */
-const DROP_GONE_JOIN_LINES = `DELETE FROM pending_join_lines WHERE due_at <= ?1 AND NOT EXISTS (
-  SELECT 1 FROM memberships JOIN users ON users.id = memberships.user_id
-  WHERE memberships.room_id = pending_join_lines.room_id AND memberships.user_id = pending_join_lines.user_id
-    AND memberships.created_at = pending_join_lines.joined_at AND users.status = ${ACTIVE})`;
+const STANDING_JOIN_LINES = `SELECT memberships.user_id AS userId, memberships.created_at AS joinedAt
+  FROM memberships JOIN users ON users.id = memberships.user_id
+  WHERE memberships.room_id = ?1 AND users.status = ${ACTIVE}
+    AND (memberships.user_id, memberships.created_at) IN (SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]') FROM json_each(?2))`;
 
 /** The join lines due by ?1, those due longest first, up to ?2, each with its joiner's name as it is now. */
 const DUE_JOIN_LINES = `SELECT pending_join_lines.id, pending_join_lines.room_id AS roomId, users.id AS userId, users.name, pending_join_lines.joined_at AS joinedAt
@@ -5361,13 +5362,18 @@ export class WorkspaceStore {
     ]);
   }
 
-  /**
-   * Up to `limit` of the join lines due by `now`, those due longest first, having first forgotten those
-   * due that their rooms are no longer to show (`DROP_GONE_JOIN_LINES`).
-   */
+  /** Up to `limit` of the join lines due by `now`, those due longest first. */
   async dueJoinLines(now: number, limit: number): Promise<PendingJoinLine[]> {
-    const [, rows] = (await this.db.batch([statement(DROP_GONE_JOIN_LINES, now), statement(DUE_JOIN_LINES, now, limit)])) as [unknown, JoinLineRow[]];
+    const rows = await this.db.all<JoinLineRow>(DUE_JOIN_LINES, now, limit);
     return rows.map(({ id, roomId, userId, name, joinedAt }) => ({ id, roomId, user: { id: userId, name }, joinedAt }));
+  }
+
+  /** Those of room `roomId`'s join lines `lines` that it's still to show (`STANDING_JOIN_LINES`). */
+  async standingJoinLines(roomId: RoomId, lines: PendingJoinLine[]): Promise<PendingJoinLine[]> {
+    const listed = JSON.stringify(lines.map(({ user, joinedAt }) => [user.id, joinedAt]));
+    const rows = await this.db.all<{ userId: UserId; joinedAt: string }>(STANDING_JOIN_LINES, roomId, listed);
+    const standing = new Set(rows.map(({ userId, joinedAt }) => `${userId} ${joinedAt}`));
+    return lines.filter(({ user, joinedAt }) => standing.has(`${user.id} ${joinedAt}`));
   }
 
   /**

@@ -6890,7 +6890,9 @@ export class Workspace extends DurableObject<Env> {
 
   /**
    * Sends rooms the join lines due, up to `limit` of them, each room its own in one call, which writes
-   * those it doesn't have yet. A room that can't be reached has them sent again later, as a revocation is.
+   * those it doesn't have yet. A room's lines are read again as its turn comes, since whoever joined may
+   * have left it, or stopped being active, while other rooms were sent theirs, and those it's no longer to
+   * show are forgotten unsent. A room that can't be reached has them sent again later, as a revocation is.
    * Answers how many it read.
    */
   private async deliverJoinLines(limit: number): Promise<number> {
@@ -6902,7 +6904,8 @@ export class Workspace extends DurableObject<Env> {
     await eachAtMost([...Map.groupBy(due, (line) => line.roomId)], ROOMS_AT_ONCE, async ([roomId, lines]) => {
       const ids = lines.map((line) => line.id);
       try {
-        await this.env.CHAT_ROOM.getByName(roomId).postJoinLines(roomId, lines.map(({ user, joinedAt }) => ({ user, joinedAt })));
+        const standing = await this.store.standingJoinLines(roomId, lines);
+        if (standing.length > 0) await this.env.CHAT_ROOM.getByName(roomId).postJoinLines(roomId, standing.map(({ user, joinedAt }) => ({ user, joinedAt })));
         delivered.push(...ids);
       } catch (error) {
         console.error(`Could not post join lines in room ${roomId}; trying again later`, error);

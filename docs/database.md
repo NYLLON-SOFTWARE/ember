@@ -613,7 +613,8 @@ Objects, D1 or speed call for something else.
   which have the batch's time, so it binds the same few values however many rooms there are. Show a
   message when people join rooms off leaves out open rooms of more than 20 people, which a subquery
   counts no further than the 21st membership. The Workspace's alarm sends each room its own, as it
-  sends revocations, and drops any whose person has left the room or stopped being active since. Each
+  sends revocations, reading each room's lines again through the memberships' primary key as that
+  room's turn comes, and drops any whose person has left the room or stopped being active since. Each
   outbox row's id is `AUTOINCREMENT`, as a `pending_purges` row's is, since the alarm settles the rows
   it sent by id once their rooms answer, and deleting a room deletes its rows meanwhile. The room
   records each line it writes in `join_lines` (room migration 0094), by whom and when they joined,

@@ -243,6 +243,19 @@ describe("A join line", () => {
     expect(await joinedIn(leads.id)).toEqual([]);
   });
 
+  it("isn't posted in a room whoever joined has left after the Workspace read it, as other rooms were sent theirs", async () => {
+    const { ada, general } = await setUp();
+    const leads = await createRoom("leads", { closedTo: [ada.user.id], as: ada });
+    const grace = await join("Grace Hopper");
+    expect(await joinedIn(general)).toEqual(["Grace Hopper"]);
+    const turnComing = holding(WorkspaceStore.prototype, "standingJoinLines");
+    await changeMembers(ada, leads.id, { added: [grace] });
+    await turnComing.reached();
+    await changeMembers(ada, leads.id, { removed: [grace] });
+    turnComing.go();
+    expect(await joinedIn(leads.id)).toEqual([]);
+  });
+
   it("still reaches each room when someone joins as the Workspace finishes sending a deleted room's line", async () => {
     const { ada, general, random } = await setUp();
     const grace = await join("Grace Hopper");
