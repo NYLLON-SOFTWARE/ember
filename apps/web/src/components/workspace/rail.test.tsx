@@ -114,6 +114,9 @@ describe("Rail", () => {
     expect(tile).toHaveAttribute("data-item");
     expect(tile).toHaveClass("size-9", "rounded-md", "group-hover:bg-hover", "group-aria-[current=page]:bg-hover");
     expect(tile!.querySelector("svg")).toHaveClass("size-5");
+    // Its lines 1.5px wide at 20px, as Slack's, where Iconoir's 1.5 on its 24px grid draws 1.25px.
+    expect(tile!.querySelector("svg")).toHaveAttribute("stroke-width", "1.8");
+    expect(screen.getByRole("button", { name: "Activity" }).querySelector("svg")).toHaveAttribute("stroke-width", "1.8");
     expect(label).toHaveTextContent("Home");
     expect(home).not.toHaveAttribute("data-item");
   });

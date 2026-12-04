@@ -20,6 +20,9 @@ const RAIL_LINK = "group relative flex w-[52px] shrink-0 flex-col items-center g
 /** The tile round a rail link's icon, which a pointer fills, as the page shown and Activity while it's on fill it. */
 const RAIL_TILE = "relative grid size-9 place-items-center rounded-md group-hover:bg-hover group-aria-[current=page]:bg-hover group-aria-pressed:bg-hover";
 
+/** The rail's own icons draw 1.5px lines at 20px, as Slack's rail icons do, where Iconoir's 1.5 on its 24px grid would draw 1.25px. */
+const RAIL_ICON_STROKE = 1.8;
+
 interface RailLinkProps {
   slot: NavigationSlot;
   label: string;
@@ -36,7 +39,7 @@ function RailLink({ slot, label, href, current, notice, onClick, className }: Ra
   return (
     <PageLink href={href} aria-current={current ? "page" : undefined} aria-description={notice} onClick={onClick} className={cn(RAIL_LINK, className)}>
       <span data-item className={RAIL_TILE}>
-        <NavigationIcon slot={slot} size={20} className="size-5" />
+        <NavigationIcon slot={slot} size={20} strokeWidth={RAIL_ICON_STROKE} className="size-5" />
         {notice && <span aria-hidden="true" className="absolute top-[5px] right-[5px] size-[11px] rounded-full border-2 border-surface bg-foreground" />}
       </span>
       <span>{label}</span>
@@ -67,7 +70,7 @@ function ActivityButton({ on, unread, onToggle }: Activity) {
       className={RAIL_LINK}
     >
       <span data-item className={RAIL_TILE}>
-        <NavigationIcon slot="activity" size={20} className="size-5" />
+        <NavigationIcon slot="activity" size={20} strokeWidth={RAIL_ICON_STROKE} className="size-5" />
         {unread > 0 && (
           <span
             aria-hidden="true"
