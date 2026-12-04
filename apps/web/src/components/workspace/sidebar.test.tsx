@@ -112,6 +112,14 @@ describe("Workspace tagline", () => {
     rerender({}, EMBER);
     expect([...heading.children].map((child) => child.tagName)).toEqual(["H2"]);
   });
+
+  it("sets the name 16px in and level with the rail's 36px logo, as Slack's is", () => {
+    renderSidebar({ workspaceName: "Analytical Engines" });
+    const heading = screen.getByRole("heading", { level: 2, name: "Analytical Engines" }).closest("hgroup")!;
+    expect(heading).toHaveClass("px-2");
+    // 10px down under the top bar, where the logo's 8px down, or 20px where the bar's left out and the logo's 16px down.
+    expect(heading.parentElement).toHaveClass("px-2", "pt-2.5", "md:no-top-bar:pt-5");
+  });
 });
 
 describe("Search in the drawer", () => {

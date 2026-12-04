@@ -84,7 +84,7 @@ export function ThreadPanel({ room, name, me, parentId, replyId, frames, status,
           <ArrowLeft className="size-[22px]" />
         </PageLink>
         <div className="flex min-w-0 items-center gap-2.5 max-md:flex-col max-md:items-start max-md:gap-0">
-          <h2 className="shrink-0 text-[17px] leading-[1.4] font-[650] max-md:text-base max-md:leading-5">Thread</h2>
+          <h2 className="shrink-0 text-[18px] leading-[1.4] font-extrabold max-md:text-base max-md:leading-5">Thread</h2>
           {/* The room's name links to it, but on phones, as the line under Thread, too near the thread for a fingertip, it doesn't: Back does. */}
           <PageLink
             href={back}

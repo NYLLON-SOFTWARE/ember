@@ -216,12 +216,12 @@ export function Sidebar({
     );
   };
   return (
-    <div ref={scrollerRef} data-on-frame className="flex h-full flex-col gap-3.5 overflow-y-auto overflow-x-hidden bg-surface px-2 pt-5 pb-[max(20px,env(safe-area-inset-bottom))] [scrollbar-gutter:stable] max-md:gap-4 max-md:px-2.5 max-md:pt-4 max-md:pb-[max(16px,env(safe-area-inset-bottom))]">
-      {/* The workspace's heading, as an hgroup, HTML's element for a heading and its tagline. At 900px and
-          below the drawer's close button sits at the end of the name's row, and the tagline keeps clear of it
-          too. A long name wraps rather than running under the sidebar's edge, and so does a tagline in a
+    <div ref={scrollerRef} data-on-frame className="flex h-full flex-col gap-3.5 overflow-y-auto overflow-x-hidden bg-surface px-2 pt-2.5 pb-[max(20px,env(safe-area-inset-bottom))] md:no-top-bar:pt-5 [scrollbar-gutter:stable] max-md:gap-4 max-md:px-2.5 max-md:pt-4 max-md:pb-[max(16px,env(safe-area-inset-bottom))]">
+      {/* The workspace's heading, as an hgroup, HTML's element for a heading and its tagline, the name 16px in
+          and level with the rail's logo, as Slack's is, its tagline under it. At 900px and below the drawer's
+          close button sits at the end of the name's row, and the tagline keeps clear of it too. A long name wraps rather than running under the sidebar's edge, and so does a tagline in a
           narrower sidebar or wider letters than its length allows for. */}
-      <hgroup className="px-1.5 max-md:pr-10">
+      <hgroup className="px-2 max-md:pr-10">
         <h2 className="flex min-h-7 items-center gap-2 text-[18px] leading-6 font-extrabold wrap-anywhere">{workspaceName}</h2>
         {tagline && <p className="text-[13px] leading-[18px] text-muted-foreground wrap-anywhere">{tagline}</p>}
       </hgroup>

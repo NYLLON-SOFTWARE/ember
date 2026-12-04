@@ -55,13 +55,16 @@ test.describe("Workspace layout", () => {
       expect((await box(row)).height).toBe(28);
       expect(await box(row.locator(":scope > span").first())).toMatchObject({ width: 20, height: 20 });
     }
-    // The rail starts with the workspace's logo, 56px square, 8px under the bar, as Slack's rail starts, and
-    // Home under it, its icon in a 36px tile with its name under the tile.
+    // The rail starts with the workspace's logo, 36px square, 8px under the bar, as Slack's starts with its
+    // workspace's icon, and Home 26px under it, its icon in a 36px tile with its name under the tile. The
+    // conversations' heading, the workspace's name, is 16px in and level with the logo, as Slack's is.
     await expect(bar.getByRole("link", { name: "Ember home" })).toHaveCount(0);
-    expect(await box(rail.getByRole("link", { name: "Ember home" }))).toMatchObject({ x: 7, y: 48, width: 56, height: 56 });
+    expect(await box(rail.getByRole("link", { name: "Ember home" }))).toMatchObject({ x: 17, y: 48, width: 36, height: 36 });
     const home = rail.getByRole("link", { name: "Home", exact: true });
-    expect(await box(home)).toMatchObject({ x: 9, y: 120, width: 52, height: 56 });
-    expect(await box(home.locator("[data-item]"))).toMatchObject({ x: 17, y: 120, width: 36, height: 36 });
+    expect(await box(home)).toMatchObject({ x: 9, y: 110, width: 52, height: 56 });
+    expect(await box(home.locator("[data-item]"))).toMatchObject({ x: 17, y: 110, width: 36, height: 36 });
+    const name = await box(ada.page.getByRole("complementary", { name: "Conversations" }).getByRole("heading", { level: 2 }).first());
+    expect(name).toMatchObject({ x: 86, y: 50, height: 28 });
     await expect(ada.page.getByRole("button", { name: "Open conversations" })).toBeHidden();
     await expect(ada.composer()).toBeInViewport({ ratio: 1 });
   });
@@ -140,7 +143,7 @@ test.describe("Workspace layout", () => {
     expect(await box(header)).toMatchObject({ y: 40 });
   });
 
-  test("uses Ember's palette and 14px text, light and dark", async ({ members }) => {
+  test("uses Ember's palette and 14px text, light and dark, with Slack's 18px page title, 15px composer and rail names in the ink", async ({ members }) => {
     const palettes = {
       light: { canvas: "rgb(255, 255, 255)", surface: "rgb(250, 250, 250)", hover: "rgb(242, 242, 242)", border: "rgb(229, 229, 229)", muted: "rgb(115, 115, 115)", ink: "rgb(23, 23, 23)" },
       dark: { canvas: "rgb(23, 23, 23)", surface: "rgb(28, 28, 28)", hover: "rgb(40, 40, 40)", border: "rgb(52, 52, 52)", muted: "rgb(163, 163, 163)", ink: "rgb(245, 245, 245)" },
@@ -154,8 +157,34 @@ test.describe("Workspace layout", () => {
       await expect(header).toHaveCSS("background-color", colors.canvas);
       await expect(header).toHaveCSS("border-bottom-color", colors.border);
       await expect(header.getByRole("heading", { level: 1 })).toHaveCSS("color", colors.ink);
+      await expect(header.getByRole("heading", { level: 1 })).toHaveCSS("font-size", "18px");
+      await expect(page.locator("form.composer lexxy-editor")).toHaveCSS("font-size", "15px");
+      // The rail's icons and names are in the ink, as Slack's are white, the page shown's and the others'.
+      const rail = page.getByRole("navigation", { name: "Workspace" });
+      await expect(rail.getByRole("link", { name: "Home", exact: true })).toHaveCSS("color", colors.ink);
+      await expect(rail.getByRole("link", { name: "DMs", exact: true })).toHaveCSS("color", colors.ink);
       await expect(page.getByRole("region", { name: "Rooms" }).getByRole("link", { name: "general" })).toHaveCSS("background-color", colors.hover);
       await expect(page.getByRole("heading", { name: "DMs" })).toHaveCSS("color", colors.muted);
+    }
+  });
+
+  test("sets its text in Lato, Slack's typeface, from Ember's own files, which the page fetches as it loads", async ({ members, browserName }) => {
+    const { page } = await members.signIn("Ada", { context: { viewport: { width: 1280, height: 800 } } });
+    await expect(page.locator("body")).toHaveCSS("font-family", /^"?Lato"?, -apple-system, /);
+    // The regular, bold and black faces every page shows load: its text, the rail's names and the room's name.
+    const loaded = () =>
+      page.evaluate(async () => {
+        await document.fonts.ready;
+        const weights: Record<string, string> = { normal: "400", bold: "700" };
+        return [...document.fonts].filter((face) => face.status === "loaded").map((face) => `${face.family.replaceAll('"', "")} ${weights[face.weight] ?? face.weight} ${face.style}`);
+      });
+    await expect.poll(loaded).toEqual(expect.arrayContaining(["Lato 400 normal", "Lato 700 normal", "Lato 900 normal"]));
+    // index.html preloads them, and Chromium uses what it preloaded rather than fetching them again.
+    const preloaded = await page.locator('link[rel="preload"][as="font"]').evaluateAll((links) => links.map((link) => (link as HTMLLinkElement).href));
+    expect(preloaded).toHaveLength(3);
+    for (const href of preloaded) {
+      expect(new URL(href).pathname).toMatch(/^\/assets\/lato-latin-(400|700|900)-normal-[\w-]+\.woff2$/);
+      if (browserName === "chromium") expect(await page.evaluate((url) => performance.getEntriesByName(url, "resource").length, href)).toBe(1);
     }
   });
 });

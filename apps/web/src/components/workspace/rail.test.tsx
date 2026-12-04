@@ -100,11 +100,15 @@ describe("Rail", () => {
     expect(admin).not.toHaveAccessibleDescription();
   });
 
-  it("draws each link as Slack's rail does: its icon in a 36px tile, which the page shown fills, and its name in bold under the tile", () => {
+  it("draws each link as Slack's rail does: its icon in a 36px tile, which the page shown fills, and its name in bold under the tile, in full ink", () => {
     render(railAt("home"));
     const home = screen.getByRole("link", { name: "Home" });
     expect(home).toHaveAttribute("aria-current", "page");
-    expect(home).toHaveClass("w-[52px]", "flex-col", "gap-1", "text-[11px]", "font-bold", "aria-[current=page]:text-foreground");
+    // Every link's icon and name are in the ink, not muted, the page shown's and the others'.
+    for (const link of [home, screen.getByRole("link", { name: "DMs" })]) {
+      expect(link).toHaveClass("w-[52px]", "flex-col", "gap-1", "text-[11px]", "font-bold", "text-foreground");
+      expect(link).not.toHaveClass("text-muted-foreground");
+    }
     const [tile, label] = home.children;
     // The tile is what a theme marks as open, as it does the open room's row.
     expect(tile).toHaveAttribute("data-item");
@@ -231,7 +235,7 @@ describe("Activity filter", () => {
 
     rerender(railAt("home", { ...activityOff, on: true, onToggle }));
     expect(activity).toHaveAttribute("aria-pressed", "true");
-    expect(activity).toHaveClass("aria-pressed:text-foreground");
+    expect(activity).toHaveClass("text-foreground");
     expect(activity.firstElementChild).toHaveClass("group-aria-pressed:bg-hover");
   });
 
@@ -258,27 +262,28 @@ describe("Initials avatars", () => {
 });
 
 describe("Workspace logo", () => {
-  it("shows Ember's flame, or the workspace's logo, filling a 56px square with rounded corners", () => {
+  it("shows Ember's flame, or the workspace's logo, filling a 36px square with a tile's rounded corners, as Slack's workspace icon", () => {
     const account = { name: "Analytical Engines", tagline: "", hideTranslationButtons: true, customStyles: "", restrictRoomCreation: false, restrictChannelMentions: false, restrictEveryoneMention: false, warnBeforeNotifying: true, logo: null, customDomain: null, joinLink: true, openSignUp: false, memberfulJoin: false, memberfulSignIn: false, ssoJoin: false, ssoSignIn: false, emailDomainSignUp: false, emailDomains: [], navigationIcons: {}, huddles: false, huddleCameras: true, huddleScreens: true, huddleVideo: "hd" as const, theme: "ember" as const };
     const { rerender } = render(<AccountContext value={account}>{railAt("home")}</AccountContext>);
     const brand = screen.getByRole("link", { name: "Ember home" });
     expect(brand.querySelector("img")).toHaveAttribute("src", "/ember-icon.png");
-    expect(brand).toHaveClass("size-14", "rounded-[10px]");
-    expect(brand.querySelector("img")).toHaveClass("size-14", "rounded-[inherit]", "object-contain");
+    expect(brand).toHaveClass("size-9", "rounded-md", "touch:size-11", "touch:p-1");
+    expect(brand.querySelector("img")).toHaveClass("size-9", "rounded-[inherit]", "object-contain");
 
     rerender(<AccountContext value={{ ...account, logo: "/account/logo?v=20261017120000" }}>{railAt("home")}</AccountContext>);
     expect(brand.querySelector("img")).toHaveAttribute("src", "/account/logo?v=20261017120000");
     expect(brand.querySelector("img")).toHaveAttribute("alt", "");
-    expect(brand.querySelector("img")).toHaveClass("size-14", "rounded-[inherit]", "object-cover");
+    expect(brand.querySelector("img")).toHaveClass("size-9", "rounded-[inherit]", "object-cover");
     // On no background of its own.
     expect(brand).not.toHaveClass("bg-background");
   });
 
-  it("starts the rail with it 8px under the top bar, as Slack's rail starts, or 16px down where the bar is left out", () => {
+  it("starts the rail with it 8px under the top bar, as Slack's rail starts, or 16px down where the bar is left out, 26px over Home's tile", () => {
     render(railAt("home"));
     const rail = screen.getByRole("navigation", { name: "Workspace" });
     expect(rail.firstElementChild).toBe(screen.getByRole("link", { name: "Ember home" }));
-    expect(rail).toHaveClass("pt-2", "no-top-bar:pt-4");
+    expect(rail).toHaveClass("pt-2", "no-top-bar:pt-4", "gap-3");
+    expect(rail.firstElementChild).toHaveClass("mb-3.5");
   });
 });
 

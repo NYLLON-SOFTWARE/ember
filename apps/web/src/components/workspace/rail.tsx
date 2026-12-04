@@ -14,11 +14,8 @@ import { OpenSearchContext, opensSearch } from "./search-box";
 import { openReportsNamed } from "./settings-navigation";
 import { UserAvatar } from "./user-avatar";
 
-/** One of the rail's links, as Slack's are: its icon in a 36px tile, and its name in bold under the tile. */
-const RAIL_LINK = cn(
-  "group relative flex w-[52px] shrink-0 flex-col items-center gap-1 text-[11px] leading-4 font-bold text-muted-foreground",
-  "hover:text-foreground aria-[current=page]:text-foreground aria-pressed:text-foreground",
-);
+/** One of the rail's links, as Slack's are: its icon in a 36px tile, and its name in bold under the tile, both in full ink. */
+const RAIL_LINK = "group relative flex w-[52px] shrink-0 flex-col items-center gap-1 text-[11px] leading-4 font-bold text-foreground";
 
 /** The tile round a rail link's icon, which a pointer fills, as the page shown and Activity while it's on fill it. */
 const RAIL_TILE = "relative grid size-9 place-items-center rounded-md group-hover:bg-hover group-aria-[current=page]:bg-hover group-aria-pressed:bg-hover";
@@ -129,8 +126,9 @@ export function Rail({ me, workspaceName, current, activity, newRelease, openRep
   const marked = activity.on ? null : current;
   const notices = [newRelease !== null && `Ember ${newRelease} is available`, openReports > 0 && openReportsNamed(openReports)].filter((notice) => notice !== false);
   return (
-    // Starts 8px under the top bar, as Slack's rail does, or 16px down where the bar's left out. Scrolls
-    // when a short screen (a phone in landscape) can't fit it all; widens by the notch's inset.
+    // Starts 8px under the top bar, as Slack's rail does, or 16px down where the bar's left out, with the
+    // logo 26px over Home's tile, as Slack's workspace icon is over its first. Scrolls when a short screen
+    // (a phone in landscape) can't fit it all; widens by the notch's inset.
     <nav
       aria-label="Workspace"
       data-on-frame
@@ -141,13 +139,14 @@ export function Rail({ me, workspaceName, current, activity, newRelease, openRep
         aria-label="Ember home"
         title={workspaceName}
         aria-current={marked === "home" ? "page" : undefined}
-        className="mb-1 flex size-14 shrink-0 items-center justify-center rounded-[10px]"
+        className="mb-3.5 flex size-9 shrink-0 items-center justify-center rounded-md touch:mb-2.5 touch:size-11 touch:p-1"
       >
-        {/* The logo, or the flame, fills the 56px square, its corners rounded, on no background of its own. */}
+        {/* The logo, or the flame, fills a 36px square, as Slack's workspace icon does, its corners rounded as a
+            tile's are, on no background of its own; for fingers the link is 44px around it. */}
         {logo ? (
-          <img src={logo} alt="" width={56} height={56} className="size-14 rounded-[inherit] object-cover" />
+          <img src={logo} alt="" width={36} height={36} className="size-9 rounded-[inherit] object-cover" />
         ) : (
-          <img src="/ember-icon.png" alt="" width={56} height={56} className="size-14 rounded-[inherit] object-contain" />
+          <img src="/ember-icon.png" alt="" width={36} height={36} className="size-9 rounded-[inherit] object-contain" />
         )}
       </PageLink>
       <RailLink slot="home" label="Home" href="/" current={marked === "home" || marked === "room"} />
