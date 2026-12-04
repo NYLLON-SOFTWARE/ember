@@ -624,9 +624,10 @@ export class SearchIndex extends DurableObject<Env> {
       const [walk] = await this.db.all<{ before: number }>(`SELECT before FROM search_pairing`);
       if (!walk) return;
       const read = await this.db.all<{ number: number; keyed: number; paired: number }>(MESSAGES_BELOW, walk.before, PAIRING_READS_PER_RUN);
-      const statements: Statement[] = [];
-      const numbers: number[] = [];
+      let pairedCount = 0;
       let passed = 0;
+      let savedPassed = 0;
+      let finished = false;
       let full = false;
       for (let start = 0; start < read.length && !full; start += PAIRING_CHUNK) {
         const slice = read.slice(start, start + PAIRING_CHUNK);
@@ -637,10 +638,12 @@ export class SearchIndex extends DurableObject<Env> {
           const body = rows[i]?.[0]?.body;
           if (body !== undefined) bodies.set(unpaired[i]!, body);
         }
+        const statements: Statement[] = [];
+        const numbers: number[] = [];
         for (const { number, keyed, paired } of slice) {
           const body = paired === 0 ? bodies.get(number) : undefined;
           if (body !== undefined && CJK_CHARACTER.test(body)) {
-            if (numbers.length >= limit) {
+            if (pairedCount >= limit) {
               full = true;
               break;
             }
@@ -649,17 +652,27 @@ export class SearchIndex extends DurableObject<Env> {
               statement(`INSERT INTO search_index (rowid, body) VALUES (?, ?)`, number, keyed ? pairedKeyedText(body) : plainText(body)),
             );
             numbers.push(number);
+            pairedCount++;
           }
           passed++;
         }
+        if (numbers.length > 0) {
+          statements.push(statement(`UPDATE search_messages SET paired = 1 WHERE id IN (SELECT value FROM json_each(?))`, JSON.stringify(numbers)));
+          if (!full && passed === read.length && passed < PAIRING_READS_PER_RUN) {
+            statements.push(statement(`DELETE FROM search_pairing`));
+            finished = true;
+          } else {
+            statements.push(statement(`UPDATE search_pairing SET before = ?`, read[passed - 1]!.number));
+          }
+          await this.db.batch(statements);
+          savedPassed = passed;
+        }
       }
-      if (numbers.length > 0) {
-        statements.push(statement(`UPDATE search_messages SET paired = 1 WHERE id IN (SELECT value FROM json_each(?))`, JSON.stringify(numbers)));
+      if (!finished) {
+        // Short of a run's reads, with none left unread, it has read them all.
+        if (passed === read.length && passed < PAIRING_READS_PER_RUN) await this.db.run(`DELETE FROM search_pairing`);
+        else if (passed > savedPassed) await this.db.run(`UPDATE search_pairing SET before = ?`, read[passed - 1]!.number);
       }
-      // Short of a run's reads, with none left unread, it has read them all.
-      if (passed === read.length && passed < PAIRING_READS_PER_RUN) statements.push(statement(`DELETE FROM search_pairing`));
-      else if (passed > 0) statements.push(statement(`UPDATE search_pairing SET before = ?`, read[passed - 1]!.number));
-      if (statements.length > 0) await this.db.batch(statements);
     });
   }
 
@@ -789,9 +802,11 @@ export class SearchIndex extends DurableObject<Env> {
       console.error("Could not ask the Workspace who can read rooms; trying again later", error);
     }
     await this.pair(await this.walk(REKEYED_PER_RUN - heard * REKEYS_A_ROOM_HEARD));
-    const further = (await this.db.all(`SELECT 1 FROM search_rekeys LIMIT 1`)).length > 0 || (await this.pairing());
-    if (further || (await this.unheard())) await this.ctx.storage.put(REKEY_DUE, Date.now() + REKEY_RUNS_EVERY_MS);
-    else await this.ctx.storage.delete(REKEY_DUE);
+    await this.serially(async () => {
+      const further = (await this.db.all(`SELECT 1 FROM search_rekeys LIMIT 1`)).length > 0 || (await this.pairing());
+      if (further || (await this.unheard())) await this.ctx.storage.put(REKEY_DUE, Date.now() + REKEY_RUNS_EVERY_MS);
+      else await this.ctx.storage.delete(REKEY_DUE);
+    });
   }
 
   /**
