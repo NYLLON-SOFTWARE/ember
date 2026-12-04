@@ -576,9 +576,9 @@ Objects, D1 or speed call for something else.
   puts all three back to 1, with the rest of the person's picks.
 - **Someone's theme is a column of the person, and the workspace's is a setting.** `users.theme`
   (workspace migration 0093) is the theme they chose on their profile, or null while they see the
-  workspace's, which `accounts.settings` keeps as `ember_theme`. A workspace set up since then starts
-  with Ember's; one from before has none, which reads as Basic, the look it had, so nothing needs
-  migrating. The statement that reads a session reads the theme with the person's name and role, so
+  workspace's, which `accounts.settings` keeps as `ember_theme` once an administrator chooses it. Until
+  then it reads as Ember's, in a workspace set up before themes too, so nothing needs migrating. The
+  statement that reads a session reads the theme with the person's name and role, so
   it costs no statement more, and one `UPDATE ... RETURNING` saves a choice, which the Workspace tells
   that person's tabs, one change at a time. A theme Ember no longer has reads as none. Deleting an
   account clears it.

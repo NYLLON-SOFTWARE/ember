@@ -71,11 +71,11 @@ describe("The theme the page shows", () => {
     expect(html).not.toHaveAttribute("data-theme");
   });
 
-  it("is someone's own, or else the workspace's, Basic where an older Worker says nothing of themes", () => {
+  it("is someone's own, or else the workspace's, Ember where an older Worker says nothing of themes", () => {
     expect(shownTheme({ ...ada, theme: "sand" }, workspace("ember"))).toBe("sand");
     expect(shownTheme(ada, workspace("ember"))).toBe("ember");
     expect(shownTheme(null, workspace("aurora"))).toBe("aurora");
-    expect(themeOf(workspace(undefined))).toBe("basic");
+    expect(themeOf(workspace(undefined))).toBe("ember");
     expect(shownTheme({ ...ada, theme: "midnight" as ThemeName }, workspace("lilac"))).toBe("lilac");
   });
 

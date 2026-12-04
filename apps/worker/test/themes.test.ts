@@ -63,23 +63,25 @@ const storeOf = (workspace: Workspace) => (workspace as unknown as { store: Work
 beforeEach(freshDeploy);
 
 describe("The workspace's theme", () => {
-  it("is Ember's for a workspace set up now, and on the pages before it's set up", async () => {
+  it("is Ember's for a workspace set up now, and on the pages before it's set up, until an administrator chooses", async () => {
     expect((await bootstrap()).account.theme).toBe("ember");
     await setUp();
     expect((await bootstrap()).account.theme).toBe("ember");
-    expect(await storedSettings()).toMatchObject({ ember_theme: "ember" });
+    expect(await storedSettings()).not.toHaveProperty("ember_theme");
   });
 
   it.each([
     ["none, as a workspace set up before Ember had themes has", '{"restrict_room_creation_to_administrators":false}'],
     ["one Ember no longer has", '{"ember_theme":"midnight"}'],
     ["settings that don't parse", "not JSON"],
-  ])("is Basic, the look it had, for %s", async (_, stored) => {
+  ])("is Ember's for %s", async (_, stored) => {
     const administrator = await setUp();
+    // On Basic first, so that only what's stored can make it Ember's.
+    await change(administrator, { theme: "basic" });
     await workspaceSql("UPDATE accounts SET settings = ?", stored);
     // Started afresh, the Workspace has to read the account again.
     await evictDurableObject(workspaceStub());
-    expect((await bootstrap()).account.theme).toBe("basic");
+    expect((await bootstrap()).account.theme).toBe("ember");
     expect((await bootstrap(administrator)).user).not.toHaveProperty("theme");
   });
 

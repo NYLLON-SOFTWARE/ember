@@ -187,7 +187,6 @@ describe("Who can notify a room", () => {
     expect(await workspace.notifyingMentions(room, ada.user.id)).toEqual(["here", "channel", "everyone"]);
     expect(await storedSettings()).toEqual({
       restrict_room_creation_to_administrators: false,
-      ember_theme: "ember",
       restrict_channel_mentions_to_administrators: false,
       restrict_everyone_mention_to_administrators: true,
     });

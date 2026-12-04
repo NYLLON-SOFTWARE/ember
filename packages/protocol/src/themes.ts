@@ -12,11 +12,8 @@ export type ThemeName = (typeof THEME_NAMES)[number];
 
 export const isThemeName = (value: unknown): value is ThemeName => typeof value === "string" && (THEME_NAMES as readonly string[]).includes(value);
 
-/** The theme of a workspace set up since Ember had themes, until an administrator chooses another. */
-export const NEW_WORKSPACE_THEME: ThemeName = "ember";
-
-/** The theme of a workspace set up before Ember had themes, which looks as it did then, until an administrator chooses another. */
-export const EARLIER_WORKSPACE_THEME: ThemeName = "basic";
+/** The theme of every workspace until an administrator chooses another, one set up before Ember had themes too. */
+export const DEFAULT_THEME: ThemeName = "ember";
 
 /**
  * What `PUT /api/users/me/theme` takes, and answers: the theme someone chose on their profile, or null to
