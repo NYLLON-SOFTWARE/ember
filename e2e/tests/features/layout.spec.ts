@@ -1,6 +1,6 @@
 import type { Locator, Page } from "@playwright/test";
-import { signInAsAdministrator, useOwnAddress } from "../../fixtures";
-import { expect, test } from "./fixtures";
+import { cookieHeader, createSession, signInAsAdministrator, useOwnAddress } from "../../fixtures";
+import { expect, test, unique } from "./fixtures";
 
 const box = async (locator: Locator) => {
   const rect = await locator.boundingBox();
@@ -18,30 +18,53 @@ const overflow = (page: Page) => page.evaluate(() => document.documentElement.sc
 const slidIn = (drawer: Locator) => drawer.evaluate((element) => Promise.all(element.getAnimations().map((animation) => animation.finished)));
 
 test.describe("Workspace layout", () => {
-  test("puts the top bar over the rail, the conversations and the room, side by side on a desktop", async ({ members }) => {
+  test("puts the top bar over the rail, the conversations and the room, side by side on a desktop", async ({ members, request }) => {
     const ada = await members.signIn("Ada", { context: { viewport: { width: 1280, height: 800 } } });
     const bar = ada.page.getByRole("banner");
     const rail = ada.page.getByRole("navigation", { name: "Workspace" });
     const rooms = ada.page.getByRole("region", { name: "Rooms" });
     const header = ada.page.getByRole("navigation", { name: "Page" });
 
-    expect(await box(bar)).toMatchObject({ x: 0, y: 0, width: 1280, height: 44 });
-    expect(await box(rail)).toMatchObject({ x: 0, y: 44, width: 80, height: 756 });
-    expect(await box(ada.page.getByRole("complementary", { name: "Conversations" }))).toMatchObject({ x: 80, y: 44, width: 280, height: 756 });
-    expect(await box(header)).toMatchObject({ x: 360, y: 44, height: 60, width: 920 });
+    // At Slack's sizes: a 40px bar, a 70px rail.
+    expect(await box(bar)).toMatchObject({ x: 0, y: 0, width: 1280, height: 40 });
+    expect(await box(rail)).toMatchObject({ x: 0, y: 40, width: 70, height: 760 });
+    expect(await box(ada.page.getByRole("complementary", { name: "Conversations" }))).toMatchObject({ x: 70, y: 40, width: 280, height: 760 });
+    expect(await box(header)).toMatchObject({ x: 350, y: 40, height: 60, width: 930 });
     // Back, Forward and History end 12px short of the conversations' edge, and the search field fills the room's column but 12px.
     const history = await box(bar.getByRole("button", { name: "History" }));
-    expect(history.x + history.width).toBe(348);
-    expect(await box(bar.getByRole("button", { name: /^Search / }))).toMatchObject({ x: 360, y: 7, width: 908, height: 30 });
+    expect(history).toMatchObject({ y: 7, width: 26, height: 26 });
+    expect(history.x + history.width).toBe(338);
+    expect(await box(bar.getByRole("button", { name: /^Search / }))).toMatchObject({ x: 350, y: 6, width: 918, height: 28 });
     expect(await sides(header)).toEqual(["22px", "22px"]);
     const roomsBox = await box(rooms);
-    expect(roomsBox.x).toBeGreaterThan(80);
-    expect(roomsBox.x + roomsBox.width).toBeLessThanOrEqual(360);
-    // The rail starts with the workspace's logo, 56px square, 8px under the bar, as Slack's rail starts, and
-    // Home under it.
+    expect(roomsBox.x).toBeGreaterThan(70);
+    expect(roomsBox.x + roomsBox.width).toBeLessThanOrEqual(350);
+    // Its rows are 28px apart, as Slack's are.
+    const [first, second] = await Promise.all([0, 1].map(async (index) => box(rooms.getByRole("link").nth(index))));
+    expect(first!.height).toBe(28);
+    expect(second!.y - first!.y).toBe(28);
+    // A DM's row is 28px tall too, with the other person's avatar, or a group's faces, 20px across.
+    const [grace, linus] = await Promise.all(["Grace", "Linus"].map((name) => createSession(request, unique(name))));
+    for (const others of [[grace!], [grace!, linus!]]) {
+      const response = await request.post("/api/directs", { data: { userIds: others.map(({ user }) => user.id) }, headers: { Cookie: cookieHeader(ada.session) } });
+      expect(response.status(), await response.text()).toBe(201);
+    }
+    const directs = ada.page.getByRole("region", { name: "DMs" }).getByRole("link", { name: /^Direct message with / });
+    await expect(directs).toHaveCount(2);
+    for (const row of await directs.all()) {
+      expect((await box(row)).height).toBe(28);
+      expect(await box(row.locator(":scope > span").first())).toMatchObject({ width: 20, height: 20 });
+    }
+    // The rail starts with the workspace's logo, 36px square, 8px under the bar, as Slack's starts with its
+    // workspace's icon, and Home 26px under it, its icon in a 36px tile with its name under the tile. The
+    // conversations' heading, the workspace's name, is 16px in and level with the logo, as Slack's is.
     await expect(bar.getByRole("link", { name: "Ember home" })).toHaveCount(0);
-    expect(await box(rail.getByRole("link", { name: "Ember home" }))).toMatchObject({ x: 12, y: 52, width: 56, height: 56 });
-    expect(await box(rail.getByRole("link", { name: "Home", exact: true }))).toMatchObject({ x: 12, y: 124, width: 56, height: 56 });
+    expect(await box(rail.getByRole("link", { name: "Ember home" }))).toMatchObject({ x: 17, y: 48, width: 36, height: 36 });
+    const home = rail.getByRole("link", { name: "Home", exact: true });
+    expect(await box(home)).toMatchObject({ x: 9, y: 110, width: 52, height: 56 });
+    expect(await box(home.locator("[data-item]"))).toMatchObject({ x: 17, y: 110, width: 36, height: 36 });
+    const name = await box(ada.page.getByRole("complementary", { name: "Conversations" }).getByRole("heading", { level: 2 }).first());
+    expect(name).toMatchObject({ x: 86, y: 50, height: 28 });
     await expect(ada.page.getByRole("button", { name: "Open conversations" })).toBeHidden();
     await expect(ada.composer()).toBeInViewport({ ratio: 1 });
   });
@@ -60,17 +83,18 @@ test.describe("Workspace layout", () => {
     const search = ada.page.getByRole("banner").getByRole("button", { name: /^Search / });
     for (const width of [1100, 1000, 901]) {
       await ada.page.setViewportSize({ width, height: 700 });
-      expect(await box(conversations), `${width}px`).toMatchObject({ x: 80, width: 230 });
-      expect(await box(header), `${width}px`).toMatchObject({ x: 310, width: width - 310 });
-      expect(await box(search), `${width}px`).toMatchObject({ x: 310, width: width - 322 });
+      expect(await box(conversations), `${width}px`).toMatchObject({ x: 70, width: 230 });
+      expect(await box(header), `${width}px`).toMatchObject({ x: 300, width: width - 300 });
+      expect(await box(search), `${width}px`).toMatchObject({ x: 300, width: width - 312 });
       expect(await sides(header)).toEqual(["18px", "18px"]);
       expect(await sides(conversations.locator(":scope > div"))).toEqual(["8px", "8px"]);
       expect(await sides(composer)).toEqual(["16px", "16px"]);
     }
 
     await ada.page.setViewportSize({ width: 1101, height: 700 });
-    expect(await box(conversations)).toMatchObject({ x: 80, width: 280 });
+    expect(await box(conversations)).toMatchObject({ x: 70, width: 280 });
     expect(await sides(header)).toEqual(["22px", "22px"]);
+    expect(await sides(conversations.locator(":scope > div"))).toEqual(["8px", "8px"]);
   });
 
   test("doesn't scroll sideways from 320 to 1440px wide, and keeps the composer on a short phone screen", async ({ members }) => {
@@ -101,12 +125,12 @@ test.describe("Workspace layout", () => {
       await expect(shown).toBeAttached();
       await ada.page.evaluate(() => window.scrollBy(0, 400));
       expect(await box(bar), path).toMatchObject({ y: 0 });
-      expect(await box(header), path).toMatchObject({ y: 44 });
+      expect(await box(header), path).toMatchObject({ y: 40 });
       await main.hover();
       await ada.page.mouse.wheel(0, 400);
       await expect.poll(() => main.evaluate((element) => element.scrollTop), { message: path }).toBeGreaterThan(0);
       expect(await box(bar), path).toMatchObject({ y: 0 });
-      expect(await box(header), path).toMatchObject({ y: 44 });
+      expect(await box(header), path).toMatchObject({ y: 40 });
     }
 
     // Going to another section by the address's fragment, as typing it in does, leaves the layout where it is too.
@@ -116,10 +140,10 @@ test.describe("Workspace layout", () => {
     await expect(membership).toBeVisible();
     await ada.page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
     expect(await box(bar)).toMatchObject({ y: 0 });
-    expect(await box(header)).toMatchObject({ y: 44 });
+    expect(await box(header)).toMatchObject({ y: 40 });
   });
 
-  test("uses Ember's palette and 14px text, light and dark", async ({ members }) => {
+  test("uses Ember's palette and 14px text, light and dark, with Slack's 18px page title, 15px composer and rail names in the ink", async ({ members }) => {
     const palettes = {
       light: { canvas: "rgb(255, 255, 255)", surface: "rgb(250, 250, 250)", hover: "rgb(242, 242, 242)", border: "rgb(229, 229, 229)", muted: "rgb(115, 115, 115)", ink: "rgb(23, 23, 23)" },
       dark: { canvas: "rgb(23, 23, 23)", surface: "rgb(28, 28, 28)", hover: "rgb(40, 40, 40)", border: "rgb(52, 52, 52)", muted: "rgb(163, 163, 163)", ink: "rgb(245, 245, 245)" },
@@ -133,8 +157,34 @@ test.describe("Workspace layout", () => {
       await expect(header).toHaveCSS("background-color", colors.canvas);
       await expect(header).toHaveCSS("border-bottom-color", colors.border);
       await expect(header.getByRole("heading", { level: 1 })).toHaveCSS("color", colors.ink);
+      await expect(header.getByRole("heading", { level: 1 })).toHaveCSS("font-size", "18px");
+      await expect(page.locator("form.composer lexxy-editor")).toHaveCSS("font-size", "15px");
+      // The rail's icons and names are in the ink, as Slack's are white, the page shown's and the others'.
+      const rail = page.getByRole("navigation", { name: "Workspace" });
+      await expect(rail.getByRole("link", { name: "Home", exact: true })).toHaveCSS("color", colors.ink);
+      await expect(rail.getByRole("link", { name: "DMs", exact: true })).toHaveCSS("color", colors.ink);
       await expect(page.getByRole("region", { name: "Rooms" }).getByRole("link", { name: "general" })).toHaveCSS("background-color", colors.hover);
       await expect(page.getByRole("heading", { name: "DMs" })).toHaveCSS("color", colors.muted);
+    }
+  });
+
+  test("sets its text in Lato, Slack's typeface, from Ember's own files, which the page fetches as it loads", async ({ members, browserName }) => {
+    const { page } = await members.signIn("Ada", { context: { viewport: { width: 1280, height: 800 } } });
+    await expect(page.locator("body")).toHaveCSS("font-family", /^"?Lato"?, -apple-system, /);
+    // The regular, bold and black faces every page shows load: its text, the rail's names and the room's name.
+    const loaded = () =>
+      page.evaluate(async () => {
+        await document.fonts.ready;
+        const weights: Record<string, string> = { normal: "400", bold: "700" };
+        return [...document.fonts].filter((face) => face.status === "loaded").map((face) => `${face.family.replaceAll('"', "")} ${weights[face.weight] ?? face.weight} ${face.style}`);
+      });
+    await expect.poll(loaded).toEqual(expect.arrayContaining(["Lato 400 normal", "Lato 700 normal", "Lato 900 normal"]));
+    // index.html preloads them, and Chromium uses what it preloaded rather than fetching them again.
+    const preloaded = await page.locator('link[rel="preload"][as="font"]').evaluateAll((links) => links.map((link) => (link as HTMLLinkElement).href));
+    expect(preloaded).toHaveLength(3);
+    for (const href of preloaded) {
+      expect(new URL(href).pathname).toMatch(/^\/assets\/lato-latin-(400|700|900)-normal-[\w-]+\.woff2$/);
+      if (browserName === "chromium") expect(await page.evaluate((url) => performance.getEntriesByName(url, "resource").length, href)).toBe(1);
     }
   });
 });
@@ -325,7 +375,7 @@ test.describe("Landmarks and names", () => {
     release();
     await expect(ada.composer()).toBeVisible();
     await expect(skip).toBeFocused();
-    expect(await box(skip)).toMatchObject({ y: 108 });
+    expect(await box(skip)).toMatchObject({ y: 104 });
     await expect(skip).toBeInViewport({ ratio: 1 });
 
     await ada.page.keyboard.press("Enter");
@@ -347,10 +397,10 @@ test.describe("Community settings page", () => {
     const [icon, label] = [membership.locator("svg"), membership.getByText("Membership")];
 
     // Where the conversations would be, under the header, which spans both, under the top bar, whose search field starts past them.
-    expect(await box(page.getByRole("navigation", { name: "Page" }))).toMatchObject({ x: 80, y: 44, width: 1200, height: 60 });
-    expect(await box(links)).toMatchObject({ x: 80, y: 104, width: 244, height: 696 });
-    expect(await box(page.getByRole("main"))).toMatchObject({ x: 324, y: 104, width: 956 });
-    expect(await box(page.getByRole("banner").getByRole("button", { name: /^Search / }))).toMatchObject({ x: 324, y: 7 });
+    expect(await box(page.getByRole("navigation", { name: "Page" }))).toMatchObject({ x: 70, y: 40, width: 1210, height: 60 });
+    expect(await box(links)).toMatchObject({ x: 70, y: 100, width: 244, height: 700 });
+    expect(await box(page.getByRole("main"))).toMatchObject({ x: 314, y: 100, width: 966 });
+    expect(await box(page.getByRole("banner").getByRole("button", { name: /^Search / }))).toMatchObject({ x: 314, y: 6 });
 
     for (const width of [900, 501, 500, 320]) {
       await page.setViewportSize({ width, height: 800 });
