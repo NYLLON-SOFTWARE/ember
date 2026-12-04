@@ -419,8 +419,9 @@ action-text-attachment[content-type~="application/vnd.actiontext.opengraph-embed
 /*
  * Campfire's embeds.css, for a link preview in the editor, as LinkPreview (message-body.tsx) draws one in a
  * message: a card of the page's title, linked, and its description, cut at six lines, then its image, 16:9
- * under them, or beside them at 100ch wide and up. An X avatar is small and round, beside them at any width.
- * The card's `gap` class is Campfire's utility, spelled out here.
+ * under them, or beside them at 100ch wide and up where that leaves them 24ch, which a reply beside the room
+ * doesn't. An X avatar is small and round, beside them at any width. The card's `gap` class is Campfire's
+ * utility, spelled out here.
  */
 .lexxy-content {
   .og-embed {
@@ -438,10 +439,12 @@ action-text-attachment[content-type~="application/vnd.actiontext.opengraph-embed
     @media (min-width: 100ch) {
       align-items: start;
       flex-direction: row;
+      flex-wrap: wrap;
     }
 
     &.og-embed--twitter-avatar {
       flex-direction: row;
+      flex-wrap: nowrap;
     }
   }
 
@@ -452,6 +455,15 @@ action-text-attachment[content-type~="application/vnd.actiontext.opengraph-embed
     overflow: hidden;
     text-overflow: clip;
     white-space: normal;
+
+    /*
+     * Beside the image, it takes what the image leaves but no more than its text needs, so a short one
+     * keeps the image beside it.
+     */
+    @media (min-width: 100ch) {
+      flex: 1 1 24ch;
+      max-inline-size: max-content;
+    }
   }
 
   .og-embed__description {

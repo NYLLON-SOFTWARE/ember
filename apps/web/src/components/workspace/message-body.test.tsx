@@ -329,15 +329,29 @@ describe("Link previews in messages", () => {
     expect(image).toHaveAttribute("referrerpolicy", "no-referrer");
   });
 
+  it("links the image to the page in a new tab too, for a pointer only, as the title is the link a keyboard or screen reader reaches", () => {
+    const content = show(preview(basecamp));
+    const link = content.querySelector("img")!.parentElement!;
+    expect(link.tagName).toBe("A");
+    expect(link).toHaveAttribute("href", "https://basecamp.com/");
+    expect(link).toHaveAttribute("target", "_blank");
+    expect(link).toHaveAttribute("tabindex", "-1");
+    expect(link).toHaveAttribute("aria-hidden", "true");
+    expect(within(content).getAllByRole("link", { name: "Basecamp" })).toHaveLength(1);
+  });
+
   it("shows an X avatar small and round", () => {
     const content = show(preview({ href: "https://twitter.com/dhh/status/1", url: "https://pbs.twimg.com/profile_images/1/dhh.jpg", filename: "DHH" }));
     expect(content.querySelector("img")!.parentElement).toHaveClass("size-[2lh]", "rounded-full");
   });
 
-  it("shows the title as text when the preview has no link, or is in one", () => {
-    const content = show(`${preview({ filename: "Free cookies" })}<a href="https://example.com/">${preview(basecamp)}</a>`);
+  it("shows the title and image unlinked when the preview has no link, or is in one", () => {
+    const content = show(`${preview({ filename: "Free cookies", url: "https://example.com/cookies.png" })}<a href="https://example.com/">${preview(basecamp)}</a>`);
     expect(content).toHaveTextContent("Free cookies");
     expect(within(content).getAllByRole("link").map((link) => link.getAttribute("href"))).toEqual(["https://example.com/", "https://basecamp.com/calm"]);
+    const [cookies, inLink] = content.querySelectorAll("img");
+    expect(cookies!.closest("a")).toBeNull();
+    expect(inLink!.closest("a")).toHaveAttribute("href", "https://example.com/");
   });
 
   it("shows only the preview of a message that's only its link", () => {
