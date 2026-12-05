@@ -3,7 +3,7 @@ import { REPORTS_PATH } from "@ember/protocol/reports";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { REPORT_NOTIFICATIONS } from "../src/reports/store";
 import type { RoomEvent } from "../src/room-log";
-import { INVITATION_NOTIFICATIONS, MESSAGE_NOTIFICATIONS, ROOM_MENTION_NOTIFICATIONS } from "../src/workspace-store";
+import { INVITATION_NOTIFICATIONS, MESSAGE_NOTIFICATIONS, ROOM_MENTION_NOTIFICATIONS, THREAD_REPLY_NOTIFICATIONS } from "../src/workspace-store";
 import {
   api,
   connect,
@@ -203,8 +203,12 @@ describe("Notifications of new messages", () => {
       ((await workspaceSql(`EXPLAIN QUERY PLAN ${query}`, ...params)) as Array<{ detail: string }>).map(({ detail }) => detail).join("; ");
     const shared = [room, "someone", "[]", 1, 1, "2026-11-20T23:30:00.000Z", "2026-11-20T23:29:00.000Z"] as const;
 
-    for (const plan of [await planOf(MESSAGE_NOTIFICATIONS, ...shared, 1, "[]", "[]", '["someone else"]'), await planOf(ROOM_MENTION_NOTIFICATIONS, ...shared, '["someone else"]')]) {
-      expect(plan).not.toMatch(/SCAN (rooms|memberships|users|authors)\b/);
+    for (const plan of [
+      await planOf(MESSAGE_NOTIFICATIONS, ...shared, "[]", '["someone else"]'),
+      await planOf(THREAD_REPLY_NOTIFICATIONS, ...shared, 0, "[]", "parent-1", '["someone else"]'),
+      await planOf(ROOM_MENTION_NOTIFICATIONS, ...shared, '["someone else"]'),
+    ]) {
+      expect(plan).not.toMatch(/SCAN (rooms|memberships|users|authors|thread_follows)\b/);
     }
     const invitations = await planOf(INVITATION_NOTIFICATIONS, room, "someone", '["someone else"]', 1, "2026-11-20T23:30:00.000Z");
     expect(invitations).not.toMatch(/SCAN (rooms|memberships|users|inviters)\b/);

@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { pushesInChunks } from "../src/push/delivery";
 import { UNDELIVERED_EVENTS, type RoomEvent } from "../src/room-log";
 import type { Workspace } from "../src/workspace";
-import { MESSAGE_PUSHES, ROOM_MENTION_PUSHES, type MessagePush, type PushDelivery, type WorkspaceStore } from "../src/workspace-store";
+import { MESSAGE_PUSHES, ROOM_MENTION_PUSHES, THREAD_REPLY_PUSHES, type MessagePush, type PushDelivery, type WorkspaceStore } from "../src/workspace-store";
 import {
   api,
   connect,
@@ -291,10 +291,13 @@ describe("Who gets a push", () => {
     await connect(room, "Ada");
     const details = async (rows: Promise<unknown[]>) => (await rows).map((row) => (row as { detail: string }).detail).join("; ");
 
-    const pushes = await details(workspaceSql(`EXPLAIN QUERY PLAN ${MESSAGE_PUSHES}`, room, "someone", "[]", 1, 1, "2026-11-20T23:30:00.000Z", "2026-11-20T23:29:00.000Z", 1, "[]", "[]"));
+    const pushes = await details(workspaceSql(`EXPLAIN QUERY PLAN ${MESSAGE_PUSHES}`, room, "someone", "[]", 1, 1, "2026-11-20T23:30:00.000Z", "2026-11-20T23:29:00.000Z", "[]"));
     expect(pushes).toContain("index_push_subscriptions_on_user_id_and_endpoint (user_id=?)");
     expect(pushes).toContain("SEARCH marked USING INDEX index_memberships_on_user_id_and_room_id (user_id=?)");
-    expect(pushes).not.toMatch(/SCAN (rooms|memberships|users|push_subscriptions|marked|conversations|authors)\b/);
+    expect(pushes).not.toMatch(/SCAN (rooms|memberships|users|push_subscriptions|marked|conversations|authors|thread_follows|unread_threads|thread_rooms)\b/);
+    const replyPushes = await details(workspaceSql(`EXPLAIN QUERY PLAN ${THREAD_REPLY_PUSHES}`, room, "someone", "[]", 1, 1, "2026-11-20T23:30:00.000Z", "2026-11-20T23:29:00.000Z", 0, "[]", "parent-1"));
+    expect(replyPushes).toContain("index_push_subscriptions_on_user_id_and_endpoint (user_id=?)");
+    expect(replyPushes).not.toMatch(/SCAN (rooms|memberships|users|push_subscriptions|marked|conversations|authors|thread_follows|unread_threads|thread_rooms)\b/);
     const undelivered = await details(roomSql(room, `EXPLAIN QUERY PLAN ${UNDELIVERED_EVENTS}`, room, 50));
     expect(undelivered).not.toMatch(/SCAN|TEMP B-TREE/);
   });

@@ -123,6 +123,12 @@ function readDraft(key: string): string | undefined {
   }
 }
 
+/** Whether a non-empty draft is stored locally for `threadId` in `roomId` for `userId`. */
+export const hasThreadDraft = (userId: string, roomId: string, threadId: string): boolean => {
+  const saved = readDraft(draftKey(userId, roomId, threadId));
+  return saved !== undefined && saved !== "";
+};
+
 /** Keeps `body` as the draft under `key`, or none once it's null, and answers whether it could. */
 function keepDraft(key: string, body: string | null): boolean {
   try {
@@ -462,12 +468,13 @@ interface Props {
   threadId?: string;
   /**
    * Sends a message, its body markup, answering how to add the preview of a link in it that comes once
-   * it has gone, or null when it didn't go: then it stays to be changed.
+   * it has gone, `true` when sent without post-send preview updates (as over HTTP), or null when it
+   * didn't go: then it stays to be changed.
    */
-  onSend: (body: string, alsoSend: boolean) => AddPreview | null;
+  onSend: (body: string, alsoSend: boolean) => AddPreview | true | null;
   /** Sends files, each as a message of its own, before the message written with them. */
   onSendFiles: (files: File[], alsoSend: boolean) => void;
-  onTyping: (active: boolean) => void;
+  onTyping?: (active: boolean) => void;
   /** Opens the editor on your newest message, for Up Arrow. */
   onEditLastMessage?: () => void;
   /** The commands / lists, Slack's that Ember can do in the room. */
@@ -488,6 +495,8 @@ interface Props {
   autoFocus?: boolean;
   /** Whether the people @ lists show above the text with a mouse too, as on touch screens: for a composer with something under it that would cut the list off. */
   mentionsAbove?: boolean;
+  /** Mounted inside a card (as on /threads) rather than as a room's footer landmark. */
+  inline?: boolean;
   ref?: Ref<ComposerHandle>;
 }
 
@@ -511,6 +520,8 @@ export interface ComposerHandle {
    */
   giveBack(markup: string, why: string, alsoSend: boolean): boolean;
 }
+
+const ignoreTyping = () => {};
 
 /**
  * The composer: a card with Slack's formatting row on top, then the editor, and below it Slack's buttons:
@@ -539,13 +550,14 @@ export function Composer({
   threadId,
   onSend,
   onSendFiles,
-  onTyping,
+  onTyping = ignoreTyping,
   onEditLastMessage,
   commands,
   onCommand,
   scheduling,
   autoFocus = true,
   mentionsAbove = false,
+  inline = false,
   ref,
 }: Props) {
   const editor = useRef<RichTextEditorHandle>(null);
@@ -710,9 +722,10 @@ export function Composer({
     if (!written) return;
     if (body !== null) {
       // One the room won't take, as when it's too long, stays to be cut down.
-      const addPreview = onSend(body, alsoSend);
-      if (!addPreview) return;
-      linkPreviews.sent(body, addPreview);
+      const sent = onSend(body, alsoSend);
+      if (!sent) return;
+      if (typeof sent === "function") linkPreviews.sent(body, sent);
+      else linkPreviews.dropped();
       // Everyone else stops showing you as typing when your message arrives.
       wasBlank.current = true;
       written.clear();
@@ -928,9 +941,11 @@ export function Composer({
     submit();
   };
 
+  const Shell = inline ? "div" : "footer";
   return (
-    // A thread's panel is narrower than its room, and its composer keeps closer to its sides.
-    <footer className={cn(FOOTER, threadId !== undefined && "px-4")}>
+    // A thread's panel is narrower than its room, and its composer keeps closer to its sides. Inline inside
+    // a /threads card, it sits inside the card without a footer landmark or viewport bottom padding.
+    <Shell className={inline ? "px-4 pt-1.5 pb-3 max-md:px-3" : cn(FOOTER, threadId !== undefined && "px-4")}>
       <form
         ref={form}
         className="composer relative min-w-0 [contain:inline-size]"
@@ -1247,7 +1262,7 @@ export function Composer({
           <VideoClipDialog onRecorded={(clip) => picked.add([clip])} onClose={closeClip} />
         </Suspense>
       )}
-    </footer>
+    </Shell>
   );
 }
 

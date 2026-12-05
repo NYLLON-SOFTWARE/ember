@@ -15,21 +15,30 @@ export interface RoomEvent {
   /**
    * A new message, a reply, which is a new message that's never delivered to bots' webhooks in turn, nor
    * answered by @ember or an agent, as a bot's to a webhook delivery is, and what an AI app sends as the
-   * person who connected it, or someone opening the room in a shown tab.
+   * person who connected it, someone opening the room or a thread in a shown tab, a thread deleted for
+   * good, or an undeleted message's thread losing its last reply.
    */
-  kind: "message" | "reply" | "read";
-  /** Who wrote the message, or read the room. */
+  kind: "message" | "reply" | "read" | "thread-read" | "thread-gone" | "thread-emptied";
+  /** Who wrote the message, or read the room or thread; empty for `thread-gone` and `thread-emptied`. */
   userId: UserId;
   /** When, as an ISO time: a message's is its `createdAt`. */
   at: string;
-  /** Set for a reply sent only to its thread, which marks the room unread for nobody and isn't its activity. */
+  /** Set for a reply sent only to its thread, or a thread-only event, which marks the room unread for nobody and isn't its activity. */
   threadOnly?: true;
+  /** The thread's parent message id for `thread-read`, `thread-gone`, and `thread-emptied`. */
+  threadId?: string;
   /**
    * For a reply sent only to its thread, who the room says is viewing the thread as it sends the event,
    * and for a message in the room, who was viewing the room as it came or is as the room sends it, when
    * the room knows, with who was viewing its thread as it came, for a reply sent to the room too.
    */
   viewerIds?: UserId[];
+  /**
+   * For a reply in a thread (`threadOnly` or `alsoSend`), strictly who was viewing the thread as the reply
+   * came or is as the room sends the event — kept separate from `viewerIds` so room viewers of an `alsoSend`
+   * reply never clear earlier unread thread-only replies.
+   */
+  threadViewerIds?: UserId[];
   /**
    * A new message as it is when the room sends the event, for its pushes, unless it has been deleted
    * since, even if its thread keeps its place, or was logged before events named it.
@@ -61,6 +70,7 @@ export interface PushedMessage {
  * message of the thread.
  */
 export const UNDELIVERED_EVENTS = `SELECT room_events.seq, room_events.kind, room_events.user_id AS userId, room_events.at, room_events.in_room AS inRoom,
+    room_events.thread_id AS threadId,
     messages.id AS messageId, messages.plain_text AS plainText, messages.mentions, messages.notifies, messages.parent_id AS parentId,
     CASE WHEN messages.parent_id IS NULL THEN NULL ELSE (
       SELECT json_group_array(json_array(thread.creator_id, json(thread.mentions))) FROM messages AS thread
@@ -72,8 +82,9 @@ export const UNDELIVERED_EVENTS = `SELECT room_events.seq, room_events.kind, roo
 /** A JSON array of the people a message mentions, each `{ "id", "name" }`, or an id alone in a row from before mentions kept names. */
 type StoredMentions = Array<{ id: UserId } | UserId>;
 
-interface EventRow extends Omit<RoomEvent, "message" | "threadOnly"> {
+interface EventRow extends Omit<RoomEvent, "message" | "threadOnly" | "threadId"> {
   inRoom: number;
+  threadId: string | null;
   messageId: string | null;
   plainText: string | null;
   mentions: string | null;
@@ -90,8 +101,8 @@ function followersOf(thread: string): UserId[] {
   return [...new Set(followers)];
 }
 
-function eventOf({ messageId, plainText, mentions, notifies, parentId, thread, inRoom, ...logged }: EventRow): RoomEvent {
-  const event: RoomEvent = { ...logged, ...(inRoom === 0 && { threadOnly: true }) };
+function eventOf({ messageId, plainText, mentions, notifies, parentId, thread, inRoom, threadId, ...logged }: EventRow): RoomEvent {
+  const event: RoomEvent = { ...logged, ...(inRoom === 0 && { threadOnly: true }), ...(threadId !== null && { threadId }) };
   if (messageId === null) return event;
   const message: PushedMessage = {
     id: messageId,
@@ -108,6 +119,34 @@ function eventOf({ messageId, plainText, mentions, notifies, parentId, thread, i
  */
 export const logEvent = (roomId: RoomId, kind: RoomEvent["kind"], userId: UserId, at: string, messageId: string | null = null, inRoom = true): Statement =>
   statement(`INSERT INTO room_events (room_id, kind, user_id, at, message_id, in_room) VALUES (?, ?, ?, ?, ?, ?)`, roomId, kind, userId, at, messageId, inRoom ? 1 : 0);
+
+/**
+ * Logs that each of the threads whose parent ids a JSON array lists was deleted for good, so the
+ * Workspace forgets its follows. Logged with `in_room = 0` and `message_id = NULL` so a rollback to a
+ * release before thread events treats it as a harmless no-op.
+ */
+export const logThreadsGone = (roomId: RoomId, listed: string, at: string): Statement =>
+  statement(
+    `INSERT INTO room_events (room_id, kind, user_id, at, message_id, in_room, thread_id)
+       SELECT ?, 'thread-gone', '', ?, NULL, 0, value FROM json_each(?)`,
+    roomId,
+    at,
+    listed,
+  );
+
+/**
+ * Logs that each of the undeleted parent messages whose ids a JSON array lists lost its last reply, so the
+ * Workspace clears its unread state and hides it from `/threads` until another reply arrives. Logged with
+ * `in_room = 0` and `message_id = NULL` for rollback safety.
+ */
+export const logThreadsEmptied = (roomId: RoomId, listed: string, at: string): Statement =>
+  statement(
+    `INSERT INTO room_events (room_id, kind, user_id, at, message_id, in_room, thread_id)
+       SELECT ?, 'thread-emptied', '', ?, NULL, 0, value FROM json_each(?)`,
+    roomId,
+    at,
+    listed,
+  );
 
 /** A message written, edited, boosted or deleted that the search index has yet to hear of. */
 export interface UnindexedMessage {
@@ -206,6 +245,20 @@ export class RoomLog {
   async read(userId: UserId, at: string): Promise<void> {
     const { query, params } = logEvent(this.roomId, "read", userId, at);
     await this.db.run(query, ...params);
+  }
+
+  /**
+   * Logs that `userId` has read the thread of message `threadId`. Logged with `in_room = 0` and
+   * `message_id = NULL` for rollback safety.
+   */
+  async readThread(userId: UserId, threadId: string, at: string): Promise<void> {
+    await this.db.run(
+      `INSERT INTO room_events (room_id, kind, user_id, at, message_id, in_room, thread_id) VALUES (?, 'thread-read', ?, ?, NULL, 0, ?)`,
+      this.roomId,
+      userId,
+      at,
+      threadId,
+    );
   }
 
   /** The oldest `limit` events the Workspace hasn't applied, oldest first. */

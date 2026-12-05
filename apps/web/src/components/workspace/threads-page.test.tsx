@@ -1,0 +1,553 @@
+import type { DirectoryUser, FollowedThread, FollowedThreads, Me, Message, SidebarRoom, ThreadRepliesPage, ThreadReplyCreated, User } from "@ember/protocol";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { Sheet } from "@/components/ui/sheet";
+import { BlockingContext } from "@/hooks/use-blocking";
+import { PeopleContext } from "@/hooks/use-directory";
+import { ThreadFollowBusContext, threadFollowBus, UNFOLLOW_THREAD_LABEL } from "@/hooks/use-thread-follows";
+import { READ_DWELL_MS, ThreadsPage } from "./threads-page";
+
+const ada: Me = { id: "ada", name: "Ada Lovelace", administrator: false };
+const grace: User = { id: "grace", name: "Grace Hopper" };
+const linus: User = { id: "linus", name: "Linus Torvalds" };
+
+const listed = (user: User): DirectoryUser => ({
+  ...user,
+  bio: null,
+  role: "member",
+  status: "active",
+  avatarUrl: `/users/${user.id}/avatar`,
+});
+
+const general: SidebarRoom = { id: "general", kind: "open", name: "general", icon: null, unread: false, involvement: "mentions" };
+const design: SidebarRoom = { id: "design", kind: "closed", name: "Design", icon: null, unread: false, involvement: "mentions" };
+const hiddenRoom: SidebarRoom = { id: "noise", kind: "open", name: "Noise", icon: null, unread: false, involvement: "invisible" };
+const withGrace: SidebarRoom = {
+  id: "dm-grace",
+  kind: "direct",
+  members: [{ id: ada.id, name: ada.name }, grace],
+  activeAt: "2026-11-17T10:00:00.000Z",
+  unread: false,
+  involvement: "everything",
+};
+
+const msg = (id: string, text: string, overrides: Partial<Message> = {}): Message => ({
+  id,
+  clientMessageId: `c-${id}`,
+  roomId: "general",
+  creator: ada,
+  body: `<p>${text}</p>`,
+  plainText: text,
+  mentions: [],
+  createdAt: "2026-11-17T10:00:00.000Z",
+  updatedAt: "2026-11-17T10:00:00.000Z",
+  editedAt: null,
+  boosts: [],
+  ...overrides,
+});
+
+const unreadThread: FollowedThread = {
+  roomId: "general",
+  parent: msg("m1", "Deploy checklist?", {
+    creator: ada,
+    thread: { count: 2, latestAt: "2026-11-17T10:05:00.000Z", people: [grace] },
+  }),
+  replies: [
+    msg("r1", "Tests are green", { creator: grace, parentId: "m1", alsoSent: false, createdAt: "2026-11-17T10:01:00.000Z" }),
+    msg("r2", "Ready to ship", { creator: grace, parentId: "m1", alsoSent: false, createdAt: "2026-11-17T10:05:00.000Z" }),
+  ],
+  hasMore: false,
+  unread: 1,
+  mentions: 0,
+  unreadAt: "2026-11-17T10:05:00.000Z",
+  unreadMessageId: "r2",
+  repliedAt: "2026-11-17T10:05:00.000Z",
+};
+
+const readThread: FollowedThread = {
+  roomId: "design",
+  parent: msg("m2", "New icon set", {
+    roomId: "design",
+    creator: linus,
+    thread: { count: 1, latestAt: "2026-11-17T09:30:00.000Z", people: [ada] },
+  }),
+  replies: [
+    msg("r3", "Looks sharp!", { roomId: "design", creator: ada, parentId: "m2", alsoSent: false, createdAt: "2026-11-17T09:30:00.000Z" }),
+  ],
+  hasMore: false,
+  unread: 0,
+  mentions: 0,
+  unreadAt: null,
+  unreadMessageId: null,
+  repliedAt: "2026-11-17T09:30:00.000Z",
+};
+
+const hiddenThread: FollowedThread = {
+  roomId: "noise",
+  parent: msg("m-hidden", "Secret noise", { roomId: "noise", creator: grace }),
+  replies: [msg("r-hidden", "Should not show", { roomId: "noise", creator: linus, parentId: "m-hidden", alsoSent: false })],
+  hasMore: false,
+  unread: 1,
+  mentions: 0,
+  unreadAt: "2026-11-17T11:00:00.000Z",
+  unreadMessageId: "r-hidden",
+  repliedAt: "2026-11-17T11:00:00.000Z",
+};
+
+/** Controllable IntersectionObserver so tests can move individual thread cards in and out of view. */
+class FakeIntersectionObserver {
+  static instances: FakeIntersectionObserver[] = [];
+  observed = new Set<Element>();
+  constructor(private readonly callback: IntersectionObserverCallback) {
+    FakeIntersectionObserver.instances.push(this);
+  }
+  observe(element: Element) {
+    this.observed.add(element);
+  }
+  unobserve(element: Element) {
+    this.observed.delete(element);
+  }
+  disconnect() {
+    this.observed.clear();
+  }
+  static intersect(element: Element, isIntersecting: boolean) {
+    act(() => {
+      for (const instance of FakeIntersectionObserver.instances) {
+        if (!instance.observed.has(element)) continue;
+        instance.callback([{ target: element, isIntersecting } as IntersectionObserverEntry], instance as unknown as IntersectionObserver);
+      }
+    });
+  }
+}
+
+interface RequestHandler {
+  (input: string, init?: RequestInit): Response | Promise<Response>;
+}
+
+function serve(handlers: Record<string, RequestHandler> = {}) {
+  const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const method = init?.method ?? "GET";
+    const path = String(input);
+    const exact = handlers[`${method} ${path}`];
+    if (exact) return exact(path, init);
+    throw new Error(`Unexpected request: ${method} ${path}`);
+  });
+  return fetchMock;
+}
+
+interface ShowOptions {
+  rooms?: SidebarRoom[] | null;
+  unreadThreads?: number;
+  changes?: number;
+  blocked?: string[];
+}
+
+function showPage(initial: ShowOptions = {}) {
+  const onFailed = vi.fn();
+  const bus = threadFollowBus();
+  const directory = new Map([ada, grace, linus].map((user) => [user.id, listed(user)]));
+  let current: Required<ShowOptions> = { rooms: [general, design, hiddenRoom, withGrace], unreadThreads: 0, changes: 0, blocked: [], ...initial };
+
+  function Page({ rooms, unreadThreads, changes, blocked }: Required<ShowOptions>) {
+    return (
+      <PeopleContext value={directory}>
+        <ThreadFollowBusContext value={bus}>
+          <BlockingContext value={{ blocked: new Set(blocked), setBlocked: async () => true }}>
+            <Sheet>
+              <ThreadsPage me={ada} rooms={rooms} unreadThreads={unreadThreads} changes={changes} onFailed={onFailed} />
+            </Sheet>
+          </BlockingContext>
+        </ThreadFollowBusContext>
+      </PeopleContext>
+    );
+  }
+
+  const view = render(<Page {...current} />);
+  const show = (next: ShowOptions) => view.rerender(<Page {...(current = { ...current, ...next })} />);
+  return { ...view, show, onFailed, bus, user: userEvent.setup() };
+}
+
+beforeEach(() => {
+  FakeIntersectionObserver.instances = [];
+  vi.stubGlobal("IntersectionObserver", FakeIntersectionObserver);
+  localStorage.clear();
+  history.replaceState(null, "", "/threads");
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+  localStorage.clear();
+  history.replaceState(null, "", "/");
+  document.title = "";
+});
+
+describe("ThreadsPage", () => {
+  it("renders expanded cards in order, filters hidden rooms, and places NewSeparator above unreadMessageId", async () => {
+    serve({
+      "GET /api/threads": () => Response.json({ threads: [unreadThread, hiddenThread, readThread], next: null } satisfies FollowedThreads),
+    });
+
+    showPage({ unreadThreads: 1 });
+    expect(document.title).toBe("Threads");
+    const heading = screen.getByRole("heading", { level: 1, name: "Threads" });
+    expect(heading).toHaveClass("text-[18px]", "font-extrabold");
+    expect(heading.previousElementSibling?.tagName).toBe("svg");
+
+    const cards = await screen.findAllByRole("listitem");
+    expect(cards).toHaveLength(2);
+    // Unread thread first, hidden room's thread excluded (Greptile P2 #4), read thread second.
+    expect(cards[0]).toHaveAttribute("data-thread-card", "m1");
+    expect(cards[1]).toHaveAttribute("data-thread-card", "m2");
+    expect(screen.queryByText("Secret noise")).not.toBeInTheDocument();
+
+    // First card has room link, participants, Open in room link, parent, replies, and NewSeparator above r2.
+    expect(within(cards[0]!).getByRole("link", { name: "general" })).toHaveAttribute("href", "/rooms/general");
+    expect(within(cards[0]!).getByText("Ada Lovelace, Grace Hopper")).toBeInTheDocument();
+    expect(within(cards[0]!).getByRole("link", { name: "Open in room" })).toHaveAttribute("href", "/rooms/general/threads/m1");
+    expect(within(cards[0]!).getByText("Deploy checklist?")).toBeInTheDocument();
+    expect(within(cards[0]!).getByText("Tests are green")).toBeInTheDocument();
+    expect(within(cards[0]!).getByText("Ready to ship")).toBeInTheDocument();
+
+    const separator = within(cards[0]!).getByRole("separator", { name: "New messages" });
+    expect(separator.closest("[data-message-id]")).toHaveAttribute("data-message-id", "r2");
+    expect(within(cards[1]!).queryByRole("separator", { name: "New messages" })).toBeNull();
+  });
+
+  it("renders DeletedMessage and BlockedMessage parents cleanly without leaking a deleted author's name", async () => {
+    const deletedParent: FollowedThread = {
+      ...readThread,
+      roomId: "general",
+      parent: msg("m-del", "", { creator: linus, deleted: true, body: "", plainText: "", thread: { count: 1, latestAt: "2026-11-17T10:00:00.000Z", people: [grace] } }),
+      replies: [msg("r-del", "Still here", { creator: grace, parentId: "m-del", alsoSent: false })],
+    };
+    const blockedParent: FollowedThread = {
+      ...readThread,
+      roomId: "design",
+      parent: msg("m-blk", "Blocked parent body", { roomId: "design", creator: linus }),
+      replies: [msg("r-blk", "Reply to blocked", { roomId: "design", creator: grace, parentId: "m-blk", alsoSent: false })],
+    };
+    serve({
+      "GET /api/threads": () => Response.json({ threads: [deletedParent, blockedParent], next: null } satisfies FollowedThreads),
+    });
+
+    showPage({ blocked: [linus.id] });
+    const cards = await screen.findAllByRole("listitem");
+    expect(within(cards[0]!).getByText("This message was deleted.")).toBeInTheDocument();
+    // Deleted parent's author (Linus) must NOT leak in either the header participants or body.
+    expect(within(cards[0]!).queryByText(/Linus/)).not.toBeInTheDocument();
+    expect(within(cards[1]!).getByRole("button", { name: "Message from someone you blocked" })).toBeInTheDocument();
+    expect(within(cards[1]!).queryByText("Blocked parent body")).not.toBeInTheDocument();
+  });
+
+  it("mounts Composer on demand behind a collapsed Reply… button, peeks local draft, and posts an inline reply over HTTP", async () => {
+    localStorage.setItem("composer-draft-ada-general/threads/m1", "<p>Saved draft</p>");
+    let postedBody: unknown;
+    serve({
+      "GET /api/threads": () => Response.json({ threads: [unreadThread, readThread], next: null } satisfies FollowedThreads),
+      "POST /api/rooms/general/threads/m1/replies": async (_path, init) => {
+        postedBody = JSON.parse(String(init?.body));
+        const { clientMessageId, body, alsoSend } = postedBody as { clientMessageId: string; body: string; alsoSend: boolean };
+        const created = msg("r-new", "Shipped it!", {
+          clientMessageId,
+          body,
+          creator: ada,
+          parentId: "m1",
+          alsoSent: alsoSend,
+          createdAt: "2026-11-17T10:10:00.000Z",
+        });
+        return Response.json(
+          {
+            message: created,
+            parent: { ...unreadThread.parent, thread: { count: 3, latestAt: created.createdAt, people: [grace, ada] } },
+          } satisfies ThreadReplyCreated,
+          { status: 201 },
+        );
+      },
+    });
+
+    const { user } = showPage({ unreadThreads: 1 });
+    const cards = await screen.findAllByRole("listitem");
+    // No Lexical editors mounted upfront for any card!
+    expect(screen.queryByRole("textbox", { name: "Write a reply" })).not.toBeInTheDocument();
+    // Collapsed button shows the local draft indicator for card 1, not card 2.
+    expect(within(cards[0]!).getByRole("button", { name: /Reply…/ })).toHaveTextContent("Draft");
+    expect(within(cards[1]!).getByRole("button", { name: /Reply…/ })).not.toHaveTextContent("Draft");
+
+    await user.click(within(cards[0]!).getByRole("button", { name: /Reply…/ }));
+    const box = await within(cards[0]!).findByRole("textbox", { name: "Write a reply" });
+    // Inline composer sits inside a div, not a room footer landmark.
+    expect(cards[0]!.querySelector("footer")).toBeNull();
+    expect(box).toHaveValue("Saved draft");
+
+    await user.clear(box);
+    await user.click(within(cards[0]!).getByRole("checkbox", { name: "Also send to #general" }));
+    await user.type(box, "Shipped it!{Enter}");
+
+    await waitFor(() => expect(within(cards[0]!).getByText("Shipped it!")).toBeInTheDocument());
+    expect(postedBody).toMatchObject({ body: "<p>Shipped it!</p>", alsoSend: true });
+    expect(within(cards[0]!).getByText("3 replies")).toBeInTheDocument();
+  });
+
+  it("loads earlier replies when Show earlier replies is clicked and preserves them across refreshes", async () => {
+    const truncated: FollowedThread = {
+      ...readThread,
+      roomId: "general",
+      parent: msg("m1", "Long discussion", { thread: { count: 4, latestAt: "2026-11-17T10:05:00.000Z", people: [grace] } }),
+      replies: [msg("r3", "Third", { creator: grace, parentId: "m1", alsoSent: false }), msg("r4", "Fourth", { creator: grace, parentId: "m1", alsoSent: false })],
+      hasMore: true,
+    };
+    let fetches = 0;
+    serve({
+      "GET /api/threads": () => {
+        fetches++;
+        return Response.json({ threads: [truncated], next: null } satisfies FollowedThreads);
+      },
+      "GET /api/rooms/general/threads/m1/replies?before=r3": () =>
+        Response.json({
+          messages: [msg("r1", "First", { creator: grace, parentId: "m1", alsoSent: false }), msg("r2", "Second", { creator: grace, parentId: "m1", alsoSent: false })],
+          hasMore: false,
+        } satisfies ThreadRepliesPage),
+    });
+
+    const { user, show } = showPage();
+    const button = await screen.findByRole("button", { name: "Show earlier replies" });
+    await user.click(button);
+
+    await waitFor(() => expect(screen.getByText("First")).toBeInTheDocument());
+    expect(screen.getByText("Second")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Show earlier replies" })).not.toBeInTheDocument();
+
+    // Refreshing on changes keeps the expanded earlier replies.
+    show({ changes: 1 });
+    await waitFor(() => expect(fetches).toBe(2));
+    expect(screen.getByText("First")).toBeInTheDocument();
+    expect(screen.getByText("Fourth")).toBeInTheDocument();
+  });
+
+  it("unfollows a thread from the card options menu and removes it from the list", async () => {
+    let putPayload: unknown;
+    serve({
+      "GET /api/threads": () => Response.json({ threads: [unreadThread, readThread], next: null } satisfies FollowedThreads),
+      "PUT /api/rooms/general/threads/m1/follow": async (_path, init) => {
+        putPayload = JSON.parse(String(init?.body));
+        return Response.json({ following: false });
+      },
+    });
+
+    const { user, bus } = showPage({ unreadThreads: 1 });
+    const heard = vi.fn();
+    bus.listen(heard);
+
+    const cards = await screen.findAllByRole("listitem");
+    await user.click(within(cards[0]!).getByRole("button", { name: "Thread options" }));
+    await user.click(await screen.findByRole("menuitem", { name: UNFOLLOW_THREAD_LABEL }));
+
+    await waitFor(() => expect(screen.getAllByRole("listitem")).toHaveLength(1));
+    expect(putPayload).toEqual({ following: false });
+    expect(heard).toHaveBeenCalledWith({ roomId: "general", threadId: "m1", following: false });
+    expect(screen.queryByText("Deploy checklist?")).not.toBeInTheDocument();
+  });
+
+  it("auto-marks an unread card read after dwell while visible and keeps NewSeparator during the visit", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: false });
+    let markedPayload: unknown;
+    let unreadNow = true;
+    serve({
+      "GET /api/threads": () =>
+        Response.json({
+          threads: [unreadNow ? unreadThread : { ...unreadThread, unread: 0, unreadAt: null, unreadMessageId: null }],
+          next: null,
+        } satisfies FollowedThreads),
+      "POST /api/rooms/general/threads/m1/read": async (_path, init) => {
+        markedPayload = JSON.parse(String(init?.body));
+        unreadNow = false;
+        return new Response(null, { status: 204 });
+      },
+    });
+
+    const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+    const { show } = showPage({ unreadThreads: 1 });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    const card = screen.getByRole("listitem");
+    expect(within(card).getByRole("separator", { name: "New messages" })).toBeInTheDocument();
+
+    // Intersecting while tab is hidden does NOT mark read.
+    FakeIntersectionObserver.intersect(card, true);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(READ_DWELL_MS + 500);
+    });
+    expect(markedPayload).toBeUndefined();
+
+    // Becoming visible starts the dwell timer; leaving before READ_DWELL_MS cancels it.
+    visibility.mockReturnValue("visible");
+    act(() => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(READ_DWELL_MS - 200);
+    });
+    FakeIntersectionObserver.intersect(card, false);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(500);
+    });
+    expect(markedPayload).toBeUndefined();
+
+    // Dwelling for full READ_DWELL_MS marks read with { upTo: thread.repliedAt } and keeps NewSeparator!
+    FakeIntersectionObserver.intersect(card, true);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(READ_DWELL_MS);
+    });
+    expect(markedPayload).toEqual({ upTo: unreadThread.repliedAt });
+    expect(within(card).getByRole("separator", { name: "New messages" })).toBeInTheDocument();
+
+    // Even after threads.changed refreshes /threads with unread: 0, the red New line stays as a visit bookmark!
+    show({ unreadThreads: 0, changes: 1 });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(within(screen.getByRole("listitem")).getByRole("separator", { name: "New messages" })).toBeInTheDocument();
+  });
+
+  it("offers Mark all read in the header when unread threads exist and paginates with Load more", async () => {
+    let markAllCalled = 0;
+    serve({
+      "GET /api/threads": () => Response.json({ threads: [unreadThread], next: "cursor-2" } satisfies FollowedThreads),
+      "GET /api/threads?cursor=cursor-2": () => Response.json({ threads: [readThread], next: null } satisfies FollowedThreads),
+      "POST /api/threads/read": () => {
+        markAllCalled++;
+        return new Response(null, { status: 204 });
+      },
+    });
+
+    const { user } = showPage({ unreadThreads: 1 });
+    await screen.findByText("Deploy checklist?");
+
+    // Load page 2 via cursor.
+    await user.click(screen.getByRole("button", { name: "Load more" }));
+    await screen.findByText("New icon set");
+    expect(screen.queryByRole("button", { name: "Load more" })).not.toBeInTheDocument();
+
+    // Mark all read clears header button.
+    const markAll = screen.getByRole("button", { name: "Mark all read" });
+    await user.click(markAll);
+    await waitFor(() => expect(markAllCalled).toBe(1));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Mark all read" })).not.toBeInTheDocument());
+  });
+
+  it("shows empty state when no followed threads exist", async () => {
+    serve({
+      "GET /api/threads": () => Response.json({ threads: [], next: null } satisfies FollowedThreads),
+    });
+
+    showPage();
+    expect(await screen.findByText("No threads yet. Threads you start, reply to, or follow show up here.")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Mark all read" })).not.toBeInTheDocument();
+  });
+
+  it("keeps an older unread card at index 0 with its NewSeparator and open inline Composer intact after auto-mark-read reorders page 1", async () => {
+    const newerRead: FollowedThread = {
+      ...readThread,
+      repliedAt: "2026-11-17T12:00:00.000Z",
+    };
+    const nowReadU1: FollowedThread = {
+      ...unreadThread,
+      unread: 0,
+      unreadAt: null,
+      unreadMessageId: null,
+    };
+    let page: FollowedThreads = { threads: [unreadThread, newerRead], next: null };
+    serve({
+      "GET /api/threads": () => Response.json(page),
+      "POST /api/rooms/general/threads/m1/read": () => new Response(null, { status: 204 }),
+    });
+
+    const { user, show } = showPage({ unreadThreads: 1 });
+    const initialCards = await screen.findAllByRole("listitem");
+    expect(initialCards.map((c) => c.getAttribute("data-thread-card"))).toEqual(["m1", "m2"]);
+
+    // Open the inline composer on U1 and start typing.
+    await user.click(within(initialCards[0]!).getByRole("button", { name: /Reply…/ }));
+    const box = await within(initialCards[0]!).findByRole("textbox", { name: "Write a reply" });
+    await user.type(box, "Draft in progress");
+
+    // Server marks U1 read and now returns [newerRead, nowReadU1] (reordered by repliedAt).
+    page = { threads: [newerRead, nowReadU1], next: null };
+    show({ unreadThreads: 0, changes: 1 });
+
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Mark all read" })).not.toBeInTheDocument());
+    const afterCards = screen.getAllByRole("listitem");
+    expect(afterCards.map((c) => c.getAttribute("data-thread-card"))).toEqual(["m1", "m2"]);
+    expect(within(afterCards[0]!).getByRole("separator", { name: "New messages" })).toBeInTheDocument();
+    expect(within(afterCards[0]!).getByRole("textbox", { name: "Write a reply" })).toHaveValue("Draft in progress");
+  });
+
+  it("keeps an already-shown card mounted at index 0 when next !== null pushes it off page 1, appends shifted read tail, and prepends genuinely new unread threads", async () => {
+    const newerRead: FollowedThread = {
+      ...readThread,
+      repliedAt: "2026-11-17T12:00:00.000Z",
+    };
+    const olderReadSlidingUp: FollowedThread = {
+      roomId: "design",
+      parent: msg("m3", "Older design thread", { roomId: "design", creator: linus }),
+      replies: [msg("r-old", "Earlier note", { roomId: "design", creator: grace, parentId: "m3", alsoSent: false })],
+      hasMore: false,
+      unread: 0,
+      mentions: 0,
+      unreadAt: null,
+      unreadMessageId: null,
+      repliedAt: "2026-11-17T08:00:00.000Z",
+    };
+    const brandNewUnread: FollowedThread = {
+      roomId: "general",
+      parent: msg("m4", "Fresh incident", { creator: grace }),
+      replies: [msg("r-inc", "Investigating now", { creator: linus, parentId: "m4", alsoSent: false, createdAt: "2026-11-17T13:00:00.000Z" })],
+      hasMore: false,
+      unread: 1,
+      mentions: 0,
+      unreadAt: "2026-11-17T13:00:00.000Z",
+      unreadMessageId: "r-inc",
+      repliedAt: "2026-11-17T13:00:00.000Z",
+    };
+
+    let page: FollowedThreads = { threads: [unreadThread, newerRead], next: "cursor-2" };
+    serve({
+      "GET /api/threads": () => Response.json(page),
+      "POST /api/rooms/general/threads/m1/read": () => new Response(null, { status: 204 }),
+    });
+
+    const { user, show } = showPage({ unreadThreads: 1 });
+    const initialCards = await screen.findAllByRole("listitem");
+    expect(initialCards.map((c) => c.getAttribute("data-thread-card"))).toEqual(["m1", "m2"]);
+
+    // Open inline composer on m1 and type while reading.
+    await user.click(within(initialCards[0]!).getByRole("button", { name: /Reply…/ }));
+    const box = await within(initialCards[0]!).findByRole("textbox", { name: "Write a reply" });
+    await user.type(box, "Still typing");
+
+    // m1 is marked read and pushed off page 1 (next !== null), while m3 slides into the tail of page 1.
+    page = { threads: [newerRead, olderReadSlidingUp], next: "cursor-3" };
+    show({ unreadThreads: 0, changes: 1 });
+
+    await screen.findByText("Older design thread");
+    const afterPushOff = screen.getAllByRole("listitem");
+    // m1 stays at index 0 (not vanished!), m2 at index 1, and shifted tail m3 appends at the end (not prepended!).
+    expect(afterPushOff.map((c) => c.getAttribute("data-thread-card"))).toEqual(["m1", "m2", "m3"]);
+    expect(within(afterPushOff[0]!).getByRole("separator", { name: "New messages" })).toBeInTheDocument();
+    expect(within(afterPushOff[0]!).getByRole("textbox", { name: "Write a reply" })).toHaveValue("Still typing");
+    expect(screen.queryByRole("button", { name: "Mark all read" })).not.toBeInTheDocument();
+
+    // A genuinely new unread thread arriving on refresh DOES prepend at index 0.
+    page = { threads: [brandNewUnread, newerRead], next: "cursor-4" };
+    show({ unreadThreads: 1, changes: 2 });
+
+    await screen.findByText("Fresh incident");
+    const afterNewUnread = screen.getAllByRole("listitem");
+    expect(afterNewUnread.map((c) => c.getAttribute("data-thread-card"))).toEqual(["m4", "m1", "m2", "m3"]);
+    expect(within(afterNewUnread[1]!).getByRole("textbox", { name: "Write a reply" })).toHaveValue("Still typing");
+  });
+});

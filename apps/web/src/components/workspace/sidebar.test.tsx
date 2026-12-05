@@ -517,6 +517,71 @@ describe("Rooms with a huddle", () => {
   });
 });
 
+describe("Threads, over the rooms", () => {
+  const WITH_HUDDLES: Account = { ...EMBER, huddles: true };
+  const threadsRow = () => screen.queryByRole("link", { name: /^Threads/ });
+
+  afterEach(() => history.replaceState(null, "", "/"));
+
+  it("sits flush above Huddles with data-item, MessageText icon, and goes to /threads", async () => {
+    renderSidebar({}, WITH_HUDDLES);
+    const row = threadsRow()!;
+    const huddles = screen.getByRole("link", { name: /^Huddles/ });
+    expect(row).toHaveAttribute("href", "/threads");
+    expect(row).toHaveAttribute("data-item");
+    expect(row).toHaveAccessibleName("Threads");
+    expect(row.querySelector("svg")).toHaveClass("iconoir-message-text", "text-muted-foreground");
+    expect(row).not.toHaveAttribute("aria-current");
+    expect(row).not.toHaveClass("font-[650]");
+    expect(row).toHaveClass("min-h-7", "text-[15px]", "touch:min-h-11");
+    // Grouped flush above Huddles in a flex-col container between Search and Rooms.
+    expect(row.parentElement).toHaveClass("flex", "flex-col");
+    expect(row.nextElementSibling).toBe(huddles);
+    expect(row.parentElement?.previousElementSibling).toBe(screen.getByRole("button", { name: "Search Ember" }));
+    expect(row.parentElement?.nextElementSibling).toBe(screen.getByRole("region", { name: "Rooms" }));
+
+    await userEvent.click(row);
+    expect(location.pathname).toBe("/threads");
+  });
+
+  it("turns bold with NO count pill for ordinary unread thread replies, and adds a mention pill only when threadMentions > 0", () => {
+    const { rerender } = renderSidebar({ unreadThreads: 3, threadMentions: 0 });
+    const row = threadsRow()!;
+    expect(row).toHaveClass("font-[650]");
+    expect(row).toHaveAccessibleName("Threads, unread");
+    expect(row.querySelector(".rounded-full")).toBeNull();
+
+    rerender({ unreadThreads: 3, threadMentions: 1 });
+    expect(row).toHaveClass("font-[650]");
+    expect(row).toHaveAccessibleName("Threads, 1 mention");
+    const one = within(row).getByText("1");
+    expect(one).toHaveAttribute("aria-hidden", "true");
+    expect(one).toHaveClass("ml-auto", "rounded-full", "bg-mention", "text-mention-foreground", "tabular-nums");
+
+    rerender({ unreadThreads: 5, threadMentions: 120 });
+    expect(row).toHaveAccessibleName("Threads, 120 mentions");
+    expect(within(row).getByText("99+")).toHaveClass("bg-mention", "text-mention-foreground");
+  });
+
+  it("is marked as current page while on /threads", () => {
+    const { rerender } = renderSidebar({ onThreads: true });
+    expect(threadsRow()).toHaveAttribute("aria-current", "page");
+    rerender({ onThreads: false });
+    expect(threadsRow()).not.toHaveAttribute("aria-current");
+  });
+
+  it("shows Threads in Activity filter only when unreadThreads > 0, and suppresses the all-caught-up empty state while unreadThreads > 0", () => {
+    const { rerender } = renderSidebar({ unreadOnly: true, unreadThreads: 0 });
+    expect(threadsRow()).toBeNull();
+    expect(screen.getByText("You’re all caught up. No unread conversations.")).toBeInTheDocument();
+
+    rerender({ unreadOnly: true, unreadThreads: 2 });
+    expect(threadsRow()).toHaveAccessibleName("Threads, unread");
+    expect(threadsRow()).toHaveClass("font-[650]");
+    expect(screen.queryByText("You’re all caught up. No unread conversations.")).not.toBeInTheDocument();
+  });
+});
+
 describe("Huddles, over the rooms", () => {
   const WITH_HUDDLES: Account = { ...EMBER, huddles: true };
   /** A huddle with Grace in it. */
@@ -532,10 +597,11 @@ describe("Huddles, over the rooms", () => {
     expect(row).toHaveAccessibleName("Huddles");
     expect(row.querySelector("svg")).toHaveClass("iconoir-headset", "text-muted-foreground");
     expect(row).not.toHaveAttribute("aria-current");
-    // Under the search field the drawer has there.
-    expect(row.previousElementSibling).toBe(screen.getByRole("button", { name: "Search Ember" }));
-    expect(row.previousElementSibling?.previousElementSibling?.tagName).toBe("HGROUP");
-    expect(row.nextElementSibling).toBe(screen.getByRole("region", { name: "Rooms" }));
+    // Flush under Threads, in the top nav group between the drawer's search field and Rooms.
+    expect(row.previousElementSibling).toBe(screen.getByRole("link", { name: "Threads" }));
+    expect(row.parentElement?.previousElementSibling).toBe(screen.getByRole("button", { name: "Search Ember" }));
+    expect(row.parentElement?.previousElementSibling?.previousElementSibling?.tagName).toBe("HGROUP");
+    expect(row.parentElement?.nextElementSibling).toBe(screen.getByRole("region", { name: "Rooms" }));
     // As a room's row is: 28px tall with 15px words, as Slack's are, and 44px for a fingertip.
     expect(row).toHaveClass("min-h-7", "text-[15px]", "touch:min-h-11");
 

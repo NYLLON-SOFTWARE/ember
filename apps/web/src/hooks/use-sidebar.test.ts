@@ -1303,3 +1303,67 @@ describe("Pause notifications", () => {
     expect(update).toHaveBeenLastCalledWith(listed(ada, "member"));
   });
 });
+
+describe("Threads updates", () => {
+  it("tracks unreadThreads, threadMentions, and badgeUnreadThreads from threads.changed, and advances threadsHeard even on count-less pings", async () => {
+    const { result } = await showSidebar();
+    socket().connect();
+    await settle();
+    const initialHeard = result.current.threadsHeard;
+
+    socket().receive({ type: "threads.changed", unread: 2, mentions: 1, badgeUnread: 2 });
+    expect(result.current.list?.unreadThreads).toBe(2);
+    expect(result.current.list?.threadMentions).toBe(1);
+    expect(result.current.list?.badgeUnreadThreads).toBe(2);
+    expect(result.current.threadsHeard).toBe(initialHeard + 1);
+
+    // Count-less ping (e.g. another reply in an already-unread thread) still advances threadsHeard.
+    socket().receive({ type: "threads.changed" });
+    expect(result.current.list?.unreadThreads).toBe(2);
+    expect(result.current.threadsHeard).toBe(initialHeard + 2);
+
+    // Zero counts are omitted from the sidebar object, matching GET /api/sidebar.
+    socket().receive({ type: "threads.changed", unread: 0, mentions: 0, badgeUnread: 0 });
+    expect(result.current.list?.unreadThreads).toBeUndefined();
+    expect(result.current.list?.threadMentions).toBeUndefined();
+    expect(result.current.list?.badgeUnreadThreads).toBeUndefined();
+    expect(result.current.threadsHeard).toBe(initialHeard + 3);
+  });
+
+  it("advances threadsHeard inside refresh() on reconnect and >60s hidden-tab reload even when /api/sidebar answers 304 (Greptile P1 #3)", async () => {
+    const { result } = await showSidebar();
+    socket().connect();
+    await settle();
+    const afterConnect = result.current.threadsHeard;
+    expect(afterConnect).toBeGreaterThanOrEqual(2);
+
+    // Drop and reconnect with unchanged sidebar ETag (304 Not Modified).
+    socket().drop();
+    await wait(500);
+    socket().connect();
+    await settle();
+    expect(result.current.threadsHeard).toBe(afterConnect + 1);
+
+    // Hidden for > RELOAD_AFTER_HIDDEN_MS then shown again also advances threadsHeard.
+    await visibility("hidden");
+    await wait(RELOAD_AFTER_HIDDEN_MS + 1);
+    await visibility("visible");
+    await settle();
+    expect(result.current.threadsHeard).toBe(afterConnect + 2);
+  });
+
+  it("delivers thread.follow frames to threadFollows listeners", async () => {
+    const { result } = await showSidebar();
+    socket().connect();
+    await settle();
+
+    const listener = vi.fn();
+    const stop = result.current.threadFollows.listen(listener);
+    socket().receive({ type: "thread.follow", roomId: "r1", threadId: "m42", following: false });
+    expect(listener).toHaveBeenCalledExactlyOnceWith({ roomId: "r1", threadId: "m42", following: false });
+
+    stop();
+    socket().receive({ type: "thread.follow", roomId: "r1", threadId: "m42", following: true });
+    expect(listener).toHaveBeenCalledTimes(1);
+  });
+});
