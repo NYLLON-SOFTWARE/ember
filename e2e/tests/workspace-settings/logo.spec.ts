@@ -27,7 +27,7 @@ test.describe("Workspace logo", () => {
     await expect(logo).toBeVisible();
     // A server kept from an earlier run may have its logo still.
     if (await remove.isVisible()) await remove.click();
-    await expect(logo).toHaveAttribute("src", "/logos/app-icon.png");
+    await expect(logo).toHaveAttribute("src", "/logos/stock-logo.png");
     await expect(page.getByText("Choose a community icon")).toBeVisible();
     await expect(remove).toHaveCount(0);
     await page.getByRole("link", { name: "Membership" }).click();
@@ -61,7 +61,7 @@ test.describe("Workspace logo", () => {
     await nextSecond();
     await remove.click();
     await expect(remove).toHaveCount(0);
-    await expect(logo).toHaveAttribute("src", "/logos/app-icon.png");
+    await expect(logo).toHaveAttribute("src", "/logos/stock-logo.png");
     await expect(railLogo(page)).toHaveAttribute("src", "/ember-icon.png");
     await expect.poll(() => iconsOf(page)).toEqual(["/logos/app-icon-48.png", "/logos/app-icon.svg", "/logos/apple-touch-icon.png"]);
     await expect(railLogo(member)).toHaveAttribute("src", "/ember-icon.png");
