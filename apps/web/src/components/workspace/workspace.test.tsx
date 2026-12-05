@@ -2742,6 +2742,72 @@ describe("Huddles", () => {
     expect(opened()).toHaveAccessibleName("Huddle with Grace");
   });
 
+  describe("from someone's card", () => {
+    /** Ada's DM with Linus. */
+    const withLinus: DirectRoom = { id: "d3", kind: "direct", members: [{ id: ada.id, name: ada.name }, { id: "u3", name: "Linus" }], activeAt: NOON };
+    const [grace, linus] = [withGrace.members[1]!, withLinus.members[1]!];
+    const said = (creator: Message["creator"]): Message => ({ id: `m-${creator.id}`, clientMessageId: `c-${creator.id}`, roomId: "general", creator, body: "<p>Hello</p>", plainText: "Hello", mentions: [], createdAt: NOON, updatedAt: NOON, editedAt: null, boosts: [] });
+    /** The workspace's socket, and every room's, which lets Ada in with a message from each of `authors`. */
+    const talkingIn = (authors: Message["creator"][]) =>
+      class extends WorkspaceSocket {
+        constructor(url: string) {
+          super(url);
+          if (!url.includes("/api/rooms/")) return;
+          setTimeout(() => {
+            this.readyState = QuietSocket.OPEN;
+            this.onopen?.();
+            this.onmessage?.({ data: JSON.stringify({ type: "welcome", you: ada, messages: authors.map(said), present: [ada], hasMore: false }) });
+          });
+        }
+      };
+    /** Chooses Start huddle in the card of `name`, tapped open from their avatar over what they said. */
+    async function startHuddleFromCardOf(name: string) {
+      const [avatar] = await screen.findAllByRole("link", { name });
+      fireEvent.pointerDown(avatar!, { pointerType: "touch", button: 0 });
+      fireEvent.click(avatar!);
+      const card = await screen.findByRole("dialog", { name });
+      fireEvent.pointerDown(within(card).getByRole("button", { name: `Huddle with ${name}` }), { pointerType: "mouse", button: 0 });
+      fireEvent.click(await screen.findByRole("menuitem", { name: "Start huddle" }));
+    }
+    /** Answers POST /api/directs with `found` in turn, the first only once the function it returns is called. */
+    function findDirects(...found: DirectRoom[]) {
+      let answerFirst = (_: Response) => {};
+      const answers = found.map((room, index) =>
+        index === 0 ? () => new Promise<Response>((resolve) => (answerFirst = resolve)) : async () => Response.json({ room }, { status: 201 }),
+      );
+      serveRooms(roomList([...rooms, withGrace, withLinus]), { "POST /api/directs": () => answers.shift()!() });
+      return () => answerFirst(Response.json({ room: found[0] }, { status: 201 }));
+    }
+    /** Lets an answer that has come be taken in. */
+    const settle = () => act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+
+    it("opens the preview of the huddle in the DM with them, but not once the person has gone to another page by the time the DM is found", async () => {
+      vi.stubGlobal("WebSocket", talkingIn([grace]));
+      const found = findDirects(withGrace, withGrace);
+      showWorkspace("/rooms/general", ada, HUDDLES_ON);
+      await startHuddleFromCardOf("Grace");
+      act(() => navigate("/rooms/random"));
+      found();
+      await settle();
+      expect(preview()).toBeNull();
+
+      await startHuddleFromCardOf("Grace");
+      expect(await screen.findByRole("dialog", { name: "Start a huddle with Grace" })).toBeInTheDocument();
+    });
+
+    it("shows the preview of the last huddle asked for, rather than one that a slower answer brings after it", async () => {
+      vi.stubGlobal("WebSocket", talkingIn([grace, linus]));
+      const found = findDirects(withGrace, withLinus);
+      showWorkspace("/rooms/general", ada, HUDDLES_ON);
+      await startHuddleFromCardOf("Grace");
+      await startHuddleFromCardOf("Linus");
+      expect(await screen.findByRole("dialog", { name: "Start a huddle with Linus" })).toBeInTheDocument();
+      found();
+      await settle();
+      expect(preview()).toHaveAccessibleName("Start a huddle with Linus");
+    });
+  });
+
   it("has no huddle button in a DM with nobody to huddle with, their own or one with an AI agent alone", async () => {
     serveRooms(roomList([...rooms, withHerself, withEmber]));
     showWorkspace("/rooms/d0", ada, HUDDLES_ON);

@@ -4,6 +4,7 @@ import { displayBody, PRIVATE_ROOM_NAME, type DisplayElement, type DisplayNode, 
 import { Lock } from "@/components/icons/iconoir";
 import { PageLink } from "@/components/page-link";
 import { mentionedPerson, PeopleContext } from "@/hooks/use-directory";
+import { usePersonCard } from "@/hooks/use-person-card";
 import { roomPath } from "@/hooks/use-route";
 import { RoomsContext } from "@/hooks/use-rooms";
 import { cn } from "@/lib/utils";
@@ -85,18 +86,20 @@ function nodeOf(node: DisplayNode, mentions: User[], trailing?: ReactNode, inLin
 
 /**
  * A mention, styled by Campfire's autocomplete.css: the person's avatar, as tall as the line and linking
- * to their page, then their name as they're named now, in semibold, every time they're mentioned. The
- * avatar is a `.btn`'s weight, which its `ch` is measured in. Unlike Campfire's, the mention isn't
- * lifted over what follows, such as the next message's Message options. In a link, the avatar is only an
- * image, as a link can't hold another.
+ * to their page, then their name as they're named now, in semibold, every time they're mentioned, which
+ * all opens their card, as Slack's mentions do. The avatar is a `.btn`'s weight, which its `ch` is
+ * measured in. Unlike Campfire's, the mention isn't lifted over what follows, such as the next message's
+ * Message options. In a link, the avatar is only an image, as a link can't hold another, and it opens no
+ * card, as a tap there follows the link.
  */
 function Mention({ userId, mentions, inLink }: { userId: UserId; mentions: User[]; inLink: boolean }) {
   const person = mentionedPerson(useContext(PeopleContext), mentions, userId);
+  const opensCard = usePersonCard(inLink ? undefined : person);
   if (!person) return UNKNOWN_PERSON;
   const avatar = "absolute inset-y-0 start-[0.1ch] size-[1.1em] font-medium";
   return (
-    <span className="relative inline-flex items-center ps-[calc(1.1em+1ch/3)] leading-[1.1em] font-semibold">
-      {inLink ? <UserAvatar user={person} className={avatar} /> : <AvatarLink user={person} reach="none" className={avatar} />}
+    <span {...opensCard} className="relative inline-flex items-center ps-[calc(1.1em+1ch/3)] leading-[1.1em] font-semibold">
+      {inLink ? <UserAvatar user={person} className={avatar} /> : <AvatarLink user={person} reach="none" card className={avatar} />}
       {person.name}
     </span>
   );

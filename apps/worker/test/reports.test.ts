@@ -278,13 +278,13 @@ describe("Report a message", () => {
 });
 
 describe("Report someone", () => {
-  it("keeps their name and bio as they were when reported, but not of yourself, of nobody, of someone no longer in the community, or of an agent you aren't told of", async () => {
+  it("keeps their name, bio and website as they were when reported, but not of yourself, of nobody, of someone no longer in the community, or of an agent you aren't told of", async () => {
     const [ada, grace, linus, agent, kay] = await people("Ada", "Grace", "Linus", "Agent", "Kay");
     await administrators(ada);
-    await workspaceSql("UPDATE users SET bio = ? WHERE id = ?", "Buy my course", grace.user.id);
+    await workspaceSql("UPDATE users SET bio = ?, website = ? WHERE id = ?", "Buy my course", "https://course.example", grace.user.id);
 
     await reported(reportPerson(linus, grace.user.id, { reason: "spam", note: "Her bio" }));
-    await workspaceSql("UPDATE users SET name = 'Grace H', bio = NULL WHERE id = ?", grace.user.id);
+    await workspaceSql("UPDATE users SET name = 'Grace H', bio = NULL, website = NULL WHERE id = ?", grace.user.id);
     expect((await reportsFor(ada)).open).toEqual([
       {
         id: expect.any(String),
@@ -292,7 +292,7 @@ describe("Report someone", () => {
         reason: "spam",
         note: "Her bio",
         reportedAt: expect.stringMatching(ISO_TIME),
-        subject: { kind: "person", person: { id: grace.user.id, name: "Grace", bio: "Buy my course" } },
+        subject: { kind: "person", person: { id: grace.user.id, name: "Grace", bio: "Buy my course", website: "https://course.example" } },
         handled: null,
       },
     ]);
@@ -314,10 +314,10 @@ describe("Report someone", () => {
 });
 
 describe("Reports of someone who deletes their account", () => {
-  it("keep nothing they wrote, nor their name or bio, but who reported them, why, when and how it was handled", async () => {
+  it("keep nothing they wrote, nor their name, bio or website, but who reported them, why, when and how it was handled", async () => {
     const [ada, grace, linus] = await people("Ada", "Grace", "Linus");
     await administrators(ada);
-    await workspaceSql("UPDATE users SET bio = ? WHERE id = ?", "Buy my course", grace.user.id);
+    await workspaceSql("UPDATE users SET bio = ?, website = ? WHERE id = ?", "Buy my course", "https://course.example", grace.user.id);
     const general = await createRoom("general");
     const watches = await written(grace, general.id, `<p>Cheap watches, ask ${mention(linus)}</p>`);
     const prices = await upload(grace, general.id, "prices.pdf", new TextEncoder().encode("Price list"), "application/pdf");
@@ -330,6 +330,7 @@ describe("Reports of someone who deletes their account", () => {
     const [byGrace, ofGrace, ofHerFile, ofHerMessage] = (await reportsFor(ada)).open;
     expect(ofHerMessage!.subject).toMatchObject({ message: { plainText: "Cheap watches, ask @Linus", mentions: [{ id: linus.user.id, name: "Linus" }] } });
     expect(ofHerFile!.subject).toMatchObject({ message: { attachment: { name: "prices.pdf" } } });
+    expect(ofGrace!.subject).toMatchObject({ person: { bio: "Buy my course", website: "https://course.example" } });
     const [dismissed] = await closedBy(handle(ada, ofGrace!.id, "dismissed"));
 
     await deleteAccountOf(grace);

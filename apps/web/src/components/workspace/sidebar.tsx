@@ -515,8 +515,8 @@ function DirectRow({ room, meId, current, unreadId, mutedId, huddle, onClick }: 
   );
 }
 
-/** What a DM's row says of its person's presence, and of their pause, as its dot or half-moon shows them. */
-function presenceWordsOf(presence: Presence | null, paused: boolean): string | null {
+/** What a DM's row and a person's card say of someone's presence, and of their pause, as its dot or half-moon shows them. */
+export function presenceWordsOf(presence: Presence | null, paused: boolean): string | null {
   const words = presence && (presence === "active" ? "Active" : "Away");
   if (!paused) return words;
   return words ? `${words}, notifications paused` : "Notifications paused";

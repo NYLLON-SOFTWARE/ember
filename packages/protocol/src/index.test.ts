@@ -52,6 +52,7 @@ import {
   MAX_TURNSTILE_TOKEN_LENGTH,
   MAX_USER_NAME_LENGTH,
   MAX_USERNAME_LENGTH,
+  MAX_WEBSITE_LENGTH,
   memberfulProblemOf,
   memberfulSignInPath,
   MIN_PASSWORD_LENGTH,
@@ -87,7 +88,11 @@ import {
   parseProfileChanges,
   usernameFrom,
   usernameOf,
+  websiteLabelOf,
+  websiteOf,
   USERNAME_REFUSED,
+  WEBSITE_REFUSED,
+  WEBSITE_TOO_LONG,
   parseResendApiKey,
   parseRoleChange,
   parseRoomChanges,
@@ -1288,6 +1293,19 @@ describe("Edit your profile", () => {
     ["a username with a letter that isn't ASCII's", { username: "adá" }, USERNAME_REFUSED],
     ["a username with a comma", { username: "ada,grace" }, USERNAME_REFUSED],
     ["a username longer than one can be", { username: "a".repeat(MAX_USERNAME_LENGTH + 1) }, USERNAME_REFUSED],
+    ["a website that isn't text", { website: 1815 }, "Website must be text"],
+    ["a website longer than the form takes", { website: `ada.example/${"x".repeat(MAX_WEBSITE_LENGTH)}` }, "Website must be at most 200 characters"],
+    ["a website longer than the form takes once https:// is before it", { website: `ada.example/${"x".repeat(MAX_WEBSITE_LENGTH - "ada.example/".length)}` }, WEBSITE_TOO_LONG],
+    ["a website longer than the form takes once its letters are encoded", { website: `ada.example/${"é".repeat(40)}` }, WEBSITE_TOO_LONG],
+    ["a script for a website", { website: "javascript:alert(1)" }, WEBSITE_REFUSED],
+    ["a script with slashes for a website", { website: "javascript://ada.example/%0Aalert(1)" }, WEBSITE_REFUSED],
+    ["an email address for a website", { website: "mailto:ada@example.com" }, WEBSITE_REFUSED],
+    ["a website that isn't on the web", { website: "ftp://ada.example" }, WEBSITE_REFUSED],
+    ["a website that signs in somewhere", { website: "https://ada:secret@ada.example" }, WEBSITE_REFUSED],
+    ["a website at an IP address", { website: "http://192.168.1.1/admin" }, WEBSITE_REFUSED],
+    ["a website on this computer", { website: "localhost:8787" }, WEBSITE_REFUSED],
+    ["a word for a website", { website: "ada" }, WEBSITE_REFUSED],
+    ["a website with a space in its domain", { website: "ada lovelace.example" }, WEBSITE_REFUSED],
   ])("refuses %s and says why", (_, body, error) => {
     expect(parseProfileChanges(body)).toBe(error);
   });
@@ -1298,6 +1316,27 @@ describe("Edit your profile", () => {
     expect(parseProfileChanges({ username: "ada love-lace" })).toEqual({ username: "adalove-lace" });
     expect(parseProfileChanges({ username: " " })).toEqual({ username: "" });
     expect(parseProfileChanges({ username: "a".repeat(MAX_USERNAME_LENGTH) })).toEqual({ username: "a".repeat(MAX_USERNAME_LENGTH) });
+  });
+
+  it("keeps a website with https:// before one typed without, without a bare domain's slash, with an international domain in ASCII, and a blank one as none", () => {
+    expect(parseProfileChanges({ website: " ada.example " })).toEqual({ website: "https://ada.example" });
+    expect(parseProfileChanges({ website: "HTTP://WWW.Ada.Example/" })).toEqual({ website: "http://www.ada.example" });
+    expect(parseProfileChanges({ website: "https://ada.example:8443/Notes?from=ember#engine" })).toEqual({ website: "https://ada.example:8443/Notes?from=ember#engine" });
+    expect(parseProfileChanges({ website: "bücher.example/ada" })).toEqual({ website: "https://xn--bcher-kva.example/ada" });
+    expect(parseProfileChanges({ website: " " })).toEqual({ website: "" });
+    const longest = `https://ada.example/${"x".repeat(MAX_WEBSITE_LENGTH - "https://ada.example/".length)}`;
+    expect(parseProfileChanges({ website: longest })).toEqual({ website: longest });
+  });
+});
+
+describe("Websites", () => {
+  it("show without their scheme", () => {
+    expect(websiteLabelOf("https://ada.example")).toBe("ada.example");
+    expect(websiteLabelOf("http://ada.example/notes?from=ember")).toBe("ada.example/notes?from=ember");
+  });
+
+  it("are kept as typed when they're already as Ember keeps them", () => {
+    for (const website of ["https://ada.example", "http://ada.example/notes", "https://xn--bcher-kva.example/ada"]) expect(websiteOf(website)).toBe(website);
   });
 });
 

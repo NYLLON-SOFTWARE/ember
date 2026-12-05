@@ -118,7 +118,7 @@ describe("Installer-protected setup link", () => {
 
 describe("Upload an avatar", () => {
   it("changes your avatar with a form of the photo and its variant, and removes it", async () => {
-    const answer = { profile: { name: "Ada", username: null, emailAddress: null, bio: null, avatarUrl: "/users/t/avatar", avatar: true, password: false, membershipNeeded: true, memberful: null, sso: null, assistant: null, apps: [], outsideAi: null }, transferId: "u1.t" } satisfies ProfileAnswer;
+    const answer = { profile: { name: "Ada", username: null, emailAddress: null, bio: null, website: null, avatarUrl: "/users/t/avatar", avatar: true, password: false, membershipNeeded: true, memberful: null, sso: null, assistant: null, apps: [], outsideAi: null }, transferId: "u1.t" } satisfies ProfileAnswer;
     const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async () => Response.json(answer));
     const file = new File(["ada"], "ada.jpg", { type: "image/jpeg" });
     expect(await changeAvatar({ file, variant: new Blob(["variant"], { type: "image/webp" }) })).toEqual(answer);
