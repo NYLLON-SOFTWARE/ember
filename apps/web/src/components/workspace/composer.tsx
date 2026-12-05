@@ -603,6 +603,8 @@ export function Composer({
   // Whether what's written is being sent asynchronously (as over HTTP), which Send and Schedule wait for so it doesn't go twice.
   const sending = useRef(false);
   const [sendAwaited, setSendAwaited] = useState(false);
+  // The sent body currently being cleared after an async send succeeded, so editor clear's onChange never wipes a newer draft saved elsewhere.
+  const clearingSentBody = useRef<string | null>(null);
   const [pickingTime, setPickingTime] = useState(false);
   const [listingScheduled, setListingScheduled] = useState(false);
   const scheduleButton = useRef<HTMLButtonElement>(null);
@@ -700,6 +702,22 @@ export function Composer({
 
   const changed = () => {
     const body = editor.current!.isBlank() ? null : editor.current!.value();
+    if (body === null && clearingSentBody.current !== null) {
+      const sentBody = clearingSentBody.current;
+      clearingSentBody.current = null;
+      if (readDraft(key) !== sentBody) {
+        wasBlank.current = true;
+        setBlank(true);
+        kept.current = null;
+        setNotACommand(null);
+        setNotSaved(false);
+        setNotScheduled(null);
+        setUsage(null);
+        return;
+      }
+    } else {
+      clearingSentBody.current = null;
+    }
     wrote(body);
     setNotACommand(null);
     setNotSaved(false);
@@ -749,8 +767,11 @@ export function Composer({
                 const keepFocus = !focused || focused === document.body || (form.current?.contains(focused) ?? false);
                 linkPreviews.dropped();
                 wasBlank.current = true;
+                clearingSentBody.current = body;
                 stillWritten.clear();
-                keep(null);
+                if (readDraft(key) === body) keep(null);
+                else kept.current = null;
+                setBlank(true);
                 setAlsoSend(false);
                 if (keepFocus) stillWritten.focus();
               }

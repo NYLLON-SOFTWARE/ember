@@ -1,5 +1,5 @@
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, type RefObject } from "react";
-import { MESSAGE_TOO_LONG, type FollowedThread, type Me, type Message, type RoomId, type SidebarRoom, type User } from "@ember/protocol";
+import { HISTORY_PAGE_SIZE, MESSAGE_TOO_LONG, type FollowedThread, type Me, type Message, type RoomId, type SidebarRoom, type User } from "@ember/protocol";
 import { writtenBody } from "@ember/richtext/dom";
 import { BellOff, CheckCircle, MessageText, MoreHoriz, NavArrowRight } from "@/components/icons/iconoir";
 import { MainContent } from "@/components/main-content";
@@ -255,16 +255,35 @@ export function ThreadsPage({ me, rooms, unreadThreads = 0, changes, onFailed }:
         setMarkedAll(false);
       }
 
-      // Re-fetch expanded earlier replies for partial threads so edits or deletions in the older range sync.
-      const toRefreshEarlier: Array<{ roomId: RoomId; threadId: string; beforeId: string; pages: number }> = [];
+      // Re-fetch expanded or retained earlier replies for partial threads so edits or deletions in the older range sync.
+      const previousByKey = new Map((threadsRef.current ?? []).map((thread) => [threadKey(thread.roomId, thread.parent.id), thread]));
+      const toRefreshEarlier: Array<{ roomId: RoomId; threadId: string; beforeId: string; expandedPages: number; pages: number; limit?: number }> = [];
       for (const thread of collected) {
         const key = threadKey(thread.roomId, thread.parent.id);
         if (!thread.hasMore) {
           expandedPagesRef.current.delete(key);
         } else {
-          const pages = expandedPagesRef.current.get(key) ?? 0;
+          const expandedPages = expandedPagesRef.current.get(key) ?? 0;
+          const previous = previousByKey.get(key);
           const oldest = thread.replies[0]?.id;
-          if (pages > 0 && oldest) toRefreshEarlier.push({ roomId: thread.roomId, threadId: thread.parent.id, beforeId: oldest, pages });
+          if (!oldest) continue;
+          const retained = previous ? previous.replies.filter((reply) => reply.id < oldest).length : 0;
+          if (expandedPages > 0) {
+            const pages = Math.max(expandedPages, Math.ceil(retained / HISTORY_PAGE_SIZE));
+            toRefreshEarlier.push({ roomId: thread.roomId, threadId: thread.parent.id, beforeId: oldest, expandedPages, pages });
+          } else if (previous && previous.replies.length > thread.replies.length && retained > 0) {
+            if (retained <= HISTORY_PAGE_SIZE) {
+              toRefreshEarlier.push({ roomId: thread.roomId, threadId: thread.parent.id, beforeId: oldest, expandedPages: 0, pages: 1, limit: retained });
+            } else {
+              toRefreshEarlier.push({
+                roomId: thread.roomId,
+                threadId: thread.parent.id,
+                beforeId: oldest,
+                expandedPages: 0,
+                pages: Math.ceil(retained / HISTORY_PAGE_SIZE),
+              });
+            }
+          }
         }
       }
 
@@ -284,8 +303,8 @@ export function ThreadsPage({ me, rooms, unreadThreads = 0, changes, onFailed }:
           let stillHasMore = true;
           for (let i = 0; i < target.pages && stillHasMore && before; i++) {
             try {
-              const page = await fetchThreadReplies(target.roomId, target.threadId, before);
-              if (stopped || (expandedPagesRef.current.get(targetKey) ?? 0) !== target.pages) return;
+              const page = await fetchThreadReplies(target.roomId, target.threadId, before, target.limit);
+              if (stopped || (expandedPagesRef.current.get(targetKey) ?? 0) !== target.expandedPages) return;
               const freshOlder = page.messages.filter((message) => message.id < target.beforeId && !seenIds.has(message.id));
               for (const message of freshOlder) seenIds.add(message.id);
               older.unshift(...freshOlder);
@@ -297,12 +316,12 @@ export function ThreadsPage({ me, rooms, unreadThreads = 0, changes, onFailed }:
               return;
             }
           }
-          if (stopped || (expandedPagesRef.current.get(targetKey) ?? 0) !== target.pages) return;
+          if (stopped || (expandedPagesRef.current.get(targetKey) ?? 0) !== target.expandedPages) return;
           setThreads((current) =>
             current
               ? current.map((thread) => {
                   if (thread.roomId !== target.roomId || thread.parent.id !== target.threadId) return thread;
-                  if ((expandedPagesRef.current.get(targetKey) ?? 0) !== target.pages) return thread;
+                  if ((expandedPagesRef.current.get(targetKey) ?? 0) !== target.expandedPages) return thread;
                   const tail = thread.replies.filter((reply) => reply.id >= target.beforeId);
                   return { ...thread, replies: [...older, ...tail], hasMore: stillHasMore };
                 })

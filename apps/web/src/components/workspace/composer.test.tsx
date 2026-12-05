@@ -2456,4 +2456,28 @@ describe("Async onSend", () => {
     );
     expect(await screen.findByRole("link", { name: "Second" })).toBeInTheDocument();
   });
+
+  it("does not delete a newer draft saved by another composer for the same thread when an async send resolves", async () => {
+    let settle!: (result: boolean | string) => void;
+    const onSend = vi.fn(() => new Promise<boolean | string>((resolve) => (settle = resolve)));
+    const user = userEvent.setup();
+    render(
+      <Composer roomId="r1" roomName="general" userId="u1" typing={[]} disabled={false} threadId="m1" onSend={onSend} onSendFiles={vi.fn()} />,
+    );
+    const box = await screen.findByRole("textbox", { name: "Write a reply" });
+    const key = "composer-draft-u1-r1/threads/m1";
+
+    await user.type(box, "First reply");
+    expect(localStorage.getItem(key)).toBe("<p>First reply</p>");
+
+    await user.keyboard("{Enter}");
+    expect(onSend).toHaveBeenCalledTimes(1);
+
+    // Another composer/tab for the same thread overwrites localStorage while this send is still in flight.
+    localStorage.setItem(key, "<p>Newer draft from another composer</p>");
+
+    await act(async () => settle(true));
+    expect(box).toHaveValue("");
+    expect(localStorage.getItem(key)).toBe("<p>Newer draft from another composer</p>");
+  });
 });

@@ -806,6 +806,62 @@ describe("ThreadsPage", () => {
     expect(screen.getByRole("button", { name: "Show earlier replies" })).toBeInTheDocument();
   });
 
+  it("refreshes retained older replies on background refresh after an unread card shrinks from >3 to 3 replies on mark-read", async () => {
+    const replies = [1, 2, 3, 4, 5].map((n) =>
+      msg(`r${n}`, `Reply ${n}`, { creator: grace, parentId: "m-long", alsoSent: false, createdAt: `2026-11-17T10:0${n}:00.000Z` }),
+    );
+    let current: FollowedThread = {
+      roomId: "general",
+      parent: msg("m-long", "Long unread thread", { thread: { count: 5, latestAt: "2026-11-17T10:05:00.000Z", people: [grace] } }),
+      replies,
+      hasMore: false,
+      unread: 5,
+      mentions: 0,
+      unreadAt: "2026-11-17T10:01:00.000Z",
+      unreadMessageId: "r1",
+      repliedAt: "2026-11-17T10:05:00.000Z",
+    };
+    let olderPage: ThreadRepliesPage = {
+      messages: [replies[0]!, msg("r2", "Reply 2 (edited)", { creator: grace, parentId: "m-long", alsoSent: false, editedAt: "2026-11-17T10:06:00.000Z" })],
+      hasMore: false,
+    };
+
+    serve({
+      "GET /api/threads": () => Response.json({ threads: [current], next: null } satisfies FollowedThreads),
+      "GET /api/rooms/general/threads/m-long/replies?before=r3&limit=2": () => Response.json(olderPage),
+    });
+
+    const { show } = showPage({ unreadThreads: 1 });
+    await screen.findByText("Reply 1");
+    expect(screen.getByText("Reply 2")).toBeInTheDocument();
+
+    // Card is marked read and Reply 2 was edited in the retained older range (total count stays 5).
+    current = {
+      ...current,
+      replies: replies.slice(2),
+      hasMore: true,
+      unread: 0,
+      unreadAt: null,
+      unreadMessageId: null,
+    };
+    show({ unreadThreads: 0, changes: 1 });
+    await screen.findByText("Reply 2 (edited)");
+    expect(screen.getByText("Reply 1")).toBeInTheDocument();
+    expect(screen.getByText("Reply 5")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Show earlier replies" })).not.toBeInTheDocument();
+
+    // If Reply 1 is then deleted, the next background refresh drops Reply 1 while keeping the edited Reply 2 in place.
+    olderPage = { messages: [olderPage.messages[1]!], hasMore: false };
+    current = {
+      ...current,
+      parent: { ...current.parent, thread: { count: 4, latestAt: "2026-11-17T10:05:00.000Z", people: [grace] } },
+    };
+    show({ changes: 2 });
+    await waitFor(() => expect(screen.queryByText("Reply 1")).not.toBeInTheDocument());
+    expect(await screen.findByText("Reply 2 (edited)")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Show earlier replies" })).not.toBeInTheDocument();
+  });
+
   it("does not let an in-flight background earlier-replies refresh discard a newer Show earlier replies page", async () => {
     const partialThread: FollowedThread = {
       ...readThread,
