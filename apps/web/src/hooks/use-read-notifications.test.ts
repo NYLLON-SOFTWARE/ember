@@ -15,6 +15,9 @@ function showing(notifications: Array<ReturnType<typeof notification>>, { listin
   return registration;
 }
 
+/** Waits for the looks under way to have closed what they close. */
+const settled = () => new Promise((resolve) => setTimeout(resolve, 0));
+
 afterEach(() => {
   Reflect.deleteProperty(navigator, "serviceWorker");
   vi.restoreAllMocks();
@@ -28,7 +31,7 @@ describe("Notifications of rooms read", () => {
     const report = notification("/account/reports");
     showing([general, design, thread, report]);
 
-    await closeNotificationsOf(["general", "random"]);
+    await closeNotificationsOf(() => ["general", "random"]);
     expect([general.closed, design.closed, thread.closed, report.closed]).toEqual([true, false, false, false]);
   });
 
@@ -36,19 +39,19 @@ describe("Notifications of rooms read", () => {
     const message = notification("/rooms/dm");
     const invitation = notification("/rooms/dm", { huddle: true });
     showing([message, invitation]);
-    const { rerender } = renderHook(({ read }) => useReadNotifications(read), { initialProps: { read: ["dm"] } });
+    const { rerender } = renderHook(({ read }) => useReadNotifications(read, 1), { initialProps: { read: ["dm"] } });
     await waitFor(() => expect(message.closed).toBe(true));
 
     // Another room is read, as a message in it marks it and it's read again, and the invitation stays.
     rerender({ read: ["dm", "general"] });
-    await closeNotificationsOf(["dm"]);
+    await closeNotificationsOf(() => ["dm"]);
     expect(invitation.closed).toBe(false);
   });
 
   it("closes them as rooms are read, once the list has come, and again as more are", async () => {
     const [general, design] = [notification("/rooms/general"), notification("/rooms/design")];
     showing([general, design]);
-    const { rerender } = renderHook(({ read }) => useReadNotifications(read), { initialProps: { read: null as string[] | null } });
+    const { rerender } = renderHook(({ read }) => useReadNotifications(read, 1), { initialProps: { read: null as string[] | null } });
     await Promise.resolve();
     expect(general.closed).toBe(false);
 
@@ -59,11 +62,42 @@ describe("Notifications of rooms read", () => {
     await waitFor(() => expect(design.closed).toBe(true));
   });
 
+  it("looks again as a list comes with the same rooms read, for a push a phone showed after its room was read elsewhere", async () => {
+    const shown: Array<ReturnType<typeof notification>> = [];
+    showing(shown);
+    const { rerender } = renderHook(({ heard }) => useReadNotifications(["general"], heard), { initialProps: { heard: 1 } });
+    await settled();
+
+    // The phone was put away, a message in general pushed, and general read on the laptop: opened again,
+    // the app loads a list that has general read, as the last one did.
+    const late = notification("/rooms/general");
+    shown.push(late);
+    rerender({ heard: 1 });
+    await settled();
+    expect(late.closed).toBe(false);
+    rerender({ heard: 2 });
+    await waitFor(() => expect(late.closed).toBe(true));
+  });
+
+  it("leaves the notification of a room that was marked unread while the browser was listing them", async () => {
+    const general = notification("/rooms/general");
+    let list!: (shown: Array<ReturnType<typeof notification>>) => void;
+    const listed = new Promise<Array<ReturnType<typeof notification>>>((resolve) => (list = resolve));
+    Object.defineProperty(navigator, "serviceWorker", { value: { getRegistration: async () => ({ getNotifications: () => listed }) }, configurable: true });
+    const { rerender } = renderHook(({ read }) => useReadNotifications(read, 1), { initialProps: { read: ["general", "design"] } });
+
+    // A new message in general marks it, and pushes, before the browser has answered.
+    rerender({ read: ["design"] });
+    list([general]);
+    await settled();
+    expect(general.closed).toBe(false);
+  });
+
   it("does nothing in a browser without a service worker, or one that won't list its notifications", async () => {
-    await expect(closeNotificationsOf(["general"])).resolves.toBeUndefined();
+    await expect(closeNotificationsOf(() => ["general"])).resolves.toBeUndefined();
     const general = notification("/rooms/general");
     const registration = showing([general], { listing: false });
-    await closeNotificationsOf(["general"]);
+    await closeNotificationsOf(() => ["general"]);
     expect(general.closed).toBe(false);
     expect(registration).toEqual({});
   });

@@ -313,6 +313,7 @@ export function Workspace({ me, workspaceName, onAccountChanged, onSignOut, onDe
     reportsHeard: heard,
     threadsHeard,
     threadFollows,
+    listsHeard,
   } = useSidebar(me, onSessionChanged, directory, accountHeard, shownRoomGone, changeInvitations);
   const [drawerOpen, setDrawerOpen] = useState(false);
   // New direct message, while it's open, with the link that opened it, which gets focus back, or null
@@ -836,8 +837,8 @@ export function Workspace({ me, workspaceName, onAccountChanged, onSignOut, onDe
   // once the server's list has come: the empty one a failed first load leaves knows nothing of what's unread.
   useAppBadge(answered ? activity.unread : null);
   // And the notifications of the rooms read here or anywhere else go: as the server marks them, since a
-  // hidden tab showing a room hasn't read what comes.
-  useReadNotifications(answered ? (rooms ?? NO_ROOMS).flatMap((r) => (r.unread ? [] : [r.id])) : null);
+  // hidden tab showing a room hasn't read what comes, and again with each list it sends.
+  useReadNotifications(answered ? (rooms ?? NO_ROOMS).flatMap((r) => (r.unread ? [] : [r.id])) : null, listsHeard);
   // The desktop app shows notifications itself, and a click on one opens its page here, as a push's does in a browser.
   useEffect(() => desktopApp()?.onOpen((path) => navigate(path)), []);
   const rail = (

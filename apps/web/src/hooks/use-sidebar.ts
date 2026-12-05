@@ -104,7 +104,8 @@ const isSame = (you: Me, me: Me) => you.id === me.id && you.name === me.name && 
  *
  * Once the socket is let in, it says whether this tab is in use, and again whenever that changes
  * (`watchUse`), and keeps who's `active` in the workspace as it hears (`activeStore`). `reportsHeard`
- * counts the times the count of open reports has come, with a list or from the socket.
+ * counts the times the count of open reports has come, with a list or from the socket, and `listsHeard`
+ * the times a list has come, though it's the same as before.
  *
  * `onSessionChanged` hears when who the browser's session signs in changes: null once it has expired,
  * whoever another tab signed in as, or `me` as they are now, once they've been made an administrator,
@@ -137,6 +138,9 @@ export function useSidebar(
   // How many times the sidebar has refreshed or the socket has said followed threads changed, which the
   // Threads page reloads on: a reply in an already-unread thread or during a disconnect can leave counts unchanged.
   const [threadsHeard, setThreadsHeard] = useState(0);
+  // How many lists the server has sent, which notifications of the rooms read are closed again by: a push
+  // can be shown after its room was read, as when a phone was put away.
+  const [listsHeard, setListsHeard] = useState(0);
   // Whether a list the server sent has come, rather than only the empty one a failed first load leaves.
   const [answered, setAnswered] = useState(false);
   // How many of the workspace socket's frames have said what became of a room or of this person's level
@@ -159,6 +163,7 @@ export function useSidebar(
         change({ type: "loaded", list: copy.sidebar });
         setReportsHeard((heard) => heard + 1);
         setThreadsHeard((heard) => heard + 1);
+        setListsHeard((heard) => heard + 1);
         setAnswered(true);
       } catch (error) {
         change({ type: "unanswered" });
@@ -446,5 +451,5 @@ export function useSidebar(
     };
   }, [onSessionChanged]);
 
-  return { list, answered, change, refresh, askForRoom, askForHuddleSounds, askForYou, askForTheme, active, huddleChanges, reportsHeard, threadsHeard, threadFollows };
+  return { list, answered, change, refresh, askForRoom, askForHuddleSounds, askForYou, askForTheme, active, huddleChanges, reportsHeard, threadsHeard, threadFollows, listsHeard };
 }
