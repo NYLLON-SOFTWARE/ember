@@ -16,16 +16,17 @@ export interface RoomEvent {
    * A new message, a reply, which is a new message that's never delivered to bots' webhooks in turn, nor
    * answered by @ember or an agent, as a bot's to a webhook delivery is, and what an AI app sends as the
    * person who connected it, someone opening the room or a thread in a shown tab, a thread deleted for
-   * good, or an undeleted message's thread losing its last reply.
+   * good, an undeleted message's thread losing its last reply, or a message in a thread changing while
+   * replies remain.
    */
-  kind: "message" | "reply" | "read" | "thread-read" | "thread-gone" | "thread-emptied";
-  /** Who wrote the message, or read the room or thread; empty for `thread-gone` and `thread-emptied`. */
+  kind: "message" | "reply" | "read" | "thread-read" | "thread-gone" | "thread-emptied" | "thread-changed";
+  /** Who wrote the message, or read the room or thread; empty for `thread-gone`, `thread-emptied`, and `thread-changed`. */
   userId: UserId;
   /** When, as an ISO time: a message's is its `createdAt`. */
   at: string;
   /** Set for a reply sent only to its thread, or a thread-only event, which marks the room unread for nobody and isn't its activity. */
   threadOnly?: true;
-  /** The thread's parent message id for `thread-read`, `thread-gone`, and `thread-emptied`. */
+  /** The thread's parent message id for `thread-read`, `thread-gone`, `thread-emptied`, and `thread-changed`. */
   threadId?: string;
   /**
    * For a reply sent only to its thread, who the room says is viewing the thread as it sends the event,
@@ -143,6 +144,47 @@ export const logThreadsEmptied = (roomId: RoomId, listed: string, at: string): S
   statement(
     `INSERT INTO room_events (room_id, kind, user_id, at, message_id, in_room, thread_id)
        SELECT ?, 'thread-emptied', '', ?, NULL, 0, value FROM json_each(?)`,
+    roomId,
+    at,
+    listed,
+  );
+
+/**
+ * Logs that a reply in `threadId`'s thread was edited or changed, so the Workspace nudges active
+ * followers to refresh `/threads`. Logged with `in_room = 0` and `message_id = NULL` for rollback safety.
+ */
+export const logThreadChanged = (roomId: RoomId, threadId: string, at: string): Statement =>
+  statement(
+    `INSERT INTO room_events (room_id, kind, user_id, at, message_id, in_room, thread_id)
+       VALUES (?, 'thread-changed', '', ?, NULL, 0, ?)`,
+    roomId,
+    at,
+    threadId,
+  );
+
+/**
+ * Logs that top-level message ?2 in room ?1 was edited or changed when it has replies, returning the
+ * inserted event's `seq` (or no rows for a plain message without replies). Logged with `in_room = 0`
+ * and `message_id = NULL` for rollback safety.
+ */
+export const LOG_PARENT_THREAD_CHANGED = `INSERT INTO room_events (room_id, kind, user_id, at, message_id, in_room, thread_id)
+  SELECT ?1, 'thread-changed', '', ?3, NULL, 0, ?2
+  WHERE EXISTS (SELECT 1 FROM messages WHERE parent_id = ?2)
+  RETURNING seq`;
+
+/** `LOG_PARENT_THREAD_CHANGED` as a statement for the batch that edits or updates a top-level message. */
+export const logParentThreadChanged = (roomId: RoomId, threadId: string, at: string): Statement =>
+  statement(LOG_PARENT_THREAD_CHANGED, roomId, threadId, at);
+
+/**
+ * Logs that each of the threads whose parent ids a JSON array lists had a message deleted or tombstoned
+ * while replies remain, so the Workspace nudges active followers to refresh `/threads`. Logged with
+ * `in_room = 0` and `message_id = NULL` for rollback safety.
+ */
+export const logThreadsChanged = (roomId: RoomId, listed: string, at: string): Statement =>
+  statement(
+    `INSERT INTO room_events (room_id, kind, user_id, at, message_id, in_room, thread_id)
+       SELECT ?, 'thread-changed', '', ?, NULL, 0, value FROM json_each(?)`,
     roomId,
     at,
     listed,

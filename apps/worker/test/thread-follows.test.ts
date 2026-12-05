@@ -14,6 +14,7 @@ import {
 } from "@ember/protocol";
 import { MENTION_CONTENT_TYPE, mentionSgid } from "@ember/richtext";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { LOG_PARENT_THREAD_CHANGED } from "../src/room-log";
 import { NEWEST_REPLIES, REPLIES_BEFORE, THREAD_TARGET } from "../src/store";
 import {
   EMPTY_THREAD,
@@ -29,6 +30,7 @@ import {
   MARK_THREAD_READ_UP_TO,
   READ_THREAD,
   ROOM_THREAD_FOLLOWS,
+  THREAD_CHANGED_FOLLOWERS,
   THREAD_REPLY_NOTIFICATIONS,
   THREAD_REPLY_PUSHES,
   THREAD_STATE,
@@ -38,6 +40,8 @@ import {
 } from "../src/workspace-store";
 import {
   api,
+  apiWith,
+  builtPages,
   connect,
   createRoom,
   direct,
@@ -547,6 +551,7 @@ describe("Muted rooms, hidden rooms, badges, lifecycle & deletion", () => {
       const { message } = await ada.next("message.updated");
       if (message.id === goneParent.id && message.deleted) break;
     }
+    expect(await until(adasWs, "threads.changed")).toEqual({ type: "threads.changed" });
     // Tombstoned parent with reply is STILL listed on /threads with deleted: true, and cannot be newly followed (404).
     expect((await threadsOf(ada.session)).threads.some((t) => t.parent.id === goneParent.id && t.parent.deleted === true)).toBe(true);
     expect((await setFollow(ada.session, room, goneParent.id, true)).status).toBe(404);
@@ -657,6 +662,129 @@ describe("Muted rooms, hidden rooms, badges, lifecycle & deletion", () => {
     expect(deletedAccount.status).toBe(204);
     expect(await workspaceSql("SELECT count(*) AS n FROM thread_follows WHERE user_id = ?", lin.user.id)).toEqual([{ n: 0 }]);
   });
+
+  it("nudges active followers via rollback-safe thread-changed events on thread edits, partial reply deletions, and parent tombstones, but not unfollowed users or plain messages", async () => {
+    const room = await freshRoom("thread-changes");
+    const [ada, grace, lin] = [
+      await connect(room, "Ada", { visible: false }),
+      await connect(room, "Grace", { visible: false }),
+      await connect(room, "Lin", { visible: false }),
+    ];
+
+    const plain = await post(ada, "<p>Plain message</p>");
+    const parent = await post(ada, "<p>Thread parent</p>");
+    const r1 = await reply(grace, parent, `<p>First reply ${mention(lin.me)}</p>`);
+    const r2 = await reply(grace, parent, "<p>Second reply</p>");
+    await delivered(room);
+
+    // Lin explicitly unfollows the thread; Ada and Grace remain active followers.
+    expect((await setFollow(lin.session, room, parent.id, false)).status).toBe(200);
+
+    const [adasWs, gracesWs, linsWs] = [
+      await openWorkspaceSocket(ada.session),
+      await openWorkspaceSocket(grace.session),
+      await openWorkspaceSocket(lin.session),
+    ];
+
+    // 1. Editing a plain message with no replies logs zero room_events and sends no threads.changed.
+    ada.send({ type: "message.update", messageId: plain.id, body: "<p>Plain message edited</p>" });
+    await ada.next("message.updated");
+    expect(await roomSql(room, "SELECT seq FROM room_events WHERE room_id = ?", room)).toEqual([]);
+
+    // 2. Editing a thread reply nudges active followers (count-less), not unfollowed Lin.
+    grace.send({ type: "message.update", messageId: r1.id, body: "<p>First reply edited</p>" });
+    await grace.next("message.updated");
+    expect(await until(adasWs, "threads.changed")).toEqual({ type: "threads.changed" });
+    expect(await until(gracesWs, "threads.changed")).toEqual({ type: "threads.changed" });
+    await delivered(room);
+
+    // 3. Editing a thread parent (with replies) nudges active followers, not unfollowed Lin.
+    ada.send({ type: "message.update", messageId: parent.id, body: "<p>Thread parent edited</p>" });
+    await ada.next("message.updated");
+    expect(await until(adasWs, "threads.changed")).toEqual({ type: "threads.changed" });
+    expect(await until(gracesWs, "threads.changed")).toEqual({ type: "threads.changed" });
+    await delivered(room);
+
+    // 4. Deleting one reply while another remains nudges active followers, not unfollowed Lin.
+    grace.send({ type: "message.delete", messageId: r1.id });
+    await grace.next("message.deleted");
+    expect(await until(adasWs, "threads.changed")).toEqual({ type: "threads.changed" });
+    expect(await until(gracesWs, "threads.changed")).toEqual({ type: "threads.changed" });
+    await delivered(room);
+
+    // 5. Deleting/tombstoning a parent with surviving replies nudges active followers, not unfollowed Lin.
+    ada.send({ type: "message.delete", messageId: parent.id });
+    for (;;) {
+      const { message } = await ada.next("message.updated");
+      if (message.id === parent.id && message.deleted) break;
+    }
+    expect(await until(adasWs, "threads.changed")).toEqual({ type: "threads.changed" });
+    expect(await until(gracesWs, "threads.changed")).toEqual({ type: "threads.changed" });
+    await delivered(room);
+    // Remaining reply keeps the tombstoned parent alive.
+    expect((await threadsOf(ada.session)).threads.some((t) => t.parent.id === parent.id && t.parent.deleted === true && t.replies.map((m) => m.id).includes(r2.id))).toBe(true);
+
+    // Sentinel event confirms unfollowed Lin received ZERO count-less nudges from steps 1-5,
+    // and Ada received ZERO spurious nudges from editing `plain`.
+    const sentinel = await post(grace, "<p>Sentinel</p>");
+    await reply(grace, sentinel, `<p>Ping ${mention(lin.me)} ${mention(ada.me)}</p>`);
+    await delivered(room);
+    expect(await until(linsWs, "threads.changed")).toEqual({ type: "threads.changed", unread: 1, mentions: 1, badgeUnread: 1 });
+    expect(await until(adasWs, "threads.changed")).toEqual({ type: "threads.changed", unread: 2, mentions: 1, badgeUnread: 2 });
+
+    // 6. Rollback safety: hold courier and verify thread-changed rows have in_room = 0 and message_id = NULL,
+    // while editing a plain message logs no row at all.
+    const holdRoom = await freshRoom("thread-changed-rollback");
+    const [adaHold, graceHold] = [await connect(holdRoom, "Ada", { visible: false }), await connect(holdRoom, "Grace", { visible: false })];
+    const plainHold = await post(adaHold, "<p>No replies</p>");
+    const pEdit = await post(adaHold, "<p>Parent edit</p>");
+    const pDelReply = await post(adaHold, "<p>Parent partial delete</p>");
+    const pTomb = await post(adaHold, "<p>Parent tombstone</p>");
+    const rEdit = await reply(graceHold, pEdit, "<p>Reply to edit</p>");
+    const rKeep = await reply(graceHold, pDelReply, "<p>Reply to keep</p>");
+    const rDrop = await reply(graceHold, pDelReply, "<p>Reply to delete</p>");
+    await reply(graceHold, pTomb, "<p>Surviving reply</p>");
+    await delivered(holdRoom);
+
+    const call = await holdNextCall(holdRoom);
+    await post(graceHold, "<p>Blocker</p>");
+    await call.called();
+
+    // Plain message edit -> no thread-changed row.
+    adaHold.send({ type: "message.update", messageId: plainHold.id, body: "<p>Still no replies</p>" });
+    await adaHold.next("message.updated");
+    // Reply edit -> thread-changed for pEdit.
+    graceHold.send({ type: "message.update", messageId: rEdit.id, body: "<p>Edited reply</p>" });
+    await graceHold.next("message.updated");
+    // Parent edit -> thread-changed for pEdit.
+    adaHold.send({ type: "message.update", messageId: pEdit.id, body: "<p>Edited parent</p>" });
+    await adaHold.next("message.updated");
+    // Delete 1 of 2 replies (rKeep survives) -> thread-changed for pDelReply.
+    graceHold.send({ type: "message.delete", messageId: rDrop.id });
+    await graceHold.next("message.deleted");
+    // Tombstone parent with surviving reply -> thread-changed for pTomb.
+    adaHold.send({ type: "message.delete", messageId: pTomb.id });
+    for (;;) {
+      const { message } = await adaHold.next("message.updated");
+      if (message.id === pTomb.id && message.deleted) break;
+    }
+
+    const pendingChanged = (await roomSql(
+      holdRoom,
+      "SELECT kind, in_room, message_id, thread_id FROM room_events WHERE room_id = ? AND kind = 'thread-changed' ORDER BY seq",
+      holdRoom,
+    )) as Array<{ kind: string; in_room: number; message_id: string | null; thread_id: string | null }>;
+    expect(pendingChanged).toEqual([
+      { kind: "thread-changed", in_room: 0, message_id: null, thread_id: pEdit.id },
+      { kind: "thread-changed", in_room: 0, message_id: null, thread_id: pEdit.id },
+      { kind: "thread-changed", in_room: 0, message_id: null, thread_id: pDelReply.id },
+      { kind: "thread-changed", in_room: 0, message_id: null, thread_id: pTomb.id },
+    ]);
+    expect(rKeep.id).toBeTruthy();
+
+    call.release();
+    await delivered(holdRoom);
+  });
 });
 
 describe("HTTP API (/api/threads, replies, mark read, pagination, SPA shell)", () => {
@@ -670,10 +798,12 @@ describe("HTTP API (/api/threads, replies, mark read, pagination, SPA shell)", (
     expect((await api(`/api/rooms/${room}/thread-follows`)).status).toBe(401);
     expect((await api("/api/threads?cursor=!!!not-valid!!!", { headers: { Cookie: ada.session.cookie } })).status).toBe(400);
 
-    // SPA shell on /threads
-    const spa = await api("/threads", { headers: { Cookie: ada.session.cookie } });
+    // SPA shell on /threads (builtPages stands in for apps/web/dist, which worker tests run without)
+    const spa = await apiWith({ ASSETS: builtPages }, "/threads", { headers: { Cookie: ada.session.cookie } });
     expect(spa.status).toBe(200);
     expect(spa.headers.get("Content-Type")).toContain("text/html");
+    expect(await spa.text()).toBe("page /");
+    expect(spa.headers.get("Link")).toContain("</api/sidebar>");
 
     // Create 25 threads: 12 unread (oldest..newest) + 13 read (some with NEWER reply times than unread!).
     const unreadParents: Message[] = [];
@@ -848,6 +978,7 @@ describe("EXPLAIN QUERY PLAN — zero full-table SCAN and zero TEMP B-TREE on bo
       ["MARK_ALL_THREADS_READ", MARK_ALL_THREADS_READ, ["u-1"]],
       ["FORGET_THREAD", FORGET_THREAD, [room, "t-1", 1]],
       ["EMPTY_THREAD", EMPTY_THREAD, [room, "t-1", 1]],
+      ["THREAD_CHANGED_FOLLOWERS", THREAD_CHANGED_FOLLOWERS, [room, "t-1", 1]],
       ["FOLLOW_THREAD", FOLLOW_THREAD, ["u-1", room, "t-1", ts]],
       ["UNFOLLOW_THREAD", UNFOLLOW_THREAD, ["u-1", room, "t-1"]],
       ["UNREAD_THREADS", UNREAD_THREADS, ['["u-1"]']],
@@ -879,6 +1010,7 @@ describe("EXPLAIN QUERY PLAN — zero full-table SCAN and zero TEMP B-TREE on bo
       ["THREAD_TARGET", THREAD_TARGET, [room, "t-1"]],
       ["NEWEST_REPLIES", NEWEST_REPLIES, [room, "t-1", 4]],
       ["REPLIES_BEFORE", REPLIES_BEFORE, [room, "t-1", "m-9", 41]],
+      ["LOG_PARENT_THREAD_CHANGED", LOG_PARENT_THREAD_CHANGED, [room, "t-1", ts]],
     ];
 
     for (const [name, sql, params] of roomPlans) {

@@ -374,10 +374,27 @@ describe("ThreadsPage", () => {
       await vi.advanceTimersByTimeAsync(0);
     });
     const card = screen.getByRole("listitem");
+    const marker = card.querySelector("[data-thread-read-marker]")!;
+    expect(marker).not.toBeNull();
     expect(within(card).getByRole("separator", { name: "New messages" })).toBeInTheDocument();
 
-    // Intersecting while tab is hidden does NOT mark read.
+    // Intersecting only the outer card (e.g. card header peeking into view while unread replies are off-screen) does NOT mark read.
+    visibility.mockReturnValue("visible");
+    act(() => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
     FakeIntersectionObserver.intersect(card, true);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(READ_DWELL_MS + 500);
+    });
+    expect(markedPayload).toBeUndefined();
+
+    // Intersecting the end-of-replies marker while tab is hidden does NOT mark read.
+    visibility.mockReturnValue("hidden");
+    act(() => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    FakeIntersectionObserver.intersect(marker, true);
     await act(async () => {
       await vi.advanceTimersByTimeAsync(READ_DWELL_MS + 500);
     });
@@ -391,14 +408,14 @@ describe("ThreadsPage", () => {
     await act(async () => {
       await vi.advanceTimersByTimeAsync(READ_DWELL_MS - 200);
     });
-    FakeIntersectionObserver.intersect(card, false);
+    FakeIntersectionObserver.intersect(marker, false);
     await act(async () => {
       await vi.advanceTimersByTimeAsync(500);
     });
     expect(markedPayload).toBeUndefined();
 
-    // Dwelling for full READ_DWELL_MS marks read with { upTo: thread.repliedAt } and keeps NewSeparator!
-    FakeIntersectionObserver.intersect(card, true);
+    // Dwelling for full READ_DWELL_MS with the end-of-replies marker visible marks read with { upTo: thread.repliedAt } and keeps NewSeparator!
+    FakeIntersectionObserver.intersect(marker, true);
     await act(async () => {
       await vi.advanceTimersByTimeAsync(READ_DWELL_MS);
     });
@@ -549,5 +566,194 @@ describe("ThreadsPage", () => {
     const afterNewUnread = screen.getAllByRole("listitem");
     expect(afterNewUnread.map((c) => c.getAttribute("data-thread-card"))).toEqual(["m4", "m1", "m2", "m3"]);
     expect(within(afterNewUnread[1]!).getByRole("textbox", { name: "Write a reply" })).toHaveValue("Still typing");
+  });
+
+  it("keeps reply text and saved draft intact when an inline reply fails or the page unmounts before failure, and blocks duplicate sends while in flight", async () => {
+    const draftKey = "composer-draft-ada-general/threads/m1";
+    let attempts = 0;
+    let resolvePost!: (response: Response) => void;
+    serve({
+      "GET /api/threads": () => Response.json({ threads: [unreadThread], next: null } satisfies FollowedThreads),
+      "POST /api/rooms/general/threads/m1/replies": () => {
+        attempts++;
+        return new Promise<Response>((resolve) => {
+          resolvePost = resolve;
+        });
+      },
+    });
+
+    const { user, unmount, onFailed } = showPage({ unreadThreads: 1 });
+    const card = await screen.findByRole("listitem");
+    await user.click(within(card).getByRole("button", { name: /Reply…/ }));
+    const box = await within(card).findByRole("textbox", { name: "Write a reply" });
+    const alsoSend = within(card).getByRole("checkbox", { name: "Also send to #general" });
+    await user.click(alsoSend);
+    await user.type(box, "Important reply");
+    expect(localStorage.getItem(draftKey)).toBe("<p>Important reply</p>");
+
+    // Submitting keeps the text & draft intact while in flight and disables duplicate submissions.
+    await user.keyboard("{Enter}");
+    expect(attempts).toBe(1);
+    expect(box).toHaveValue("Important reply");
+    expect(localStorage.getItem(draftKey)).toBe("<p>Important reply</p>");
+    expect(within(card).getByRole("button", { name: "Send Message" })).toBeDisabled();
+    await user.keyboard("{Enter}");
+    expect(attempts).toBe(1);
+
+    // Server refusal leaves text, alsoSend, and draft intact and displays the error above the composer.
+    act(() => resolvePost(Response.json({ error: "That word isn't allowed." }, { status: 422 })));
+    await waitFor(() => expect(within(card).getByRole("alert")).toHaveTextContent("That word isn't allowed."));
+    expect(box).toHaveValue("Important reply");
+    expect(alsoSend).toBeChecked();
+    expect(localStorage.getItem(draftKey)).toBe("<p>Important reply</p>");
+    expect(within(card).getByRole("button", { name: "Send Message" })).toBeEnabled();
+
+    // Starting another send and navigating away before failure preserves the saved draft and notifies onFailed.
+    await user.keyboard("{Enter}");
+    expect(attempts).toBe(2);
+    unmount();
+    act(() => resolvePost(Response.json({ error: "Server busy" }, { status: 503 })));
+    await waitFor(() => expect(onFailed).toHaveBeenCalledTimes(1));
+    expect(localStorage.getItem(draftKey)).toBe("<p>Important reply</p>");
+  });
+
+  it("refreshes the full paginated range and cursor after Load more, leaving no gaps and dropping deleted cards", async () => {
+    const makeRead = (id: string, title: string, at: string): FollowedThread => ({
+      roomId: "design",
+      parent: msg(id, title, { roomId: "design", creator: linus }),
+      replies: [msg(`r-${id}`, `Reply ${id}`, { roomId: "design", creator: grace, parentId: id, alsoSent: false, createdAt: at })],
+      hasMore: false,
+      unread: 0,
+      mentions: 0,
+      unreadAt: null,
+      unreadMessageId: null,
+      repliedAt: at,
+    });
+    const makeUnread = (id: string, title: string, at: string): FollowedThread => ({
+      ...makeRead(id, title, at),
+      roomId: "general",
+      parent: msg(id, title, { roomId: "general", creator: grace }),
+      unread: 1,
+      unreadAt: at,
+      unreadMessageId: `r-${id}`,
+    });
+
+    const r1 = makeRead("r1", "Read 1", "2026-11-17T10:00:00.000Z");
+    const r2 = makeRead("r2", "Read 2", "2026-11-17T09:00:00.000Z");
+    const r3 = makeRead("r3", "Read 3", "2026-11-17T08:00:00.000Z");
+    const r4 = makeRead("r4", "Read 4", "2026-11-17T07:00:00.000Z");
+    const r5 = makeRead("r5", "Read 5", "2026-11-17T06:00:00.000Z");
+    const u1 = makeUnread("u1", "Unread 1", "2026-11-17T13:00:00.000Z");
+    const u2 = makeUnread("u2", "Unread 2", "2026-11-17T12:00:00.000Z");
+    const u3 = makeUnread("u3", "Unread 3", "2026-11-17T11:00:00.000Z");
+
+    let pages: Record<string, FollowedThreads> = {
+      "": { threads: [r1, r2], next: "p2" },
+      p2: { threads: [r3, r4], next: "p3" },
+      p3: { threads: [r5], next: null },
+    };
+
+    serve({
+      "GET /api/threads": () => Response.json(pages[""]!),
+      "GET /api/threads?cursor=p2": () => Response.json(pages.p2!),
+      "GET /api/threads?cursor=p3": () => Response.json(pages.p3!),
+      "GET /api/threads?cursor=c2": () => Response.json(pages.c2!),
+      "GET /api/threads?cursor=c3": () => Response.json(pages.c3!),
+      "GET /api/threads?cursor=c4": () => Response.json(pages.c4!),
+    });
+
+    const { user, show } = showPage();
+    await screen.findByText("Read 1");
+
+    // Load page 2 so 4 read threads are loaded (2 pages).
+    await user.click(screen.getByRole("button", { name: "Load more" }));
+    await screen.findByText("Read 4");
+    expect(screen.getAllByRole("listitem").map((c) => c.getAttribute("data-thread-card"))).toEqual(["r1", "r2", "r3", "r4"]);
+
+    // 3 unlisted threads become unread (spanning >1 page), and r1 is deleted!
+    pages = {
+      "": { threads: [u1, u2], next: "c2" },
+      c2: { threads: [u3, r2], next: "c3" },
+      c3: { threads: [r3, r4], next: "c4" },
+      c4: { threads: [r5], next: null },
+    };
+    show({ unreadThreads: 3, changes: 1 });
+
+    // Refresh walks both loaded pages, prepending ALL 3 unread threads (no gap!) and dropping deleted r1 (whose repliedAt > r2's tail)!
+    await screen.findByText("Unread 3");
+    expect(screen.getAllByRole("listitem").map((c) => c.getAttribute("data-thread-card"))).toEqual(["u1", "u2", "u3", "r2", "r3", "r4"]);
+
+    // Clicking Load more now advances seamlessly past already-shown r3/r4 to load r5 in one click!
+    await user.click(screen.getByRole("button", { name: "Load more" }));
+    await screen.findByText("Read 5");
+    expect(screen.getAllByRole("listitem").map((c) => c.getAttribute("data-thread-card"))).toEqual(["u1", "u2", "u3", "r2", "r3", "r4", "r5"]);
+    expect(screen.queryByRole("button", { name: "Load more" })).not.toBeInTheDocument();
+
+    // If all threads are later deleted/emptied (empty complete list), every card disappears instead of lingering forever!
+    pages = { "": { threads: [], next: null } };
+    show({ unreadThreads: 0, changes: 2 });
+    expect(await screen.findByText("No threads yet. Threads you start, reply to, or follow show up here.")).toBeInTheDocument();
+  });
+
+  it("removes deleted replies on complete thread refreshes and refreshes expanded earlier replies when partial", async () => {
+    let completeThread: FollowedThread = {
+      ...readThread,
+      roomId: "general",
+      parent: msg("m-complete", "Complete thread", { thread: { count: 3, latestAt: "2026-11-17T10:05:00.000Z", people: [grace] } }),
+      replies: [
+        msg("r1", "Deleted first reply", { creator: grace, parentId: "m-complete", alsoSent: false }),
+        msg("r2", "Second reply", { creator: grace, parentId: "m-complete", alsoSent: false }),
+        msg("r3", "Third reply", { creator: grace, parentId: "m-complete", alsoSent: false }),
+      ],
+      hasMore: false,
+    };
+    let partialThread: FollowedThread = {
+      ...readThread,
+      roomId: "design",
+      parent: msg("m-partial", "Partial thread", { roomId: "design", thread: { count: 4, latestAt: "2026-11-17T10:05:00.000Z", people: [grace] } }),
+      replies: [
+        msg("p3", "Partial third", { roomId: "design", creator: grace, parentId: "m-partial", alsoSent: false }),
+        msg("p4", "Partial fourth", { roomId: "design", creator: grace, parentId: "m-partial", alsoSent: false }),
+      ],
+      hasMore: true,
+    };
+    let earlierPage: ThreadRepliesPage = {
+      messages: [
+        msg("p1", "Partial first", { roomId: "design", creator: grace, parentId: "m-partial", alsoSent: false }),
+        msg("p2", "Partial second", { roomId: "design", creator: grace, parentId: "m-partial", alsoSent: false }),
+      ],
+      hasMore: false,
+    };
+
+    serve({
+      "GET /api/threads": () => Response.json({ threads: [completeThread, partialThread], next: null } satisfies FollowedThreads),
+      "GET /api/rooms/design/threads/m-partial/replies?before=p3": () => Response.json(earlierPage),
+    });
+
+    const { user, show } = showPage();
+    await screen.findByText("Deleted first reply");
+    await user.click(screen.getByRole("button", { name: "Show earlier replies" }));
+    await screen.findByText("Partial first");
+
+    // First reply is deleted in complete thread (!hasMore), and p1 is deleted + p2 edited in expanded partial thread (hasMore: true).
+    completeThread = {
+      ...completeThread,
+      parent: { ...completeThread.parent, thread: { count: 2, latestAt: "2026-11-17T10:05:00.000Z", people: [grace] } },
+      replies: completeThread.replies.slice(1),
+    };
+    partialThread = {
+      ...partialThread,
+      parent: { ...partialThread.parent, thread: { count: 3, latestAt: "2026-11-17T10:05:00.000Z", people: [grace] } },
+    };
+    earlierPage = {
+      messages: [msg("p2", "Partial second (edited)", { roomId: "design", creator: grace, parentId: "m-partial", alsoSent: false })],
+      hasMore: false,
+    };
+
+    show({ changes: 1 });
+    await waitFor(() => expect(screen.queryByText("Deleted first reply")).not.toBeInTheDocument());
+    expect(screen.getByText("Second reply")).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByText("Partial second (edited)")).toBeInTheDocument());
+    expect(screen.queryByText("Partial first")).not.toBeInTheDocument();
   });
 });

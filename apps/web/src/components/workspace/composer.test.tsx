@@ -2350,3 +2350,60 @@ describe("Only members see a room", () => {
     expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
   });
 });
+
+describe("Async onSend", () => {
+  it("keeps text and draft until the promise resolves true, blocks duplicate sends, shows refusal reasons, and clears draft if unmounted on success", async () => {
+    let settle!: (result: boolean | string) => void;
+    const onSend = vi.fn(() => new Promise<boolean | string>((resolve) => (settle = resolve)));
+    const user = userEvent.setup();
+    const view = render(
+      <Composer
+        roomId="r1"
+        roomName="general"
+        userId="u1"
+        typing={[]}
+        disabled={false}
+        threadId="m1"
+        onSend={onSend}
+        onSendFiles={vi.fn()}
+      />,
+    );
+    const box = await screen.findByRole("textbox", { name: "Write a reply" });
+    const key = "composer-draft-u1-r1/threads/m1";
+    const sendBtn = sendButton();
+
+    await user.type(box, "Async reply");
+    expect(localStorage.getItem(key)).toBe("<p>Async reply</p>");
+
+    await user.keyboard("{Enter}");
+    expect(onSend).toHaveBeenCalledTimes(1);
+    expect(sendBtn).toBeDisabled();
+    expect(box).toHaveValue("Async reply");
+    expect(localStorage.getItem(key)).toBe("<p>Async reply</p>");
+
+    // Pressing Enter again while in flight does not send a second copy.
+    await user.keyboard("{Enter}");
+    expect(onSend).toHaveBeenCalledTimes(1);
+
+    // Resolving with a refusal string keeps text & draft intact and displays the error.
+    await act(async () => settle("Message rejected"));
+    expect(screen.getByRole("alert")).toHaveTextContent("Message rejected");
+    expect(box).toHaveValue("Async reply");
+    expect(localStorage.getItem(key)).toBe("<p>Async reply</p>");
+    expect(sendBtn).toBeEnabled();
+
+    // Resolving true clears editor and draft once stored.
+    await user.keyboard("{Enter}");
+    await act(async () => settle(true));
+    expect(box).toHaveValue("");
+    expect(localStorage.getItem(key)).toBeNull();
+
+    // Unmounting while in flight clears the saved draft only if the send succeeds.
+    await user.type(box, "Sent before leaving");
+    await user.keyboard("{Enter}");
+    view.unmount();
+    expect(localStorage.getItem(key)).toBe("<p>Sent before leaving</p>");
+    await act(async () => settle(true));
+    expect(localStorage.getItem(key)).toBeNull();
+  });
+});

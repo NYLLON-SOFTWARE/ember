@@ -468,10 +468,11 @@ interface Props {
   threadId?: string;
   /**
    * Sends a message, its body markup, answering how to add the preview of a link in it that comes once
-   * it has gone, `true` when sent without post-send preview updates (as over HTTP), or null when it
-   * didn't go: then it stays to be changed.
+   * it has gone, `true` when sent without post-send preview updates, null when it didn't go, or a
+   * Promise settling to `true` once stored, a refusal reason to show above the card, or `false` when
+   * failed (keeping what's written and its draft intact until stored).
    */
-  onSend: (body: string, alsoSend: boolean) => AddPreview | true | null;
+  onSend: (body: string, alsoSend: boolean) => AddPreview | true | null | Promise<boolean | string>;
   /** Sends files, each as a message of its own, before the message written with them. */
   onSendFiles: (files: File[], alsoSend: boolean) => void;
   onTyping?: (active: boolean) => void;
@@ -599,6 +600,9 @@ export function Composer({
   // wait for, so it doesn't go twice.
   const beingScheduled = useRef(false);
   const [scheduleAwaited, setScheduleAwaited] = useState(false);
+  // Whether what's written is being sent asynchronously (as over HTTP), which Send and Schedule wait for so it doesn't go twice.
+  const sending = useRef(false);
+  const [sendAwaited, setSendAwaited] = useState(false);
   const [pickingTime, setPickingTime] = useState(false);
   const [listingScheduled, setListingScheduled] = useState(false);
   const scheduleButton = useRef<HTMLButtonElement>(null);
@@ -711,10 +715,11 @@ export function Composer({
   // shows, as its code loads, only the files go. Also send to the room is unticked once anything's gone,
   // as Slack unticks it.
   const send = (body = whatsWritten()) => {
-    if (disabled || beingScheduled.current) return;
+    if (disabled || beingScheduled.current || sending.current) return;
     setRefusal(null);
+    const sendAlso = alsoSend;
     if (picked.files.length > 0) {
-      onSendFiles(picked.files.map(({ file }) => file), alsoSend);
+      onSendFiles(picked.files.map(({ file }) => file), sendAlso);
       picked.clear();
       setAlsoSend(false);
     }
@@ -722,8 +727,34 @@ export function Composer({
     if (!written) return;
     if (body !== null) {
       // One the room won't take, as when it's too long, stays to be cut down.
-      const sent = onSend(body, alsoSend);
+      const sent = onSend(body, sendAlso);
       if (!sent) return;
+      if (sent instanceof Promise) {
+        sending.current = true;
+        setSendAwaited(true);
+        void sent
+          .catch(() => false as const)
+          .then((outcome) => {
+            sending.current = false;
+            setSendAwaited(false);
+            if (outcome === true) {
+              linkPreviews.dropped();
+              const stillWritten = editor.current;
+              if (!stillWritten) {
+                forgetDraft(key, body);
+              } else if (!stillWritten.isBlank() && stillWritten.value() === body) {
+                wasBlank.current = true;
+                stillWritten.clear();
+                keep(null);
+                setAlsoSend(false);
+                stillWritten.focus();
+              }
+            } else if (typeof outcome === "string" && editor.current) {
+              setRefusal({ key, why: outcome });
+            }
+          });
+        return;
+      }
       if (typeof sent === "function") linkPreviews.sent(body, sent);
       else linkPreviews.dropped();
       // Everyone else stops showing you as typing when your message arrives.
@@ -829,14 +860,14 @@ export function Composer({
     scheduling?.scheduled.filter((message) => (threadId === undefined ? message.parentId === undefined || message.failure === THREAD_DELETED : message.parentId === threadId)) ?? [];
   // Something written can be scheduled, but not files, which go as they're sent, nor a command, nor what's
   // being scheduled already.
-  const schedulable = editorReady && !blank && picked.files.length === 0 && usage === null && !scheduleAwaited;
+  const schedulable = editorReady && !blank && picked.files.length === 0 && usage === null && !scheduleAwaited && !sendAwaited;
 
   // Schedules what's written for `at`, as a reply sent to the room too while Also send to the room is
   // ticked, asking first, as Send does, if it would notify a room of six or more once it's sent. A command
   // isn't scheduled.
   const scheduleWritten = (at: Date) => {
     const written = editor.current;
-    if (!scheduling || !written || written.isBlank() || beingScheduled.current) return;
+    if (!scheduling || !written || written.isBlank() || beingScheduled.current || sending.current) return;
     const typedIn = onCommand ? commandIn(written.value()) : null;
     if (typedIn) return setNotACommand(typedIn.command ? `/${typedIn.command.name} can't be scheduled.` : isntACommand(typedIn.typed.name));
     notifyConfirm.confirm(() => whatsWritten() ?? "", () => void scheduleNow(scheduling, at), "Schedule");
@@ -848,7 +879,7 @@ export function Composer({
   // One the room refuses stays, with why over the card.
   const scheduleNow = async (scheduling: ComposerScheduling, at: Date) => {
     const body = whatsWritten();
-    if (body === null || (onCommand && commandIn(body)) || beingScheduled.current) return;
+    if (body === null || (onCommand && commandIn(body)) || beingScheduled.current || sending.current) return;
     beingScheduled.current = true;
     setScheduleAwaited(true);
     const refusal = await scheduling.schedule(body, at, threadId === undefined ? undefined : { parentId: threadId, alsoSend });
@@ -903,7 +934,7 @@ export function Composer({
   // the files picked, then what's written unless it's blank: what would notify a room of six or more
   // waits, with the files picked, until its writer says to send it.
   const submit = () => {
-    if (disabled || beingScheduled.current) return;
+    if (disabled || beingScheduled.current || sending.current) return;
     const written = editor.current;
     const command = written && onCommand && !written.isBlank() ? commandIn(written.value()) : null;
     if (command) return run(written!, command);
@@ -1201,7 +1232,7 @@ export function Composer({
                 <ShortcutTooltip label="Send message">
                   <button
                     type="submit"
-                    disabled={disabled || scheduleAwaited}
+                    disabled={disabled || scheduleAwaited || sendAwaited}
                     data-empty={(blank && picked.files.length === 0) || undefined}
                     // Keep focus in the editor, so a phone's keyboard stays up between messages.
                     onMouseDown={(event) => event.preventDefault()}

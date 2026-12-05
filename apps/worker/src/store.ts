@@ -18,7 +18,7 @@ import { statement, type Db, type Statement } from "./db";
 import { fileSigner, type FileUrls } from "./files/addresses";
 import { deletingAllFiles, deletingFilesOf, type AttachedFile } from "./files/blobs";
 import { sortableId } from "./ids";
-import { logEvent, logHuddle, logHuddlesOver, logIndexing, logIndexingEach, logIndexingReplies, logThreadsEmptied, logThreadsGone } from "./room-log";
+import { logEvent, logHuddle, logHuddlesOver, logIndexing, logIndexingEach, logIndexingReplies, logParentThreadChanged, logThreadChanged, logThreadsChanged, logThreadsEmptied, logThreadsGone } from "./room-log";
 import type { IndexedMessage, SearchFacts } from "./search-index";
 
 // Messages for one room, kept in the room's Durable Object SQLite storage or in D1 (see db.ts), each
@@ -426,8 +426,8 @@ export interface Changed {
  * What deleting messages did: the ids of those deleted, their deletions numbered from `seq` in that order,
  * and after them the messages changed, each kept without its text for its thread, or a parent whose
  * thread lost replies, whether any of them all was a huddle's message, which the Workspace's list of
- * the huddles that are over may have to hear of, and whether any thread went or lost its last reply,
- * which the Workspace's thread follows have to hear of.
+ * the huddles that are over may have to hear of, and whether any thread went, lost its last reply, or
+ * changed while replies remain, which the Workspace's thread follows have to hear of.
  */
 export interface Deletion {
   deletedIds: string[];
@@ -856,7 +856,7 @@ export class MessageStore {
    * thread's replies if what they show of it changes, and answers the message as it is now with the
    * change's number, as the methods below that change a message answer theirs.
    */
-  updateBody(message: Message, body: StoredBody, now: string): Promise<{ message: Message; seq: number }> {
+  updateBody(message: Message, body: StoredBody, now: string): Promise<{ message: Message; seq: number; inThread: boolean }> {
     return this.replaceBody(message, body, now, now);
   }
 
@@ -865,7 +865,7 @@ export class MessageStore {
    * had once the message had gone, as `updateBody` does, but without marking it edited, as a preview that
    * comes in time doesn't.
    */
-  addPreview(message: Message, body: StoredBody, now: string): Promise<{ message: Message; seq: number }> {
+  addPreview(message: Message, body: StoredBody, now: string): Promise<{ message: Message; seq: number; inThread: boolean }> {
     return this.replaceBody(message, body, now, message.editedAt);
   }
 
@@ -873,12 +873,13 @@ export class MessageStore {
    * Gives the card `message` the text and cards `body` in place of its own once it's answered, as
    * `updateBody` does, but without marking it edited, as a card that answers a click hasn't been.
    */
-  answerCard(message: Message, body: StoredBody, now: string): Promise<{ message: Message; seq: number }> {
+  answerCard(message: Message, body: StoredBody, now: string): Promise<{ message: Message; seq: number; inThread: boolean }> {
     return this.replaceBody(message, body, now, message.editedAt);
   }
 
-  private async replaceBody(message: Message, body: StoredBody, now: string, editedAt: string | null): Promise<{ message: Message; seq: number }> {
-    const seq = await this.change((seq) => [
+  private async replaceBody(message: Message, body: StoredBody, now: string, editedAt: string | null): Promise<{ message: Message; seq: number; inThread: boolean }> {
+    const logThread = message.parentId !== undefined ? logThreadChanged(this.roomId, message.parentId, now) : logParentThreadChanged(this.roomId, message.id, now);
+    const { seq, results } = await this.changeWithResults((seq) => [
       statement(
         `UPDATE messages SET body = ?, plain_text = ?, mentions = ?, notifies = ?, updated_at = ?, edited_at = ?, change_seq = ?, cards = ? WHERE room_id = ? AND id = ?`,
         body.html,
@@ -894,10 +895,12 @@ export class MessageStore {
       ),
       logIndexing(this.roomId, message.id),
       ...logIndexingRepliesTo(this.roomId, message, body.plainText),
+      logThread,
     ]);
+    const inThread = message.parentId !== undefined || results.at(-1)!.length > 0;
     const { cards: _, notifies: __, ...rest } = message;
     const replaced = { ...rest, body: body.html, plainText: body.plainText, mentions: body.mentions, ...(body.notifies && { notifies: body.notifies }), updatedAt: now, editedAt };
-    return { message: body.cards ? { ...replaced, cards: body.cards } : replaced, seq };
+    return { message: body.cards ? { ...replaced, cards: body.cards } : replaced, seq, inThread };
   }
 
   /**
@@ -907,9 +910,10 @@ export class MessageStore {
    * when that's its file's name, as a file message's is, and then its thread's replies, which show it,
    * are logged for the search index with it.
    */
-  async updateAttachment(message: Message, posted: PostedFile | null, now: string): Promise<{ message: Message; seq: number }> {
+  async updateAttachment(message: Message, posted: PostedFile | null, now: string): Promise<{ message: Message; seq: number; inThread: boolean }> {
     const plainText = message.body === "" && !message.cards ? (posted?.file.name ?? "") : message.plainText;
-    const seq = await this.change((seq) => [
+    const logThread = message.parentId !== undefined ? logThreadChanged(this.roomId, message.parentId, now) : logParentThreadChanged(this.roomId, message.id, now);
+    const { seq, results } = await this.changeWithResults((seq) => [
       // First, while the message still names the file it had.
       deletingFilesOf(this.roomId, JSON.stringify([message.id]), now),
       statement(
@@ -925,10 +929,12 @@ export class MessageStore {
       logIndexing(this.roomId, message.id),
       ...logIndexingRepliesTo(this.roomId, message, plainText),
       ...(posted ? [posted.finished(message.id)] : []),
+      logThread,
     ]);
+    const inThread = message.parentId !== undefined || results.at(-1)!.length > 0;
     const { attachment: _, ...rest } = message;
     const attachment = posted && (await shownFile(posted.file, await this.sign()));
-    return { message: { ...rest, ...(attachment && { attachment }), plainText, updatedAt: now, editedAt: now }, seq };
+    return { message: { ...rest, ...(attachment && { attachment }), plainText, updatedAt: now, editedAt: now }, seq, inThread };
   }
 
   /** The ids of up to `limit` of `creatorId`'s messages here, only those written by `until` unless it's null. */
@@ -966,6 +972,7 @@ export class MessageStore {
     const changedIds = [...kept, ...parents.map((row) => row.id).filter((id) => !emptied.includes(id))];
     const threadsGone = [...named.filter((row) => row.replies_left === 0 && row.parent_id === null).map((row) => row.id), ...emptied];
     const threadsEmptied = parents.filter((row) => row.deleted === 0 && row.replies_left === 0).map((row) => row.id);
+    const threadsChanged = [...kept, ...parents.filter((row) => row.replies_left === 1).map((row) => row.id)];
     const count = deletedIds.length + changedIds.length;
     if (count === 0) return { deletedIds, changed: [], seq: (await this.latestChange()) + 1, huddles: false, threads: false };
     const [deletedList, keptList, changedList] = [deletedIds, kept, changedIds].map((list) => JSON.stringify(list)) as [string, string, string];
@@ -987,12 +994,13 @@ export class MessageStore {
         logIndexingReplies(this.roomId, keptList),
         ...(threadsGone.length > 0 ? [logThreadsGone(this.roomId, JSON.stringify(threadsGone), now)] : []),
         ...(threadsEmptied.length > 0 ? [logThreadsEmptied(this.roomId, JSON.stringify(threadsEmptied), now)] : []),
+        ...(threadsChanged.length > 0 ? [logThreadsChanged(this.roomId, JSON.stringify(threadsChanged), now)] : []),
       ],
       count,
     );
     const changed = new Map((await this.withIds(changedIds)).map((message) => [message.id, message]));
     const huddles = [...named, ...parents].some((row) => row.huddle === 1);
-    const threads = threadsGone.length > 0 || threadsEmptied.length > 0;
+    const threads = threadsGone.length > 0 || threadsEmptied.length > 0 || threadsChanged.length > 0;
     return { deletedIds, changed: changedIds.map((id, index) => ({ message: changed.get(id)!, seq: seq + deletedIds.length + index })), seq, huddles, threads };
   }
 
@@ -1098,15 +1106,21 @@ export class MessageStore {
    * statements `making` gives for the first number, in one batch, and answers that number.
    */
   private async change(making: (seq: number) => Statement[], count = 1): Promise<number> {
+    return (await this.changeWithResults(making, count)).seq;
+  }
+
+  /** Same as `change`, also returning each statement's rows from the batch. */
+  private async changeWithResults(making: (seq: number) => Statement[], count = 1): Promise<{ seq: number; results: unknown[][] }> {
     const seq = (await this.latestChange()) + 1;
+    let results: unknown[][];
     try {
-      await this.changingMessages(() => this.db.batch(making(seq)));
+      results = await this.changingMessages(() => this.db.batch(making(seq)));
     } catch (error) {
       this.seq = null;
       throw error;
     }
     this.seq = seq + count - 1;
-    return seq;
+    return { seq, results };
   }
 
   /** Runs `write`, which changes the room's messages, forgetting the newest page before and after it. */

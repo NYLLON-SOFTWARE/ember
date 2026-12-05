@@ -114,13 +114,9 @@ export function useThread(roomId: string, frames: RoomFrames, status: Connection
       const reply = pendingReply(crypto.randomUUID(), body, text, mentions, alsoSend);
       if (!send({ type: "message.create", clientMessageId: reply.clientMessageId, body, parentId, alsoSend })) reply.queued = true;
       dispatch({ type: "pending", message: reply });
-      if (latest.current.following === false) {
-        dispatch({ type: "following", following: true });
-        followBus.hear({ roomId, threadId: parentId, following: true });
-      }
       return previewAdderOf(send, reply.clientMessageId);
     },
-    [send, warn, pendingReply, parentId, roomId, followBus, latest],
+    [send, warn, pendingReply, parentId],
   );
 
   // Each file goes as a reply of its own, one at a time, as useRoom's postFiles sends them. Closing the

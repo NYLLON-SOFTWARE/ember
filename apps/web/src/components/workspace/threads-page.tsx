@@ -16,13 +16,13 @@ import { isHidden } from "@/lib/involvement";
 import { timeline } from "@/lib/messages";
 import type { PendingMessage, Typist } from "@/lib/room-state";
 import { UPLOAD_FAILED, UploadError, uploadFile } from "@/lib/uploads";
-import { Composer, hasThreadDraft, type ComposerHandle } from "./composer";
+import { Composer, hasThreadDraft } from "./composer";
 import { MessageItem, repliesLabel, type MessageEditors, type ThreadPlace } from "./message-item";
 import { firstUnreadMessage, NewSeparator } from "./message-list";
 import { PageHeader } from "./page-header";
 import { RoomMark } from "./search-box";
 
-/** How long an unread thread card must stay visible in a shown tab before auto-marking read. */
+/** How long an unread thread card's replies must stay visible in a shown tab before auto-marking read. */
 export const READ_DWELL_MS = 1_500;
 
 /** Cards on /threads don't open inline message editors. */
@@ -38,8 +38,11 @@ interface UnreadBookmark {
   unreadAt: string | null;
 }
 
-/** A card's replies with any older replies already expanded preserved across refreshes. */
-function mergedReplies(existing: readonly Message[], fresh: readonly Message[]): Message[] {
+/**
+ * Combines `existing` replies with a partial `fresh` tail (when `freshHasMore` is true and the user had
+ * expanded earlier replies), keeping only older replies that precede `fresh[0].id`.
+ */
+function mergedPartialReplies(existing: readonly Message[], fresh: readonly Message[]): Message[] {
   if (existing.length === 0) return [...fresh];
   if (fresh.length === 0) return [...existing];
   const freshIds = new Set(fresh.map((message) => message.id));
@@ -49,24 +52,44 @@ function mergedReplies(existing: readonly Message[], fresh: readonly Message[]):
 }
 
 /**
- * Merges a refreshed first page into `current` without jumping or dropping threads the reader is already
- * viewing during this visit:
- * - New threads from `fresh` (unread, or newer than the tail of already-shown threads) prepend in server
- *   order; older read threads that slide into page 1 after an unread card is marked read append at the end.
- * - Existing threads stay in their current order, updated in place when present in `fresh` (preserving
- *   any earlier replies already expanded).
- * - Existing threads absent from `fresh` are dropped only when the entire list fits on page 1
- *   (`!hasMorePages`, meaning the thread was deleted/emptied/unfollowed). When `hasMorePages` is true,
- *   already-shown cards stay mounted in place so auto-mark-read or Mark all read never yanks a card or
- *   unmounts an open inline Composer mid-typing (explicit unfollows are removed immediately via `followBus`).
+ * Whether `previous`, absent from the refreshed range `fresh` (whose server cursor is `refreshedNext`),
+ * falls inside the refreshed range and therefore must have been deleted, emptied, unfollowed, or hidden
+ * rather than pushed past the page boundary.
  */
-function mergeFirstPage(current: readonly FollowedThread[], fresh: readonly FollowedThread[], hasMorePages: boolean): FollowedThread[] {
+function vanishedFromRefreshedRange(previous: FollowedThread, fresh: readonly FollowedThread[], refreshedNext: string | null): boolean {
+  if (refreshedNext === null) return true;
+  const tail = fresh.at(-1);
+  if (!tail) return true;
+  // Unread threads sort ahead of read threads; once `tail` is in the read section, every surviving
+  // thread with a newer (repliedAt, id) would have appeared in `fresh` even if it was just marked read.
+  if (tail.unread > 0) return false;
+  return previous.repliedAt > tail.repliedAt || (previous.repliedAt === tail.repliedAt && previous.parent.id > tail.parent.id);
+}
+
+/**
+ * Merges the refreshed pages `fresh` (ending at cursor `refreshedNext`) into `current` without jumping
+ * threads the reader is already viewing during this visit:
+ * - New threads from `fresh` (unread, or ahead of the last already-shown thread) prepend in server order;
+ *   older read threads that slide into the refreshed tail append at the end.
+ * - Existing threads stay in their current order, updated in place when present in `fresh`. When
+ *   `!updated.hasMore` (complete thread), replies replace directly so deleted replies vanish immediately;
+ *   when `updated.hasMore` is true and the user had expanded earlier replies, older replies are kept while
+ *   the expanded range refreshes in the background (unless reply count already proves an older deletion).
+ * - Existing threads absent from `fresh` stay mounted if their inline composer is open, or if they could
+ *   have been pushed past `refreshedNext`; otherwise they vanished from the refreshed range and are dropped.
+ */
+function mergeRefreshedPages(
+  current: readonly FollowedThread[],
+  fresh: readonly FollowedThread[],
+  refreshedNext: string | null,
+  expandedPages: ReadonlyMap<string, number>,
+  activeComposers: ReadonlySet<string>,
+): FollowedThread[] {
   const currentKeys = new Set(current.map((thread) => threadKey(thread.roomId, thread.parent.id)));
   const freshByKey = new Map(fresh.map((thread) => [threadKey(thread.roomId, thread.parent.id), thread]));
   const lastMatchedIndex = fresh.findLastIndex((thread) => currentKeys.has(threadKey(thread.roomId, thread.parent.id)));
-  // Unread threads always sort ahead of read threads, so seeing any read thread on page 1 proves every
-  // still-unread thread is already in `fresh`.
-  const allUnreadInFresh = fresh.some((thread) => thread.unread === 0);
+  const tail = fresh.at(-1) ?? null;
+  const allUnreadInFresh = refreshedNext === null || (tail !== null && tail.unread === 0);
 
   const addedTop: FollowedThread[] = [];
   const addedTail: FollowedThread[] = [];
@@ -79,12 +102,22 @@ function mergeFirstPage(current: readonly FollowedThread[], fresh: readonly Foll
 
   const kept: FollowedThread[] = [];
   for (const previous of current) {
-    const updated = freshByKey.get(threadKey(previous.roomId, previous.parent.id));
+    const key = threadKey(previous.roomId, previous.parent.id);
+    const updated = freshByKey.get(key);
     if (updated) {
-      const replies = mergedReplies(previous.replies, updated.replies);
-      const expandedOlder = previous.replies[0] !== undefined && updated.replies[0] !== undefined && previous.replies[0].id < updated.replies[0].id;
-      kept.push({ ...updated, replies, hasMore: expandedOlder ? previous.hasMore : updated.hasMore });
-    } else if (hasMorePages) {
+      if (!updated.hasMore || (expandedPages.get(key) ?? 0) === 0) {
+        kept.push({ ...updated, replies: [...updated.replies], hasMore: updated.hasMore });
+      } else {
+        const replies = mergedPartialReplies(previous.replies, updated.replies);
+        const staleCount = !previous.hasMore && updated.parent.thread !== undefined && replies.length > updated.parent.thread.count;
+        if (staleCount) {
+          kept.push({ ...updated, replies: [...updated.replies], hasMore: true });
+        } else {
+          const expandedOlder = previous.replies[0] !== undefined && updated.replies[0] !== undefined && previous.replies[0].id < updated.replies[0].id;
+          kept.push({ ...updated, replies, hasMore: expandedOlder ? previous.hasMore : updated.hasMore });
+        }
+      }
+    } else if (activeComposers.has(key) || !vanishedFromRefreshedRange(previous, fresh, refreshedNext)) {
       kept.push(previous.unread > 0 && allUnreadInFresh ? { ...previous, unread: 0, mentions: 0 } : previous);
     }
   }
@@ -132,13 +165,19 @@ export function ThreadsPage({ me, rooms, unreadThreads = 0, changes, onFailed }:
   const followBus = useContext(ThreadFollowBusContext);
   const scrollerRef = useRef<HTMLDivElement>(null);
   const [threads, setThreads] = useState<FollowedThread[] | null>(null);
+  const threadsRef = useRef<FollowedThread[] | null>(null);
+  threadsRef.current = threads;
   const [next, setNext] = useState<string | null>(null);
   const [loadingMore, setLoadingMore] = useState(false);
   const [markingAll, setMarkingAll] = useState(false);
   const [markedAll, setMarkedAll] = useState(false);
   const [bookmarks, setBookmarks] = useState<ReadonlyMap<string, UnreadBookmark>>(() => new Map());
   const loaded = useRef(false);
-  const hasPaginated = useRef(false);
+  const loadedPagesRef = useRef(1);
+  const loadedCountRef = useRef(0);
+  const refreshGenRef = useRef(0);
+  const activeComposersRef = useRef(new Set<string>());
+  const expandedPagesRef = useRef(new Map<string, number>());
   const previousUnreadThreads = useRef(unreadThreads);
   useTitle("Threads");
 
@@ -171,20 +210,102 @@ export function ThreadsPage({ me, rooms, unreadThreads = 0, changes, onFailed }:
   useEffect(() => {
     if (roomIds === null) return;
     let stopped = false;
-    fetchThreads().then(
-      (page) => {
+    refreshGenRef.current++;
+
+    const refresh = async () => {
+      const minPages = loadedPagesRef.current;
+      const minItems = minPages > 1 ? loadedCountRef.current : 0;
+      const collected: FollowedThread[] = [];
+      const seen = new Set<string>();
+      let cursor: string | undefined;
+      let nextCursor: string | null = null;
+      let pagesFetched = 0;
+
+      while (true) {
+        const page = await fetchThreads(cursor);
         if (stopped) return;
-        loaded.current = true;
-        recordBookmarks(page.threads);
-        if (page.threads.some((thread) => thread.unread > 0)) setMarkedAll(false);
-        const hasMorePages = page.next !== null || hasPaginated.current;
-        setThreads((current) => (current ? mergeFirstPage(current, page.threads, hasMorePages) : page.threads));
-        if (!hasPaginated.current) setNext(page.next);
-      },
-      (error: unknown) => {
-        if (isSignedOut(error) || (!stopped && !loaded.current)) onFailed(error);
-      },
-    );
+        pagesFetched++;
+        let addedOnPage = 0;
+        for (const thread of page.threads) {
+          const key = threadKey(thread.roomId, thread.parent.id);
+          if (!seen.has(key)) {
+            seen.add(key);
+            collected.push(thread);
+            addedOnPage++;
+          }
+        }
+        nextCursor = page.next;
+        if (nextCursor === null) break;
+        if (pagesFetched >= minPages && collected.length >= minItems) break;
+        if (addedOnPage === 0) break;
+        cursor = nextCursor;
+      }
+
+      loaded.current = true;
+      loadedPagesRef.current = pagesFetched;
+      loadedCountRef.current = collected.length;
+      recordBookmarks(collected);
+      if (collected.some((thread) => thread.unread > 0)) setMarkedAll(false);
+
+      // Re-fetch expanded earlier replies for partial threads so edits or deletions in the older range sync.
+      const toRefreshEarlier: Array<{ roomId: RoomId; threadId: string; beforeId: string; pages: number }> = [];
+      for (const thread of collected) {
+        const key = threadKey(thread.roomId, thread.parent.id);
+        if (!thread.hasMore) {
+          expandedPagesRef.current.delete(key);
+        } else {
+          const pages = expandedPagesRef.current.get(key) ?? 0;
+          const oldest = thread.replies[0]?.id;
+          if (pages > 0 && oldest) toRefreshEarlier.push({ roomId: thread.roomId, threadId: thread.parent.id, beforeId: oldest, pages });
+        }
+      }
+
+      setThreads((current) =>
+        current
+          ? mergeRefreshedPages(current, collected, nextCursor, expandedPagesRef.current, activeComposersRef.current)
+          : collected,
+      );
+      setNext(nextCursor);
+
+      for (const target of toRefreshEarlier) {
+        void (async () => {
+          const older: Message[] = [];
+          const seenIds = new Set<string>();
+          let before: string | undefined = target.beforeId;
+          let stillHasMore = true;
+          for (let i = 0; i < target.pages && stillHasMore && before; i++) {
+            try {
+              const page = await fetchThreadReplies(target.roomId, target.threadId, before);
+              if (stopped) return;
+              const freshOlder = page.messages.filter((message) => message.id < target.beforeId && !seenIds.has(message.id));
+              for (const message of freshOlder) seenIds.add(message.id);
+              older.unshift(...freshOlder);
+              stillHasMore = page.hasMore;
+              before = page.messages[0]?.id;
+              if (freshOlder.length === 0) break;
+            } catch (error) {
+              if (isSignedOut(error)) onFailed(error);
+              return;
+            }
+          }
+          if (stopped) return;
+          setThreads((current) =>
+            current
+              ? current.map((thread) => {
+                  if (thread.roomId !== target.roomId || thread.parent.id !== target.threadId) return thread;
+                  const tail = thread.replies.filter((reply) => reply.id >= target.beforeId);
+                  return { ...thread, replies: [...older, ...tail], hasMore: stillHasMore };
+                })
+              : current,
+          );
+        })();
+      }
+    };
+
+    void refresh().catch((error: unknown) => {
+      if (isSignedOut(error) || (!stopped && !loaded.current)) onFailed(error);
+    });
+
     return () => {
       stopped = true;
     };
@@ -195,6 +316,8 @@ export function ThreadsPage({ me, rooms, unreadThreads = 0, changes, onFailed }:
     return followBus.listen(({ roomId, threadId, following }) => {
       if (following) return;
       const key = threadKey(roomId, threadId);
+      activeComposersRef.current.delete(key);
+      expandedPagesRef.current.delete(key);
       setThreads((current) => (current ? current.filter((thread) => threadKey(thread.roomId, thread.parent.id) !== key) : current));
       setBookmarks((current) => {
         if (!current.has(key)) return current;
@@ -234,20 +357,44 @@ export function ThreadsPage({ me, rooms, unreadThreads = 0, changes, onFailed }:
 
   const handleLoadMore = async () => {
     if (next === null || loadingMore) return;
+    const gen = refreshGenRef.current;
     setLoadingMore(true);
     try {
-      const page = await fetchThreads(next);
-      hasPaginated.current = true;
-      recordBookmarks(page.threads);
-      setThreads((current) => {
-        const base = current ?? [];
-        const seen = new Set(base.map((thread) => threadKey(thread.roomId, thread.parent.id)));
-        const added = page.threads.filter((thread) => !seen.has(threadKey(thread.roomId, thread.parent.id)));
-        return [...base, ...added];
-      });
-      setNext(page.next);
+      const seen = new Set((threadsRef.current ?? []).map((thread) => threadKey(thread.roomId, thread.parent.id)));
+      const added: FollowedThread[] = [];
+      let cursor: string | null = next;
+      let pagesFetched = 0;
+
+      // Advance past pages whose threads are already mounted (e.g. after new unread threads shifted the cursor).
+      while (cursor !== null && added.length === 0) {
+        const page = await fetchThreads(cursor);
+        if (refreshGenRef.current !== gen) return;
+        pagesFetched++;
+        recordBookmarks(page.threads);
+        for (const thread of page.threads) {
+          const key = threadKey(thread.roomId, thread.parent.id);
+          if (!seen.has(key)) {
+            seen.add(key);
+            added.push(thread);
+          }
+        }
+        cursor = page.next;
+        if (page.threads.length === 0) break;
+      }
+
+      loadedPagesRef.current += pagesFetched;
+      loadedCountRef.current += added.length;
+      if (added.length > 0) {
+        setThreads((current) => {
+          const base = current ?? [];
+          const existing = new Set(base.map((thread) => threadKey(thread.roomId, thread.parent.id)));
+          const fresh = added.filter((thread) => !existing.has(threadKey(thread.roomId, thread.parent.id)));
+          return fresh.length > 0 ? [...base, ...fresh] : base;
+        });
+      }
+      setNext(cursor);
     } catch (error) {
-      onFailed(error);
+      if (refreshGenRef.current === gen || isSignedOut(error)) onFailed(error);
     } finally {
       setLoadingMore(false);
     }
@@ -266,6 +413,8 @@ export function ThreadsPage({ me, rooms, unreadThreads = 0, changes, onFailed }:
   const handleUnfollowed = useCallback(
     (roomId: RoomId, threadId: string) => {
       const key = threadKey(roomId, threadId);
+      activeComposersRef.current.delete(key);
+      expandedPagesRef.current.delete(key);
       setThreads((current) => (current ? current.filter((thread) => threadKey(thread.roomId, thread.parent.id) !== key) : current));
       setBookmarks((current) => {
         if (!current.has(key)) return current;
@@ -279,6 +428,8 @@ export function ThreadsPage({ me, rooms, unreadThreads = 0, changes, onFailed }:
   );
 
   const handleEarlierLoaded = useCallback((roomId: RoomId, threadId: string, messages: Message[], hasMore: boolean) => {
+    const key = threadKey(roomId, threadId);
+    expandedPagesRef.current.set(key, (expandedPagesRef.current.get(key) ?? 0) + 1);
     setThreads((current) =>
       current
         ? current.map((thread) => {
@@ -289,6 +440,10 @@ export function ThreadsPage({ me, rooms, unreadThreads = 0, changes, onFailed }:
           })
         : current,
     );
+  }, []);
+
+  const handleComposerOpened = useCallback((roomId: RoomId, threadId: string) => {
+    activeComposersRef.current.add(threadKey(roomId, threadId));
   }, []);
 
   const handleReplyAdded = useCallback((roomId: RoomId, threadId: string, reply: Message, updatedParent: Message | null) => {
@@ -354,6 +509,7 @@ export function ThreadsPage({ me, rooms, unreadThreads = 0, changes, onFailed }:
                         onMarkedRead={handleMarkedRead}
                         onUnfollowed={handleUnfollowed}
                         onEarlierLoaded={handleEarlierLoaded}
+                        onComposerOpened={handleComposerOpened}
                         onReplyAdded={handleReplyAdded}
                         onFailed={onFailed}
                       />
@@ -396,6 +552,7 @@ interface CardProps {
   onMarkedRead: (roomId: RoomId, threadId: string, upTo: string) => void;
   onUnfollowed: (roomId: RoomId, threadId: string) => void;
   onEarlierLoaded: (roomId: RoomId, threadId: string, messages: Message[], hasMore: boolean) => void;
+  onComposerOpened: (roomId: RoomId, threadId: string) => void;
   onReplyAdded: (roomId: RoomId, threadId: string, reply: Message, updatedParent: Message | null) => void;
   onFailed: (error: unknown) => void;
 }
@@ -405,15 +562,26 @@ interface CardProps {
  * parent message; optional Show earlier replies; replies with the red New line above the first unread
  * reply; and an on-demand inline reply composer behind a collapsed Reply… button.
  */
-function ThreadCard({ room, thread, me, bookmark, scrollerRef, onMarkedRead, onUnfollowed, onEarlierLoaded, onReplyAdded, onFailed }: CardProps) {
+function ThreadCard({
+  room,
+  thread,
+  me,
+  bookmark,
+  scrollerRef,
+  onMarkedRead,
+  onUnfollowed,
+  onEarlierLoaded,
+  onComposerOpened,
+  onReplyAdded,
+  onFailed,
+}: CardProps) {
   const nameOf = useNameOf();
   const name = roomName(room, me.id, nameOf);
   const direct = room.kind === "direct";
   const place: ThreadPlace = { roomName: name, direct };
   const { parent, replies, hasMore, unread, repliedAt } = thread;
 
-  const cardRef = useRef<HTMLLIElement>(null);
-  const composerRef = useRef<ComposerHandle>(null);
+  const readMarkerRef = useRef<HTMLDivElement>(null);
   const [composerOpen, setComposerOpen] = useState(false);
   const [hasDraft, setHasDraft] = useState(() => hasThreadDraft(me.id, room.id, parent.id));
   const [loadingEarlier, setLoadingEarlier] = useState(false);
@@ -442,9 +610,9 @@ function ThreadCard({ room, thread, me, bookmark, scrollerRef, onMarkedRead, onU
     return () => document.removeEventListener("visibilitychange", changed);
   }, []);
 
-  // Watch whether this card is intersecting the Threads scroll container.
+  // Watch the end of this card's replies so a peeking header never marks off-screen unread replies read.
   useEffect(() => {
-    const element = cardRef.current;
+    const element = readMarkerRef.current;
     if (!element || typeof IntersectionObserver === "undefined") return;
     const observer = new IntersectionObserver(
       (entries) => {
@@ -457,7 +625,7 @@ function ThreadCard({ room, thread, me, bookmark, scrollerRef, onMarkedRead, onU
     return () => observer.disconnect();
   }, [scrollerRef]);
 
-  // Auto-mark-read after ~1.5s continuous visible dwell, sending upTo: repliedAt so mid-flight replies stay unread.
+  // Auto-mark-read after ~1.5s continuous dwell with the replies' end visible, sending upTo: repliedAt.
   useEffect(() => {
     if (unread <= 0 || !intersecting || !tabVisible || lastMarkedRef.current === repliedAt) return;
     const timer = setTimeout(() => {
@@ -510,34 +678,30 @@ function ThreadCard({ room, thread, me, bookmark, scrollerRef, onMarkedRead, onU
     }
   };
 
-  const sendReply = (body: string, alsoSend: boolean): true | null => {
-    const { plainText, mentions } = writtenBody(body);
-    if (isTooLong(body, plainText)) {
-      onFailed(new ApiError(422, MESSAGE_TOO_LONG));
-      return null;
-    }
+  const openComposer = () => {
+    setComposerOpen(true);
+    onComposerOpened(room.id, parent.id);
+  };
+
+  // Keep the reply in Composer + localStorage draft until the server confirms it so failures or navigation never drop text.
+  const sendReply = async (body: string, alsoSend: boolean): Promise<boolean | string> => {
+    const { plainText } = writtenBody(body);
+    if (isTooLong(body, plainText)) return MESSAGE_TOO_LONG;
     const clientMessageId = crypto.randomUUID();
-    const optimistic: PendingMessage = {
-      ...pendingMessage(clientMessageId, room.id, me, body, plainText, mentions, new Date().toISOString()),
-      parentId: parent.id,
-      alsoSent: alsoSend,
-    };
-    setPendingReplies((current) => [...current, optimistic]);
-    void postThreadReply(room.id, parent.id, { clientMessageId, body, alsoSend }).then(
-      (created) => {
-        if (unmounted.current) return;
-        setPendingReplies((current) => current.filter((item) => item.clientMessageId !== clientMessageId));
+    try {
+      const created = await postThreadReply(room.id, parent.id, { clientMessageId, body, alsoSend });
+      if (!unmounted.current) {
         lastMarkedRef.current = created.message.createdAt > repliedAt ? created.message.createdAt : repliedAt;
         onReplyAdded(room.id, parent.id, created.message, created.parent);
-      },
-      (error: unknown) => {
-        if (unmounted.current) return;
-        setPendingReplies((current) => current.filter((item) => item.clientMessageId !== clientMessageId));
-        if (isSignedOut(error)) return onFailed(error);
-        if (!composerRef.current?.giveBack(body, reasonFor(error), alsoSend)) onFailed(error);
-      },
-    );
-    return true;
+      }
+      return true;
+    } catch (error) {
+      if (isSignedOut(error) || unmounted.current) {
+        onFailed(error);
+        return false;
+      }
+      return reasonFor(error);
+    }
   };
 
   const sendFiles = async (files: File[], alsoSend: boolean) => {
@@ -590,7 +754,7 @@ function ThreadCard({ room, thread, me, bookmark, scrollerRef, onMarkedRead, onU
   const replyCount = Math.max(parent.thread?.count ?? 0, replies.length);
 
   return (
-    <li ref={cardRef} data-thread-card={parent.id} className="overflow-hidden rounded-xl border bg-background">
+    <li data-thread-card={parent.id} className="overflow-hidden rounded-xl border bg-background">
       <div className="flex min-h-10 items-center gap-2 border-b bg-surface px-4 py-1.5 text-[13px] text-muted-foreground max-md:px-3">
         <RoomMark room={room} size={15} />
         <PageLink href={roomPath(room.id)} className="shrink-0 font-semibold text-foreground no-underline hover:underline">
@@ -687,11 +851,11 @@ function ThreadCard({ room, thread, me, bookmark, scrollerRef, onMarkedRead, onU
             </div>
           );
         })}
+        <div ref={readMarkerRef} data-thread-read-marker aria-hidden="true" className="pointer-events-none -mt-px h-px" />
       </div>
 
       {composerOpen ? (
         <Composer
-          ref={composerRef}
           inline
           roomId={room.id}
           roomName={name}
@@ -708,7 +872,7 @@ function ThreadCard({ room, thread, me, bookmark, scrollerRef, onMarkedRead, onU
         <div className="px-4 pt-1.5 pb-3 max-md:px-3">
           <button
             type="button"
-            onClick={() => setComposerOpen(true)}
+            onClick={openComposer}
             className="flex min-h-10 w-full cursor-text items-center justify-between rounded-[12px] border bg-surface px-3 py-2 text-left text-[14px] text-muted-foreground hover:border-muted-foreground/50 hover:text-foreground touch:min-h-11"
           >
             <span>Reply…</span>

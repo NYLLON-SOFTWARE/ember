@@ -1735,10 +1735,11 @@ export class ChatRoom extends DurableObject<Env> {
    * and answers the message as it is now.
    */
   private async attach(store: MessageStore, message: Message, posted: PostedFile | null, now: string): Promise<Message> {
-    const { message: attached, seq } = await store.updateAttachment(message, posted, now);
+    const { message: attached, seq, inThread } = await store.updateAttachment(message, posted, now);
     this.broadcast({ type: "message.updated", message: attached, seq });
     const couriers = this.couriersFor(store.roomId);
     couriers.index.deliver();
+    if (inThread) couriers.workspace.deliver();
     if (message.attachment) couriers.files.deliver();
     return attached;
   }
@@ -1751,9 +1752,11 @@ export class ChatRoom extends DurableObject<Env> {
    */
   private async edit(store: MessageStore, message: Message, body: StoredBody, now: string): Promise<Message> {
     if (body.html === message.body && JSON.stringify(body.cards) === JSON.stringify(message.cards)) return message;
-    const { message: edited, seq } = await store.updateBody(message, { ...body, notifies: narrowed(message.notifies, body.specialMentions ?? []) }, now);
+    const { message: edited, seq, inThread } = await store.updateBody(message, { ...body, notifies: narrowed(message.notifies, body.specialMentions ?? []) }, now);
     this.broadcast({ type: "message.updated", message: edited, seq });
-    this.couriersFor(store.roomId).index.deliver();
+    const couriers = this.couriersFor(store.roomId);
+    couriers.index.deliver();
+    if (inThread) couriers.workspace.deliver();
     return edited;
   }
 
@@ -1764,9 +1767,11 @@ export class ChatRoom extends DurableObject<Env> {
    */
   private async answerCard(store: MessageStore, message: Message, body: StoredBody, now: string): Promise<void> {
     if (body.html === message.body && JSON.stringify(body.cards) === JSON.stringify(message.cards)) return;
-    const { message: answered, seq } = await store.answerCard(message, body, now);
+    const { message: answered, seq, inThread } = await store.answerCard(message, body, now);
     this.broadcast({ type: "message.updated", message: answered, seq });
-    this.couriersFor(store.roomId).index.deliver();
+    const couriers = this.couriersFor(store.roomId);
+    couriers.index.deliver();
+    if (inThread) couriers.workspace.deliver();
   }
 
   /**
@@ -1775,9 +1780,11 @@ export class ChatRoom extends DurableObject<Env> {
    * after its message, and sending the search index its log. It isn't marked edited.
    */
   private async addPreview(store: MessageStore, message: Message, body: StoredBody, now: string): Promise<void> {
-    const { message: previewed, seq } = await store.addPreview(message, { ...body, notifies: message.notifies }, now);
+    const { message: previewed, seq, inThread } = await store.addPreview(message, { ...body, notifies: message.notifies }, now);
     this.broadcast({ type: "message.updated", message: previewed, seq });
-    this.couriersFor(store.roomId).index.deliver();
+    const couriers = this.couriersFor(store.roomId);
+    couriers.index.deliver();
+    if (inThread) couriers.workspace.deliver();
   }
 
   /**

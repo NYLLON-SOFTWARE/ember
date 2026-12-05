@@ -238,9 +238,14 @@ describe("Threads", () => {
     expect(await screen.findByRole("menuitem", { name: "Get notified about new replies" })).toBeInTheDocument();
     await user.keyboard("{Escape}");
 
-    // Replying immediately re-follows.
+    // Unconfirmed reply does not prematurely flip follow state (e.g. if rejected); confirming via message.created re-follows.
     const box = await screen.findByRole("textbox", { name: "Write a reply" });
     await user.type(box, "Back in{Enter}");
+    await user.click(options);
+    expect(await screen.findByRole("menuitem", { name: "Get notified about new replies" })).toBeInTheDocument();
+    await user.keyboard("{Escape}");
+
+    receive({ type: "message.created", seq: 1, message: message("Back in", { id: "r-back", creator: ada, parentId: "m1", alsoSent: false }) });
     await user.click(options);
     expect(await screen.findByRole("menuitem", { name: "Turn off notifications for replies" })).toBeInTheDocument();
     vi.restoreAllMocks();

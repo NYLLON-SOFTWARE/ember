@@ -121,8 +121,8 @@ export function MessageActionsMenu({ message, nodes, row, threaded, editable, th
   const threadFollows = useContext(ThreadFollowContext);
   const canFollow = threadFollows !== null && message.parentId === undefined && !message.deleted;
   const subscribeFollow = useCallback(
-    (onChange: () => void) => (open && canFollow && threadFollows.subscribe ? threadFollows.subscribe(onChange) : () => {}),
-    [open, canFollow, threadFollows],
+    (onChange: () => void) => (actionsOpen && canFollow && threadFollows.subscribe ? threadFollows.subscribe(onChange) : () => {}),
+    [actionsOpen, canFollow, threadFollows],
   );
   const following = useSyncExternalStore(
     subscribeFollow,
@@ -160,8 +160,8 @@ export function MessageActionsMenu({ message, nodes, row, threaded, editable, th
   const text = message.attachment || message.huddle || message.joined ? null : message.plainText;
 
   useEffect(() => {
-    if (open && canFollow) threadFollows.ensureLoaded?.();
-  }, [open, canFollow, threadFollows]);
+    if (actionsOpen && canFollow) threadFollows.ensureLoaded?.();
+  }, [actionsOpen, canFollow, threadFollows]);
 
   const show = (byHovering: boolean) => {
     hoverOpened.current = byHovering;
@@ -499,13 +499,6 @@ export function MessageActionsMenu({ message, nodes, row, threaded, editable, th
               <ActionTooltip label="Copy link">
                 <button type="button" aria-label="Copy link" className={ACTION} onClick={(event) => void copyLink(event, message)}>
                   <Copy />
-                </button>
-              </ActionTooltip>
-            )}
-            {!overlapping && threadFollow && (
-              <ActionTooltip label={threadFollowLabel(threadFollow.following)}>
-                <button type="button" aria-label={threadFollowLabel(threadFollow.following)} className={ACTION} onClick={toggleFollow}>
-                  {threadFollow.following ? <BellOff /> : <Bell />}
                 </button>
               </ActionTooltip>
             )}
