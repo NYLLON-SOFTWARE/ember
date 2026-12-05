@@ -23,7 +23,7 @@ export interface PersonCards {
 export const PersonCardsContext = createContext<PersonCards | null>(null);
 
 /** What opens someone's card from an element, spread onto it. */
-export type PersonCardTrigger = Pick<DOMAttributes<HTMLElement>, "onPointerEnter" | "onPointerLeave" | "onPointerDown" | "onClickCapture">;
+export type PersonCardTrigger = Pick<DOMAttributes<HTMLElement>, "onPointerEnter" | "onPointerLeave" | "onPointerDown" | "onPointerCancel" | "onKeyDown" | "onClickCapture">;
 
 /**
  * Makes an element that shows someone open their card, as Slack's names and avatars do: a mouse over it
@@ -35,10 +35,15 @@ export function usePersonCard(user: User | undefined): PersonCardTrigger | undef
   // How the press before a click was made, which decides what the click does.
   const pressedWith = useRef("");
   if (!cards || !user) return undefined;
+  const forget = () => void (pressedWith.current = "");
   return {
     onPointerEnter: (event) => event.pointerType === "mouse" && cards.hover(user, event.currentTarget),
     onPointerLeave: (event) => event.pointerType === "mouse" && cards.leave(event.relatedTarget),
     onPointerDown: (event) => void (pressedWith.current = event.pointerType),
+    // A press that turns into a scroll clicks nothing, and a key's click follows no press, so the click
+    // after either isn't a tap.
+    onPointerCancel: forget,
+    onKeyDown: forget,
     // Before the link's own handler, which follows it unless this has kept it from doing so. Where it's in
     // something else that opens the same card, as a mention's avatar is, that has handled the tap.
     onClickCapture: (event) => {

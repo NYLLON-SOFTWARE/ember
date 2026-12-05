@@ -1,4 +1,5 @@
 import { useContext, useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import { createPortal } from "react-dom";
 import type { DirectoryUser, DirectRoom, Me, Room, RoomId, User, UserId } from "@ember/protocol";
 import { ChatLines, EditPencil, HalfMoon, Headset, NavArrowDown } from "@/components/icons/iconoir";
 import { PageLink } from "@/components/page-link";
@@ -54,6 +55,12 @@ interface Opener extends PersonCards {
 
 /** Whether `target` is in `element`. */
 const within = (element: HTMLElement | undefined, target: EventTarget | null) => target instanceof Node && element?.contains(target) === true;
+
+/**
+ * What focus goes back to once a card tapped open from `anchor` closes: the link it is, or the one in
+ * it, as a mention's avatar is in the mention, which focus can't land on.
+ */
+const focusableAt = (anchor: HTMLElement) => (anchor.matches("a[href]") ? anchor : anchor.querySelector<HTMLElement>("a[href]"));
 
 /**
  * Whether two things show someone together, one in the other, as a mention's avatar is, or in one
@@ -198,7 +205,7 @@ export function PersonCardProvider({ me, rooms, onMessage, onHuddle, children }:
               onOpenAutoFocus={(event) => open.tapped || event.preventDefault()}
               onCloseAutoFocus={(event) => {
                 event.preventDefault();
-                if (open.tapped && open.anchor.isConnected && document.activeElement === document.body) open.anchor.focus({ preventScroll: true });
+                if (open.tapped && open.anchor.isConnected && document.activeElement === document.body) focusableAt(open.anchor)?.focus({ preventScroll: true });
               }}
               onInteractOutside={(event) => cards.isFrom(event.target) && event.preventDefault()}
               onPointerEnter={(event) => event.pointerType === "mouse" && cards.enter()}
@@ -207,6 +214,7 @@ export function PersonCardProvider({ me, rooms, onMessage, onHuddle, children }:
               // As tall as there's room for on its side, as on a phone on its side, scrolling past that.
               className="max-h-(--radix-popover-content-available-height) w-[340px] max-w-[calc(100vw-16px)] overflow-x-hidden overflow-y-auto rounded-[8px] border-0 p-0 shadow-[0_0_0_1px_var(--color-border),0_4px_12px_var(--color-dialog-shadow-faint)]"
             >
+              {open.tapped && <Backdrop onTap={cards.close} />}
               <PersonCard
                 user={open.user}
                 me={me}
@@ -230,6 +238,16 @@ export function PersonCardProvider({ me, rooms, onMessage, onHuddle, children }:
       </Popover>
     </PersonCardsContext>
   );
+}
+
+/**
+ * What covers the page around a card a tap opened, as a dialog's backdrop does, so that a tap outside
+ * the card lands on it and only closes the card. Under a modal popover, the page takes no taps, and
+ * Safari sends no click for a tap there, which Radix waits for to close it. It's in the card's tree, so
+ * Radix counts a press on it as one inside.
+ */
+function Backdrop({ onTap }: { onTap: () => void }) {
+  return createPortal(<div aria-hidden="true" data-slot="person-card-backdrop" onClick={onTap} className="pointer-events-auto fixed inset-0 z-49" />, document.body);
 }
 
 /** A button of the card's, as Slack's are: 28px tall, or 44px for fingers, with 4px corners, an outline, and its icon before its bold label. */

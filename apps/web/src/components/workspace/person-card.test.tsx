@@ -140,6 +140,7 @@ beforeEach(() => {
 afterEach(() => {
   act(() => showHuddle(null));
   vi.useRealTimers();
+  vi.unstubAllGlobals();
   history.replaceState(null, "", "/");
 });
 
@@ -266,6 +267,19 @@ describe("Taps and clicks", () => {
     expect(location.pathname).toBe("/");
   });
 
+  it("gives focus back to a mention's avatar once the card a tap opened from the mention closes, as the mention can't take it", async () => {
+    cards({ authors: [ada], messages: [message(ada, { body: `<p>Thanks ${MENTION}!</p>`, plainText: "Thanks @Grace Hopper!", mentions: [grace] })] });
+    const [mentioned, avatar] = [within(screen.getByRole("article")).getByText("Grace Hopper"), avatarOf(GRACE_AVATAR)];
+    tap(mentioned);
+    await wait(0);
+    expect(within(openCard()).getByRole("button", { name: "Message Grace Hopper" })).toHaveFocus();
+
+    tap(mentioned);
+    expect(card()).toBeNull();
+    await wait(0);
+    expect(avatar).toHaveFocus();
+  });
+
   it("is modal once tapped open, so a tap outside it only closes it, as a dialog's does, where a mouse's leaves the page as it was", async () => {
     cards();
     await openFromAvatar();
@@ -279,9 +293,11 @@ describe("Taps and clicks", () => {
     // The page under it is hidden from screen readers too.
     expect(screen.queryByRole("article")).toBeNull();
     await wait(0);
-    press(document.body, "touch");
+    // A tap outside it lands on what covers the page around it, as a dialog's backdrop.
+    tap(document.querySelector('[data-slot="person-card-backdrop"]')!);
     expect(card()).toBeNull();
     expect(document.body.style.pointerEvents).toBe("");
+    expect(document.querySelector('[data-slot="person-card-backdrop"]')).toBeNull();
   });
 
   it("follows the avatar or the name to the person's page on a click, closing the card, and doesn't open it after", async () => {
@@ -297,6 +313,24 @@ describe("Taps and clicks", () => {
     fireEvent.pointerDown(avatarOf(GRACE_AVATAR), { ...mouse, button: 0 });
     fireEvent.click(avatarOf(GRACE_AVATAR));
     await wait(OPEN_AFTER_MS);
+    expect(location.pathname).toBe(`/users/${grace.id}`);
+    expect(card()).toBeNull();
+  });
+
+  it("follows the link on the click after a touch that turned into a scroll, or on a key's, rather than taking either for a tap", () => {
+    cards();
+    const [name, avatar] = [authorName(), avatarOf(GRACE_AVATAR)];
+    fireEvent.pointerDown(name, { pointerType: "touch", button: 0 });
+    fireEvent.pointerCancel(name, { pointerType: "touch" });
+    fireEvent.click(name);
+    expect(location.pathname).toBe(`/users/${grace.id}`);
+    expect(card()).toBeNull();
+
+    navigate("/");
+    // A finger that slid off before it let go, which clicks nothing either, then Enter.
+    fireEvent.pointerDown(avatar, { pointerType: "touch", button: 0 });
+    fireEvent.keyDown(avatar, { key: "Enter" });
+    fireEvent.click(avatar);
     expect(location.pathname).toBe(`/users/${grace.id}`);
     expect(card()).toBeNull();
   });
@@ -321,6 +355,39 @@ describe("Taps and clicks", () => {
     await openFromAvatar();
     act(() => navigate("/rooms/elsewhere"));
     expect(card()).toBeNull();
+  });
+
+  it("closes once what it opened from is scrolled out of sight, or taken away, and stops watching it", async () => {
+    const observers: Sight[] = [];
+    /** An IntersectionObserver whose reports the test makes. */
+    class Sight {
+      readonly targets: Element[] = [];
+      readonly disconnect = vi.fn();
+      readonly report: IntersectionObserverCallback;
+      constructor(report: IntersectionObserverCallback) {
+        this.report = report;
+        observers.push(this);
+      }
+      observe(target: Element) {
+        this.targets.push(target);
+      }
+      unobserve() {}
+      takeRecords() {
+        return [];
+      }
+    }
+    vi.stubGlobal("IntersectionObserver", Sight);
+    cards();
+    const avatar = avatarOf(GRACE_AVATAR);
+    await openFromAvatar();
+    const sight = observers.find((observer) => observer.targets.includes(avatar))!;
+    const seen = (isIntersecting: boolean) => act(() => sight.report([{ target: avatar, isIntersecting } as unknown as IntersectionObserverEntry], sight as unknown as IntersectionObserver));
+
+    seen(true);
+    expect(card()).not.toBeNull();
+    seen(false);
+    expect(card()).toBeNull();
+    expect(sight.disconnect).toHaveBeenCalled();
   });
 });
 

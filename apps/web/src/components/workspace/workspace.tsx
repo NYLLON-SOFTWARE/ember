@@ -691,12 +691,17 @@ export function Workspace({ me, workspaceName, onAccountChanged, onSignOut, onDe
   };
   // Huddle on someone's card opens the preview of the huddle in the DM with them, which starts it or
   // joins the one going on, starting the DM where they have none, as Slack's does, and listing it.
+  // Counting the huddles asked for lets the last one win over a slower answer to one before it.
+  const huddlesAskedFor = useRef(0);
   const huddleWith = async (person: User) => {
     const answered = askForRoom();
+    const mark = pageMark();
+    const asked = ++huddlesAskedFor.current;
     try {
       const room = await startDirect([person.id]);
       answered({ type: "saved", room });
-      if (mounted.current) setHuddlePreview(room.id);
+      // A page the person has gone to meanwhile stays, as does the preview of a huddle asked for since.
+      if (mounted.current && pageMark() === mark && huddlesAskedFor.current === asked) setHuddlePreview(room.id);
     } catch (error) {
       failed(error);
     }
