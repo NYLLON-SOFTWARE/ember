@@ -32,12 +32,11 @@ const bridge: SiteBridge = {
 
 electron.contextBridge.exposeInMainWorld("emberDesktop", bridge);
 
-/** Iconoir's server (7.12.1), as Ember's icons are Iconoir's. */
-const SERVER_ICON = `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
-  <path d="M6 18.01L6.01 17.9989" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M6 6.01L6.01 5.99889" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M2 9.4V2.6C2 2.26863 2.26863 2 2.6 2H21.4C21.7314 2 22 2.26863 22 2.6V9.4C22 9.73137 21.7314 10 21.4 10H2.6C2.26863 10 2 9.73137 2 9.4Z"/>
-  <path d="M2 21.4V14.6C2 14.2686 2.26863 14 2.6 14H21.4C21.7314 14 22 14.2686 22 14.6V21.4C22 21.7314 21.7314 22 21.4 22H2.6C2.26863 22 2 21.7314 2 21.4Z"/>
+/** Iconoir's server connection (7.12.1), as Ember's icons are Iconoir's. */
+const SERVER_CONNECTION_ICON = `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+  <path d="M3 19H12M21 19H12M12 19V13M12 13H18V5H6V13H12Z" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M9 9.01L9.01 8.99889" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M12 9.01L12.01 8.99889" stroke-linecap="round" stroke-linejoin="round"/>
 </svg>`;
 
 /**
@@ -147,7 +146,7 @@ electron.ipcRenderer.on(SERVER_BAR, (_event, host: string | null) => {
 function drawServerBar(host: string): { host: string; remove(): void } {
   const bar = document.createElement("ember-server-bar");
   const root = bar.attachShadow({ mode: "open" });
-  root.innerHTML = `<style>${SERVER_BAR_STYLE}</style><div class="bar" role="region" aria-label="Ember server"><p><span class="signing-in">Signing in to </span><strong></strong></p><button type="button">${SERVER_ICON}Sign into a different server</button></div>`;
+  root.innerHTML = `<style>${SERVER_BAR_STYLE}</style><div class="bar" role="region" aria-label="Ember server"><p><span class="signing-in">Signing in to </span><strong></strong></p><button type="button">${SERVER_CONNECTION_ICON}Sign into a different server</button></div>`;
   root.querySelector("strong")!.textContent = host;
   root.querySelector("button")!.addEventListener("click", (event) => {
     if (event.isTrusted) electron.ipcRenderer.send(SHOW_ADD_SITE);
