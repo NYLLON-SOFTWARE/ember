@@ -53,6 +53,9 @@ const deployCard: Card = { source: "attachment", color: "good", parts: [{ kind: 
 /** A message with a card and no text, whose plain text is its card's, as the room posts it. */
 const cardMessage = (overrides: Partial<Message> = {}) => message({ body: "", plainText: "Deployed 🚀\nweb is live", cards: [deployCard], ...overrides });
 
+/** The line a room shows as Ada joins it, as the room posts it. */
+const joinLine = (overrides: Partial<Message> = {}) => message({ clientMessageId: "joined:2026-10-12T10:00:00.000Z", plainText: "joined the room", joined: true, ...overrides });
+
 /** A file message, whose text is empty and whose plain text is its file's name, as the room posts it. */
 const fileMessage = (overrides: Partial<Message> = {}) => message({ body: "", plainText: report.name, attachment: report, ...overrides });
 
@@ -67,8 +70,8 @@ const roomsMessage = () => {
 
 /**
  * Renders one message, opening and closing its editor as the room does, seen by `me`, who's an
- * administrator if `administrator`, in a thread's panel if `thread` says where, and marked as the open
- * thread's if `open`, who has blocked the people `blocked` names. `sent` is what a reaction, edit or
+ * administrator if `administrator`, in the room `roomName` names, if it does, in a thread's panel if
+ * `thread` says where, and marked as the open thread's if `open`, who has blocked the people `blocked` names. `sent` is what a reaction, edit or
  * deletion reports: false when there's no connection. `update` hands it a new copy of the message, as the
  * room does when the message changes, `setBlocked` is what Block and Unblock call, `block` has the
  * sidebar hear that the people it names are the ones blocked, and `openReport` is what Report message opens.
@@ -85,6 +88,7 @@ function show(
     open = false,
     blocked = [] as string[],
     rooms = null as Rooms | null,
+    roomName = undefined as string | undefined,
   } = {},
 ) {
   const actions = { boost: vi.fn(() => sent), unboost: vi.fn(() => sent), edit: vi.fn(() => sent), remove: vi.fn(() => sent), click: vi.fn(() => Promise.resolve(sent)) };
@@ -107,7 +111,7 @@ function show(
         <BlockingContext value={blocking}>
           <ReportingContext value={openReport}>
             <RoomsContext value={rooms}>
-              <MessageItem message={shown} me={{ ...me, administrator }} threaded={threaded} editing={editing} actions={actions} editors={editors} thread={thread} open={open} />
+              <MessageItem message={shown} me={{ ...me, administrator }} threaded={threaded} editing={editing} actions={actions} editors={editors} thread={thread} open={open} roomName={roomName} />
             </RoomsContext>
           </ReportingContext>
         </BlockingContext>
@@ -806,6 +810,37 @@ describe("Message action bar", () => {
   });
 });
 
+describe("Join lines", () => {
+  it("says who joined the room, by its name where it's known, in muted type, rather than what the line says", () => {
+    const { article } = show(joinLine(), { me: grace, roomName: "general" });
+    expect(within(article).getByRole("heading", { level: 3 })).toHaveTextContent("Ada");
+    expect(within(article).getByText("joined #general")).toHaveClass("text-message-muted");
+    cleanup();
+
+    show(joinLine(), { me: grace });
+    expect(screen.getByText("joined the room")).toHaveClass("text-message-muted");
+  });
+
+  it("offers reactions, a thread and Copy link on the bar, but nothing to quote, block or report", async () => {
+    const { user } = show(joinLine(), { me: grace });
+    await user.click(optionsOn("joined the room"));
+    expect(barNames()).toEqual(["👍Thumbs up", "👏Clapping", "👋Waving hand", "More reactions", "Reply in thread", "Copy link"]);
+  });
+
+  it("opens no editor for its text, only Delete message, as its author's Edit", async () => {
+    const { user, article } = show(joinLine());
+    await pressAction(user, "Edit", "joined the room");
+    expect(screen.queryByRole("textbox", { name: "Edit message" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Delete message" })).toBeInTheDocument();
+    expect(within(article).getByText("joined the room")).toBeInTheDocument();
+  });
+
+  it("is shown, not hidden, though its author is blocked, as it's nothing they wrote", () => {
+    show(joinLine(), { me: grace, blocked: [ada.id] });
+    expect(screen.getByText("joined the room")).toBeInTheDocument();
+  });
+});
+
 describe("More actions on a message", () => {
   /** More actions, while it's open. */
   const moreActions = () => screen.getByRole("group", { name: "More actions" });
@@ -861,6 +896,18 @@ describe("More actions on a message", () => {
     const cards = show(cardMessage(), { me: grace, administrator: true });
     await openMoreActions(cards.user, cards.article);
     expect(items()).toEqual(["Quote", "Copy text", "Copy link", "Block Ada", "Report message", "Delete message"]);
+  });
+
+  it("offers only Copy link on a join line, and Delete message to whoever can change it, as it says nothing of its author's", async () => {
+    withMouse();
+    const theirs = show(joinLine(), { me: grace });
+    await openMoreActions(theirs.user, theirs.article);
+    expect(items()).toEqual(["Copy link"]);
+    cleanup();
+
+    const mine = show(joinLine());
+    await openMoreActions(mine.user, mine.article);
+    expect(items()).toEqual(["Copy link", "Delete message"]);
   });
 
   it("offers Block on touch screens on the bar, after Copy link, where More actions doesn't open", async () => {

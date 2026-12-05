@@ -74,6 +74,9 @@ async function join(person: typeof grace): Promise<Session> {
   const [{ join_code: joinCode }] = (await workspaceSql("SELECT join_code FROM accounts")) as [{ join_code: string }];
   const response = await api(`/api/join/${joinCode}`, { method: "POST", body: JSON.stringify(person) });
   expect(response.status, await response.clone().text()).toBe(201);
+  // Joining wakes the alarm at once to send the rooms their join lines. Once they're sent, that run has
+  // delivered the purges due before them, so it takes none a test queues to run the alarm on itself.
+  await vi.waitFor(async () => expect(await workspaceSql("SELECT id FROM pending_join_lines")).toEqual([]), { timeout: 5_000 });
   return { user: shown(((await response.json()) as { user: Me }).user), cookie: cookieOf(response) };
 }
 

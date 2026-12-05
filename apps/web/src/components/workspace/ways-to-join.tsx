@@ -87,8 +87,6 @@ interface Props {
   saveSwitch: (settings: AccountSettings, settled: () => void) => void;
   /** Saves Email domain's domains, turning it on with them if `turnOn`, then calls `settled` with whether it did. */
   saveEmailDomains: (domains: string[], turnOn: boolean, settled: (saved: boolean) => void) => void;
-  /** Opens Set up email, calling `then`, if given, once it closes with Ember able to send email. */
-  onSetUpEmail: (then?: () => void) => void;
   /** Opens Set up Turnstile, whose check lifts the limits that stand in for it. */
   onSetUpTurnstile: () => void;
   /** Opens Set up Memberful, calling `then`, if given, once it has kept the keys. */
@@ -104,7 +102,7 @@ interface Props {
 }
 
 /** Who can join, for administrators: a card for each way, with its switch, and its settings while it's on. */
-export function WaysToJoin({ settings, saveSwitch, saveEmailDomains, onSetUpEmail, onSetUpTurnstile, onSetUpMemberful, onSetUpSso, onSsoForgotten, onFailed, joinLink }: Props) {
+export function WaysToJoin({ settings, saveSwitch, saveEmailDomains, onSetUpTurnstile, onSetUpMemberful, onSetUpSso, onSsoForgotten, onFailed, joinLink }: Props) {
   const account = useAccount();
   // The domains Email domain keeps, which the workspace shows only while it's on: as it last showed them,
   // saved here or in another tab, or else as the page loaded them. Set as it renders, rather than after,
@@ -219,7 +217,6 @@ export function WaysToJoin({ settings, saveSwitch, saveEmailDomains, onSetUpEmai
         checked={emailDomain}
         onCheckedChange={switchTo("emailDomainSignUp")}
         saveDomains={saveEmailDomains}
-        onSetUpEmail={onSetUpEmail}
         onSetUpTurnstile={onSetUpTurnstile}
         setAside={elsewhereOnly ?? (openOverrides ? OPEN_OVERRIDES : null)}
       />
@@ -229,7 +226,6 @@ export function WaysToJoin({ settings, saveSwitch, saveEmailDomains, onSetUpEmai
         keys={settings.memberfulKeys}
         codes={memberfulCodes}
         onSetUp={onSetUpMemberful}
-        onSetUpEmail={() => onSetUpEmail()}
         checked={ssoOnly ? membersOnly : memberful}
         onCheckedChange={ssoOnly ? switchBeside("memberfulJoin", "memberfulSignIn", "ssoSignIn") : switchTo("memberfulJoin")}
         membersOnly={membersOnly}

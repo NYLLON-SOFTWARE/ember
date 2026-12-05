@@ -60,8 +60,8 @@ export interface Answerer {
   promptTemplate: string | null;
 }
 
-/** What's read of a message in a conversation: who wrote it, its plain text, whether it shares a file, and whether it was deleted. */
-export type ReadMessage = Pick<Message, "creator" | "plainText" | "attachment" | "deleted">;
+/** What's read of a message in a conversation: who wrote it, its plain text, whether it shares a file, and whether it was deleted or is a join line. */
+export type ReadMessage = Pick<Message, "creator" | "plainText" | "attachment" | "deleted" | "joined">;
 
 /**
  * The conversation a question is asked in, oldest first: `messages`, the room's latest, or a thread's
@@ -155,10 +155,10 @@ export const THE_THREAD = "The thread follows, starting with the message it's un
 /**
  * The conversation as the model of the answerer `answererId` reads it: each message after its writer's
  * name, a file as its name, and the answerer's own answers as the model's turns, but for one that would
- * come first, as a model's conversation starts with someone's, leaving out what was deleted and what has
- * nothing to read. Other bots' messages, @ember's and agents' among them, are read as anyone's. The
- * room's messages before a thread are one turn ahead of the thread's, each as anyone's, as they're only
- * what led to it.
+ * come first, as a model's conversation starts with someone's, leaving out what was deleted, join lines
+ * and what has nothing to read. Other bots' messages, @ember's and agents' among them, are read as
+ * anyone's. The room's messages before a thread are one turn ahead of the thread's, each as anyone's, as
+ * they're only what led to it.
  */
 function turnsOf(answererId: UserId | null, { messages, before = [] }: Conversation): Turn[] {
   const lines = before.flatMap((message) => {
@@ -174,10 +174,10 @@ function turnsOf(answererId: UserId | null, { messages, before = [] }: Conversat
   return turns;
 }
 
-/** What a model reads of `message`: its text, or the name of the file it shares, or null when it's deleted or has nothing to read. */
+/** What a model reads of `message`: its text, or the name of the file it shares, or null when it's deleted, a join line, which says nothing, or has nothing to read. */
 function textOf(message: ReadMessage): string | null {
   const text = message.attachment ? `(shares a file, ${message.plainText})` : message.plainText.trim();
-  return message.deleted || text === "" ? null : text;
+  return message.deleted || message.joined || text === "" ? null : text;
 }
 
 /**
@@ -186,7 +186,7 @@ function textOf(message: ReadMessage): string | null {
  * Its own answers and bots' messages are left out, as their writers aren't among `people`.
  */
 export function writtenBy(people: ReadonlySet<UserId>, conversation: Conversation<Message>, inThread: boolean): string[] {
-  return allOf(readable(conversation, inThread)).flatMap(({ creator, plainText, deleted }) => (!deleted && people.has(creator.id) ? [plainText] : []));
+  return allOf(readable(conversation, inThread)).flatMap(({ creator, plainText, deleted, joined }) => (!deleted && !joined && people.has(creator.id) ? [plainText] : []));
 }
 
 /**

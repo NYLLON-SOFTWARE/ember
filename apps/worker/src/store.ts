@@ -17,6 +17,7 @@ import { hasLinkable, type PreparedBody } from "@ember/richtext";
 import { statement, type Db, type Statement } from "./db";
 import { fileSigner, type FileUrls } from "./files/addresses";
 import { deletingAllFiles, deletingFilesOf, type AttachedFile } from "./files/blobs";
+import { sortableId } from "./ids";
 import { logEvent, logHuddle, logHuddlesOver, logIndexing, logIndexingEach, logIndexingReplies } from "./room-log";
 import type { IndexedMessage, SearchFacts } from "./search-index";
 
@@ -27,7 +28,8 @@ import type { IndexedMessage, SearchFacts } from "./search-index";
 // bot's message its cards (migrations/0034_message_cards.sql). A reply in a thread names its parent, and shows
 // in the room's timeline only when it was also sent there, and a parent is read with its thread's summary
 // (migrations/0044_threads.sql). A huddle's message keeps what it says of its huddle
-// (migrations/0066_huddle_messages.sql).
+// (migrations/0066_huddle_messages.sql), and a join line says who joined the room
+// (migrations/0094_join_lines.sql).
 
 interface MessageRow {
   id: string;
@@ -73,6 +75,8 @@ interface MessageRow {
    * or missing from a row the search index kept before huddles had messages.
    */
   huddle?: string | null;
+  /** 1 for a join line, 0 for any other message, or missing from a row the search index kept before join lines. */
+  joined?: number;
 }
 
 /** How many replies a message's thread has, and when the newest was written, if it has any. */
@@ -94,6 +98,34 @@ interface BoostRow {
   content: string;
   created_at: string;
 }
+
+/**
+ * Which of the join lines a JSON array lists, each `[user id, when they joined]`, the room has written,
+ * deleted since or not (migrations/0094_join_lines.sql).
+ */
+const WRITTEN_JOIN_LINES = `SELECT user_id, joined_at FROM join_lines
+  WHERE room_id = ? AND (user_id, joined_at) IN (SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]') FROM json_each(?))`;
+
+/** Records that the room has written the join lines a JSON array lists, each `[user id, when they joined]`. */
+const RECORD_JOIN_LINES = `INSERT INTO join_lines (room_id, user_id, joined_at)
+  SELECT ?, json_extract(value, '$[0]'), json_extract(value, '$[1]') FROM json_each(?)`;
+
+/** `lines` as the JSON array `WRITTEN_JOIN_LINES` and `RECORD_JOIN_LINES` take, one value however many there are. */
+const joinLinesList = (lines: JoinLine[]) => JSON.stringify(lines.map(({ user, joinedAt }) => [user.id, joinedAt]));
+
+/** What a join line has for text, which a bot or a tab from before join lines reads. */
+export const JOINED_THE_ROOM = "joined the room";
+
+const JOIN_LINE_BODY: StoredBody = { html: `<p>${JOINED_THE_ROOM}</p>`, plainText: JOINED_THE_ROOM, mentions: [] };
+
+/** A join line to write: who joined the room, and when, as their membership records it. */
+export interface JoinLine {
+  user: User;
+  joinedAt: string;
+}
+
+/** The client message id a join line has: when its joiner joined. */
+export const joinLineKey = (joinedAt: string) => `joined:${joinedAt}`;
 
 /** The ids go as one JSON value, since both backends bind at most 100 values a statement. */
 export const STORED_CLIENT_MESSAGE_IDS = `SELECT client_message_id FROM messages
@@ -143,8 +175,8 @@ const REPLIES_LEFT = `SELECT id, parent_id, deleted, huddle IS NOT NULL AS huddl
   ) AS replies_left
   FROM messages WHERE room_id = ?1 AND id IN (SELECT value FROM json_each(?3))`;
 
-/** Keeps the messages of room `?` a JSON array names for their threads, at a time, without their text, file, cards or huddle, notifying nobody. */
-const KEEP_FOR_THREADS = `UPDATE messages SET body = '', plain_text = '', mentions = '[]', notifies = NULL, attachment = NULL, cards = NULL, huddle = NULL, deleted = 1, updated_at = ?3
+/** Keeps the messages of room `?` a JSON array names for their threads, at a time, without their text, file, cards, huddle or join, notifying nobody. */
+const KEEP_FOR_THREADS = `UPDATE messages SET body = '', plain_text = '', mentions = '[]', notifies = NULL, attachment = NULL, cards = NULL, huddle = NULL, joined = 0, deleted = 1, updated_at = ?3
   WHERE room_id = ?1 AND id IN (SELECT value FROM json_each(?2))`;
 
 /** Numbers changes to the messages of room ?1 a JSON array ?2 names from ?3, in the order it names them. */
@@ -251,6 +283,7 @@ function toMessage(row: MessageRow): Message {
     ...(row.parent_id != null && { parentId: row.parent_id, alsoSent: row.in_room === 1, parentText: row.parent_text ?? "" }),
     ...(thread && { thread }),
     ...(row.huddle != null && { huddle: JSON.parse(row.huddle) as MessageHuddle }),
+    ...(row.joined === 1 && { joined: true as const }),
     ...(row.deleted === 1 && { deleted: true }),
   };
 }
@@ -546,7 +579,8 @@ export class MessageStore {
   async indexable(ids: string[]): Promise<IndexedMessage[]> {
     const rows = await this.db.all<MessageRow>(MESSAGES_WITH_IDS, this.roomId, JSON.stringify(ids));
     return rows.flatMap((row) => {
-      if (row.deleted === 1) return [];
+      // A join line says nothing a search should find, as Slack's aren't found.
+      if (row.deleted === 1 || row.joined === 1) return [];
       const message = JSON.stringify(row);
       return [{ id: row.id, createdAt: row.created_at, text: row.plain_text, message: message.length <= MAX_INDEXED_ROW ? message : null, ...searchFactsOf(row) }];
     });
@@ -672,6 +706,49 @@ export class MessageStore {
     ]);
     const message = { id, clientMessageId, roomId: this.roomId, creator: starter, body: body.html, plainText: body.plainText, mentions: body.mentions, createdAt: now, updatedAt: now, editedAt: null, boosts: [], huddle };
     return { message, seq };
+  }
+
+  /**
+   * Stores the join lines of `lines` the room doesn't have yet, each in its joiner's name, which say
+   * that they joined the room, and answers them with their changes' numbers, in order. They're logged
+   * for nobody: a join line marks no room unread, reaches nobody as a push or a webhook, and isn't
+   * found by a search. The room records each it writes, by whom and when they joined, and keeps the
+   * record once the line is deleted, so a line sent again, as the Workspace's outbox may send one, is
+   * written once, and a deleted one isn't written again.
+   */
+  async createJoinLines(lines: JoinLine[], now: string): Promise<Array<{ message: Message; seq: number }>> {
+    // Once each, should the same line be sent twice at once.
+    const keyed = new Map(lines.map((line) => [`${line.user.id} ${line.joinedAt}`, line]));
+    const written = await this.db.all<{ user_id: UserId; joined_at: string }>(WRITTEN_JOIN_LINES, this.roomId, joinLinesList([...keyed.values()]));
+    for (const row of written) keyed.delete(`${row.user_id} ${row.joined_at}`);
+    if (keyed.size === 0) return [];
+    const made = [...keyed.values()].map(({ user, joinedAt }) => ({ id: sortableId(), user, clientMessageId: joinLineKey(joinedAt) }));
+    const seq = await this.change(
+      (seq) => [
+        statement(RECORD_JOIN_LINES, this.roomId, joinLinesList([...keyed.values()])),
+        ...made.map(({ id, user, clientMessageId }, index) =>
+          statement(
+            `INSERT INTO messages (id, room_id, client_message_id, creator_id, creator_name, body, plain_text, mentions, created_at, updated_at, change_seq, joined)
+             VALUES (?, ?, ?, ?, ?, ?, ?, '[]', ?, ?, ?, 1)`,
+            id,
+            this.roomId,
+            clientMessageId,
+            user.id,
+            user.name,
+            JOIN_LINE_BODY.html,
+            JOIN_LINE_BODY.plainText,
+            now,
+            now,
+            seq + index,
+          ),
+        ),
+      ],
+      made.length,
+    );
+    return made.map(({ id, user, clientMessageId }, index) => ({
+      message: { id, clientMessageId, roomId: this.roomId, creator: user, body: JOIN_LINE_BODY.html, plainText: JOIN_LINE_BODY.plainText, mentions: [], createdAt: now, updatedAt: now, editedAt: null, boosts: [], joined: true },
+      seq: seq + index,
+    }));
   }
 
   /**
@@ -860,7 +937,8 @@ export class MessageStore {
    * Deletes up to `limit` of the messages here, the oldest first, and through ON DELETE CASCADE their
    * boosts, as deleting the room does a batch at a time, marking their files deleted, for the room to
    * purge, and answers whether any are left. The last batch also deletes the deletions it kept, since no
-   * tab can connect to the room again, and marks deleted every file it has left, uploads under way too.
+   * tab can connect to the room again, and the record of its join lines, since none is sent to a deleted
+   * room, and marks deleted every file it has left, uploads under way too.
    */
   async deleteMessages(limit: number): Promise<boolean> {
     const ids = (await this.db.all<{ id: string }>(OLDEST_MESSAGES, this.roomId, limit + 1)).map(({ id }) => id);
@@ -871,7 +949,13 @@ export class MessageStore {
       this.db.batch([
         deletingFilesOf(this.roomId, listed, now),
         statement(`DELETE FROM messages WHERE room_id = ? AND id IN (SELECT value FROM json_each(?))`, this.roomId, listed),
-        ...(left ? [] : [deletingAllFiles(this.roomId, now), statement(`DELETE FROM message_deletions WHERE room_id = ?`, this.roomId)]),
+        ...(left
+          ? []
+          : [
+              deletingAllFiles(this.roomId, now),
+              statement(`DELETE FROM message_deletions WHERE room_id = ?`, this.roomId),
+              statement(`DELETE FROM join_lines WHERE room_id = ?`, this.roomId),
+            ]),
       ]),
     );
     this.seq = null;
@@ -939,6 +1023,11 @@ export class MessageStore {
    */
   async renameAuthor(creatorId: UserId, name: string): Promise<void> {
     await this.changingMessages(() => this.db.run(RENAME_AUTHOR, this.roomId, creatorId, name));
+  }
+
+  /** Forgets that the room wrote join lines for `userId`, once they've deleted their account. */
+  async forgetJoinLinesOf(userId: UserId): Promise<void> {
+    await this.db.run(`DELETE FROM join_lines WHERE room_id = ? AND user_id = ?`, this.roomId, userId);
   }
 
   /**

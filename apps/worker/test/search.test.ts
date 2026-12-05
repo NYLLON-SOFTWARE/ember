@@ -18,6 +18,7 @@ import { MENTION_CONTENT_TYPE, mentionSgid, ROOM_MENTION_CONTENT_TYPE } from "@e
 import { evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChatRoom } from "../src/chat-room";
+import { statement, type Db } from "../src/db";
 import type { Env } from "../src/env";
 import { MIGRATIONS } from "../src/migrations";
 import { searchStatement, type IndexedMessage, type IndexSearch, type SearchFacts, type SearchIndex } from "../src/search-index";
@@ -125,11 +126,11 @@ const indexed = (message: Omit<IndexedMessage, keyof SearchFacts> & Partial<Sear
   ...message,
 });
 
-/** The index's object, its SQL and storage as it sees them. */
-type Index = { sql: SqlStorage; ctx: DurableObjectState; env: Env };
+/** The index's object, its database and storage as it sees them. */
+type Index = { db: Db; ctx: DurableObjectState; env: Env };
 
 /** When the index's walk is next due, if it has one. */
-const walkDue = () => runInDurableObject(searchIndexStub(), (instance: SearchIndex) => (instance as unknown as Index).ctx.storage.kv.get<number>("rekeyDue"));
+const walkDue = () => runInDurableObject(searchIndexStub(), (instance: SearchIndex) => (instance as unknown as Index).ctx.storage.get<number>("rekeyDue"));
 
 /** Edits `message` as `client`. */
 async function edit(client: Socket, message: Message, body: string): Promise<void> {
@@ -427,22 +428,23 @@ describe("Search messages", () => {
     };
     /** What the index finds for each of `searches`, with the statements it runs and the rows each reads. */
     const searched = (searches: IndexSearch[]) =>
-      runInDurableObject(searchIndexStub(), (index: SearchIndex) => {
-        const object = index as unknown as { sql: SqlStorage };
-        const sql = object.sql;
+      runInDurableObject(searchIndexStub(), async (index: SearchIndex, state: DurableObjectState) => {
+        const exec = state.storage.sql.exec.bind(state.storage.sql);
+        let run: Array<{ statement: string; cursor: { rowsRead: number } }> = [];
+        const spy = vi.spyOn(state.storage.sql, "exec").mockImplementation((statement: string, ...values: unknown[]) => {
+          const cursor = exec(statement, ...values);
+          run.push({ statement, cursor });
+          return cursor;
+        });
         try {
-          return searches.map((search) => {
-            const run: Array<{ statement: string; cursor: { rowsRead: number } }> = [];
-            const counted = (statement: string, ...values: unknown[]) => {
-              const cursor = sql.exec(statement, ...values);
-              run.push({ statement, cursor });
-              return cursor;
-            };
-            object.sql = { exec: counted } as unknown as SqlStorage;
-            return { found: index.search(search), statements: run.map(({ statement }) => statement), rowsRead: run.map(({ cursor }) => cursor.rowsRead) };
-          });
+          const results = [];
+          for (const search of searches) {
+            run = [];
+            results.push({ found: await index.search(search), statements: run.map(({ statement }) => statement), rowsRead: run.map(({ cursor }) => cursor.rowsRead) });
+          }
+          return results;
         } finally {
-          object.sql = sql;
+          spy.mockRestore();
         }
       });
     const ada = { userId: "ada", directIds: [] };
@@ -995,21 +997,18 @@ describe("Words kept by who can read them", () => {
     };
     /** What the index finds for `search`, with the statements it runs and the rows each reads. */
     const searched = (search: IndexSearch) =>
-      runInDurableObject(searchIndexStub(), (instance: SearchIndex) => {
-        const object = instance as unknown as { sql: SqlStorage };
-        const sql = object.sql;
+      runInDurableObject(searchIndexStub(), async (instance: SearchIndex, state: DurableObjectState) => {
+        const exec = state.storage.sql.exec.bind(state.storage.sql);
         const run: Array<{ statement: string; cursor: { rowsRead: number } }> = [];
-        object.sql = {
-          exec: (statement: string, ...values: unknown[]) => {
-            const cursor = sql.exec(statement, ...values);
-            run.push({ statement, cursor });
-            return cursor;
-          },
-        } as unknown as SqlStorage;
+        const spy = vi.spyOn(state.storage.sql, "exec").mockImplementation((statement: string, ...values: unknown[]) => {
+          const cursor = exec(statement, ...values);
+          run.push({ statement, cursor });
+          return cursor;
+        });
         try {
-          return { found: instance.search(search), statements: run.map(({ statement }) => statement), rowsRead: run.map(({ cursor }) => cursor.rowsRead) };
+          return { found: await instance.search(search), statements: run.map(({ statement }) => statement), rowsRead: run.map(({ cursor }) => cursor.rowsRead) };
         } finally {
-          object.sql = sql;
+          spy.mockRestore();
         }
       });
     const hers = indexSearch(["quokka"], ["hers", "ada-grace"], { searcherId: "ada" });
@@ -1040,13 +1039,16 @@ describe("Words kept by who can read them", () => {
 
     /** Has the index keep message `id`, of `text`, as it did before it paired runs of these characters (search migration 0007). */
     const keptWhole = (id: string, text: string) =>
-      runInDurableObject(searchIndexStub(), (instance: SearchIndex) => {
-        const object = instance as unknown as Index & { keysOf(roomId: RoomId): number[] };
-        const { number, room } = object.sql.exec<{ number: number; room: RoomId }>("SELECT id AS number, room_id AS room FROM search_messages WHERE message_id = ?", id).one();
-        const keys = object.keysOf(room);
-        object.sql.exec("DELETE FROM search_index WHERE rowid = ?", number);
-        object.sql.exec("INSERT INTO search_index (rowid, body) VALUES (?, ?)", number, keys.length > 0 ? keyedText(wordsOf(text), keys) : text);
-        object.sql.exec("UPDATE search_messages SET paired = 0 WHERE id = ?", number);
+      runInDurableObject(searchIndexStub(), async (instance: SearchIndex) => {
+        const object = instance as unknown as Index & { keysOf(roomId: RoomId): Promise<number[]> };
+        const [found] = await object.db.all<{ number: number; room: RoomId }>("SELECT id AS number, room_id AS room FROM search_messages WHERE message_id = ?", id);
+        const { number, room } = found!;
+        const keys = await object.keysOf(room);
+        await object.db.batch([
+          statement("DELETE FROM search_index WHERE rowid = ?", number),
+          statement("INSERT INTO search_index (rowid, body) VALUES (?, ?)", number, keys.length > 0 ? keyedText(wordsOf(text), keys) : text),
+          statement("UPDATE search_messages SET paired = 0 WHERE id = ?", number),
+        ]);
       });
 
     /** Has the index walk the messages it holds to pair their runs, from its newest, as it does once it has updated to pair them. */
@@ -1054,8 +1056,8 @@ describe("Words kept by who can read them", () => {
 
     /** Takes the index's walk a run further, as its alarm does each hour. */
     const walkOnce = () =>
-      runInDurableObject(searchIndexStub(), (instance: SearchIndex) => {
-        (instance as unknown as Index).ctx.storage.kv.put("rekeyDue", Date.now());
+      runInDurableObject(searchIndexStub(), async (instance: SearchIndex) => {
+        await (instance as unknown as Index).ctx.storage.put("rekeyDue", Date.now());
         return instance.alarm();
       });
 
@@ -1153,12 +1155,16 @@ describe("Words kept by who can read them", () => {
       const index = searchIndexStub();
       const old = (Date.now() - 2 * 86_400_000) * 1024;
       // 130 messages with Japanese in them, then 5,000 in English, as the index kept them before it paired runs.
-      await runInDurableObject(index, (instance: SearchIndex) => {
-        const { sql } = instance as unknown as Index;
+      await runInDurableObject(index, async (instance: SearchIndex) => {
+        const { db } = instance as unknown as Index;
+        const statements = [];
         for (let at = 0; at < 5_130; at++) {
-          sql.exec("INSERT INTO search_messages (id, message_id, room_id, message) VALUES (?, ?, 'open', '{}')", old + at, `m${at}`);
-          sql.exec("INSERT INTO search_index (rowid, body) VALUES (?, ?)", old + at, at < 130 ? `会議${at}の予定` : `meeting ${at}`);
+          statements.push(
+            statement("INSERT INTO search_messages (id, message_id, room_id, message) VALUES (?, ?, 'open', '{}')", old + at, `m${at}`),
+            statement("INSERT INTO search_index (rowid, body) VALUES (?, ?)", old + at, at < 130 ? `会議${at}の予定` : `meeting ${at}`),
+          );
         }
+        await db.batch(statements);
       });
       await walkFromNewest();
       const walked = async () => ({ paired: await searchSql("SELECT count(*) AS n FROM search_messages WHERE paired = 1"), walk: await searchSql("SELECT before FROM search_pairing") });
@@ -1219,8 +1225,8 @@ describe("Hearing who can read each room", () => {
     await index.apply("closed", 1, Array.from({ length: 250 }, (_, at) => numbered("closed", first + at * 1_024_000)), []);
     const heard = await runInDurableObject(index, async (instance: SearchIndex) => {
       await instance.setReadersOf([{ roomId: "closed", readers: "members" }]);
-      const { sql } = instance as unknown as Index;
-      return { keyed: sql.exec("SELECT id FROM search_messages WHERE keyed = 1").toArray().length, walks: sql.exec("SELECT room_id, before FROM search_rekeys").toArray() };
+      const { db } = instance as unknown as Index;
+      return { keyed: (await db.all("SELECT id FROM search_messages WHERE keyed = 1")).length, walks: await db.all("SELECT room_id, before FROM search_rekeys") };
     });
     expect(heard).toEqual({ keyed: 200, walks: [{ room_id: "closed", before: first + 49 * 1_024_000 + 1 }] });
 
@@ -1260,7 +1266,7 @@ describe("Hearing who can read each room", () => {
     expect(await keyedIds()).toHaveLength(125);
 
     // An hour on, the next run takes the rest.
-    await runInDurableObject(index, (instance: SearchIndex) => (instance as unknown as Index).ctx.storage.kv.put("rekeyDue", Date.now()));
+    await runInDurableObject(index, (instance: SearchIndex) => (instance as unknown as Index).ctx.storage.put("rekeyDue", Date.now()));
     await runInDurableObject(index, (instance: SearchIndex) => instance.alarm());
     expect(await keyedIds()).toHaveLength(181);
     expect(await searchSql("SELECT room_id FROM search_rekeys")).toEqual([]);
@@ -1353,7 +1359,7 @@ describe("Hearing who can read each room", () => {
       };
       object.env = { ...original, WORKSPACE: { getByName: () => workspace } as unknown as Env["WORKSPACE"] };
       // Its walk asks about the room, as it does once a copy updates.
-      object.ctx.storage.kv.put("rekeyDue", Date.now());
+      await object.ctx.storage.put("rekeyDue", Date.now());
       try {
         await instance.alarm();
       } finally {
@@ -1373,7 +1379,7 @@ describe("Hearing who can read each room", () => {
         const object = instance as unknown as Index;
         const original = object.env;
         object.env = { ...original, WORKSPACE: { getByName: () => ({ roomReaders }) } as unknown as Env["WORKSPACE"] };
-        object.ctx.storage.kv.put("rekeyDue", Date.now());
+        await object.ctx.storage.put("rekeyDue", Date.now());
         try {
           await instance.alarm();
           return object.ctx.storage.getAlarm();
@@ -1404,21 +1410,23 @@ describe("Hearing who can read each room", () => {
     const runs = await runInDurableObject(index, async (instance: SearchIndex) => {
       const object = instance as unknown as Index;
       // A message of each, which the index took two days ago, before it asked about rooms, kept plainly.
-      for (const [at, room] of rooms.entries()) {
-        object.sql.exec("INSERT INTO search_messages (id, message_id, room_id, message) VALUES (?, ?, ?, '{}')", old + at, room, room);
-        object.sql.exec("INSERT INTO search_index (rowid, body) VALUES (?, 'quokka')", old + at);
-        object.sql.exec("INSERT INTO search_rooms (room_id, seq) VALUES (?, 1)", room);
-      }
+      await object.db.batch(
+        rooms.flatMap((room, at) => [
+          statement("INSERT INTO search_messages (id, message_id, room_id, message) VALUES (?, ?, ?, '{}')", old + at, room, room),
+          statement("INSERT INTO search_index (rowid, body) VALUES (?, 'quokka')", old + at),
+          statement("INSERT INTO search_rooms (room_id, seq) VALUES (?, 1)", room),
+        ]),
+      );
       const original = object.env;
       const members = { roomReaders: async (roomIds: RoomId[]) => (asked.push(roomIds), roomIds.map((roomId) => ({ roomId, readers: "members" as const }))) };
       object.env = { ...original, WORKSPACE: { getByName: () => members } as unknown as Env["WORKSPACE"] };
-      const keyed = () => object.sql.exec<{ message_id: string }>("SELECT message_id FROM search_messages WHERE keyed = 1 ORDER BY id").toArray().map(({ message_id }) => message_id);
+      const keyed = async () => (await object.db.all<{ message_id: string }>("SELECT message_id FROM search_messages WHERE keyed = 1 ORDER BY id")).map(({ message_id }) => message_id);
       try {
         const runs = [];
         for (let run = 0; run < 2; run++) {
-          object.ctx.storage.kv.put("rekeyDue", Date.now());
+          await object.ctx.storage.put("rekeyDue", Date.now());
           await instance.alarm();
-          runs.push({ asked: asked.at(-1)!.length, keyed: keyed(), due: object.ctx.storage.kv.get<number>("rekeyDue") });
+          runs.push({ asked: asked.at(-1)!.length, keyed: await keyed(), due: await object.ctx.storage.get<number>("rekeyDue") });
         }
         return runs;
       } finally {
@@ -1439,15 +1447,15 @@ describe("Hearing who can read each room", () => {
     await index.apply("b", 1, [numbered("b", now - 2 * day)], []);
     await vi.waitFor(async () => expect(await searchSql("SELECT room_id FROM search_rooms WHERE heard = 0")).toEqual([]));
     const walked = await runInDurableObject(index, async (instance: SearchIndex) => {
-      const object = instance as unknown as Index & { walk(limit: number): number };
+      const object = instance as unknown as Index & { walk(limit: number): Promise<number> };
       await instance.setReadersOf([
         { roomId: "a", readers: "members" },
         { roomId: "b", readers: "members" },
       ]);
       // An edit of a's newest keeps it under keys, so b's is the newest left.
-      instance.apply("a", 2, [numbered("a", now - day, "quokka wombat")], []);
-      object.walk(1);
-      return object.sql.exec<{ message_id: string }>("SELECT message_id FROM search_messages WHERE keyed = 1 ORDER BY id").toArray().map(({ message_id }) => message_id);
+      await instance.apply("a", 2, [numbered("a", now - day, "quokka wombat")], []);
+      await object.walk(1);
+      return (await object.db.all<{ message_id: string }>("SELECT message_id FROM search_messages WHERE keyed = 1 ORDER BY id")).map(({ message_id }) => message_id);
     });
     expect(walked).toEqual([`b-${now - 2 * day}`, `a-${now - day}`]);
   });
@@ -1492,7 +1500,7 @@ describe("Hearing who can read each room", () => {
       await runInDurableObject(index, (instance: SearchIndex) => instance.alarm());
       expect(await unheard()).toEqual([]);
       await index.apply("later", 1, [numbered("later", Date.now() * 1024 + 3)], []);
-      expect(asked.at(-1)).toEqual(["later"]);
+      await vi.waitFor(() => expect(asked.at(-1)).toEqual(["later"]));
       await vi.waitFor(async () => expect(await unheard()).toEqual([]));
     } finally {
       await swap(() => original!);
@@ -1538,11 +1546,11 @@ describe("Hearing who can read each room", () => {
     const index = searchIndexStub();
     await index.apply("doomed", 1, [numbered("doomed", (Date.now() - 86_400_000) * 1024)], []);
     const walks = await runInDurableObject(index, async (instance: SearchIndex) => {
-      const { sql } = instance as unknown as Index;
+      const { db } = instance as unknown as Index;
       await instance.setReadersOf([{ roomId: "doomed", readers: "members" }]);
-      const before = sql.exec("SELECT room_id FROM search_rekeys").toArray();
-      instance.forget("doomed", 10);
-      return { before, after: sql.exec("SELECT room_id FROM search_rekeys").toArray() };
+      const before = await db.all("SELECT room_id FROM search_rekeys");
+      await instance.forget("doomed", 10);
+      return { before, after: await db.all("SELECT room_id FROM search_rekeys") };
     });
     expect(walks).toEqual({ before: [{ room_id: "doomed" }], after: [] });
     // Told of it after, it notes nothing of it.

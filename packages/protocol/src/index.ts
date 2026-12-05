@@ -664,6 +664,13 @@ export interface Account {
    */
   warnBeforeNotifying: boolean;
   /**
+   * Whether every room shows a line when someone joins it (`Message.joined`), as "Show a message when
+   * people join rooms" says, as Slack's Channel Join & Leave Messages does. On until an administrator
+   * turns it off, and then only private rooms, and open ones of `JOIN_LINE_ROOM_SIZE` people or fewer,
+   * show them.
+   */
+  joinMessages: boolean;
+  /**
    * The address of the workspace's logo, which changes whenever the account does, or null while there's
    * none, when pages show Ember's flame.
    */
@@ -805,7 +812,7 @@ export interface WorkspaceSettings {
    * network stand in for the check.
    */
   turnstile: "secret" | "saved" | null;
-  /** How Ember sends email, which Membership's Email card shows administrators. */
+  /** How Ember sends email, which Admin's Email tab shows administrators. */
   email: EmailSettings;
   /** The invitations no one has accepted yet, newest first, for administrators, and none for anyone else. */
   invitations: EmailInvitation[];
@@ -884,7 +891,7 @@ export interface EmailSettings {
   provider: EmailProvider | null;
   /**
    * Where Resend's API key comes from: the deployment's secret `RESEND_API_KEY`, which takes the place
-   * of any other, the one an administrator gave Ember in Membership's Set up email, or null for none.
+   * of any other, the one an administrator gave Ember under Email in Admin, or null for none.
    */
   resendKey: "secret" | "saved" | null;
   /** Whether the Worker has Cloudflare Email Service's `EMAIL` binding, which sends while Ember has no Resend API key. */
@@ -950,7 +957,7 @@ export function parseTurnstileKeysChange(data: unknown): TurnstileKeysChange | {
 }
 
 /** Why Ember can't send email while it has neither a Resend API key nor Cloudflare's binding. */
-export const CANT_SEND_EMAIL = "Ember can't send email yet. An administrator can set it up under Email in Membership.";
+export const CANT_SEND_EMAIL = "Ember can't send email yet. An administrator can set it up under Email in Admin.";
 
 /** The longest Resend API key Ember takes, which goes in a header of each request to Resend. */
 const MAX_RESEND_API_KEY_LENGTH = 256;
@@ -964,7 +971,7 @@ export function resendApiKeyOf(text: string): string | null {
   return apiKey.length <= MAX_RESEND_API_KEY_LENGTH && /^re_[\x21-\x7e]+$/.test(apiKey) ? apiKey : null;
 }
 
-/** What `PUT /api/account/resend_api_key` gives Ember, as Set up email sends it: `{ apiKey }`, or why it can't be one. */
+/** What `PUT /api/account/resend_api_key` gives Ember, as Admin's Email tab sends it: `{ apiKey }`, or why it can't be one. */
 export function parseResendApiKey(data: unknown): { apiKey: string } | string {
   const apiKey = isJsonObject(data) && typeof data.apiKey === "string" ? resendApiKeyOf(data.apiKey) : null;
   return apiKey === null ? RESEND_API_KEY_REFUSED : { apiKey };
@@ -1035,6 +1042,7 @@ export interface AccountSettings {
   restrictChannelMentions?: boolean;
   restrictEveryoneMention?: boolean;
   warnBeforeNotifying?: boolean;
+  joinMessages?: boolean;
   huddleCameras?: boolean;
   huddleScreens?: boolean;
   joinLink?: boolean;
@@ -1079,7 +1087,7 @@ export const EMAIL_DOMAINS_REFUSED = `Email domains must be a list of at most ${
 export const NO_EMAIL_DOMAINS = "Add a domain whose email addresses can join.";
 
 /** Why Email domain can't be turned on while Ember can't send email, since it emails people the links they join with. */
-export const EMAIL_DOMAIN_NEEDS_EMAIL = "Email domain emails people a link to join with, so Ember has to send email first. Set up email in Membership.";
+export const EMAIL_DOMAIN_NEEDS_EMAIL = "Email domain emails people a link to join with, so Ember has to send email first. Set up email under Email in Admin.";
 
 /**
  * Domains anyone can have an email address at, for free, which Email domain warns would let almost
@@ -1960,11 +1968,24 @@ export interface Message {
    */
   huddle?: MessageHuddle;
   /**
+   * Set on a join line: the message a room writes as someone joins it, in their name, as Slack's say
+   * who joined a channel (`JOIN_LINE_ROOM_SIZE`). It shows that they joined the room in place of its
+   * text, which says only that, and can't be edited. It marks no room unread, and notifies nobody.
+   */
+  joined?: true;
+  /**
    * A message deleted while replies in its thread are left, which keeps its place for them: its text, file,
    * cards and boosts are gone, and it goes once its last reply does.
    */
   deleted?: boolean;
 }
+
+/**
+ * The most people an open room can have and still show who joins it while Show a message when people
+ * join rooms is off, as Slack hides who joins a public channel of more than 20. A private room shows
+ * everyone who joins it whatever its size, as does any room while the switch is on.
+ */
+export const JOIN_LINE_ROOM_SIZE = 20;
 
 /** How much of a reply's parent's plain text the room shows over a reply also sent there, which it cuts to one line. */
 export const PARENT_TEXT_LENGTH = 150;
@@ -2818,6 +2839,7 @@ const SETTING_NAMES: Record<keyof AccountSettings, string> = {
   restrictChannelMentions: "Must be admin to use @channel and @here",
   restrictEveryoneMention: "Must be admin to use @everyone",
   warnBeforeNotifying: "Warn before notifying a room of six or more",
+  joinMessages: "Show a message when people join rooms",
   huddleCameras: "Cameras",
   huddleScreens: "Screen sharing",
   joinLink: "Join link",

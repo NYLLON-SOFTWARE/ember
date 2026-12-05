@@ -703,6 +703,11 @@ describe("What people wrote in what @ember read", () => {
     const before = [message("0", "https://example.com/plan.png", { creator: { id: "grace", name: "Grace Hopper" } })];
     expect(writtenBy(people, { messages: conversation.slice(4), before }, true)).toEqual(["https://example.com/plan.png", "https://example.com/chart.png", "@Ember show me"]);
   });
+
+  it("leaves out join lines, which nobody wrote", () => {
+    const conversation = [message("1", "joined the room", { creator: { id: "grace", name: "Grace Hopper" }, joined: true }), message("2", "@Ember who's new?")];
+    expect(writtenBy(new Set(["ada", "grace"]), { messages: conversation }, false)).toEqual(["@Ember who's new?"]);
+  });
 });
 
 describe("What @ember asks its model", () => {
@@ -739,7 +744,7 @@ describe("What @ember asks its model", () => {
     expect(waiting(TOP_LEVELS)).toBeLessThan(15 * 60_000);
   });
 
-  it("reads each message after its writer's name, its own answers as its own, files by their names, and leaves out what's deleted or blank", () => {
+  it("reads each message after its writer's name, its own answers as its own, files by their names, and leaves out what's deleted or blank, and join lines", () => {
     const conversation = [
       message("1", "Who's in?"),
       message("2", "Me", { creator: { id: "grace", name: "Grace Hopper" } }),
@@ -747,7 +752,8 @@ describe("What @ember asks its model", () => {
       message("4", "plan.pdf", { body: "", attachment: { name: "plan.pdf" } as Message["attachment"] }),
       message("5", "", { deleted: true }),
       message("6", "  "),
-      message("7", "@Ember thanks!"),
+      message("7", "joined the room", { creator: { id: "lin", name: "Lin Wei" }, joined: true }),
+      message("8", "@Ember thanks!"),
     ];
     expect(questionFor(ASSISTANT, { messages: conversation }, ADA, IN_GENERAL, DEFAULT_LEVELS, NOW).turns).toEqual([
       { role: "user", text: "Ada Lovelace: Who's in?" },
