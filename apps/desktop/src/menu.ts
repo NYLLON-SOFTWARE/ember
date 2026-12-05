@@ -13,7 +13,7 @@ const HELP = "https://github.com/NYLLON-SOFTWARE/ember-cloudflare/tree/main/apps
 const isMac = process.platform === "darwin";
 
 /**
- * The app's menus: a desktop app's own, for a browser's Reload, zoom, Back and Forward, and Sites, which
+ * The app's menus: a desktop app's own, for a browser's Reload, zoom, Back and Forward, and Servers, which
  * lists `sites` with ⌘1 to ⌘9, or Ctrl, `shown` being the one whose window is in front. `updates` is the
  * item for updating the app, where it updates itself, in the app's menu on a Mac and in Help elsewhere.
  */
@@ -44,7 +44,7 @@ export function applicationMenu(sites: readonly Site[], shown: Site | undefined,
       ],
     },
     {
-      label: "Sites",
+      label: "Servers",
       submenu: [
         ...sites.map((site, index): MenuItemConstructorOptions => ({
           label: labelOf(site, sites),
@@ -54,8 +54,8 @@ export function applicationMenu(sites: readonly Site[], shown: Site | undefined,
           click: () => actions.showSite(site),
         })),
         ...(sites.length > 0 ? [{ type: "separator" as const }] : []),
-        { label: "Add Site…", click: () => actions.addSite() },
-        { label: shown ? `Remove ${labelOf(shown, sites)}…` : "Remove Site…", enabled: shown !== undefined, click: () => shown && actions.removeSite(shown) },
+        { label: "Add Server…", click: () => actions.addSite() },
+        { label: shown ? `Remove ${labelOf(shown, sites)}…` : "Remove Server…", enabled: shown !== undefined, click: () => shown && actions.removeSite(shown) },
       ],
     },
     { role: "windowMenu" },

@@ -15,4 +15,4 @@ if (unreachable !== null && site !== null) {
   document.querySelector("button")!.addEventListener("click", tryAgain);
   if (!untrusted) addEventListener("online", tryAgain);
 }
-if (untrusted) reason.textContent = "Its security certificate isn't one the app can trust, so it won't open the site.";
+if (untrusted) reason.textContent = "Its security certificate isn't one the app can trust, so the app won't open it.";
