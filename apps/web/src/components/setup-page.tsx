@@ -15,6 +15,7 @@ import { SETUP_TITLE, SetupCard, STEP_BUTTON } from "@/components/setup-card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useChosenPhoto, type PhotoChoice } from "@/hooks/use-chosen-photo";
+import { useHost } from "@/hooks/use-host";
 import { navigate } from "@/hooks/use-route";
 import { ApiError, checkSetupPassword, setUpWorkspace } from "@/lib/api";
 import { whenIdle } from "@/lib/idle";
@@ -36,7 +37,7 @@ import { loadPage } from "@/lib/page";
 // would be refused.
 //
 // Once the form has made the workspace, the page asks whether to turn huddles on (setup-huddles.tsx),
-// and opens Ember from there.
+// unless the deployment host opts out (`host.huddlesOnboarding === false`), and opens Ember from there.
 
 /** What the setup password step says where the setup link it was opened with is refused. */
 const STALE_LINK = "That setup link is out of date. Type this Ember's setup password instead.";
@@ -44,7 +45,7 @@ const STALE_LINK = "That setup link is out of date. Type this Ember's setup pass
 const setupTokenOf = (hash: string) => new URLSearchParams(hash.slice(1)).get("token") || null;
 /** The Worker's setup password, as its settings in the Cloudflare dashboard name it. */
 const SETUP_PASSWORD = "EMBER_SETUP_PASSWORD";
-/** Where the dashboard keeps it. */
+/** Where the dashboard keeps it on Cloudflare Workers. */
 const WHERE_SECRETS_ARE = "in the Cloudflare dashboard, in this Worker's Settings under Variables and Secrets";
 /** basecoat's `.ui-field .input`, over the stock input, and 44px tall for fingers as the app's fields are. */
 const INPUT = "h-10 touch:h-11 rounded-[0.7rem] bg-card pr-3 pl-9 text-base shadow-none md:text-base dark:bg-card focus-visible:border-input focus-visible:ring-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-solid focus-visible:outline-ring";
@@ -62,10 +63,12 @@ interface Props {
 
 /**
  * Creates the workspace and its first administrator, with the photo they choose, given the setup
- * password or link where the deployment takes one (`access`), asks whether to turn huddles on, and then
- * opens general, its first room.
+ * password or link where the deployment takes one (`access`), asks whether to turn huddles on (unless
+ * the host omits huddles onboarding), and then opens general, its first room.
  */
 export function SetupPage({ placeholders, access, onSetUp }: Props) {
+  const host = useHost();
+  const offersHuddles = host?.huddlesOnboarding !== false;
   // Pasting the setup link over this page's address only changes the fragment, which loads no new
   // page, so each link opened starts afresh here, as the sign-in link page's does.
   const [opened, setOpened] = useState(0);
@@ -86,18 +89,21 @@ export function SetupPage({ placeholders, access, onSetUp }: Props) {
     navigate(`/rooms/${workspace.room.id}`, { replace: true });
     onSetUp(workspace);
   };
-  // Where the question can't load, Ember opens without it, and huddles wait in community settings.
-  const askAboutHuddles = (workspace: NewWorkspace) =>
-    loadSetupHuddles().then(
+  // Where the question can't load, or the host skips huddles onboarding, Ember opens without it, and huddles wait in community settings.
+  const afterSetup = (workspace: NewWorkspace) => {
+    if (!offersHuddles) return open(workspace);
+    void loadSetupHuddles().then(
       (SetupHuddles) => setMade({ workspace, SetupHuddles }),
       () => open(workspace),
     );
+  };
 
   if (made) return <made.SetupHuddles onOpen={() => open(made.workspace)} />;
-  return <Setup key={opened} placeholders={placeholders} access={access} onSetUp={askAboutHuddles} />;
+  return <Setup key={opened} placeholders={placeholders} access={access} onSetUp={afterSetup} />;
 }
 
 function Setup({ placeholders, access, onSetUp }: Props) {
+  const host = useHost();
   const [setupToken] = useState(() => setupTokenOf(location.hash));
   /** The setup password, or the setup link's token, the Worker has accepted, where it takes a password. */
   const [accepted, setAccepted] = useState<string | null>(null);
@@ -107,10 +113,21 @@ function Setup({ placeholders, access, onSetUp }: Props) {
     if (location.hash) history.replaceState(history.state, "", location.pathname + location.search);
   }, []);
 
-  if (access === "closed") return <SetupClosed />;
-  if (access === "link" && setupToken === null) return <SetupLinkNeeded />;
-  if (access === "password" && accepted === null) return <SetupPasswordStep linkToken={setupToken} onAccepted={setAccepted} />;
-  return <SetupForm placeholders={placeholders} setupSecret={access === "password" ? accepted : setupToken} onSetUp={onSetUp} />;
+  const secretsLocation = host?.secretsLocation ?? WHERE_SECRETS_ARE;
+  const customHost = host?.secretsLocation !== undefined;
+
+  if (access === "closed") return <SetupClosed secretsLocation={secretsLocation} />;
+  if (access === "link" && setupToken === null) return <SetupLinkNeeded secretsLocation={secretsLocation} customHost={customHost} />;
+  if (access === "password" && accepted === null)
+    return <SetupPasswordStep linkToken={setupToken} secretsLocation={secretsLocation} onAccepted={setAccepted} />;
+  return (
+    <SetupForm
+      placeholders={placeholders}
+      setupSecret={access === "password" ? accepted : setupToken}
+      preloadHuddles={host?.huddlesOnboarding !== false}
+      onSetUp={onSetUp}
+    />
+  );
 }
 
 /**
@@ -119,7 +136,15 @@ function Setup({ placeholders, access, onSetUp }: Props) {
  * setup link it opens with, which a deploy may have printed too, is checked first the same way, so a
  * link that's out of date asks for the password rather than opening a form that would be refused.
  */
-function SetupPasswordStep({ linkToken, onAccepted }: { linkToken: string | null; onAccepted: (secret: string) => void }) {
+function SetupPasswordStep({
+  linkToken,
+  secretsLocation,
+  onAccepted,
+}: {
+  linkToken: string | null;
+  secretsLocation: string;
+  onAccepted: (secret: string) => void;
+}) {
   const [refusal, setRefusal] = useState<string | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [busy, setBusy] = useState(linkToken !== null);
@@ -168,7 +193,7 @@ function SetupPasswordStep({ linkToken, onAccepted }: { linkToken: string | null
         <div className="grid gap-6 px-5 pt-6 pb-7">
           <SetupPasswordField ref={input} refusal={refusal} />
           <p className="text-sm leading-normal text-muted-foreground [overflow-wrap:anywhere]">
-            Forgot it? Give <Code>{SETUP_PASSWORD}</Code> a new value {WHERE_SECRETS_ARE}, then type that one.
+            Forgot it? Give <Code>{SETUP_PASSWORD}</Code> a new value {secretsLocation}, then type that one.
           </p>
         </div>
         <footer className="border-t bg-surface p-5">
@@ -181,7 +206,17 @@ function SetupPasswordStep({ linkToken, onAccepted }: { linkToken: string | null
   );
 }
 
-function SetupForm({ placeholders, setupSecret, onSetUp }: { placeholders: SetupPlaceholders; setupSecret: string | null; onSetUp: (workspace: NewWorkspace) => void }) {
+function SetupForm({
+  placeholders,
+  setupSecret,
+  preloadHuddles,
+  onSetUp,
+}: {
+  placeholders: SetupPlaceholders;
+  setupSecret: string | null;
+  preloadHuddles: boolean;
+  onSetUp: (workspace: NewWorkspace) => void;
+}) {
   const [name, setName] = useState("");
   const [emailAddress, setEmailAddress] = useState("");
   const [passwordTooShort, setPasswordTooShort] = useState(false);
@@ -190,7 +225,7 @@ function SetupForm({ placeholders, setupSecret, onSetUp }: { placeholders: Setup
   const passwordInput = useRef<HTMLInputElement>(null);
   const photo = useChosenPhoto();
   // What asks about huddles next loads while the form is filled in, so that it's there once it's sent.
-  useEffect(() => whenIdle(() => void loadSetupHuddles().catch(() => {})), []);
+  useEffect(() => (preloadHuddles ? whenIdle(() => void loadSetupHuddles().catch(() => {})) : undefined), [preloadHuddles]);
 
   async function submit() {
     setBusy(true);
@@ -269,7 +304,7 @@ function SetupForm({ placeholders, setupSecret, onSetUp }: { placeholders: Setup
 }
 
 /** The page without its form: what deploying Ember printed is the way in. */
-function SetupLinkNeeded() {
+function SetupLinkNeeded({ secretsLocation, customHost }: { secretsLocation: string; customHost: boolean }) {
   return (
     <SetupCard subtitle="Ember is waiting for its administrator.">
       <Notice>
@@ -277,23 +312,30 @@ function SetupLinkNeeded() {
           Open the setup link that deploying Ember printed. It looks like <Code>{`${location.origin}/first_run#token=…`}</Code> and carries this deployment's
           setup token, so only whoever deployed it can set it up.
         </p>
-        <p>
-          The link is in the output of <Code>pnpm run deploy</Code>, or in the build's log in the Cloudflare dashboard after Deploy to Cloudflare. If it's lost, give
-          the Worker a setup password instead: set <Code>{SETUP_PASSWORD}</Code> {WHERE_SECRETS_ARE}, then reload this page.
-        </p>
+        {customHost ? (
+          <p>
+            The link is in the deploy output. If it's lost, give this deployment a setup password instead: set <Code>{SETUP_PASSWORD}</Code>{" "}
+            {secretsLocation}, then reload this page.
+          </p>
+        ) : (
+          <p>
+            The link is in the output of <Code>pnpm run deploy</Code>, or in the build's log in the Cloudflare dashboard after Deploy to Cloudflare. If it's
+            lost, give the Worker a setup password instead: set <Code>{SETUP_PASSWORD}</Code> {secretsLocation}, then reload this page.
+          </p>
+        )}
       </Notice>
     </SetupCard>
   );
 }
 
-/** The page without its form: the Worker has neither a setup password nor a setup token. */
-function SetupClosed() {
+/** The page without its form: the deployment has neither a setup password nor a setup token. */
+function SetupClosed({ secretsLocation }: { secretsLocation: string }) {
   return (
     <SetupCard subtitle="Nobody can set it up yet.">
       <Notice>
         <p>This deployment has no setup password, so nobody can set it up.</p>
         <p>
-          Give it one: set <Code>{SETUP_PASSWORD}</Code> {WHERE_SECRETS_ARE}, then reload this page.
+          Give it one: set <Code>{SETUP_PASSWORD}</Code> {secretsLocation}, then reload this page.
         </p>
       </Notice>
     </SetupCard>

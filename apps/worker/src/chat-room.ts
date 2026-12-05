@@ -1121,6 +1121,14 @@ export class ChatRoom extends DurableObject<Env> {
     });
   }
 
+  /** Records the provider multipart upload id of a direct-to-storage upload so completion and purge can use it. */
+  async recordDirectMultipart(roomId: RoomId, uploader: Uploader, key: string, multipartUploadId: string): Promise<void> {
+    return this.serially(async () => {
+      if (await this.revocationsFor(roomId).refuse(uploader.tags, uploader.authorizedAt)) return;
+      await this.blobsFor(roomId).setMultipartUpload(key, uploader.user.id, multipartUploadId);
+    });
+  }
+
   /**
    * Posts `uploader`'s upload `key`, which R2 has all of, as their message: records that the upload has
    * finished, what its one part said the file is when `identified` says, and the message, in one

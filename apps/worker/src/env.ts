@@ -1,6 +1,8 @@
+import type { HostInfo } from "@ember/protocol";
 import type { AppConnector } from "./apps/connector";
 import type { ChatRoom } from "./chat-room";
 import type { DbDriver } from "./db";
+import type { DirectUploadPlanner } from "./files/uploads";
 import type { OutsideAi } from "./outside/endpoint";
 import type { PasswordHasher } from "./passwords";
 import type { AssetFetcher, EmailSender, FileStore, ImageTransformer } from "./runtime";
@@ -186,6 +188,10 @@ export interface Env {
    * out HSTS. Loopback addresses, where `wrangler dev` serves, never need it.
    */
   DISABLE_SSL?: string;
+  /** Optional host metadata surfaced by `/api/bootstrap` on non-Cloudflare deployments. */
+  HOST?: HostInfo;
+  /** Optional direct-to-storage upload planner for hosts that avoid proxying large uploads through the server. */
+  DIRECT_UPLOADS?: DirectUploadPlanner;
 }
 
 /** Whether people may sign in with just a name, and guests who did may stay signed in. */
