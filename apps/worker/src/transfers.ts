@@ -6,6 +6,7 @@ import { guestSignIn, type Env } from "./env";
 import { notFound } from "./error-pages";
 import { hmacKey } from "./hmac";
 import { appPage, empty, formAnswer } from "./pages";
+import { timingSafeEqual } from "./runtime";
 import { workspace } from "./workspace";
 
 // Sign-in links, as Campfire's session transfers are: opening one signs that browser in as the person
@@ -65,7 +66,7 @@ export async function transferOf(transferId: string, secret: string, now: number
   const expiry = Number.parseInt(expiresAt, 36);
   const transfer = { userId, sessionId, shownAt: expiry - TRANSFER_LINK_EXPIRY_MS };
   const [given, expected] = [encoder.encode(signature), encoder.encode(await signatureOf(transfer, expiresAt, secret))];
-  if (given.length !== expected.length || !crypto.subtle.timingSafeEqual(given, expected)) return null;
+  if (!timingSafeEqual(given, expected)) return null;
   return now < expiry ? transfer : null;
 }
 
@@ -92,6 +93,6 @@ export async function transferSession(request: Request, env: Env): Promise<Respo
   const transfer = typeof transferId === "string" ? await transferOf(transferId, env.SESSION_SECRET, Date.now()) : null;
   if (!transfer) return empty(400);
   const token = newSessionToken();
-  const user = await workspace(env).transferSession(transfer, await tokenDigest(token, env.SESSION_SECRET), clientOf(request), guestSignIn(env));
+  const user = await workspace(env).transferSession(transfer, await tokenDigest(token, env.SESSION_SECRET), clientOf(request, env), guestSignIn(env));
   return user ? formAnswer({ user } satisfies { user: Me }, 201, sessionCookie(request, token)) : empty(400);
 }

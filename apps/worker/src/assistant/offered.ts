@@ -17,7 +17,7 @@ import {
   type OfferedModels,
   type ThinkingLevel,
 } from "@ember/protocol/assistant";
-import { waitUntil } from "cloudflare:workers";
+import { waitUntil } from "../runtime";
 import { bodyUpTo } from "../bodies";
 import type { Env } from "../env";
 import { isLoopback } from "../loopback";

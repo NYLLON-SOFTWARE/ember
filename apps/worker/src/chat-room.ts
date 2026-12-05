@@ -1,4 +1,4 @@
-import { DurableObject } from "cloudflare:workers";
+import { DurableObject } from "./runtime";
 import {
   ASSISTANT_ID,
   CloseCode,

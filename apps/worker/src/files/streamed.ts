@@ -1,4 +1,5 @@
 import type { Env } from "../env";
+import type { FileMultipartPart, FileMultipartUpload, FileStore } from "../runtime";
 import type { Identified } from "./blobs";
 import type { ImageSize } from "./images";
 import { previewFromImages } from "./previews";
@@ -33,10 +34,10 @@ export interface StreamedFile {
  * was identified as, or null once it's more than its limit, when it stops reading it and R2 keeps none
  * of it. When reading or storing fails, R2 keeps none of it either, and the error is thrown.
  */
-export async function storeArriving(files: R2Bucket, key: string, file: ArrivingFile): Promise<StreamedFile | null> {
+export async function storeArriving(files: FileStore, key: string, file: ArrivingFile): Promise<StreamedFile | null> {
   const parts = new Parts(UPLOAD_PART_SIZE);
-  const uploaded: R2UploadedPart[] = [];
-  let upload: R2MultipartUpload | null = null;
+  const uploaded: FileMultipartPart[] = [];
+  let upload: FileMultipartUpload | null = null;
   let identified: Identified | null = null;
   let byteSize = 0;
   try {
@@ -75,7 +76,7 @@ export async function storeArriving(files: R2Bucket, key: string, file: Arriving
  * makes of it, if its message would show it only by one, since nothing sends a preview of a file that
  * arrives this way (previews.ts).
  */
-export async function withPreview(env: Env, files: R2Bucket, key: string, filename: string, stored: StreamedFile): Promise<StreamedFile> {
+export async function withPreview(env: Env, files: FileStore, key: string, filename: string, stored: StreamedFile): Promise<StreamedFile> {
   const preview = await previewFromImages(env, files, key, { filename, byteSize: stored.byteSize, ...stored.identified });
   return preview ? { ...stored, preview } : stored;
 }

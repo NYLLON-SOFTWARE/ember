@@ -13,6 +13,7 @@ import { credentialsOf } from "../auth";
 import { jsonBodyOf } from "../bodies";
 import type { Env } from "../env";
 import { addressTag, sessionTag, taggedAddress } from "../revocations";
+import type { FileStore } from "../runtime";
 import { workspace, type Credentials } from "../workspace";
 import { objectKey, previewKey, type Identified, type RoomBlob } from "./blobs";
 import { sanitizedFilename } from "./filename";
@@ -127,7 +128,7 @@ function posted(finished: { message: Message; posted: boolean } | string | null)
  * only by one. When the room no longer has the upload, as when it deleted the upload while this request
  * put the file together, has R2 delete the file and its preview, which nothing else would.
  */
-async function finish(env: Env, files: R2Bucket, roomId: RoomId, uploader: Uploader, upload: RoomBlob, identified?: Identified): Promise<Response> {
+async function finish(env: Env, files: FileStore, roomId: RoomId, uploader: Uploader, upload: RoomBlob, identified?: Identified): Promise<Response> {
   const room = env.CHAT_ROOM.getByName(roomId);
   const key = upload.id;
   if (upload.preview === null) {
@@ -250,7 +251,7 @@ export async function uploadPreview(request: Request, env: Env, roomId: RoomId, 
 }
 
 /** Whether R2 has all of `upload`'s file, as once its parts are put together. */
-const isWhole = async (files: R2Bucket, upload: RoomBlob) => (await files.head(objectKey(upload.id)))?.size === upload.byteSize;
+const isWhole = async (files: FileStore, upload: RoomBlob) => (await files.head(objectKey(upload.id)))?.size === upload.byteSize;
 
 /**
  * Stores the first part of `upload`, which says what the file is, as Active Storage identifies a blob
@@ -258,7 +259,7 @@ const isWhole = async (files: R2Bucket, upload: RoomBlob) => (await files.head(o
  * name, and an image's size. A file in one part is then whole, and posted; a larger one starts its
  * multipart upload.
  */
-async function storeFirstPart(env: Env, files: R2Bucket, roomId: RoomId, uploader: Uploader, upload: RoomBlob, bytes: Uint8Array): Promise<Response> {
+async function storeFirstPart(env: Env, files: FileStore, roomId: RoomId, uploader: Uploader, upload: RoomBlob, bytes: Uint8Array): Promise<Response> {
   const room = env.CHAT_ROOM.getByName(roomId);
   const identified = identifiedOf(bytes, upload.filename, upload.contentType);
   const options = keptAs(identified.contentType, upload.filename);

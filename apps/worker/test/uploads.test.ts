@@ -18,6 +18,7 @@ import { fileSigner } from "../src/files/addresses";
 import { objectKey, type UploadedPart } from "../src/files/blobs";
 import { imageSize } from "../src/files/images";
 import { keptAs, UPLOAD_PART_SIZE } from "../src/files/uploads";
+import type { ImageTransformer } from "../src/runtime";
 import { heifFile, hvcC, irot, ispe } from "./heif-files";
 import { storedPng } from "./png-files";
 import {
@@ -128,7 +129,7 @@ function pngHeader(width: number, height: number): Uint8Array {
  * Sends `bytes`, upload `upload`, in its parts as `session`, the last to a Worker whose Cloudflare Images
  * binding is `images`, answering the message the room posts it as.
  */
-async function finishWith(images: ImagesBinding | undefined, session: Session, room: RoomId, upload: Upload, bytes: Uint8Array): Promise<FileMessage> {
+async function finishWith(images: ImageTransformer | undefined, session: Session, room: RoomId, upload: Upload, bytes: Uint8Array): Promise<FileMessage> {
   for (let n = 1; n < upload.parts; n++) expect((await sendPart(session, room, upload.id, n, partOf(bytes, upload, n))).status).toBe(204);
   const last = partOf(bytes, upload, upload.parts);
   const headers = { Cookie: session.cookie, "Content-Length": String(last.length) };
@@ -141,7 +142,7 @@ async function finishWith(images: ImagesBinding | undefined, session: Session, r
 function watchedImages() {
   const images = (env as unknown as Env).IMAGES!;
   const input = vi.fn((stream: ReadableStream<Uint8Array>) => images.input(stream));
-  return { images: { input } as unknown as ImagesBinding, input };
+  return { images: { input } as unknown as ImageTransformer, input };
 }
 
 /** Cloudflare Images once the account has made as many pictures as its plan has this month, when it fails with error 9422. */
@@ -152,7 +153,7 @@ const usedUpImages = {
     },
     output: () => Promise.reject(Object.assign(new Error("IMAGES_TRANSFORM_ERROR 9422: usage limit reached"), { code: 9422 })),
   }),
-} as unknown as ImagesBinding;
+} as unknown as ImageTransformer;
 
 beforeEach(freshDeploy);
 afterEach(() => vi.restoreAllMocks());
