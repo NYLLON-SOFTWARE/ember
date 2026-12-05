@@ -64,8 +64,9 @@ test.describe("Sending email", () => {
         subject: expect.stringMatching(/^Test email from /) as unknown,
       }),
     ]);
-    expect(resend.sent.at(-1)!.text).toContain(`, at ${baseURL}.\n\nIt reached you, so Ember can send email.`);
-    expect(resend.sent.at(-1)!.html).toContain(`<a href="${baseURL}">${baseURL}</a>`);
+    expect(resend.sent.at(-1)!.text).toContain(`, at ${baseURL}. Since it reached your inbox, your workspace is ready to send email.`);
+    expect(resend.sent.at(-1)!.html).toContain(`href="${baseURL}"`);
+    expect(resend.sent.at(-1)!.html).toContain(`>${baseURL}</a>`);
 
     // Changing From directly keeps the saved Resend API key without re-entering it.
     await from.fill("Acme Support <support@acme.example>");

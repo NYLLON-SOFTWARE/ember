@@ -27,7 +27,7 @@ import {
 } from "../../fixtures";
 import { MEMBERFUL_KEYS, MEMBERFUL_SITE } from "../../projects/workspace-settings";
 import { sendWebhook, startFakeMemberful, type FakeMember, type FakeMemberful } from "./fake-memberful";
-import { forgetResendKey, giveResendKey, startFakeResend, type FakeResend } from "./fake-resend";
+import { forgetResendKey, giveResendKey, startFakeResend, type FakeResend, type SentEmail } from "./fake-resend";
 import { startFakeSiteverify, type FakeSiteverify } from "./fake-siteverify";
 
 // Signing in with Memberful, at a Memberful site of the specs' own (fake-memberful.ts), whose address and
@@ -280,6 +280,9 @@ test.describe("Sign in with a code Ember emails", () => {
     if (!on) await forgetResendKey(request);
   }
 
+  /** The code in an email, formatted in two groups of four digits. */
+  const codeIn = (email: SentEmail) => /^\s*([0-9]{4}) ([0-9]{4})\s*$/m.exec(email.text)!.slice(1).join("");
+
   /** Asks for a code with the address the sign-in card's field holds, answering the code Ember emailed to `emailAddress`. */
   async function askForCode(page: Page, emailAddress: string): Promise<string> {
     const sent = resend.sent.length;
@@ -287,8 +290,8 @@ test.describe("Sign in with a code Ember emails", () => {
     await expect(page.getByRole("heading", { level: 1 })).toHaveText("Check your email");
     await expect.poll(() => resend.sent.length).toBe(sent + 1);
     const email = resend.sent.at(-1)!;
-    expect(email).toEqual(expect.objectContaining({ from: await sentFrom(page.request, FROM), to: [emailAddress], subject: expect.stringMatching(/^Sign in to /) as unknown }));
-    return /Your code: ([0-9]{8})/.exec(email.text)![1]!;
+    expect(email).toEqual(expect.objectContaining({ from: await sentFrom(page.request, FROM), to: [emailAddress], subject: expect.stringMatching(/^Your .+ sign-in code$/) as unknown }));
+    return codeIn(email);
   }
 
   /** Signs in with `code` on the card's step that asks for it. */
@@ -378,7 +381,7 @@ test.describe("Sign in with a code Ember emails", () => {
     await expect.poll(() => resend.sent.length).toBe(sent + 1);
     const email = resend.sent.at(-1)!;
     expect(email).toEqual(expect.objectContaining({ from: await sentFrom(page.request, FROM), to: [member.email], subject: expect.stringMatching(/^Connect Memberful to /) as unknown }));
-    await section.getByRole("textbox", { name: "Code" }).fill(/Your code: ([0-9]{8})/.exec(email.text)![1]!);
+    await section.getByRole("textbox", { name: "Code" }).fill(codeIn(email));
     await section.getByRole("button", { name: "Connect Memberful" }).click();
     await expect(page.getByRole("alert")).toHaveText("Your Memberful account is connected.");
     await expect(section).toContainText(`Connected as ${member.fullName} (${member.email}). You sign in with Memberful.`);
