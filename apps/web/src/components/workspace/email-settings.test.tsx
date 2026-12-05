@@ -9,9 +9,16 @@ import {
   type Account,
   type AccountChanges,
   type EmailSettings as Email,
+  type ResendDomains,
 } from "@ember/protocol";
 import { ApiError } from "@/lib/api";
-import { CONFIRM_STOP_EMAIL, EMAIL_SENDING_DASHBOARD, EmailSettings, WORKERS_PLANS } from "./email-settings";
+import {
+  AGENT_SETUP_PROMPTS,
+  CONFIRM_STOP_EMAIL,
+  EMAIL_SENDING_DASHBOARD,
+  EmailSettings,
+  WORKERS_PLANS,
+} from "./email-settings";
 
 const EMBER: Account = {
   name: "Ember",
@@ -44,20 +51,30 @@ const EMBER: Account = {
 /** How a new workspace sends email: with the binding wrangler.jsonc declares, from no address yet. */
 const NEW_EMAIL: Email = { provider: "cloudflare", resendKey: null, cloudflare: true, from: null };
 const RESEND_KEY = "re_123456789_abcdefghijklmnop";
+const DEFAULT_DOMAINS: ResendDomains = {
+  domains: [
+    { name: "example.com", status: "verified" },
+    { name: "mail.example.com", status: "verified" },
+    { name: "pending.example.com", status: "pending" },
+  ],
+  restricted: false,
+};
 
 interface Answers {
   keySaved?: () => Response | Promise<Response>;
   keyForgotten?: () => Response | Promise<Response>;
   fromSaved?: () => Response | Promise<Response>;
   domainChecked?: () => Response | Promise<Response>;
+  resendDomains?: (body?: { apiKey: string }) => Response | Promise<Response>;
   testSent?: () => Response | Promise<Response>;
 }
 
 /** Answers the Email tab's requests as the server would, or as `answers` says. */
-function serve(start: Email, { keySaved, keyForgotten, fromSaved, domainChecked, testSent }: Answers = {}) {
+function serve(start: Email, { keySaved, keyForgotten, fromSaved, domainChecked, resendDomains, testSent }: Answers = {}) {
   let email = start;
   return vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
-    switch (`${init?.method} ${String(input)}`) {
+    const method = init?.method ?? "GET";
+    switch (`${method} ${String(input)}`) {
       case "PUT /api/account/resend_api_key":
         if (keySaved) return keySaved();
         email = { ...email, provider: "resend", resendKey: "saved" };
@@ -66,6 +83,10 @@ function serve(start: Email, { keySaved, keyForgotten, fromSaved, domainChecked,
         if (keyForgotten) return keyForgotten();
         email = { ...email, provider: email.cloudflare ? "cloudflare" : null, resendKey: null };
         return Response.json(email);
+      case "GET /api/account/resend_domains":
+        return resendDomains ? resendDomains() : Response.json(DEFAULT_DOMAINS);
+      case "POST /api/account/resend_domains":
+        return resendDomains ? resendDomains(JSON.parse(String(init?.body)) as { apiKey: string }) : Response.json(DEFAULT_DOMAINS);
       case "PATCH /api/account":
         if (fromSaved) return fromSaved();
         email = { ...email, from: (JSON.parse(String(init?.body)) as AccountChanges).emailFrom ?? null };
@@ -75,7 +96,7 @@ function serve(start: Email, { keySaved, keyForgotten, fromSaved, domainChecked,
       case "POST /api/account/test_email":
         return testSent ? testSent() : Response.json({ to: "ada@example.com" });
       default:
-        throw new Error(`Unexpected request for ${init?.method} ${String(input)}`);
+        throw new Error(`Unexpected request for ${method} ${String(input)}`);
     }
   });
 }
@@ -84,7 +105,7 @@ function serve(start: Email, { keySaved, keyForgotten, fromSaved, domainChecked,
 const asked = () =>
   vi
     .mocked(fetch)
-    .mock.calls.map(([input, init]) => [`${init?.method} ${String(input)}`, init?.body === undefined ? undefined : JSON.parse(String(init.body))]);
+    .mock.calls.map(([input, init]) => [`${init?.method ?? "GET"} ${String(input)}`, init?.body === undefined ? undefined : JSON.parse(String(init.body))]);
 
 /** A response the test lets through when it says, with `answer` letting it through. */
 function held(response: () => Response) {
@@ -137,12 +158,18 @@ const testCard = () => screen.queryByRole("region", { name: "Test email" });
 const choice = (name: string) => screen.getByRole("radio", { name });
 const keyField = () => screen.getByRole("textbox", { name: "API key" });
 const fromField = () => screen.getByRole("textbox", { name: "From" });
+const domainSelect = () => screen.getByRole("combobox", { name: "Verified Resend domain" });
+const customNameField = () => screen.getByRole("textbox", { name: "Custom sender name" });
 const saveButton = () => screen.getByRole("button", { name: /^(Save changes|Checking…|Saving…)$/ });
 const testButton = () => screen.queryByRole("button", { name: "Send me a test email" });
 const stopButton = () => screen.queryByRole("button", { name: "Stop sending email" });
 const domainNote = () => within(sendingCard()).getByRole("status");
 const testStatus = () => within(testCard()!).getByRole("status");
 const noted = (text: string) => waitFor(() => expect(domainNote()).toHaveTextContent(text), { timeout: 3000 });
+const activeKeyBadge = () => screen.queryByRole("img", { name: "Active Resend API key saved" });
+
+/** Waits until the Resend domain picker has loaded and enabled the From local-part input. */
+const waitForResendDomains = () => waitFor(() => expect(fromField()).toBeEnabled());
 
 /** Hides the page, as another of the browser's tabs in front of it does, or shows it again. */
 const showPage = (state: DocumentVisibilityState) =>
@@ -169,69 +196,275 @@ describe("Sending email", () => {
     expect(choice("Cloudflare Email Service")).toHaveAccessibleDescription(
       "Needs the Workers Paid plan ($5 a month) on the Cloudflare account that runs Ember.",
     );
+    expect(screen.queryByRole("button", { name: /Onboard your agent/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Manual setup instructions" })).not.toBeInTheDocument();
     expect(fromField()).toHaveValue("");
     expect(saveButton()).toBeDisabled();
     expect(testCard()).not.toBeInTheDocument();
   });
 
-  it("sets up Resend with an API key Ember checks and a From address in one save, then allows sending a test email", async () => {
+  it("shows agent onboarding and manual setup buttons for both providers, copying the exact prompt and transitioning to Paste to your agent with no cancel X", async () => {
+    serve(NEW_EMAIL);
+    const { user } = showSettings(NEW_EMAIL);
+    const writeText = vi.spyOn(navigator.clipboard, "writeText");
+
+    await user.click(choice("Resend"));
+    // No inline numbered instructions cluttering the main card.
+    expect(within(sendingCard()).queryByRole("list")).not.toBeInTheDocument();
+
+    const resendOnboard = screen.getByRole("button", { name: "Onboard your agent to use Resend" });
+    const manualBtn = screen.getByRole("button", { name: "Manual setup instructions" });
+    expect(resendOnboard).toHaveClass("rounded-[9px]");
+    expect(resendOnboard).not.toHaveClass("rounded-full");
+    expect(manualBtn).toHaveClass("rounded-[9px]");
+    expect(manualBtn).not.toHaveClass("rounded-full");
+
+    await user.click(resendOnboard);
+    expect(writeText).toHaveBeenCalledWith(AGENT_SETUP_PROMPTS.resend);
+    expect(resendOnboard).toHaveAccessibleName("Paste to your agent");
+    expect(within(resendOnboard).getByText("Paste to your agent")).toHaveClass("paste-shimmer");
+    // No dismiss X button in the waiting state.
+    expect(screen.queryByRole("button", { name: /cancel|dismiss|reset/i })).not.toBeInTheDocument();
+
+    // Clicking again re-copies cleanly.
+    await user.click(resendOnboard);
+    expect(writeText).toHaveBeenCalledTimes(2);
+    expect(resendOnboard).toHaveAccessibleName("Paste to your agent");
+
+    // Switching to Cloudflare resets the button back to the default Cloudflare label and copies Cloudflare's URL.
+    await user.click(choice("Cloudflare Email Service"));
+    const cfOnboard = screen.getByRole("button", { name: "Onboard your agent to use Cloudflare" });
+    expect(within(sendingCard()).queryByRole("list")).not.toBeInTheDocument();
+    await user.click(cfOnboard);
+    expect(writeText).toHaveBeenLastCalledWith(AGENT_SETUP_PROMPTS.cloudflare);
+    expect(cfOnboard).toHaveAccessibleName("Paste to your agent");
+
+    // Switching back to Resend resets it again.
+    await user.click(choice("Resend"));
+    expect(screen.getByRole("button", { name: "Onboard your agent to use Resend" })).toBeInTheDocument();
+  });
+
+  it("opens Manual setup instructions in a modal dialog for both Resend and Cloudflare", async () => {
+    serve(NEW_EMAIL);
+    const { user } = showSettings(NEW_EMAIL);
+
+    await user.click(choice("Resend"));
+    await user.click(screen.getByRole("button", { name: "Manual setup instructions" }));
+    const resendDialog = screen.getByRole("dialog", { name: "Manual setup for Resend" });
+    const resendSteps = within(resendDialog).getAllByRole("listitem");
+    expect(resendSteps).toHaveLength(3);
+    expect(within(resendSteps[0]!).getByRole("link", { name: "Open Resend's domains" })).toHaveAttribute("href", "https://resend.com/domains");
+    expect(resendSteps[1]).toHaveTextContent("Full access");
+    expect(within(resendSteps[1]!).getByRole("link", { name: "Open Resend's API keys" })).toHaveAttribute("href", "https://resend.com/api-keys");
+    await user.click(within(resendDialog).getByRole("button", { name: "Done" }));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+
+    await user.click(choice("Cloudflare Email Service"));
+    await user.click(screen.getByRole("button", { name: "Manual setup instructions" }));
+    const cfDialog = screen.getByRole("dialog", { name: "Manual setup for Cloudflare Email Service" });
+    const cfSteps = within(cfDialog).getAllByRole("listitem");
+    expect(cfSteps).toHaveLength(3);
+    expect(within(cfSteps[0]!).getByRole("link", { name: "Open Workers plans" })).toHaveAttribute("href", WORKERS_PLANS);
+    expect(within(cfSteps[1]!).getByRole("link", { name: "Open Email Sending in the Cloudflare dashboard" })).toHaveAttribute("href", EMAIL_SENDING_DASHBOARD);
+    await user.click(within(cfDialog).getByRole("button", { name: "Close" }));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("sets up Resend by loading verified domains for the typed API key, picking a domain with an optional sender name, saving, and sending a test email", async () => {
     serve(NEW_EMAIL);
     const { user, onEmailChanged, onFromSaved, onAccountChanged, onSaved } = showSettings(NEW_EMAIL);
     await user.click(choice("Resend"));
-    const [domainStep, keyStep] = within(screen.getByRole("list", { name: "Steps to send email with Resend" })).getAllByRole("listitem");
-    expect(within(domainStep!).getByRole("link", { name: "Open Resend's domains" })).toHaveAttribute("href", "https://resend.com/domains");
-    expect(within(keyStep!).getByRole("link", { name: "Open Resend's API keys" })).toHaveAttribute("href", "https://resend.com/api-keys");
     expect(keyField()).toHaveAttribute("placeholder", "re_…");
+    expect(activeKeyBadge()).not.toBeInTheDocument();
+    // First-time setup disables From until an API key loads verified domains.
+    expect(fromField()).toBeDisabled();
+    expect(domainSelect()).toBeDisabled();
+    expect(sendingCard()).toHaveTextContent("Enter a Resend API key to load your verified domains.");
+    expect(saveButton()).toBeDisabled();
 
     await user.type(keyField(), ` ${RESEND_KEY} `);
-    await user.type(fromField(), "  Ember Team   <chat@example.com> ");
-    await user.click(saveButton());
+    await waitForResendDomains();
 
+    // Verified domains are selectable; pending domains are shown disabled.
+    const options = within(domainSelect()).getAllByRole<HTMLOptionElement>("option");
+    expect(options.map((o) => [o.value, o.textContent, o.disabled])).toEqual([
+      ["example.com", "example.com", false],
+      ["mail.example.com", "mail.example.com", false],
+      ["pending.example.com", "pending.example.com (pending verification)", true],
+    ]);
+    expect(domainSelect()).toHaveValue("example.com");
+
+    await user.type(fromField(), "chat");
+    await user.selectOptions(domainSelect(), "mail.example.com");
+    await user.click(screen.getByRole("button", { name: "+ Use a custom sender name" }));
+    await user.type(customNameField(), "  Ember Team  ");
+    expect(sendingCard()).toHaveTextContent("Email will appear from Ember Team <chat@mail.example.com>.");
+
+    await user.click(saveButton());
     await waitFor(() => expect(onSaved).toHaveBeenCalledOnce());
     expect(onEmailChanged).toHaveBeenCalledExactlyOnceWith({ ...NEW_EMAIL, provider: "resend", resendKey: "saved" });
-    expect(onFromSaved).toHaveBeenCalledExactlyOnceWith("Ember Team <chat@example.com>");
+    expect(onFromSaved).toHaveBeenCalledExactlyOnceWith("Ember Team <chat@mail.example.com>");
     expect(onAccountChanged).toHaveBeenCalledWith(EMBER);
     expect(keyField()).toHaveValue("");
-    expect(fromField()).toHaveValue("Ember Team <chat@example.com>");
-    expect(sendingCard()).toHaveTextContent("Ember sends email from Ember Team <chat@example.com> with Resend.");
+    expect(keyField()).toHaveAttribute("placeholder", "Paste a new key to replace (re_…)");
+    expect(activeKeyBadge()).toBeInTheDocument();
+    expect(sendingCard()).not.toHaveTextContent("Ember has a Resend API key already");
+    expect(fromField()).toHaveValue("chat");
+    expect(domainSelect()).toHaveValue("mail.example.com");
+    expect(customNameField()).toHaveValue("Ember Team");
+    expect(sendingCard()).toHaveTextContent("Ember sends email from Ember Team <chat@mail.example.com> with Resend.");
     expect(saveButton()).toBeDisabled();
     expect(testButton()).toBeEnabled();
 
     await user.click(testButton()!);
     expect(await within(testCard()!).findByText("Sent to ada@example.com. If it isn't in your inbox, look in spam.")).toBeInTheDocument();
     expect(asked()).toEqual([
+      ["POST /api/account/resend_domains", { apiKey: RESEND_KEY }],
       ["PUT /api/account/resend_api_key", { apiKey: RESEND_KEY }],
-      ["PATCH /api/account", { emailFrom: "Ember Team <chat@example.com>" }],
+      ["PATCH /api/account", { emailFrom: "Ember Team <chat@mail.example.com>" }],
       ["POST /api/account/test_email", undefined],
     ]);
   });
 
-  it("refuses a missing or invalid Resend API key before saving From so Cloudflare is never silently activated", async () => {
+  it("refuses invalid Resend API keys when checking the key or saving, without calling PATCH /api/account", async () => {
     const refusal = "Resend doesn't take this API key. Copy it again from API Keys in Resend, or make another.";
-    serve(NEW_EMAIL, { keySaved: () => Response.json({ error: refusal }, { status: 422 }) });
+    serve(NEW_EMAIL, {
+      resendDomains: () => Response.json({ error: refusal }, { status: 422 }),
+    });
     const { user, onFailed, onFromSaved } = showSettings(NEW_EMAIL);
     await user.click(choice("Resend"));
-    await user.type(fromField(), "ember@example.com");
-    await user.click(saveButton());
-    expect(screen.getByRole("alert")).toHaveTextContent(RESEND_API_KEY_REFUSED);
-    expect(keyField()).toHaveAttribute("aria-invalid", "true");
-    expect(asked()).toEqual([]);
 
     await user.type(keyField(), "sk_live_123");
-    await user.click(saveButton());
+    await user.click(screen.getByRole("button", { name: "Check key" }));
     expect(screen.getByRole("alert")).toHaveTextContent(RESEND_API_KEY_REFUSED);
+    expect(keyField()).toHaveAttribute("aria-invalid", "true");
     expect(asked()).toEqual([]);
 
     await user.clear(keyField());
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     await user.type(keyField(), RESEND_KEY);
-    await user.click(saveButton());
+    await user.click(screen.getByRole("button", { name: "Check key" }));
     expect(await screen.findByRole("alert")).toHaveTextContent(refusal);
     expect(keyField()).toHaveValue(RESEND_KEY);
+    expect(fromField()).toBeDisabled();
+    expect(saveButton()).toBeDisabled();
     expect(onFromSaved).not.toHaveBeenCalled();
     expect(onFailed).not.toHaveBeenCalled();
-    // Resend rejected the key, so PATCH /api/account was never called.
-    expect(asked()).toEqual([["PUT /api/account/resend_api_key", { apiKey: RESEND_KEY }]]);
+    expect(asked()).toEqual([["POST /api/account/resend_domains", { apiKey: RESEND_KEY }]]);
+  });
+
+  it("blocks saving when Resend returns 0 verified domains, listing pending domains and offering Refresh domains", async () => {
+    let checks = 0;
+    const email: Email = { provider: "resend", resendKey: "saved", cloudflare: true, from: null };
+    serve(email, {
+      resendDomains: () =>
+        ++checks === 1
+          ? Response.json({ domains: [{ name: "test.com", status: "pending" }], restricted: false })
+          : Response.json({ domains: [{ name: "test.com", status: "verified" }], restricted: false }),
+    });
+    const { user } = showSettings(email);
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("No verified domains found in Resend.");
+    expect(alert).toHaveTextContent("test.com is still pending DNS verification.");
+    expect(within(alert).getByRole("link", { name: "Open Resend's domains" })).toHaveAttribute("href", "https://resend.com/domains");
+    expect(fromField()).toBeDisabled();
+    expect(domainSelect()).toBeDisabled();
+    expect(saveButton()).toBeDisabled();
+
+    // Refreshing domains after DNS verifies unlocks the picker.
+    await user.click(screen.getByRole("button", { name: "Refresh domains" }));
+    await waitForResendDomains();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(domainSelect()).toHaveValue("test.com");
+    expect(asked()).toEqual([
+      ["GET /api/account/resend_domains", undefined],
+      ["GET /api/account/resend_domains", undefined],
+    ]);
+  });
+
+  it("shows a caution banner and blocks saving for a Sending-only (restricted) key, recovering when a Full-access key is checked", async () => {
+    const email: Email = { provider: "resend", resendKey: "saved", cloudflare: true, from: "ember@example.com" };
+    serve(email, {
+      resendDomains: (body) =>
+        body?.apiKey === RESEND_KEY
+          ? Response.json({ domains: [{ name: "example.com", status: "verified" }], restricted: false })
+          : Response.json({ domains: [], restricted: true }),
+    });
+    const { user, onSaved } = showSettings(email);
+
+    const banner = await screen.findByRole("alert");
+    expect(banner).toHaveClass("bg-caution-background", "border-caution-border");
+    expect(banner).toHaveTextContent("This API key only has Sending access");
+    expect(banner).toHaveTextContent("Full access");
+    expect(within(banner).getByRole("link", { name: "Resend's API keys" })).toHaveAttribute("href", "https://resend.com/api-keys");
+    expect(fromField()).toBeDisabled();
+    expect(saveButton()).toBeDisabled();
+
+    // Pasting a Full-access key and clicking Check key loads verified domains and lets the admin save.
+    await user.type(keyField(), RESEND_KEY);
+    await user.click(screen.getByRole("button", { name: "Check key" }));
+    await waitForResendDomains();
+    expect(screen.queryByText("This API key only has Sending access")).not.toBeInTheDocument();
+    expect(saveButton()).toBeEnabled();
+
+    await user.click(saveButton());
+    await waitFor(() => expect(onSaved).toHaveBeenCalledOnce());
+    expect(asked()).toEqual([
+      ["GET /api/account/resend_domains", undefined],
+      ["POST /api/account/resend_domains", { apiKey: RESEND_KEY }],
+      ["PUT /api/account/resend_api_key", { apiKey: RESEND_KEY }],
+    ]);
+  });
+
+  it("prevents saving a legacy From address on an unverified domain, switching the picker to a verified domain with an alert", async () => {
+    const email: Email = { provider: "resend", resendKey: "saved", cloudflare: true, from: "ember@test.com" };
+    serve(email, {
+      resendDomains: () =>
+        Response.json({
+          domains: [
+            { name: "nyllon.com", status: "verified" },
+            { name: "test.com", status: "pending" },
+          ],
+          restricted: false,
+        }),
+    });
+    const { user, onSaved } = showSettings(email);
+    await waitForResendDomains();
+
+    const alert = screen.getByRole("alert");
+    expect(alert).toHaveTextContent("Your current domain test.com isn't verified in Resend.");
+    expect(domainSelect()).toHaveValue("nyllon.com");
+    expect(saveButton()).toBeEnabled();
+
+    await user.click(saveButton());
+    await waitFor(() => expect(onSaved).toHaveBeenCalledOnce());
+    expect(asked()).toEqual([
+      ["GET /api/account/resend_domains", undefined],
+      ["PATCH /api/account", { emailFrom: "ember@nyllon.com" }],
+    ]);
+  });
+
+  it("shows an inline error with Refresh domains retry when loading Resend domains fails with 502 or 422", async () => {
+    let calls = 0;
+    const email: Email = { provider: "resend", resendKey: "saved", cloudflare: true, from: "ember@example.com" };
+    serve(email, {
+      resendDomains: () =>
+        ++calls === 1
+          ? Response.json({ error: "Ember couldn't reach Resend just now." }, { status: 502 })
+          : Response.json(DEFAULT_DOMAINS),
+    });
+    const { user, onFailed } = showSettings(email);
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("Ember couldn't reach Resend just now.");
+    expect(onFailed).not.toHaveBeenCalled();
+    expect(fromField()).toBeDisabled();
+    expect(saveButton()).toBeDisabled();
+
+    await user.click(within(alert).getByRole("button", { name: "Refresh domains" }));
+    await waitForResendDomains();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 
   it("keeps the Resend API key out of its field's value attribute, where custom CSS could read it", async () => {
@@ -243,26 +476,38 @@ describe("Sending email", () => {
     expect(keyField()).not.toHaveAttribute("value");
   });
 
-  it("updates From without requiring re-entry of an already-saved Resend API key", async () => {
-    const email: Email = { provider: "resend", resendKey: "saved", cloudflare: true, from: "chat@example.com" };
+  it("updates From and resets a custom sender name without requiring re-entry of a saved Resend API key", async () => {
+    const email: Email = { provider: "resend", resendKey: "saved", cloudflare: true, from: "Acme <chat@example.com>" };
     serve(email);
     const { user, onSaved } = showSettings(email);
+    await waitForResendDomains();
+
     expect(choice("Resend")).toBeChecked();
     expect(keyField()).toHaveValue("");
-    expect(keyField()).toHaveAccessibleDescription("Ember has a Resend API key already. Paste another to send with it instead.");
-    expect(fromField()).toHaveValue("chat@example.com");
+    expect(keyField()).toHaveAttribute("placeholder", "Paste a new key to replace (re_…)");
+    expect(activeKeyBadge()).toBeInTheDocument();
+    expect(sendingCard()).not.toHaveTextContent("Ember has a Resend API key already");
+    expect(fromField()).toHaveValue("chat");
+    expect(domainSelect()).toHaveValue("example.com");
+    // Custom sender name auto-expands when saved From includes a display name.
+    expect(customNameField()).toHaveValue("Acme");
     expect(saveButton()).toBeDisabled();
 
     await user.clear(fromField());
-    await user.type(fromField(), "Ember <ember@example.com>");
+    await user.type(fromField(), "ember");
+    await user.click(screen.getByRole("button", { name: "Reset" }));
+    expect(screen.queryByRole("textbox", { name: "Custom sender name" })).not.toBeInTheDocument();
     // Unsaved edits disable test email with a reminder.
     expect(testButton()).toBeDisabled();
     expect(testCard()).toHaveTextContent("Save your changes before sending a test email.");
 
     await user.click(saveButton());
     await waitFor(() => expect(onSaved).toHaveBeenCalledOnce());
-    expect(asked()).toEqual([["PATCH /api/account", { emailFrom: "Ember <ember@example.com>" }]]);
-    expect(sendingCard()).toHaveTextContent("Ember sends email from Ember <ember@example.com> with Resend.");
+    expect(asked()).toEqual([
+      ["GET /api/account/resend_domains", undefined],
+      ["PATCH /api/account", { emailFrom: "ember@example.com" }],
+    ]);
+    expect(sendingCard()).toHaveTextContent("Ember sends email from ember@example.com with Resend.");
     expect(testButton()).toBeEnabled();
   });
 
@@ -271,6 +516,8 @@ describe("Sending email", () => {
     const answer = held(() => Response.json(email));
     serve(email, { keySaved: answer.answered });
     const { user, onSaved } = showSettings(email);
+    await waitForResendDomains();
+
     await user.type(keyField(), RESEND_KEY);
     await user.click(saveButton());
     expect(screen.getByRole("button", { name: "Checking…" })).toBeDisabled();
@@ -278,17 +525,31 @@ describe("Sending email", () => {
     await answer.answer();
     await waitFor(() => expect(onSaved).toHaveBeenCalledOnce());
     expect(keyField()).toHaveValue("");
-    expect(asked()).toEqual([["PUT /api/account/resend_api_key", { apiKey: RESEND_KEY }]]);
+    expect(asked().filter(([req]) => req !== "GET /api/account/resend_domains")).toEqual([["PUT /api/account/resend_api_key", { apiKey: RESEND_KEY }]]);
+  });
+
+  it("defers loading Resend domains while hidden until the Email tab is shown", async () => {
+    const email: Email = { provider: "resend", resendKey: "saved", cloudflare: true, from: "chat@example.com" };
+    serve(email);
+    const { setShown } = showSettings(email, { shown: false });
+    expect(asked()).toEqual([]);
+
+    setShown(true);
+    await waitForResendDomains();
+    expect(asked()).toEqual([["GET /api/account/resend_domains", undefined]]);
   });
 
   it("switches from Resend to Cloudflare only on Save, forgetting the saved Resend key while preserving From", async () => {
     const email: Email = { provider: "resend", resendKey: "saved", cloudflare: true, from: "chat@example.com" };
     serve(email);
     const { user, onEmailChanged, onSaved } = showSettings(email);
+    await waitForResendDomains();
+
     await user.click(choice("Cloudflare Email Service"));
     expect(sendingCard()).toHaveTextContent("Ember will stop sending with Resend, and forget its API key.");
+    expect(fromField()).toHaveValue("chat@example.com");
     // Selecting Cloudflare does not delete the key yet.
-    expect(asked().filter(([req]) => req !== "POST /api/account/sending_domain_checks")).toEqual([]);
+    expect(asked().filter(([req]) => !["GET /api/account/resend_domains", "POST /api/account/sending_domain_checks"].includes(String(req)))).toEqual([]);
     expect(testButton()).toBeDisabled();
 
     // Switching back cancels cleanly with no network write.
@@ -301,12 +562,14 @@ describe("Sending email", () => {
     await user.click(saveButton());
     await waitFor(() => expect(onSaved).toHaveBeenCalledOnce());
     expect(onEmailChanged).toHaveBeenCalledExactlyOnceWith({ ...email, provider: "cloudflare", resendKey: null });
-    expect(asked().filter(([req]) => req !== "POST /api/account/sending_domain_checks")).toEqual([["DELETE /api/account/resend_api_key", undefined]]);
+    expect(asked().filter(([req]) => !["GET /api/account/resend_domains", "POST /api/account/sending_domain_checks"].includes(String(req)))).toEqual([
+      ["DELETE /api/account/resend_api_key", undefined],
+    ]);
     expect(sendingCard()).toHaveTextContent("Ember sends email from chat@example.com with Cloudflare Email Service.");
     expect(sendingCard()).not.toHaveTextContent("forget its API key");
   });
 
-  it("shows Cloudflare setup steps and disables Cloudflare when EMAIL binding is missing, pre-selecting Resend", () => {
+  it("disables Cloudflare when EMAIL binding is missing, pre-selecting Resend", () => {
     const email: Email = { provider: null, resendKey: null, cloudflare: false, from: null };
     serve(email);
     showSettings(email);
@@ -316,14 +579,11 @@ describe("Sending email", () => {
     expect(keyField()).toBeInTheDocument();
   });
 
-  it("shows Cloudflare steps with dashboard links and checks sending domain DNS once typing stops, only while shown", async () => {
+  it("checks Cloudflare sending domain DNS once typing stops, only while shown", async () => {
     const check = held(() => Response.json({ onboarded: true }));
     serve(NEW_EMAIL, { domainChecked: check.answered });
     const { user, setShown } = showSettings(NEW_EMAIL, { shown: false });
     await user.click(choice("Cloudflare Email Service"));
-    const [plan, domainStep] = within(screen.getByRole("list", { name: "Steps to send email with Cloudflare" })).getAllByRole("listitem");
-    expect(within(plan!).getByRole("link", { name: "Open Workers plans" })).toHaveAttribute("href", WORKERS_PLANS);
-    expect(within(domainStep!).getByRole("link", { name: "Open Email Sending in the Cloudflare dashboard" })).toHaveAttribute("href", EMAIL_SENDING_DASHBOARD);
 
     await user.type(fromField(), "Ember <ember@Mail.Example.com>");
     // While hidden, no DNS check fires.
@@ -432,34 +692,45 @@ describe("Sending email", () => {
     expect(domainNote()).toHaveTextContent("example.org is onboarded to Cloudflare Email Sending.");
   });
 
-  it("hides provider choices and API key while RESEND_API_KEY is a Worker secret, allowing direct From edits", async () => {
+  it("hides provider choices and API key while RESEND_API_KEY is a Worker secret, still enforcing verified Resend domains", async () => {
     const email: Email = { provider: "resend", resendKey: "secret", cloudflare: true, from: null };
     serve(email);
     const { user, onSaved } = showSettings(email);
+    await waitForResendDomains();
+
     expect(screen.queryByRole("radio")).not.toBeInTheDocument();
     expect(screen.queryByRole("textbox", { name: "API key" })).not.toBeInTheDocument();
     expect(sendingCard()).toHaveTextContent("RESEND_API_KEY");
+    expect(within(sendingCard()).getByRole("link", { name: "Open Resend's domains" })).toHaveAttribute("href", "https://resend.com/domains");
 
-    await user.type(fromField(), "Ember <ember@example.com>");
+    await user.type(fromField(), "ember");
+    await user.click(screen.getByRole("button", { name: "+ Use a custom sender name" }));
+    await user.type(customNameField(), "Ember");
     await user.click(saveButton());
     await waitFor(() => expect(onSaved).toHaveBeenCalledOnce());
     expect(sendingCard()).toHaveTextContent("Ember sends email from Ember <ember@example.com> with Resend, with the API key in RESEND_API_KEY.");
-    expect(asked()).toEqual([["PATCH /api/account", { emailFrom: "Ember <ember@example.com>" }]]);
+    expect(asked()).toEqual([
+      ["GET /api/account/resend_domains", undefined],
+      ["PATCH /api/account", { emailFrom: "Ember <ember@example.com>" }],
+    ]);
   });
 
-  it("refuses a From address that isn't one without saving, until it's edited", async () => {
+  it("refuses an invalid From address without saving, until it's edited", async () => {
     const email: Email = { provider: "resend", resendKey: "secret", cloudflare: true, from: null };
     serve(email);
     const { user, onFromSaved } = showSettings(email);
-    await user.type(fromField(), "Ember");
+    await waitForResendDomains();
+
+    await user.type(fromField(), "bad local");
     await user.click(saveButton());
     expect(screen.getByRole("alert")).toHaveTextContent(EMAIL_FROM_REFUSED);
     expect(fromField()).toHaveAttribute("aria-invalid", "true");
     expect(fromField()).toHaveAccessibleDescription(EMAIL_FROM_REFUSED);
     expect(onFromSaved).not.toHaveBeenCalled();
-    expect(asked()).toEqual([]);
+    expect(asked()).toEqual([["GET /api/account/resend_domains", undefined]]);
 
-    await user.type(fromField(), " <ember@example.com>");
+    await user.clear(fromField());
+    await user.type(fromField(), "ember");
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     expect(fromField()).toHaveAttribute("aria-invalid", "false");
   });
@@ -470,6 +741,9 @@ describe("Sending email", () => {
     const fetchSpy = serve(email, { fromSaved: answer.answered });
     const sure = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
     const { user, onAccountChanged, onFromSaved } = showSettings(email);
+    await waitForResendDomains();
+    fetchSpy.mockClear();
+
     await user.click(stopButton()!);
     expect(sure).toHaveBeenCalledWith(CONFIRM_STOP_EMAIL);
     expect(fetchSpy).not.toHaveBeenCalled();
@@ -483,7 +757,7 @@ describe("Sending email", () => {
     expect(testCard()).not.toBeInTheDocument();
     expect(fromField()).toHaveValue("");
     expect(choice("Resend")).toBeChecked();
-    expect(keyField()).toHaveAccessibleDescription("Ember has a Resend API key already. Paste another to send with it instead.");
+    expect(activeKeyBadge()).toBeInTheDocument();
   });
 
   it("leaves unexpected save and stop failures to the page's alerts", async () => {
@@ -491,12 +765,13 @@ describe("Sending email", () => {
     serve(email, { fromSaved: () => Response.json({ error: "Only administrators can change the workspace" }, { status: 403 }) });
     vi.spyOn(window, "confirm").mockReturnValue(true);
     const { user, onFailed, onFromSaved } = showSettings(email);
+    await waitForResendDomains();
 
     await user.clear(fromField());
-    await user.type(fromField(), "chat@example.com");
+    await user.type(fromField(), "chat");
     await user.click(saveButton());
     await waitFor(() => expect(onFailed).toHaveBeenCalledWith(new ApiError(403, "Only administrators can change the workspace")));
-    expect(fromField()).toHaveValue("chat@example.com");
+    expect(fromField()).toHaveValue("chat");
     expect(onFromSaved).not.toHaveBeenCalled();
 
     await user.click(stopButton()!);
@@ -509,6 +784,8 @@ describe("Sending email", () => {
     const answer = held(() => Response.json({ to: "ada@example.com" }));
     serve(email, { testSent: answer.answered });
     const { user } = showSettings(email);
+    await waitForResendDomains();
+
     await user.click(testButton()!);
     expect(testStatus()).toHaveTextContent("Sending a test email…");
     expect(testButton()).toBeDisabled();
@@ -519,7 +796,7 @@ describe("Sending email", () => {
 
     // Changing and saving From clears the previous test result.
     await user.clear(fromField());
-    await user.type(fromField(), "ember@example.com");
+    await user.type(fromField(), "ember");
     await user.click(saveButton());
     await waitFor(() => expect(testStatus()).toHaveTextContent(""));
   });
@@ -532,6 +809,8 @@ describe("Sending email", () => {
     const email: Email = { provider: "resend", resendKey: "saved", cloudflare: true, from: "Ember <ember@example.com>" };
     serve(email, { testSent: () => Response.json({ error }, { status }) });
     const { user, onFailed } = showSettings(email);
+    await waitForResendDomains();
+
     await user.click(testButton()!);
     expect(await within(testCard()!).findByText(error, { selector: "[role=status]" })).toBeInTheDocument();
     expect(onFailed).not.toHaveBeenCalled();
@@ -541,6 +820,8 @@ describe("Sending email", () => {
     const email: Email = { provider: "resend", resendKey: "saved", cloudflare: true, from: "chat@example.com" };
     serve(email, { testSent: () => Response.json({ error: "Only administrators can change the workspace" }, { status: 403 }) });
     const { user, onFailed } = showSettings(email);
+    await waitForResendDomains();
+
     await user.click(testButton()!);
     await waitFor(() => expect(onFailed).toHaveBeenCalledWith(new ApiError(403, "Only administrators can change the workspace")));
     expect(testStatus()).toHaveTextContent("");
@@ -557,6 +838,8 @@ describe("Sending email", () => {
         ),
     });
     const { user, onSaved } = showSettings(email);
+    await waitForResendDomains();
+
     await user.click(testButton()!);
     expect(await within(testCard()!).findByText(/Resend doesn't take Ember's API key anymore/, { selector: "[role=status]" })).toBeInTheDocument();
 
@@ -571,6 +854,8 @@ describe("Sending email", () => {
     const email: Email = { provider: "resend", resendKey: "saved", cloudflare: true, from: "chat@example.com" };
     serve(email);
     const { user, onSaved } = showSettings(email);
+    await waitForResendDomains();
+
     await user.type(keyField(), RESEND_KEY);
     await user.click(choice("Cloudflare Email Service"));
     await user.click(saveButton());
@@ -588,21 +873,25 @@ describe("Sending email", () => {
     const { user, onFailed, onSaved } = showSettings(NEW_EMAIL);
     await user.click(choice("Resend"));
     await user.type(keyField(), RESEND_KEY);
-    await user.type(fromField(), "Ember <ember@example.com>");
+    await waitForResendDomains();
+
+    await user.type(fromField(), "ember");
     await user.click(saveButton());
 
     await waitFor(() => expect(onFailed).toHaveBeenCalledWith(new ApiError(500, "Server error")));
     expect(onSaved).not.toHaveBeenCalled();
     expect(keyField()).toHaveValue("");
-    expect(keyField()).toHaveAccessibleDescription("Ember has a Resend API key already. Paste another to send with it instead.");
-    expect(fromField()).toHaveValue("Ember <ember@example.com>");
+    expect(activeKeyBadge()).toBeInTheDocument();
+    expect(fromField()).toHaveValue("ember");
+    expect(domainSelect()).toHaveValue("example.com");
 
     await user.click(saveButton());
     await waitFor(() => expect(onSaved).toHaveBeenCalledOnce());
     expect(asked()).toEqual([
+      ["POST /api/account/resend_domains", { apiKey: RESEND_KEY }],
       ["PUT /api/account/resend_api_key", { apiKey: RESEND_KEY }],
-      ["PATCH /api/account", { emailFrom: "Ember <ember@example.com>" }],
-      ["PATCH /api/account", { emailFrom: "Ember <ember@example.com>" }],
+      ["PATCH /api/account", { emailFrom: "ember@example.com" }],
+      ["PATCH /api/account", { emailFrom: "ember@example.com" }],
     ]);
   });
 
@@ -613,6 +902,8 @@ describe("Sending email", () => {
       fromSaved: () => (++fromAttempts === 1 ? Response.json({ error: "Server error" }, { status: 500 }) : Response.json({ account: EMBER })),
     });
     const { user, onFailed, onSaved } = showSettings(email);
+    await waitForResendDomains();
+
     await user.click(choice("Cloudflare Email Service"));
     await user.type(fromField(), "Ember <ember@example.com>");
     await user.click(saveButton());
@@ -624,7 +915,7 @@ describe("Sending email", () => {
 
     await user.click(saveButton());
     await waitFor(() => expect(onSaved).toHaveBeenCalledOnce());
-    expect(asked().filter(([req]) => req !== "POST /api/account/sending_domain_checks")).toEqual([
+    expect(asked().filter(([req]) => !["GET /api/account/resend_domains", "POST /api/account/sending_domain_checks"].includes(String(req)))).toEqual([
       ["DELETE /api/account/resend_api_key", undefined],
       ["PATCH /api/account", { emailFrom: "Ember <ember@example.com>" }],
       ["PATCH /api/account", { emailFrom: "Ember <ember@example.com>" }],
@@ -636,18 +927,21 @@ describe("Sending email", () => {
     serve(email);
     vi.spyOn(window, "confirm").mockReturnValue(true);
     const { user, onSaved } = showSettings(email);
+    await waitForResendDomains();
+
     await user.clear(fromField());
-    await user.type(fromField(), "unsaved@example.com");
+    await user.type(fromField(), "unsaved");
 
     await user.click(stopButton()!);
     await waitFor(() => expect(testCard()).not.toBeInTheDocument());
     expect(fromField()).toHaveValue("");
     expect(choice("Resend")).toBeChecked();
 
-    await user.type(fromField(), "resumed@example.com");
+    await user.type(fromField(), "resumed");
     await user.click(saveButton());
     await waitFor(() => expect(onSaved).toHaveBeenCalledOnce());
     expect(asked()).toEqual([
+      ["GET /api/account/resend_domains", undefined],
       ["PATCH /api/account", { emailFrom: null }],
       ["PATCH /api/account", { emailFrom: "resumed@example.com" }],
     ]);
@@ -657,9 +951,11 @@ describe("Sending email", () => {
     const email: Email = { provider: "resend", resendKey: "saved", cloudflare: true, from: "chat@example.com" };
     serve(email);
     const { user, onSaved } = showSettings(email);
+    await waitForResendDomains();
+
     await user.type(fromField(), "{Enter}");
     expect(onSaved).not.toHaveBeenCalled();
-    expect(asked()).toEqual([]);
+    expect(asked()).toEqual([["GET /api/account/resend_domains", undefined]]);
   });
 
   it("finishes saving From if EmailSettings unmounts while saving a Resend API key", async () => {
@@ -668,17 +964,20 @@ describe("Sending email", () => {
     const { user, unmount, onAccountChanged, onFromSaved, onSaved } = showSettings(NEW_EMAIL);
     await user.click(choice("Resend"));
     await user.type(keyField(), RESEND_KEY);
-    await user.type(fromField(), "Ember <ember@example.com>");
+    await waitForResendDomains();
+
+    await user.type(fromField(), "ember");
     await user.click(saveButton());
 
     unmount();
     await key.answer();
-    await waitFor(() => expect(onFromSaved).toHaveBeenCalledWith("Ember <ember@example.com>"));
+    await waitFor(() => expect(onFromSaved).toHaveBeenCalledWith("ember@example.com"));
     expect(onAccountChanged).toHaveBeenCalledWith(EMBER);
     expect(onSaved).not.toHaveBeenCalled();
     expect(asked()).toEqual([
+      ["POST /api/account/resend_domains", { apiKey: RESEND_KEY }],
       ["PUT /api/account/resend_api_key", { apiKey: RESEND_KEY }],
-      ["PATCH /api/account", { emailFrom: "Ember <ember@example.com>" }],
+      ["PATCH /api/account", { emailFrom: "ember@example.com" }],
     ]);
   });
 
@@ -687,6 +986,8 @@ describe("Sending email", () => {
     const forgot = held(() => Response.json({ provider: "cloudflare", resendKey: null, cloudflare: true, from: "old@example.com" }));
     serve(start, { keyForgotten: forgot.answered });
     const { user, unmount, onAccountChanged, onFromSaved, onSaved } = showSettings(start);
+    await waitForResendDomains();
+
     await user.click(choice("Cloudflare Email Service"));
     await user.clear(fromField());
     await user.type(fromField(), "new@example.com");
@@ -697,7 +998,7 @@ describe("Sending email", () => {
     await waitFor(() => expect(onFromSaved).toHaveBeenCalledWith("new@example.com"));
     expect(onAccountChanged).toHaveBeenCalledWith(EMBER);
     expect(onSaved).not.toHaveBeenCalled();
-    expect(asked().filter(([req]) => req !== "POST /api/account/sending_domain_checks")).toEqual([
+    expect(asked().filter(([req]) => !["GET /api/account/resend_domains", "POST /api/account/sending_domain_checks"].includes(String(req)))).toEqual([
       ["DELETE /api/account/resend_api_key", undefined],
       ["PATCH /api/account", { emailFrom: "new@example.com" }],
     ]);

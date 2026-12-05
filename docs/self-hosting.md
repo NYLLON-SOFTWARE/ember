@@ -686,26 +686,37 @@ Ember sends email with [Resend](https://resend.com), with an API key an administ
 with [Cloudflare Email Service](https://developers.cloudflare.com/email-service/), which wrangler.jsonc
 binds as `EMAIL`. Under **Email** in Admin (`/account/edit#email-settings`), an administrator picks
 either provider, enters its settings and the From address Ember's email comes from (under the
-community's name unless it names another), and clicks **Save changes** directly on the page. Once
-saved, **Send me a test email** sends a test email to the administrator's own address to verify
-delivery, and **Stop sending email** clears the From address, stopping Ember from emailing anything
-until a From address is saved again (without forgetting a saved Resend API key). While Ember can't
-send email, Membership's Email domain, Invite by email and Memberful cards link directly to **Email**
-in Admin.
+community's name unless it names another), and clicks **Save changes** directly on the page. For
+either provider, **Onboard your agent to use Resend** / **Onboard your agent to use Cloudflare**
+copies a prompt that points an AI coding or browser agent to
+[`docs/agent-setup/resend-email.md`](agent-setup/resend-email.md) or
+[`docs/agent-setup/cloudflare-email.md`](agent-setup/cloudflare-email.md), and **Manual setup
+instructions** opens the step-by-step instructions in a dialog. Once saved, **Send me a test email**
+sends a test email to the administrator's own address to verify delivery, and **Stop sending email**
+clears the From address, stopping Ember from emailing anything until a From address is saved again
+(without forgetting a saved Resend API key). While Ember can't send email, Membership's Email domain,
+Invite by email and Memberful cards link directly to **Email** in Admin.
 
 With Resend, which sends 3,000 emails a month, at most 100 a day, for free, on Workers Free too:
 
 1. Under Domains in Resend, add the domain to send from, and the DNS records it gives, until Resend
    says it's verified.
-2. Under API Keys, create a key with Sending access, and paste it into the API key field under
-   **Email** in Admin. Ember asks Resend whether it takes the key, then keeps it in the workspace's
-   settings encrypted with AES-GCM under a key derived from `SESSION_SECRET`, so a copy of the
-   database alone doesn't give it away. Once saved, updating the From address or other settings
-   keeps the existing key without needing to enter it again; pasting a new key replaces it. A new
-   `SESSION_SECRET` leaves it unreadable until an administrator pastes it again.
+2. Under API Keys, create a key with **Full access**, and paste it into the **API key** field under
+   **Email** in Admin. Ember needs Full access so it can query Resend's `GET /domains` to load and
+   enforce verified sending domains (Resend answers `401 restricted_api_key` to Sending-only keys,
+   which Ember refuses). Ember checks the key with Resend, then keeps it in the workspace's settings
+   encrypted with AES-GCM under a key derived from `SESSION_SECRET`, so a copy of the database alone
+   doesn't give it away. Once saved, a green active-key indicator beside the **API key** label shows
+   that Ember has a key; updating the From address or other settings keeps it without needing to enter
+   it again, and pasting a new key replaces it. A new `SESSION_SECRET` leaves it unreadable until an
+   administrator pastes it again.
+3. Under **From**, enter the mailbox local-part and pick a verified domain from the list (with an
+   optional custom sender name). Ember blocks unverified domains both in the Email tab's domain picker
+   and on the Worker when saving, and **Refresh domains** reloads the verified list from Resend.
 
-A Worker can have the key as a secret instead, which takes the place of one pasted in, leaving only
-the From address to edit under **Email** in Admin:
+A Worker can have a Full access key as a secret instead, which takes the place of one pasted in,
+leaving only the From address (restricted to domains verified in Resend) to edit under **Email** in
+Admin:
 
 ```sh
 pnpm exec wrangler secret put RESEND_API_KEY     # add --name <worker> for a Worker not named in wrangler.jsonc
@@ -1888,11 +1899,13 @@ What a self-hoster should know, beyond keeping the setup password and link to th
   filling the free plan. The join link has no limits, since its secrecy is the gate: regenerate it
   if it gets out.
 - A Resend API key pasted under Email in Admin is kept encrypted, and never shown again, even to
-  administrators: the Email tab says only that Ember has one. Make it a key with Sending access, as Resend
-  suggests, so that one that got out could do no more than send email. A Turnstile secret key given in
-  Set up Turnstile, an API token given in Set up Ember AI, an SFU app's secret given in Set up
-  huddles, and a Memberful app's secret and API key and its webhook's secret key given in Set up
-  Memberful, are kept the same way.
+  administrators: the Email tab shows only a green active-key indicator beside the API key label.
+  Ember requires a key with Full access so it can query Resend's `GET /domains` and restrict the From
+  address to domains verified in Resend (Resend refuses `GET /domains` with `401 restricted_api_key`
+  for Sending-only keys), so keep the key dedicated to Ember and rotate it in Resend if it is ever
+  exposed. A Turnstile secret key given in Set up Turnstile, an API token given in Set up Ember AI,
+  an SFU app's secret given in Set up huddles, and a Memberful app's secret and API key and its
+  webhook's secret key given in Set up Memberful, are kept the same way.
 - A code to reset a password goes to the account's email address, so whoever reads mail there can
   take the account over, as on most sites. Nobody checks an address is its owner's when someone
   joins, unless they join with an invitation or Email domain, so someone could join with another

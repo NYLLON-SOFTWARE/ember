@@ -977,10 +977,22 @@ export function resendApiKeyOf(text: string): string | null {
   return apiKey.length <= MAX_RESEND_API_KEY_LENGTH && /^re_[\x21-\x7e]+$/.test(apiKey) ? apiKey : null;
 }
 
-/** What `PUT /api/account/resend_api_key` gives Ember, as Admin's Email tab sends it: `{ apiKey }`, or why it can't be one. */
+/** What `PUT /api/account/resend_api_key` and `POST /api/account/resend_domains` give Ember, as Admin's Email tab sends it: `{ apiKey }`, or why it can't be one. */
 export function parseResendApiKey(data: unknown): { apiKey: string } | string {
   const apiKey = isJsonObject(data) && typeof data.apiKey === "string" ? resendApiKeyOf(data.apiKey) : null;
   return apiKey === null ? RESEND_API_KEY_REFUSED : { apiKey };
+}
+
+/** A sending domain in a Resend account, as Resend's GET /domains lists it. */
+export interface ResendDomain {
+  name: string;
+  status: string;
+}
+
+/** What GET/POST /api/account/resend_domains answers: the account's Resend domains, or restricted: true for a Sending-only key. */
+export interface ResendDomains {
+  domains: ResendDomain[];
+  restricted: boolean;
 }
 
 /** What `POST /api/account/test_email` answers once it has sent a test email: the address it went to, the administrator's own. */

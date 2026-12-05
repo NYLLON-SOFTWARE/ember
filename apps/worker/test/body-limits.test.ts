@@ -67,6 +67,7 @@ function jsonRoutes({ ada, bot, room, joinCode }: Ember): Route[] {
     ["PATCH", "/api/account", signedIn],
     ["PATCH", "/api/account/custom_styles", signedIn],
     ["PUT", "/api/account/resend_api_key", signedIn],
+    ["POST", "/api/account/resend_domains", signedIn],
     ["PUT", "/api/account/turnstile_keys", signedIn],
     ["PUT", "/api/account/room_order", signedIn],
     ["POST", "/api/account/sections", signedIn],

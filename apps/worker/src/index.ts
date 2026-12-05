@@ -37,6 +37,7 @@ import {
   isReservedName,
   isRoomId,
   isSectionId,
+  mailboxOf,
   MAX_SECTIONS,
   NOT_A_LISTENER,
   notTakingDirects,
@@ -93,6 +94,7 @@ import {
   type PersonAnswer,
   type ProfileAnswer,
   type ReleaseCheck,
+  type ResendDomains,
   type RoomId,
   type RoomSettings,
   type SavedRoomLayout,
@@ -202,7 +204,7 @@ import { forgetHuddleRelay, forgetHuddles, saveHuddleRelay, saveHuddles } from "
 import { finishSsoSignIn, forgetSso, saveSso, ssoBackchannelLogout, ssoConnectionFor, ssoRefusal, startSsoSignIn } from "./sso";
 import { invite, lookUpEmailLink, resendInvitation, revokeInvitation } from "./invitations";
 import { askForEmailLink, emailSignUpPage, invitationPage, join, joinCodeOf, joinPage, joinWithEmailLink, signUp, signUpPage } from "./join";
-import { checkResendApiKey } from "./mail";
+import { checkResendApiKey, listResendDomains, type KeyRefusal } from "./mail";
 import { manifest, manifestFormatOf } from "./manifest";
 import {
   finishMemberfulSignIn,
@@ -466,6 +468,40 @@ async function saveResendApiKey(request: Request, env: Env): Promise<Response> {
 }
 
 /**
+ * Lists the sending domains of Ember's active Resend API key, as Admin's Email tab asks, after who's
+ * asking, as changing the workspace does.
+ */
+async function resendDomains(request: Request, env: Env): Promise<Response> {
+  const credentials = await credentialsOf(request, env);
+  const key = credentials && (await workspace(env).resendApiKeyForAdmin(credentials));
+  if (!key) return problem(401, "Not signed in");
+  if (key === "forbidden") return problem(403, "Only administrators can change the workspace");
+  const apiKey = env.RESEND_API_KEY?.trim() || key.apiKey;
+  if (apiKey === null) return problem(422, "No Resend API key is configured.");
+  return resendDomainsAnswer(await listResendDomains(env, apiKey));
+}
+
+/**
+ * Lists the sending domains of the Resend API key an administrator pasted into Admin's Email tab before
+ * saving it, after who's asking, as saving one does.
+ */
+async function checkResendDomains(request: Request, env: Env): Promise<Response> {
+  const credentials = await credentialsOf(request, env);
+  const administrator = credentials && (await workspace(env).canAdminister(credentials));
+  if (!credentials || administrator === null) return problem(401, "Not signed in");
+  if (!administrator) return problem(403, "Only administrators can change the workspace");
+  const key = parseResendApiKey(await jsonBodyOf(request));
+  if (typeof key === "string") return problem(422, key);
+  return resendDomainsAnswer(await listResendDomains(env, key.apiKey));
+}
+
+/** What listing Resend's domains answers: the account's domains, or why Resend refused it. */
+function resendDomainsAnswer(result: ResendDomains | KeyRefusal): Response {
+  if ("refusal" in result) return problem(result.status, result.refusal);
+  return json(result satisfies ResendDomains, { headers: { "Cache-Control": "no-store" } });
+}
+
+/**
  * Checks whether a domain is onboarded to Cloudflare Email Sending, as Admin's Email tab asks once a
  * From address is typed there, after who's asking, as changing the workspace does.
  */
@@ -502,19 +538,59 @@ async function regenerateJoinCode(request: Request, env: Env): Promise<Response>
 }
 
 /**
+ * Refuses `emailFrom` while Ember has an active Resend API key and `emailFrom`'s domain isn't verified in
+ * that Resend account. Checks admin access via `resendApiKeyForAdmin` first so non-admins hear 401/403
+ * without contacting Resend.
+ */
+async function emailFromRefusal(emailFrom: string | null | undefined, env: Env, credentials: Credentials): Promise<KeyRefusal | null> {
+  if (typeof emailFrom !== "string") return null;
+  const key = await workspace(env).resendApiKeyForAdmin(credentials);
+  if (!key || key === "forbidden") return null;
+  const apiKey = env.RESEND_API_KEY?.trim() || key.apiKey;
+  if (apiKey === null) return null;
+  const mailbox = mailboxOf(emailFrom);
+  if (!mailbox) return null;
+  const domain = mailbox.address.slice(mailbox.address.lastIndexOf("@") + 1).toLowerCase();
+  const listed = await listResendDomains(env, apiKey);
+  if ("refusal" in listed) return listed;
+  if (listed.restricted) {
+    return {
+      status: 422,
+      refusal: "This Resend API key only has Sending access. Switch it to Full access under API Keys in Resend, or paste a Full access key, so Ember can verify your sending domain.",
+    };
+  }
+  if (!listed.domains.some((item) => item.name === domain && item.status === "verified")) {
+    return {
+      status: 422,
+      refusal: `${domain} isn't verified in Resend. Verify it under Domains in Resend, or choose a verified domain.`,
+    };
+  }
+  return null;
+}
+
+/**
  * Changes the workspace, as its settings save it. Someone who isn't an administrator hears so before
  * anything they sent is checked. Ember's address can only be the one the request came to, or a custom
  * domain or where a deploy puts Ember while it reaches Ember (`addressRefusal`), Memberful, or its
  * Members only, can only be turned on once Ember has Memberful's keys, single sign-on, or SSO only,
- * once a provider is set up (`ssoRefusal`), and Email domain only with a domain to let in, while Ember
+ * once a provider is set up (`ssoRefusal`), a From address while Resend is active must use a domain
+ * verified in Resend (`emailFromRefusal`), and Email domain only with a domain to let in, while Ember
  * can send email. Turning any of them off always works.
  */
 async function changeAccount(request: Request, env: Env): Promise<Response> {
   const credentials = await credentialsOf(request, env);
   if (!credentials) return problem(401, "Not signed in");
   const changes = parseAccountChanges(await jsonBodyOf(request));
-  const refusal =
-    typeof changes === "string" ? changes : ((await addressRefusal(changes.customDomain, request, env, credentials)) ?? (await memberfulRefusal(changes.settings, env)) ?? (await ssoRefusal(changes.settings, env)));
+  let refusal: KeyRefusal | null = null;
+  if (typeof changes === "string") {
+    refusal = { status: 422, refusal: changes };
+  } else {
+    const precheck =
+      (await addressRefusal(changes.customDomain, request, env, credentials)) ??
+      (await memberfulRefusal(changes.settings, env)) ??
+      (await ssoRefusal(changes.settings, env));
+    refusal = precheck ? { status: 422, refusal: precheck } : await emailFromRefusal(changes.emailFrom, env, credentials);
+  }
   // Changes that are refused change nothing, but who's asking is still checked first.
   const account = await workspace(env).changeAccount(credentials, typeof changes === "string" || refusal ? {} : changes, urlOf(request).host);
   if (!account) return problem(401, "Not signed in");
@@ -523,7 +599,7 @@ async function changeAccount(request: Request, env: Env): Promise<Response> {
   if (account === "sso conflict") return problem(422, OPEN_WITH_SSO);
   if (account === "no email domains") return problem(422, NO_EMAIL_DOMAINS);
   if (account === "no email") return problem(422, EMAIL_DOMAIN_NEEDS_EMAIL);
-  return refusal ? problem(422, refusal) : json({ account });
+  return refusal ? problem(refusal.status, refusal.refusal) : json({ account });
 }
 
 /**
@@ -1660,6 +1736,8 @@ function apiAction(request: Request, env: Env, pathname: string): (() => Respons
   if (pathname === "/api/account/test_email" && request.method === "POST") return () => sendTestEmail(request, env);
   if (pathname === "/api/account/resend_api_key" && request.method === "PUT") return () => saveResendApiKey(request, env);
   if (pathname === "/api/account/resend_api_key" && request.method === "DELETE") return () => forgetResendApiKey(request, env);
+  if (pathname === "/api/account/resend_domains" && request.method === "GET") return () => resendDomains(request, env);
+  if (pathname === "/api/account/resend_domains" && request.method === "POST") return () => checkResendDomains(request, env);
   if (pathname === "/api/account/sending_domain_checks" && request.method === "POST") return () => checkSendingDomain(request, env);
   if (pathname === "/api/account/turnstile_keys" && request.method === "PUT") return () => saveTurnstileKeys(request, env);
   if (pathname === "/api/account/turnstile_keys" && request.method === "DELETE") return () => forgetTurnstileKeys(request, env);
