@@ -418,7 +418,7 @@ Objects, D1 or speed call for something else.
 - **A room's icon is a column of the room**, `rooms.icon` (workspace migration 0009), null for the
   default `#`, read with the room and saved in the same batch as its name and access. Saving the
   icon a room already has leaves `updated_at` alone.
-- **A room's topic is a column of the room**, `rooms.topic` (workspace migration 0096), "" until the
+- **A room's topic is a column of the room**, `rooms.topic` (workspace migration 0098), "" until the
   room's creator or an administrator sets one. It's plain text of at most 250 characters, read with
   the sidebar room and saved in the same update as its name and access. Saving the topic a room
   already has leaves `updated_at` alone. Whitespace alone clears it. A direct message has none, and
