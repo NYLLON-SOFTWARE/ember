@@ -1,5 +1,6 @@
 import { AVATAR_BOX, AVATAR_TOO_LARGE, isVariable, LOGO_BOXES, LOGO_TOO_LARGE, MAX_AVATAR_SIZE, MAX_LOGO_SIZE } from "@ember/protocol";
 import { base36 } from "../ids";
+import type { FileStore } from "../runtime";
 import { sanitizedFilename } from "./filename";
 import { imageSize } from "./images";
 import { byMagic, identify } from "./marcel";
@@ -131,7 +132,7 @@ async function variantOf(sent: ReturnType<FormData["get"]>, box: number, types: 
 }
 
 /** Has R2 keep `picture` at `key`, its variants beside it, answering it as stored. */
-export async function storePicture(files: R2Bucket, key: string, { file, contentType, variants }: PictureUpload): Promise<StoredPicture> {
+export async function storePicture(files: FileStore, key: string, { file, contentType, variants }: PictureUpload): Promise<StoredPicture> {
   await Promise.all([
     files.put(key, file, { httpMetadata: { contentType } }),
     ...variants.map(({ box, bytes, contentType }) => files.put(variantKey(key, box), bytes, { httpMetadata: { contentType } })),

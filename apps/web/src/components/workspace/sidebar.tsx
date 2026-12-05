@@ -21,9 +21,9 @@ import { PausedMark } from "./paused-mark";
 import { OpenSearchContext } from "./search-box";
 import { UserAvatar } from "./user-avatar";
 
-/** A row of the list, a room's or a DM's. */
+/** A row of the list, a room's or a DM's: 28px tall, with 15px words, one under another, as Slack's are, and 44px for fingers. */
 const ROW =
-  "flex min-h-9 items-center gap-2.5 rounded-lg px-[9px] py-[7px] text-sm leading-[22px] text-foreground no-underline touch:min-h-11 hover:bg-hover aria-[current=page]:bg-hover aria-[current=page]:font-semibold";
+  "flex min-h-7 items-center gap-2.5 rounded-sm px-[9px] py-[3px] text-[15px] leading-[22px] text-foreground no-underline touch:min-h-11 hover:bg-hover aria-[current=page]:bg-hover aria-[current=page]:font-semibold";
 
 /** A muted row's name, dimmed, as Slack dims a muted channel's, but under the pointer and while it's open. */
 const MUTED = "text-muted-foreground hover:text-foreground aria-[current=page]:text-foreground";
@@ -41,7 +41,7 @@ function DrawerSearchField({ workspaceName }: { workspaceName: string }) {
     <button
       type="button"
       onClick={(event) => openSearch({ opener: event.currentTarget })}
-      className="flex min-h-11 w-full shrink-0 cursor-text items-center gap-2 rounded-[10px] border bg-background px-3 text-start text-base text-muted-foreground md:hidden"
+      className="flex min-h-11 w-full shrink-0 cursor-text items-center gap-2 rounded-[10px] border bg-field px-3 text-start text-base text-muted-foreground md:hidden"
     >
       <NavigationIcon slot="search" size={18} className="size-[18px] shrink-0" />
       <span className="truncate">Search {workspaceName}</span>
@@ -181,6 +181,7 @@ export function Sidebar({
       <a
         key={room.id}
         data-room-id={room.id}
+        data-item
         href={roomPath(room.id)}
         draggable={false}
         aria-current={room.id === currentRoomId ? "page" : undefined}
@@ -215,13 +216,13 @@ export function Sidebar({
     );
   };
   return (
-    <div ref={scrollerRef} className="flex h-full flex-col gap-3.5 overflow-y-auto overflow-x-hidden bg-surface px-3 pt-5 pb-[max(20px,env(safe-area-inset-bottom))] [scrollbar-gutter:stable] narrow:px-2 max-md:gap-4 max-md:px-2.5 max-md:pt-4 max-md:pb-[max(16px,env(safe-area-inset-bottom))]">
-      {/* The workspace's heading, as an hgroup, HTML's element for a heading and its tagline. At 900px and
-          below the drawer's close button sits at the end of the name's row, and the tagline keeps clear of it
-          too. A long name wraps rather than running under the sidebar's edge, and so does a tagline in a
+    <div ref={scrollerRef} data-on-frame className="flex h-full flex-col gap-3.5 overflow-y-auto overflow-x-hidden bg-surface px-2 pt-2.5 pb-[max(20px,env(safe-area-inset-bottom))] md:no-top-bar:pt-5 [scrollbar-gutter:stable] max-md:gap-4 max-md:px-2.5 max-md:pt-4 max-md:pb-[max(16px,env(safe-area-inset-bottom))]">
+      {/* The workspace's heading, as an hgroup, HTML's element for a heading and its tagline, the name 16px in
+          and level with the rail's logo, as Slack's is, its tagline under it. At 900px and below the drawer's
+          close button sits at the end of the name's row, and the tagline keeps clear of it too. A long name wraps rather than running under the sidebar's edge, and so does a tagline in a
           narrower sidebar or wider letters than its length allows for. */}
-      <hgroup className="px-1.5 max-md:pr-10">
-        <h2 className="flex min-h-7 items-center gap-2 text-[17px] leading-6 font-[650] wrap-anywhere">{workspaceName}</h2>
+      <hgroup className="px-2 max-md:pr-10">
+        <h2 className="flex min-h-7 items-center gap-2 text-[18px] leading-6 font-extrabold wrap-anywhere">{workspaceName}</h2>
         {tagline && <p className="text-[13px] leading-[18px] text-muted-foreground wrap-anywhere">{tagline}</p>}
       </hgroup>
       <DrawerSearchField workspaceName={workspaceName} />
@@ -238,7 +239,7 @@ export function Sidebar({
         <span id={mutedId} hidden>
           Muted
         </span>
-        <div ref={listRef} {...listProps} className={cn("flex flex-col gap-[3px]", moving && "select-none")}>
+        <div ref={listRef} {...listProps} className={cn("flex flex-col", moving && "select-none")}>
           {grouped.loose.map((room) => roomRow(room))}
           {grouped.sections.map(({ section, rooms }) => {
             const isFolded = folded.has(section.id);
@@ -257,8 +258,8 @@ export function Sidebar({
         </p>
       </section>
 
-      <section aria-labelledby="directs-heading" className="flex flex-col gap-[3px]">
-        <div className="mb-[5px] flex items-center gap-2 px-[9px] text-xs font-medium text-muted-foreground">
+      <section aria-labelledby="directs-heading" className="flex flex-col">
+        <div className="mb-2 flex items-center gap-2 px-[9px] text-xs font-medium text-muted-foreground">
           <h3 id="directs-heading">DMs</h3>
           <a
             href={NEW_DIRECT_PATH}
@@ -307,7 +308,7 @@ interface SectionRoomsProps {
 function SectionRooms({ section, folded, onFold, children }: SectionRoomsProps) {
   const nameId = useId();
   return (
-    <div role="group" aria-labelledby={nameId} className="mt-3 flex flex-col gap-[3px] first:mt-0">
+    <div role="group" aria-labelledby={nameId} className="mt-3 flex flex-col first:mt-0">
       <h3>
         <button
           type="button"
@@ -335,6 +336,7 @@ function HuddlesRow({ current, goingOn }: { current: boolean; goingOn: number })
   return (
     <PageLink
       href={HUDDLES_PATH}
+      data-item
       aria-current={current ? "page" : undefined}
       // Named in one piece with its count, which is hidden, since a number alone says nothing of what it counts.
       aria-label={goingOn > 0 ? `Huddles, ${goingOn} happening now` : undefined}
@@ -368,7 +370,7 @@ function AgentsRow({ count, open, onOpen }: { count: number; open: boolean; onOp
         aria-haspopup="dialog"
         aria-expanded={open}
         onClick={(event) => onOpen(event.currentTarget)}
-        className="flex min-h-7 w-full cursor-pointer items-center gap-2 rounded-lg px-[9px] text-start text-xs font-medium text-muted-foreground touch:min-h-11 hover:bg-hover hover:text-foreground aria-expanded:bg-hover aria-expanded:text-foreground"
+        className="flex min-h-7 w-full cursor-pointer items-center gap-2 rounded-sm px-[9px] text-start text-xs font-medium text-muted-foreground touch:min-h-11 hover:bg-hover hover:text-foreground aria-expanded:bg-hover aria-expanded:text-foreground"
       >
         <span>Available Agents</span>
         <span aria-hidden="true" className="grid h-[18px] min-w-[18px] place-items-center rounded-full bg-foreground/8 px-1.5 text-[11px] leading-none font-semibold tabular-nums text-message-muted">
@@ -435,12 +437,12 @@ interface DirectRowProps {
 
 /**
  * A DM's row: the avatar of the one other person in it, with whether they're active or away, and a
- * half-moon for the dot while they've paused their notifications, or of up to four in a group, at 24px or
- * 14px each, then their names, or yours in a DM with yourself, and the agent badge in a DM with an AI
- * agent alone. It ends with who's in its huddle while one is going on, as a room's does, and one marked
- * unread with how many messages it counts, or a dot for one the server didn't count. Muted, it's dimmed,
- * its avatars too, and never bold, as a room's row is. Its presence, pause, count and being muted are said
- * to screen readers too.
+ * half-moon for the dot while they've paused their notifications, or of up to four in a group, at 20px or
+ * 12px each, which keeps the row 28px tall as a room's is, or 24px or 14px for fingers, then their names,
+ * or yours in a DM with yourself, and the agent badge in a DM with an AI agent alone. It ends with who's in
+ * its huddle while one is going on, as a room's does, and one marked unread with how many messages it
+ * counts, or a dot for one the server didn't count. Muted, it's dimmed, its avatars too, and never bold, as
+ * a room's row is. Its presence, pause, count and being muted are said to screen readers too.
  */
 function DirectRow({ room, meId, current, unreadId, mutedId, huddle, onClick }: DirectRowProps) {
   const nameOf = useNameOf();
@@ -461,26 +463,28 @@ function DirectRow({ room, meId, current, unreadId, mutedId, huddle, onClick }: 
     <>
       <a
         href={roomPath(room.id)}
+        data-item
         aria-current={current ? "page" : undefined}
         aria-describedby={described || undefined}
         onClick={onClick}
         className={cn(ROW, "group", mutedId ? MUTED : unreadId && "font-[650]")}
       >
         {members.length > 1 ? (
-          // Campfire's `.avatar__group` (avatars.css): two to a row, centered on the 24px a single avatar takes.
-          <span aria-hidden="true" className={cn("grid size-6 shrink-0 grid-cols-2 grid-rows-[min-content] place-content-center gap-px", mutedId && MUTED_FACES)}>
+          // Campfire's `.avatar__group` (avatars.css): two to a row, centered on the 20px a single avatar takes,
+          // each round at its full size, as columns sized to them keep it.
+          <span aria-hidden="true" className={cn("grid size-5 shrink-0 grid-cols-[repeat(2,min-content)] grid-rows-[min-content] place-content-center gap-px touch:size-6", mutedId && MUTED_FACES)}>
             {members.slice(0, MAX_FACES).map((member) => (
-              <UserAvatar key={member.id} user={member} className="size-3.5" />
+              <UserAvatar key={member.id} user={member} className="size-3 max-w-none touch:size-3.5" />
             ))}
           </span>
         ) : (
           members.map((member) => (
-            <span key={member.id} className={cn("relative shrink-0", mutedId && MUTED_FACES)}>
-              <UserAvatar user={member} className="size-6" />
+            <span key={member.id} className={cn("relative flex shrink-0", mutedId && MUTED_FACES)}>
+              <UserAvatar user={member} className="size-5 touch:size-6" />
               {paused ? (
                 <PausedMark
                   presence={presence}
-                  className="-right-1 -bottom-1 size-3.5 ring-2 ring-surface group-hover:ring-hover group-aria-[current=page]:ring-hover"
+                  className="-right-1 -bottom-1 size-3 ring-2 ring-surface group-hover:ring-hover group-aria-[current=page]:ring-hover touch:size-3.5"
                 />
               ) : (
                 presence && <PresenceDot presence={presence} />
@@ -528,7 +532,7 @@ function PresenceDot({ presence }: { presence: Presence }) {
       aria-hidden="true"
       data-presence={presence}
       className={cn(
-        "absolute -right-0.5 -bottom-0.5 size-2.5 rounded-full ring-2 ring-surface group-hover:ring-hover group-aria-[current=page]:ring-hover",
+        "absolute -right-0.5 -bottom-0.5 size-2 rounded-full ring-2 ring-surface group-hover:ring-hover group-aria-[current=page]:ring-hover touch:size-2.5",
         presence === "active" ? "bg-positive" : "border-[1.5px] border-muted-foreground bg-surface group-hover:bg-hover group-aria-[current=page]:bg-hover",
       )}
     />
@@ -539,10 +543,10 @@ function PresenceDot({ presence }: { presence: Presence }) {
 const COUNT = "inline-flex h-[18px] min-w-[18px] shrink-0 items-center justify-center rounded-full px-[5px] text-[11px] leading-none font-semibold tabular-nums";
 const shownCount = (count: number) => (count > 99 ? "99+" : count);
 
-/** How many messages have come in a DM since it was marked unread, on an ink pill, as the rail's Activity counts. */
+/** How many messages have come in a DM since it was marked unread, on a pill in the theme's badge colors, as the rail's Activity counts. */
 function UnreadCount({ count }: { count: number }) {
   return (
-    <span aria-hidden="true" className={cn(COUNT, "bg-foreground text-background")}>
+    <span aria-hidden="true" className={cn(COUNT, "bg-badge text-badge-foreground")}>
       {shownCount(count)}
     </span>
   );

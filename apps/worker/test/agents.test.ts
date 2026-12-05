@@ -35,7 +35,7 @@ import { agentAnsweredUnsearched } from "../src/assistant/agents";
 import type { Db, Statement } from "../src/db";
 import type { Workspace } from "../src/workspace";
 import notFoundPage from "../../web/public/404.html";
-import { agentWithKeptModel, api, apiWith, builtPages, cookieOf, createRoom, freshDeploy, openWorkspaceSocket, origin, recordedImage, shown, workspaceSql, workspaceStub, type KeptModel, type Session, type WorkspaceSocket } from "./support";
+import { agentWithKeptModel, api, apiWith, builtPages, cookieOf, createRoom, freshDeploy, openWorkspaceSocket, origin, recordedImage, shown, withoutWelcomes, workspaceSql, workspaceStub, type KeptModel, type Session, type WorkspaceSocket } from "./support";
 
 // The AI agents administrators make beside @ember on the AI assistant tab, each a bot without a key that
 // answers with its own instructions and model, and the instructions administrators add to @ember's own.
@@ -162,6 +162,7 @@ async function setUp(): Promise<Session> {
   expect(response.status).toBe(201);
   const administrator = { user: shown(((await response.json()) as NewWorkspace).user), cookie: cookieOf(response) };
   await turnOn(administrator);
+  await withoutWelcomes(administrator);
   asked.length = 0;
   return administrator;
 }

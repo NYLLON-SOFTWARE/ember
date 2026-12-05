@@ -10,6 +10,7 @@ import {
   type AccountChanges,
   type AccountDeletion,
   type Bootstrap,
+  type Me,
   type Message,
   type ProfileChanges,
   type WorkspaceSettings,
@@ -38,7 +39,7 @@ const EMAIL_LINK_TOKEN = "Gr-_em".repeat(7) + "D";
 /** Where joining with Ada's email address sends the browser. */
 const ADA_SIGNS_IN = "/session/new?email_address=ada%40example.com";
 /** The workspace as it's set up. */
-const EMBER: Account = { name: "Ember", tagline: "", hideTranslationButtons: true, customStyles: "", restrictRoomCreation: false, restrictChannelMentions: false, restrictEveryoneMention: false, warnBeforeNotifying: true, logo: null, customDomain: null, joinLink: true, openSignUp: false, memberfulJoin: false, memberfulSignIn: false, ssoJoin: false, ssoSignIn: false, emailDomainSignUp: false, emailDomains: [], navigationIcons: {}, huddles: false, huddleCameras: true, huddleScreens: true, huddleVideo: "hd" };
+const EMBER: Account = { name: "Ember", tagline: "", hideTranslationButtons: true, customStyles: "", restrictRoomCreation: false, restrictChannelMentions: false, restrictEveryoneMention: false, warnBeforeNotifying: true, joinMessages: true, logo: null, customDomain: null, joinLink: true, openSignUp: false, memberfulJoin: false, memberfulSignIn: false, ssoJoin: false, ssoSignIn: false, emailDomainSignUp: false, emailDomains: [], navigationIcons: {}, huddles: false, huddleCameras: true, huddleScreens: true, huddleVideo: "hd", theme: "ember" };
 /** What the deployment's Set up Ember form suggests. */
 const PLACEHOLDERS = { name: "Grace Hopper", emailAddress: "grace@example.com" };
 const general = { id: "general", name: "general", kind: "open", icon: null };
@@ -97,7 +98,7 @@ class WorkspaceSocket extends QuietSocket {
     this.onmessage?.({ data: JSON.stringify(frame) });
   }
 
-  welcome(you: typeof ada, account = EMBER) {
+  welcome(you: Me, account = EMBER) {
     this.readyState = WorkspaceSocket.OPEN;
     this.onopen?.();
     this.receive({ type: "welcome", you, account });
@@ -1370,6 +1371,50 @@ describe("Light, dark or system appearance", () => {
     expect(isDark()).toBe(false);
     act(() => setPrefersDark(true));
     expect(isDark()).toBe(true);
+  });
+});
+
+describe("Themes", () => {
+  const shown = () => document.documentElement.dataset.theme ?? "basic";
+
+  it("shows the workspace's theme before anyone signs in, keeping it for this browser's next page", async () => {
+    serve({ signedIn: false, account: { ...EMBER, theme: "dusk" } });
+    render(<App />);
+    await signInPage();
+    expect(shown()).toBe("dusk");
+    expect(JSON.parse(localStorage.getItem("ember:theme")!)).toMatchObject({ theme: "dusk" });
+  });
+
+  it("shows Ember for a workspace an older Worker tells of, which says nothing of themes", async () => {
+    const { theme: _, ...unthemed } = EMBER;
+    serve({ signedIn: false, account: unthemed as Account });
+    document.documentElement.dataset.theme = "dusk";
+    render(<App />);
+    await signInPage();
+    expect(shown()).toBe("ember");
+  });
+
+  it("shows the theme someone chose over the workspace's, following each as the workspace socket says they change", async () => {
+    WorkspaceSocket.all = [];
+    vi.stubGlobal("WebSocket", WorkspaceSocket);
+    serve({ signedIn: true, account: { ...EMBER, theme: "lagoon" } });
+    render(<App />);
+    await roomHeading();
+    expect(shown()).toBe("lagoon");
+    await waitFor(() => expect(WorkspaceSocket.all).toHaveLength(1));
+    const socket = WorkspaceSocket.all[0]!;
+
+    // Chosen in another tab while this one was without its socket.
+    act(() => socket.welcome({ ...ada, theme: "neon" }, { ...EMBER, theme: "lagoon" }));
+    expect(shown()).toBe("neon");
+    // An administrator's change to the workspace's leaves it hers.
+    act(() => socket.receive({ type: "account.updated", account: { ...EMBER, theme: "moss" } }));
+    expect(shown()).toBe("neon");
+    // Back to the workspace's, which she follows from then.
+    act(() => socket.receive({ type: "theme.changed", theme: null }));
+    expect(shown()).toBe("moss");
+    act(() => socket.receive({ type: "account.updated", account: { ...EMBER, theme: "basic" } }));
+    expect(shown()).toBe("basic");
   });
 });
 

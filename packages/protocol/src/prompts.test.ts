@@ -79,6 +79,10 @@ describe("What @ember and the agents are told", () => {
     expect(CARDS_PROMPT.length).toBeLessThan(5_500);
   });
 
+  it("has nothing written after a card's closing fence, as a model citing its sources there would, but its sources cited in the card", () => {
+    expect(CARDS_PROMPT).toContain("Write nothing after the block's closing ```, not even a citation: cite a card's sources in a line of context in it.");
+  });
+
   it("has a card made whenever someone asks for one, saying what's missing rather than leaving it out", () => {
     expect(CARDS_PROMPT).toContain("Answer with a card whenever someone asks for one, and when they should take something in at a glance");
     expect(CARDS_PROMPT).toContain("Asked for a card when you couldn't find all it should show, still make it: show what you did find, and say in it what you couldn't.");

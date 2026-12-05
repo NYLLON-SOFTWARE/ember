@@ -29,10 +29,10 @@ schema is in `apps/worker/search-migrations/`, which only the index applies, lis
 `SEARCH_MIGRATIONS`.
 
 So far rooms keep `messages`, `boosts`, `revocations`, `room_events`, `unindexed_messages`,
-`message_deletions`, `blobs`, `waiting_calls` and `scheduled_messages`, the Workspace keeps `accounts`, `users`, `sessions`, `session_addresses`, `identities`,
+`message_deletions`, `blobs`, `waiting_calls`, `scheduled_messages` and `join_lines`, the Workspace keeps `accounts`, `users`, `sessions`, `session_addresses`, `identities`,
 `pending_identities`, `membership_checks`, `membership_catch_ups`, `push_subscriptions`, `webhooks`,
 `bans`, `email_links`, `email_link_requests`, `password_resets`, `memberful_codes`, `memberful_connection_codes`, `searches`, `recent_searches`, `rooms`, `sections`,
-`memberships`, `favorites`, `blocks`, `reports`, `pending_revocations`, `pending_purges`, `pending_reindexes`, `pending_readers`,
+`memberships`, `favorites`, `blocks`, `reports`, `pending_revocations`, `pending_purges`, `pending_reindexes`, `pending_readers`, `pending_join_lines`,
 `deleted_rooms`, `apps`, `app_sign_ins`, `own_app_sign_ins`, `agent_tools`, `outside_clients`, `outside_connections` and `outside_spent_tokens`, and the search index keeps `search_messages`, `search_mentions`, `search_rooms`, `search_keys`, `search_readers`, `search_rekeys` and the
 FTS5 table `search_index`. A room's id also
 names its Durable Object, and the Worker asks the Workspace whether someone is a member before it
@@ -418,7 +418,7 @@ Objects, D1 or speed call for something else.
 - **A room's icon is a column of the room**, `rooms.icon` (workspace migration 0009), null for the
   default `#`, read with the room and saved in the same batch as its name and access. Saving the
   icon a room already has leaves `updated_at` alone.
-- **A room's topic is a column of the room**, `rooms.topic` (workspace migration 0093), "" until the
+- **A room's topic is a column of the room**, `rooms.topic` (workspace migration 0096), "" until the
   room's creator or an administrator sets one. It's plain text of at most 250 characters, read with
   the sidebar room and saved in the same update as its name and access. Saving the topic a room
   already has leaves `updated_at` alone. Whitespace alone clears it. A direct message has none, and
@@ -579,6 +579,14 @@ Objects, D1 or speed call for something else.
   switch names, keeps the rest, and returns all three, which the Workspace tells that person's
   tabs, one change at a time, so that the last a tab hears of is the last kept. Deleting an account
   puts all three back to 1, with the rest of the person's picks.
+- **Someone's theme is a column of the person, and the workspace's is a setting.** `users.theme`
+  (workspace migration 0093) is the theme they chose on their profile, or null while they see the
+  workspace's, which `accounts.settings` keeps as `ember_theme` once an administrator chooses it. Until
+  then it reads as Ember's, in a workspace set up before themes too, so nothing needs migrating. The
+  statement that reads a session reads the theme with the person's name and role, so
+  it costs no statement more, and one `UPDATE ... RETURNING` saves a choice, which the Workspace tells
+  that person's tabs, one change at a time. A theme Ember no longer has reads as none. Deleting an
+  account clears it.
 - **A pause of someone's notifications is a column of the person.** `users.notifications_paused_until`
   (workspace migration 0086) is when their pause ends, as an ISO 8601 time in UTC, which the browser
   works out, since Ember keeps nobody's time zone, or null while they've paused none. The queries
@@ -601,6 +609,26 @@ Objects, D1 or speed call for something else.
   so its timeline opens with their having joined. The batch that adds them adds the DMs and puts both
   people in each from one JSON list read with `json_each`, so it binds the same few values however
   many people there are, though it writes a room and two memberships, and their indexes, for each.
+- **Someone's join lines are queued in the batch that puts them in a room.** As Slack says who joins a
+  channel, a room shows a line as someone joins it, which is a row of `messages` in their name with
+  `messages.joined` set (room migration 0094), as a huddle's message is a row with `huddle`. The
+  statement that puts someone in rooms, as they join the workspace or a private room's settings add
+  them, is followed in its batch by one that queues a `pending_join_lines` row (workspace migration
+  0095) for each room it put them in that's to show it, read from the memberships it just wrote,
+  which have the batch's time, so it binds the same few values however many rooms there are. Show a
+  message when people join rooms off leaves out open rooms of more than 20 people, which a subquery
+  counts no further than the 21st membership. The Workspace's alarm sends each room its own, as it
+  sends revocations, reading each room's lines again through the memberships' primary key as that
+  room's turn comes, and drops any whose person has left the room or stopped being active since. Each
+  outbox row's id is `AUTOINCREMENT`, as a `pending_purges` row's is, since the alarm settles the rows
+  it sent by id once their rooms answer, and deleting a room deletes its rows meanwhile. The room
+  records each line it writes in `join_lines` (room migration 0094), by whom and when they joined,
+  its primary key, in the line's batch, and keeps the record once the line is deleted, so a line sent
+  again, as one is when the room's answer was lost, is written once, and a deleted one isn't written
+  again. Deleting the room forgets its record, and deleting an account the record of that person's
+  lines. A line takes the room's next `change_seq`, so a tab that connects again catches up on it,
+  but it has no `room_events` row and isn't logged for the search index: it marks no room unread,
+  reaches no push or webhook, and isn't found by a search.
 - **A DM's place is the time of its latest message, which the Workspace writes as it applies it.**
   The Workspace keeps when a DM's latest message came in `rooms.last_message_at` (workspace
   migration 0017), set by the statement that records the events a room sent (`applied_seq`, below)

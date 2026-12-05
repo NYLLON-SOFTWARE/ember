@@ -207,13 +207,15 @@ export function RoomSettingsPage({ roomId, access, me, askForRoom, onMissing, on
   };
 
   /**
-   * Once the unsaved changes dialog has saved the room with a new section and the page stays, as it does
-   * when signing out fails, the section shows by its name, as the menu then lists it, rather than as one
-   * still to make: the settings load again for it, since what saving answers is the room alone.
+   * Once the unsaved changes dialog has saved the room and the page stays, as it does when signing out
+   * fails, the settings load again for what saving changed that its answer, the room alone, doesn't say:
+   * a new section shows by its name, as the menu then lists it, rather than as one still to make, and the
+   * AI agents to pick are those that can be in the room's conversation as the room is now, since that
+   * depends on who's in it.
    */
-  const showSectionMade = () => {
-    if (typeof section !== "object" || section === null) return;
-    const made = section;
+  const showSaved = () => {
+    const made = typeof section === "object" && section !== null ? section : null;
+    if (!made && !settings?.listeners) return;
     const asked = changesStarted.current;
     // Once the room is being saved or deleted again, what these settings say is from before that, and how
     // it goes is that change's to say.
@@ -221,7 +223,8 @@ export function RoomSettingsPage({ roomId, access, me, askForRoom, onMissing, on
     fetchRoomSettings(roomId).then(
       (loaded) => {
         if (outrun()) return;
-        setSettings((settings) => settings && { ...settings, sections: loaded.sections });
+        setSettings((settings) => settings && { ...settings, sections: loaded.sections, ...(loaded.listeners && { listeners: loaded.listeners }) });
+        if (!made) return;
         const sectionId = loaded.section?.id ?? null;
         setSavedSection(sectionId);
         // Unless another has been picked since.
@@ -340,7 +343,7 @@ export function RoomSettingsPage({ roomId, access, me, askForRoom, onMissing, on
           <DeleteButton label={`Delete ${settings.room.name}`} text={settings.room.name} disabled={busy} onClick={() => goOnceConfirmed(CONFIRM_DELETE, deleteRoom)} />
         </Panel>
       )}
-      <UnsavedChanges changed={changed} stays={stays} onSave={send} onStayAfterSave={showSectionMade} form={roomForm} />
+      <UnsavedChanges changed={changed} stays={stays} onSave={send} onStayAfterSave={showSaved} form={roomForm} />
     </SettingsPage>
   );
 }

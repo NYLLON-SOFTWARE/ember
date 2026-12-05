@@ -8,6 +8,7 @@ import {
   type Me,
   type RoomId,
   type SectionId,
+  type ThemeName,
   type User,
   type UserId,
   type WorkspaceClientFrame,
@@ -19,6 +20,7 @@ import type { InvitationsChange } from "@/lib/huddle-invitations";
 import { activeStore, watchUse } from "@/lib/presence";
 import { reconnectingSocket } from "@/lib/reconnecting-socket";
 import { NO_ROOM_LIST, roomListReducer, type RoomAnswer } from "@/lib/room-list";
+import { withTheme } from "@/lib/theme";
 
 /**
  * How long a tab is hidden before showing it loads the sidebar again, as Campfire's
@@ -78,8 +80,8 @@ interface Directory {
 
 const NO_DIRECTORY: Directory = { people: new Map(), reload: async () => {}, update: () => {}, remove: () => {} };
 
-/** Whether `you` and `me` are the same person, as they are now. */
-const isSame = (you: Me, me: Me) => you.id === me.id && you.name === me.name && you.administrator === me.administrator;
+/** Whether `you` and `me` are the same person, as they are now, seeing the same theme. */
+const isSame = (you: Me, me: Me) => you.id === me.id && you.name === me.name && you.administrator === me.administrator && you.theme === me.theme;
 
 /**
  * Someone's sidebar, which loads again each time the tab's workspace socket connects, the first time
@@ -105,7 +107,7 @@ const isSame = (you: Me, me: Me) => you.id === me.id && you.name === me.name && 
  *
  * `onSessionChanged` hears when who the browser's session signs in changes: null once it has expired,
  * whoever another tab signed in as, or `me` as they are now, once they've been made an administrator,
- * say. The people `directory` loads again each time the sidebar does by itself, and hears whoever the
+ * say, or have chosen a theme in another tab. The people `directory` loads again each time the sidebar does by itself, and hears whoever the
  * socket says has changed, or says this person is no longer told of, as an AI agent kept to
  * administrators' direct messages is. `onAccountChanged` hears the workspace as the socket says it is,
  * each time it connects and whenever an administrator changes it. `onGone` hears of each room the
@@ -139,6 +141,8 @@ export function useSidebar(
   const soundFrames = useRef(0);
   // How many of them have said what became of this person.
   const youFrames = useRef(0);
+  // How many of them have said which theme this person chose.
+  const themeFrames = useRef(0);
   const [huddleChanges, huddlesChanged] = useReducer((heard: number) => heard + 1, 0);
   const [refresh] = useState(() => {
     // The last list the server sent, which it says is still current rather than send again.
@@ -181,7 +185,7 @@ export function useSidebar(
   });
   const changed = useEffectEvent((user: DirectoryUser) => {
     directory.update(user);
-    if (user.id === me.id) signsIn({ id: user.id, name: user.name, administrator: user.role === "administrator" });
+    if (user.id === me.id) signsIn({ ...heard.current, id: user.id, name: user.name, administrator: user.role === "administrator" });
   });
   const hidden = useEffectEvent((userId: UserId) => directory.remove(userId));
   // Whether the list has a section, or has yet to come, and so will.
@@ -208,14 +212,14 @@ export function useSidebar(
       }, Math.random() * RELOAD_SPREAD_MS);
     };
 
-    // What this connection has said changed, the person signed in or the workspace, which can come
-    // before its welcome. The welcome may have read it before that change, so it doesn't undo it. Each
-    // try starts afresh, after a close or a socket that stopped answering alike.
-    let toldOf = { you: false, account: false };
+    // What this connection has said changed, the person signed in, the theme they chose or the
+    // workspace, which can come before its welcome. The welcome may have read it before that change, so
+    // it doesn't undo it. Each try starts afresh, after a close or a socket that stopped answering alike.
+    let toldOf = { you: false, theme: false, account: false };
     // Whether this connection is yet to say who's active, which its first `presence` frame says in full.
     let unheard = true;
     const onConnecting = () => {
-      toldOf = { you: false, account: false };
+      toldOf = { you: false, theme: false, account: false };
       unheard = true;
     };
 
@@ -243,7 +247,12 @@ export function useSidebar(
           workspace.connected();
           workspace.send({ type: "presence.active", active: use.inUse() });
           tellVisibility();
-          if (!toldOf.you) signsIn(frame.you);
+          // The theme it says may be newer than the answer to a choice made before it, as with another
+          // chosen in another tab while the socket was down, so that answer is passed over, as after a
+          // theme.changed.
+          if (!toldOf.theme) themeFrames.current++;
+          if (!toldOf.you) signsIn(toldOf.theme ? withTheme(frame.you, heard.current.theme ?? null) : frame.you);
+          else if (!toldOf.theme) signsIn(withTheme(heard.current, frame.you.theme ?? null));
           if (!toldOf.account) accountChanged(frame.account);
           return reload();
         case "room.saved":
@@ -285,6 +294,10 @@ export function useSidebar(
           return changed(frame.user);
         case "user.gone":
           return hidden(frame.userId);
+        case "theme.changed":
+          themeFrames.current++;
+          toldOf.theme = true;
+          return signsIn(withTheme(heard.current, frame.theme));
         case "room.involvement":
           heardOf(frame.roomId);
           return change({ type: "involved", roomId: frame.roomId, involvement: frame.involvement });
@@ -404,5 +417,20 @@ export function useSidebar(
     };
   }, [update]);
 
-  return { list, answered, change, refresh, askForRoom, askForHuddleSounds, askForYou, active, huddleChanges, reportsHeard };
+  /**
+   * Called as this person chooses a theme on their profile: what has the page show the theme the server
+   * answers, unless the workspace socket has said which they chose since, which the answer could undo,
+   * as with another chosen in another tab just after. The socket brings this change too, in its turn.
+   */
+  const askForTheme = useCallback(() => {
+    const asked = themeFrames.current;
+    return (theme: ThemeName | null) => {
+      const you = withTheme(heard.current, theme);
+      if (themeFrames.current !== asked || isSame(you, heard.current)) return;
+      heard.current = you;
+      onSessionChanged(you);
+    };
+  }, [onSessionChanged]);
+
+  return { list, answered, change, refresh, askForRoom, askForHuddleSounds, askForYou, askForTheme, active, huddleChanges, reportsHeard };
 }

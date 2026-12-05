@@ -185,7 +185,7 @@ export function SearchPage({ me, rooms, back, onFailed }: Props) {
           <span className="sr-only">Exit search</span>
         </PageLink>
         {/* Named where the top bar shows the search. */}
-        <h1 className="min-w-0 flex-1 text-[17px] leading-[1.4] font-[650] no-top-bar:sr-only">Search messages</h1>
+        <h1 className="min-w-0 flex-1 text-[18px] leading-[1.4] font-extrabold no-top-bar:sr-only">Search messages</h1>
         {/* The search, which opens the search box to change it, where there's no top bar to show it. */}
         <button
           type="button"

@@ -72,7 +72,7 @@ export function RoomHeader({ room, name, meId, present, status, offline, favorit
         ) : (
           <RoomIcon icon={room.icon} size={22} className="shrink-0 text-[23px] text-muted-foreground" />
         )}
-        <h1 className={cn("truncate text-[17px] leading-[1.4] font-[650] max-md:text-base", topic && "max-w-[50%] shrink-0")}>
+        <h1 className={cn("truncate text-[18px] leading-[1.4] font-extrabold max-md:text-base", topic && "max-w-[50%] shrink-0")}>
           {direct ? (
             <>
               <span className="sr-only">Direct message with</span> {name}

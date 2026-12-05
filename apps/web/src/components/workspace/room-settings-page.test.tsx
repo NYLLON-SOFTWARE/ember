@@ -885,6 +885,32 @@ describe("Pick the AI agent in a room's conversation", () => {
     expect(JSON.parse(last!.body as string)).toEqual({ name: "Leads", icon: "lock", listener: null, kind: "closed", memberIds: [ada.id, linus.id] });
   });
 
+  it("offers the agents that can be in the conversation as the room is once the dialog saved who's in it, should the page stay", async () => {
+    const auditor = { id: "u10", name: "Auditor" };
+    const inLeads: RoomSettings = { ...closedSettings, listeners: [ember, recap], people: [...closedSettings.people, { ...recap, member: true }, { ...auditor, member: false }] };
+    // Saved with Auditor in the room in Recap's place, it's Auditor that can be in its conversation.
+    let settings = inLeads;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (_input, init) => {
+      if (init?.method !== "PATCH") return Response.json(settings);
+      settings = { ...inLeads, listeners: [ember, auditor], people: [...closedSettings.people, { ...recap, member: false }, { ...auditor, member: true }] };
+      return Response.json({ room: leads });
+    });
+    const { user } = showPage(leads);
+    await roomName();
+    await user.click(accessSwitch(recap));
+    await user.click(accessSwitch(auditor));
+    const signOut = vi.fn(async () => false);
+    act(() => leave(signOut));
+    await user.click(await screen.findByRole("button", { name: "Save" }));
+    await waitFor(() => expect(signOut).toHaveBeenCalledOnce());
+    expect(sent()).toEqual({ name: "Leads", icon: "lock", kind: "closed", memberIds: [ada.id, linus.id, auditor.id] });
+
+    await user.click(field());
+    await waitFor(() => expect(screen.getAllByRole("menuitemradio").map((item) => item.textContent)).toEqual(["Nobody", "Ember", "Auditor"]));
+    await user.click(screen.getByRole("menuitemradio", { name: "Auditor" }));
+    expect(field()).toHaveAccessibleDescription(listensIn("Auditor"));
+  });
+
   it("says how to have an agent to pick when the room has none", async () => {
     serve({ ...withListeners(), listeners: [] });
     showPage(design);

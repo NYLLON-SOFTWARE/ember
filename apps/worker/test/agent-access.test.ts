@@ -6,7 +6,7 @@ import { MENTION_CONTENT_TYPE, mentionSgid } from "@ember/richtext";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ANSWERING_AGENT, DIRECT_PEOPLE } from "../src/workspace-store";
 import notFoundPage from "../../web/public/404.html";
-import { agentWithKeptModel, answerWithKeptModel, api, apiWith, builtPages, connect, cookieOf, createRoom, freshDeploy, openWorkspaceSocket, post, roomSql, settle, shown, startDirect, workspaceSql, workspaceStub, type Client, type KeptModel, type Session, type WorkspaceSocket } from "./support";
+import { agentWithKeptModel, answerWithKeptModel, api, apiWith, builtPages, connect, cookieOf, createRoom, freshDeploy, openWorkspaceSocket, post, roomSql, settle, shown, startDirect, withoutWelcomes, workspaceSql, workspaceStub, type Client, type KeptModel, type Session, type WorkspaceSocket } from "./support";
 
 // Who can ask an AI agent, as Admin access on its page sets it: everyone, only administrators, or only
 // administrators in their direct messages with it, when it's in no room and nobody else is told of it.
@@ -70,6 +70,7 @@ async function setUp(): Promise<{ ada: Session; general: RoomId }> {
   internet("Hello, team!");
   const saved = await api("/api/account/assistant", { method: "PUT", headers: { Cookie: ada.cookie }, body: JSON.stringify({ ...SETUP, model: SONNET }) });
   expect(saved.status, await saved.clone().text()).toBe(200);
+  await withoutWelcomes(ada);
   vi.restoreAllMocks();
   await answerWithKeptModel(KEPT_GLM);
   const [{ id: general }] = (await workspaceSql("SELECT id FROM rooms WHERE name = 'general'")) as [{ id: RoomId }];

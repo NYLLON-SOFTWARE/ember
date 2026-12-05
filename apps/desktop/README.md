@@ -58,9 +58,9 @@ Not yet: sharing a screen in a huddle, and links that open the app.
 
 ## Opening a build that isn't signed
 
-Main's Mac app is signed and notarized, once NYLLON LLC's Developer ID is set up
-([Signing the Mac app](#signing-the-mac-app)), and opens as any app from the internet does. No other
-build is, so each system warns before it opens one.
+A Mac app signed and notarized in an approved run from the Actions tab
+([Signing the Mac app](#signing-the-mac-app)), as each published one is, opens as any app from the
+internet does. No other build is signed, so each system warns before it opens one.
 
 - **Mac:** open the `.dmg` and drag Ember into Applications, then open it. The first time, macOS says
   it couldn't verify Ember and doesn't open it. Choose **Done**, open **System Settings**, choose
@@ -124,22 +124,23 @@ function, and the sites' windows', whose bridge the app heeds only from the site
 
 GitHub Actions' **Desktop** workflow type-checks, tests and packages the app on macOS, Windows and
 Linux whenever a pull request changes it, checks that the Mac app starts, and keeps each system's
-packages for a week, to try, never attached to a release. On main, it signs and notarizes the Mac app
-too, and publishes it when it's asked to (below). The **Label** workflow labels a pull request that changes the app alone
-`desktop`, which keeps it out of Ember's release notes.
+packages for a week, to try, never attached to a release. Run from the Actions tab and approved, it
+signs and notarizes main's Mac app too, and publishes it when it's asked to (below). The **Label**
+workflow labels a pull request that changes the app alone `desktop`, which keeps it out of Ember's
+release notes.
 
 ## Signing the Mac app
 
 macOS opens an app from the internet only once it's signed with a Developer ID and notarized by Apple,
-which checks it for malware. The Desktop workflow's **mac-signed** job does both on main, with NYLLON
-LLC's Developer ID: it packages the Mac app signed, with the hardened runtime and sign-ins encrypted,
-has Apple notarize each chip's app, staples the ticket to it so that macOS needn't ask Apple as it
-first opens the app, checks it all with `pnpm check:mac --signed`, and keeps the packages for a week as
-the run's `ember-desktop-macOS-signed` artifact. It runs whenever main's app changes, and from the
-Actions tab (**Desktop**, then **Run workflow**). Its secrets are the `desktop-signing` environment's,
-which only main may use, so no pull request's code runs beside them. Until they're there, the run
-says so and signs nothing. The disk image isn't signed itself, as electron-builder advises: the app
-in it is.
+which checks it for malware. The Desktop workflow's **mac-signed** job does both for main's app, with
+NYLLON LLC's Developer ID: it packages the Mac app signed, with the hardened runtime and sign-ins
+encrypted, has Apple notarize each chip's app, staples the ticket to it so that macOS needn't ask Apple
+as it first opens the app, checks it all with `pnpm check:mac --signed`, and keeps the packages for a
+week as the run's `ember-desktop-macOS-signed` artifact. It runs only when the workflow is run from the
+Actions tab (**Desktop**, then **Run workflow**), once the app's tests pass and one of the
+`desktop-signing` environment's reviewers approves the run, which is what gives it the environment's
+secrets. Only main may use them, so no pull request's code runs beside them, and a run fails while
+any is missing. The disk image isn't signed itself, as electron-builder advises: the app in it is.
 
 Setting it up takes NYLLON LLC's Apple Developer account, whose Account Holder alone can make a
 Developer ID certificate:
@@ -168,15 +169,21 @@ Developer ID certificate:
    service refuse it), download its .p8 file, which Apple offers only once, and note its Key ID and the
    Issuer ID above the list.
 4. **Give them to the workflow.** In this repository's **Settings → Environments**, add one named
-   `desktop-signing`, set its **Deployment branches and tags** to **Selected branches and tags** with
-   `main` alone, and add these environment secrets:
+   `desktop-signing` and set its **Deployment branches and tags** to **Selected branches and tags** with
+   `main` alone. Under **Deployment protection rules**, tick **Required reviewers** and add whoever may
+   approve signing the app, leave **Prevent self-review** unticked, so that they can approve the runs
+   they start, untick **Allow administrators to bypass configured protection rules**, so that nobody
+   else can, and choose **Save protection rules**. Then add these environment secrets:
    - `MAC_CERTIFICATE`: the .p12, in base64, which `base64 -i Certificates.p12 | pbcopy` copies
    - `MAC_CERTIFICATE_PASSWORD`: the .p12's password
    - `APPLE_API_KEY`: the .p8 file's text, `-----BEGIN PRIVATE KEY-----` and all
    - `APPLE_API_KEY_ID`: the key's Key ID
    - `APPLE_API_ISSUER`: the Issuer ID
 
-   Then run the Desktop workflow from the Actions tab, which signs main's app.
+To sign main's app, run the Desktop workflow from the Actions tab (**Desktop**, then **Run workflow**).
+Once the app's tests pass, the run waits for a reviewer: open it, choose **Review deployments**, tick
+`desktop-signing`, and choose **Approve and deploy**. **Reject** ends the run unsigned, as does leaving
+it 30 days.
 
 Notarizing stops whenever the account has a new agreement to accept, which developer.apple.com shows on
 signing in, until the Account Holder accepts it. A Developer ID certificate lasts five years: apps
@@ -187,7 +194,7 @@ signed with it still open after, and a new one goes in `MAC_CERTIFICATE` as the 
 The Mac app is published to Ember's downloads: a Cloudflare R2 bucket of NYLLON LLC's, served at an
 address of its own, such as `https://downloads.nyllon.com`, never on this repository's Releases page.
 The Desktop workflow publishes main's, signed and notarized as above, when it's run from the Actions tab
-(**Desktop**, then **Run workflow**) with **Publish** ticked. Under `ember/mac/`, it puts
+(**Desktop**, then **Run workflow**) with **Publish** ticked and approved. Under `ember/mac/`, it puts
 
 - each chip's zip and disk image, named with the version, such as `Ember-1.0.0-mac-arm64.zip`, with their
   block maps, which let an update download only what's changed;
@@ -199,11 +206,11 @@ Every signed build updates itself from the downloads once the workflow has their
 to try as well as the ones published.
 
 To publish a version, raise `version` in `apps/desktop/package.json` past the one published, such as
-from 1.0.0 to 1.0.1, merge it, and run the workflow with **Publish** ticked. Before it packages anything,
-the run checks that the bucket takes the version, and once it's published, that the downloads' address
-serves it. A version can't be taken back from the copies that have it, so a mistake is mended with a
-later one. A publish that stops partway is finished with a later version too: caches keep a version's
-files as they first were, so the workflow never replaces them.
+from 1.0.0 to 1.0.1, merge it, run the workflow with **Publish** ticked, and approve the run. Before it
+packages anything, the run checks that the bucket takes the version, and once it's published, that the
+downloads' address serves it. A version can't be taken back from the copies that have it, so a mistake
+is mended with a later one. A publish that stops partway is finished with a later version too: caches
+keep a version's files as they first were, so the workflow never replaces them.
 
 Setting it up takes NYLLON LLC's Cloudflare account, the one that holds the domain. A bucket that
 already serves other downloads will do as well, as Ember keeps to `ember/mac/` in it: start at step 3,
@@ -229,7 +236,8 @@ whose names don't change have to be fresh.
    - variables `R2_BUCKET`, the bucket's name, and `DESKTOP_DOWNLOADS_URL`, its address, with no `/` at
      its end, such as `https://downloads.nyllon.com`
 
-   Then run the workflow with **Publish** ticked, which publishes the version in `package.json`.
+   Then run the workflow with **Publish** ticked and approve the run, which publishes the version in
+   `package.json`.
 
 Choose the address and the Apple team once: each copy goes on updating from the address it was
 packaged with, and installs only the versions its own team signed.

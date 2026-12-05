@@ -111,7 +111,12 @@ Realtime SFU (`e2e/tests/workspace-settings/fake-sfu.ts`) passes what each brows
 to the others through a page of its own, so a huddle there is heard and seen for real, each camera
 in whichever of its sizes the room asks for. It answers for Cloudflare's TURN service too, with
 servers at an address where nothing listens, so the spec sees which servers each tab's connections
-go by, and nothing is relayed.
+go by, and nothing is relayed. The ways-to-join spec runs there before the rest, since Ember stops
+anyone signing up without a link once 50 people have joined in the hour, as the other specs' new
+people soon have. First run turns Show a message when people join rooms off on both servers, and
+on the main one signs in 20 people with just a name, so that someone joining with the link puts no
+line in another test's rooms; a spec that looks at join lines uses a private room, or turns the
+switch on while it does.
 
 The features suite (`e2e/tests/features/`) has a spec per area of the app. Each test gets rooms of
 its own, and `members.signIn` opens a browser per person, so tests can chat, react and watch
@@ -170,9 +175,9 @@ The desktop app (`apps/desktop`) isn't part of Ember's releases. It has a versio
 the Label workflow (`.github/workflows/label.yml`) labels a pull request that changes it alone
 `desktop`, which keeps it out of Ember's release notes: label one that changes it and a guide about
 it by hand. Its Mac app, signed and notarized, is published only to Ember's downloads, NYLLON LLC's R2
-bucket, when the Desktop workflow is run to publish it, and updates itself from there
-([Publishing the Mac app](../apps/desktop/README.md#publishing-the-mac-app)). Windows' and Linux's
-aren't signed yet, so nothing offers a download of them, and their only builds are the Desktop
+bucket, when the Desktop workflow is run to publish it and the run is approved, and updates itself
+from there ([Publishing the Mac app](../apps/desktop/README.md#publishing-the-mac-app)). Windows' and
+Linux's aren't signed yet, so nothing offers a download of them, and their only builds are the Desktop
 workflow's, kept a week to try. It's never released on this repository's Releases page, nor are its
 builds attached to one of Ember's: General settings takes the latest release there for Ember's, and
 GitHub makes a newly published release the latest. Its tags, once it has releases,

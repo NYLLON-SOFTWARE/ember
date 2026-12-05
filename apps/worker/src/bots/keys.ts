@@ -2,6 +2,7 @@ import type { RoomId, UserId } from "@ember/protocol";
 import { toHex } from "../encoding";
 import { hmacKey } from "../hmac";
 import { alphanumeric } from "../ids";
+import { timingSafeEqual } from "../runtime";
 
 // Bots' keys, and the ones their webhooks' deliveries carry in their stead.
 
@@ -29,7 +30,7 @@ const encoder = new TextEncoder();
 export function isBotToken(given: string, token: string | null): boolean {
   if (!token) return false;
   const [a, b] = [encoder.encode(given), encoder.encode(token)];
-  return a.length === b.length && crypto.subtle.timingSafeEqual(a, b);
+  return timingSafeEqual(a, b);
 }
 
 /** A bot's webhook as its token is made from: the bot's own token, and the URL the webhook delivers to, saved when. */

@@ -14,6 +14,7 @@ import type { SsoSettings, SsoStatus } from "./sso.ts";
 import { MAX_ID_LENGTH } from "./pages.ts";
 import { MAX_PUSH_ENDPOINT_LENGTH } from "./push.ts";
 import { ROOM_ICON_NAMES } from "./room-icons.ts";
+import { isThemeName, THEME_REFUSED, type ThemeName } from "./themes.ts";
 
 export { ROOM_ICON_NAMES };
 export {
@@ -118,15 +119,21 @@ export {
   MAX_FILE_TYPE_LENGTH,
   MAX_PREVIEW_PIXELS,
   MAX_PREVIEW_SIZE,
+  parseCompleteUpload,
   parseNewUpload,
   PREVIEW_MAX_HEIGHT,
   PREVIEW_MAX_WIDTH,
+  uploadCompletePath,
   uploadPartPath,
   uploadPreviewPath,
   uploadsPath,
   WAVEFORM_LENGTH,
   WAVEFORM_LOUDEST,
   WAVEFORM_REFUSED,
+  type CompleteUpload,
+  type DirectUpload,
+  type DirectUploadPartReceipt,
+  type DirectUploadTarget,
   type NewUpload,
   type StoredFile,
   type Upload,
@@ -185,6 +192,7 @@ export {
   type SavedPushSubscription,
   type SignOut,
 } from "./push.ts";
+export { DEFAULT_THEME, isThemeName, parseThemeChoice, THEME_NAMES, THEME_REFUSED, type ThemeChoice, type ThemeName } from "./themes.ts";
 export { TRANSLATIONS, type TranslationKey } from "./translations.ts";
 export {
   CJK_CHARACTER,
@@ -221,9 +229,13 @@ export interface User {
   name: string;
 }
 
-/** Who's signed in, as the app keeps them: someone, and whether they're one of the workspace's administrators. */
+/**
+ * Who's signed in, as the app keeps them: someone, whether they're one of the workspace's administrators,
+ * and the theme they chose on their profile, which is left out while they see the workspace's.
+ */
 export interface Me extends User {
   administrator: boolean;
+  theme?: ThemeName;
 }
 
 /** What someone is in the workspace: Campfire's user roles (`User::Role`). */
@@ -664,6 +676,13 @@ export interface Account {
    */
   warnBeforeNotifying: boolean;
   /**
+   * Whether every room shows a line when someone joins it (`Message.joined`), as "Show a message when
+   * people join rooms" says, as Slack's Channel Join & Leave Messages does. On until an administrator
+   * turns it off, and then only private rooms, and open ones of `JOIN_LINE_ROOM_SIZE` people or fewer,
+   * show them.
+   */
+  joinMessages: boolean;
+  /**
    * The address of the workspace's logo, which changes whenever the account does, or null while there's
    * none, when pages show Ember's flame.
    */
@@ -749,6 +768,11 @@ export interface Account {
   huddleScreens: boolean;
   /** How sharp cameras and shared screens are in huddles, as the Huddles tab's Video quality says: `DEFAULT_HUDDLE_VIDEO` until an administrator chooses. */
   huddleVideo: HuddleVideoQuality;
+  /**
+   * The theme everyone sees until they choose their own on their profile, and pages show before anyone
+   * signs in, as an administrator chooses it in Custom styles: `DEFAULT_THEME` until one chooses.
+   */
+  theme: ThemeName;
 }
 
 /** What `GET /api/account` answers for workspace settings. */
@@ -800,7 +824,7 @@ export interface WorkspaceSettings {
    * network stand in for the check.
    */
   turnstile: "secret" | "saved" | null;
-  /** How Ember sends email, which Membership's Email card shows administrators. */
+  /** How Ember sends email, which Admin's Email tab shows administrators. */
   email: EmailSettings;
   /** The invitations no one has accepted yet, newest first, for administrators, and none for anyone else. */
   invitations: EmailInvitation[];
@@ -879,7 +903,7 @@ export interface EmailSettings {
   provider: EmailProvider | null;
   /**
    * Where Resend's API key comes from: the deployment's secret `RESEND_API_KEY`, which takes the place
-   * of any other, the one an administrator gave Ember in Membership's Set up email, or null for none.
+   * of any other, the one an administrator gave Ember under Email in Admin, or null for none.
    */
   resendKey: "secret" | "saved" | null;
   /** Whether the Worker has Cloudflare Email Service's `EMAIL` binding, which sends while Ember has no Resend API key. */
@@ -945,7 +969,7 @@ export function parseTurnstileKeysChange(data: unknown): TurnstileKeysChange | {
 }
 
 /** Why Ember can't send email while it has neither a Resend API key nor Cloudflare's binding. */
-export const CANT_SEND_EMAIL = "Ember can't send email yet. An administrator can set it up under Email in Membership.";
+export const CANT_SEND_EMAIL = "Ember can't send email yet. An administrator can set it up under Email in Admin.";
 
 /** The longest Resend API key Ember takes, which goes in a header of each request to Resend. */
 const MAX_RESEND_API_KEY_LENGTH = 256;
@@ -959,7 +983,7 @@ export function resendApiKeyOf(text: string): string | null {
   return apiKey.length <= MAX_RESEND_API_KEY_LENGTH && /^re_[\x21-\x7e]+$/.test(apiKey) ? apiKey : null;
 }
 
-/** What `PUT /api/account/resend_api_key` gives Ember, as Set up email sends it: `{ apiKey }`, or why it can't be one. */
+/** What `PUT /api/account/resend_api_key` gives Ember, as Admin's Email tab sends it: `{ apiKey }`, or why it can't be one. */
 export function parseResendApiKey(data: unknown): { apiKey: string } | string {
   const apiKey = isJsonObject(data) && typeof data.apiKey === "string" ? resendApiKeyOf(data.apiKey) : null;
   return apiKey === null ? RESEND_API_KEY_REFUSED : { apiKey };
@@ -1001,13 +1025,15 @@ export interface NewJoinCode {
  * its settings, huddles' video quality, its custom domain, which can only be the address the request
  * comes to, or null for none, the icons of the rail's buttons and the appearance modes, the address
  * Ember's email comes from, or null for none, the domains Email domain lets in, in place of those it
- * had, and the words and phrases Blocked words keeps out, in place of those it had too.
+ * had, the words and phrases Blocked words keeps out, in place of those it had too, and the workspace's
+ * theme, as Custom styles saves it.
  */
 export interface AccountChanges {
   name?: string;
   tagline?: string;
   settings?: AccountSettings;
   huddleVideo?: HuddleVideoQuality;
+  theme?: ThemeName;
   customDomain?: string | null;
   navigationIcons?: NavigationIconChanges;
   emailFrom?: string | null;
@@ -1028,6 +1054,7 @@ export interface AccountSettings {
   restrictChannelMentions?: boolean;
   restrictEveryoneMention?: boolean;
   warnBeforeNotifying?: boolean;
+  joinMessages?: boolean;
   huddleCameras?: boolean;
   huddleScreens?: boolean;
   joinLink?: boolean;
@@ -1072,7 +1099,7 @@ export const EMAIL_DOMAINS_REFUSED = `Email domains must be a list of at most ${
 export const NO_EMAIL_DOMAINS = "Add a domain whose email addresses can join.";
 
 /** Why Email domain can't be turned on while Ember can't send email, since it emails people the links they join with. */
-export const EMAIL_DOMAIN_NEEDS_EMAIL = "Email domain emails people a link to join with, so Ember has to send email first. Set up email in Membership.";
+export const EMAIL_DOMAIN_NEEDS_EMAIL = "Email domain emails people a link to join with, so Ember has to send email first. Set up email under Email in Admin.";
 
 /**
  * Domains anyone can have an email address at, for free, which Email domain warns would let almost
@@ -1290,6 +1317,25 @@ export interface SetupPlaceholders {
  */
 export type SetupAccess = "password" | "link" | "open" | "closed";
 
+/**
+ * Deployment host metadata reported by `GET /api/bootstrap` when Ember runs outside its default
+ * Cloudflare Workers hosting. Omitted on Cloudflare Workers, where the app uses its built-in defaults.
+ */
+export interface HostInfo {
+  /** Display name of the hosting platform when referenced in settings copy. */
+  name?: string;
+  /** Where this deployment keeps its environment variables and secrets (shown in setup and settings copy). */
+  secretsLocation?: string;
+  /** Whether first-run setup prompts to configure huddles right after creating the admin account. Defaults to `true`. */
+  huddlesOnboarding?: boolean;
+  /** Whether custom-domain instructions use Cloudflare DNS/Workers steps (`"cloudflare"`, default) or generic host-managed steps (`"generic"`). */
+  customDomainSteps?: "cloudflare" | "generic";
+  /** Whether this deployment offers a host-native email binding (Cloudflare Email Service). Defaults to `true`. */
+  nativeEmail?: boolean;
+  /** Optional `https://` link to the host's dashboard for managing domains or environment variables. */
+  dashboardUrl?: string;
+}
+
 /** What the app asks first (`GET /api/bootstrap`): whether Ember is set up, and who this browser is signed in as. */
 export interface Bootstrap {
   /** "pending" until first run creates the workspace and its first administrator. */
@@ -1346,6 +1392,8 @@ export interface Bootstrap {
   vapidPublicKey: string | null;
   /** The browser and system that asked, which choose the steps the notification setup help gives. */
   platform: Platform;
+  /** Optional host metadata for non-Cloudflare deployments; omitted on Cloudflare Workers. */
+  host?: HostInfo;
   user: Me | null;
 }
 
@@ -1953,11 +2001,24 @@ export interface Message {
    */
   huddle?: MessageHuddle;
   /**
+   * Set on a join line: the message a room writes as someone joins it, in their name, as Slack's say
+   * who joined a channel (`JOIN_LINE_ROOM_SIZE`). It shows that they joined the room in place of its
+   * text, which says only that, and can't be edited. It marks no room unread, and notifies nobody.
+   */
+  joined?: true;
+  /**
    * A message deleted while replies in its thread are left, which keeps its place for them: its text, file,
    * cards and boosts are gone, and it goes once its last reply does.
    */
   deleted?: boolean;
 }
+
+/**
+ * The most people an open room can have and still show who joins it while Show a message when people
+ * join rooms is off, as Slack hides who joins a public channel of more than 20. A private room shows
+ * everyone who joins it whatever its size, as does any room while the switch is on.
+ */
+export const JOIN_LINE_ROOM_SIZE = 20;
 
 /** How much of a reply's parent's plain text the room shows over a reply also sent there, which it cuts to one line. */
 export const PARENT_TEXT_LENGTH = 150;
@@ -2265,6 +2326,8 @@ export type WorkspaceServerFrame =
   | { type: "huddle.answered"; roomId: RoomId }
   /** They've turned one of a huddle's sounds on or off on their profile, in this tab or another: the ones they hear now. */
   | { type: "huddle.sounds"; sounds: HuddleSounds }
+  /** They've chosen a theme on their profile, in this tab or another: the one they chose, or null to see the workspace's. */
+  | { type: "theme.changed"; theme: ThemeName | null }
   /**
    * The huddles the Huddles page lists for a room of theirs have changed: one is over, or one that was
    * goes on after all, has gained or lost a reply, or has had its message deleted. It names none, so the
@@ -2829,6 +2892,7 @@ const SETTING_NAMES: Record<keyof AccountSettings, string> = {
   restrictChannelMentions: "Must be admin to use @channel and @here",
   restrictEveryoneMention: "Must be admin to use @everyone",
   warnBeforeNotifying: "Warn before notifying a room of six or more",
+  joinMessages: "Show a message when people join rooms",
   huddleCameras: "Cameras",
   huddleScreens: "Screen sharing",
   joinLink: "Join link",
@@ -3136,18 +3200,19 @@ function navigationIconsOf(data: unknown): NavigationIconChanges | undefined {
  * Parses an untrusted change to the workspace. Returns why it's refused instead of the changes. The name
  * is saved as typed, even blank. The tagline is kept on one line without space at its ends, and blank is
  * none. Each setting is true or false, and one it doesn't know is refused. Huddles' video quality is one
- * of `HUDDLE_VIDEO_QUALITIES`. A custom domain is a host or null, which the Worker then checks is the
- * address the request came to. Navigation icons are as `navigationIconsOf` reads them, the From address
- * as `emailFromOf` does, Email domain's domains as `emailDomainsOf` does, and the blocked words as
- * `parseBlockedWords` does.
+ * of `HUDDLE_VIDEO_QUALITIES`, and the theme one of `THEME_NAMES`. A custom domain is a host or null,
+ * which the Worker then checks is the address the request came to. Navigation icons are as
+ * `navigationIconsOf` reads them, the From address as `emailFromOf` does, Email domain's domains as
+ * `emailDomainsOf` does, and the blocked words as `parseBlockedWords` does.
  */
 export function parseAccountChanges(data: unknown): AccountChanges | string {
   if (!isJsonObject(data)) return "Expected a JSON object";
-  const { name, tagline, settings, huddleVideo, customDomain, navigationIcons, emailFrom, emailDomains, blockedWords } = data;
+  const { name, tagline, settings, huddleVideo, theme, customDomain, navigationIcons, emailFrom, emailDomains, blockedWords } = data;
   if (name !== undefined && (typeof name !== "string" || name.length > MAX_ACCOUNT_NAME_LENGTH)) return `Name must be at most ${MAX_ACCOUNT_NAME_LENGTH} characters`;
   const kept = typeof tagline === "string" ? taglineOf(tagline) : undefined;
   if (tagline !== undefined && (kept === undefined || kept.length > MAX_TAGLINE_LENGTH)) return TAGLINE_TOO_LONG;
   if (huddleVideo !== undefined && !isHuddleVideoQuality(huddleVideo)) return HUDDLE_VIDEO_REFUSED;
+  if (theme !== undefined && !isThemeName(theme)) return THEME_REFUSED;
   const domain = customDomainOf(customDomain);
   if (customDomain !== undefined && domain === undefined) return CUSTOM_DOMAIN_NOT_A_HOST;
   const icons = navigationIconsOf(navigationIcons);
@@ -3162,6 +3227,7 @@ export function parseAccountChanges(data: unknown): AccountChanges | string {
     ...(name !== undefined && { name }),
     ...(kept !== undefined && { tagline: kept }),
     ...(huddleVideo !== undefined && { huddleVideo }),
+    ...(theme !== undefined && { theme }),
     ...(domain !== undefined && { customDomain: domain }),
     ...(icons !== undefined && { navigationIcons: icons }),
     ...(from !== undefined && { emailFrom: from }),

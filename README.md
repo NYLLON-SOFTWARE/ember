@@ -118,7 +118,8 @@ it reads the conversation and answers right there, with links, lists, code, pict
 teammate would. It searches the web too, when you let it, listing the pages its answer came from, and
 Claude, GPT and Grok read back through the room and its threads, and search for who said what, but
 only in the conversation they're asked in. Administrators set how long it may think and write, and
-each person picks their own levels on their profile.
+each person picks their own levels on their profile. When someone joins, @ember welcomes them in
+general, mentioning them so everyone can say hello, until an administrator turns that off.
 
 Administrators can add agents of their own too, each with its instructions, model and rooms, such as
 one that sums up long threads or drafts replies in Support, and people mention or DM them just the

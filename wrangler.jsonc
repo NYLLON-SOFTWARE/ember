@@ -73,9 +73,9 @@
   // for it first, and it's free for 5,000 pictures a month. `wrangler dev` makes them on this machine.
   "images": { "binding": "IMAGES" },
 
-  // Cloudflare Email Service, which sends Ember's email from the address an administrator gives in
-  // Membership. It delivers once the account is on Workers Paid and has a domain onboarded under Email
-  // Service, Email Sending; until then sending fails, and Membership says why. A RESEND_API_KEY secret
+  // Cloudflare Email Service, which sends Ember's email from the address an administrator gives under
+  // Email in Admin. It delivers once the account is on Workers Paid and has a domain onboarded under
+  // Email Service, Email Sending; until then sending fails, and Email says why. A RESEND_API_KEY secret
   // sends with Resend instead. `wrangler dev` sends nothing: it logs each email and saves it to a file.
   "send_email": [{ "name": "EMAIL" }],
 

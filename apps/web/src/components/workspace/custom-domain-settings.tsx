@@ -11,10 +11,12 @@ import {
   type CustomDomainReach,
   type DnsProvider,
   type EmberAddresses,
+  type HostInfo,
 } from "@ember/protocol";
 import { FIELD_INPUT, Field } from "@/components/field";
 import { Input } from "@/components/ui/input";
 import { useAccount } from "@/hooks/use-account";
+import { hostDashboardUrl, useHost } from "@/hooks/use-host";
 import { useMounted } from "@/hooks/use-mounted";
 import { ApiError, changeAccount, checkCustomDomain, fetchWorkspaceSettings, isSignedOut, lookUpCustomDomain } from "@/lib/api";
 import { moveTo } from "@/lib/custom-domain";
@@ -386,6 +388,9 @@ function OtherAddresses({
   onGone: (address: string) => void;
   onFailed: Props["onFailed"];
 }) {
+  const host = useHost();
+  const genericHost = host?.customDomainSteps === "generic";
+  const dashboard = hostDashboardUrl(host);
   // What the latest check found, or "checking" while it asks.
   const [checked, setChecked] = useState<{ address: string; reaches: CustomDomainReach | "checking" } | null>(null);
   const mounted = useMounted();
@@ -428,7 +433,24 @@ function OtherAddresses({
             ))}
           </ul>
           <p>
-            To turn one off, remove it from <strong className="wrap-anywhere">{worker ?? "the Worker"}</strong> in Cloudflare. <DomainsLink worker={worker} />
+            {genericHost ? (
+              <>
+                To turn one off, remove it in {host?.name ? `${host.name}'s` : "your hosting provider's"} domain settings.
+                {dashboard && (
+                  <>
+                    {" "}
+                    <a href={dashboard} target="_blank" rel="noopener" className="wrap-anywhere underline">
+                      {host?.name ? `Open ${host.name}` : "Open dashboard"}
+                    </a>
+                  </>
+                )}
+              </>
+            ) : (
+              <>
+                To turn one off, remove it from <strong className="wrap-anywhere">{worker ?? "the Worker"}</strong> in Cloudflare.{" "}
+                <DomainsLink worker={worker} />
+              </>
+            )}
           </p>
         </>
       )}
@@ -457,6 +479,8 @@ const unlessSignedOut =
  * `changing` says a change is saving.
  */
 function SetUp({ autoFocus, worker, changing, use, onFailed }: { autoFocus: boolean; worker: string | null; changing: boolean; use: Use; onFailed: Props["onFailed"] }) {
+  const host = useHost();
+  const genericHost = host?.customDomainSteps === "generic";
   const [typed, setTyped] = useState("");
   const [refusal, setRefusal] = useState<string | null>(null);
   // The latest check, until it's answered or the field changes, which only its own answer shows.
@@ -478,10 +502,10 @@ function SetUp({ autoFocus, worker, changing, use, onFailed }: { autoFocus: bool
     const check = {};
     asked.current = check;
     // Failing to find either says no more than nothing answering there yet, and DNS not saying where it is.
-    Promise.all([
-      checkCustomDomain(domain).catch(unlessSignedOut<CustomDomainReach>("nothing")),
-      lookUpCustomDomain(domain).catch(unlessSignedOut<CustomDomainLookup>({ zone: null, provider: null })),
-    ]).then(
+    const lookupPromise = genericHost
+      ? Promise.resolve<CustomDomainLookup>({ zone: null, provider: null })
+      : lookUpCustomDomain(domain).catch(unlessSignedOut<CustomDomainLookup>({ zone: null, provider: null }));
+    Promise.all([checkCustomDomain(domain).catch(unlessSignedOut<CustomDomainReach>("nothing")), lookupPromise]).then(
       ([reaches, lookup]) => {
         if (!mounted.current || asked.current !== check) return;
         asked.current = null;
@@ -536,8 +560,39 @@ function SetUp({ autoFocus, worker, changing, use, onFailed }: { autoFocus: bool
         </p>
       )}
       {found !== null &&
-        (found.reaches === "ember" ? <Reaches domain={found.domain} changing={changing} use={use} /> : <Steps {...found} worker={worker} changing={changing} use={use} />)}
+        (found.reaches === "ember" ? (
+          <Reaches domain={found.domain} changing={changing} use={use} />
+        ) : genericHost ? (
+          <GenericSteps domain={found.domain} hostname={hostnameOf(found.domain)} changing={changing} use={use} host={host} />
+        ) : (
+          <Steps {...found} worker={worker} changing={changing} use={use} />
+        ))}
     </>
+  );
+}
+
+/** Generic custom-domain steps for hosts that provision DNS and TLS outside Cloudflare Workers. */
+function GenericSteps({ domain, hostname, changing, use, host }: { domain: string; hostname: string; changing: boolean; use: Use; host?: HostInfo }) {
+  const dashboard = hostDashboardUrl(host);
+  const provider = host?.name ?? "your hosting provider";
+  return (
+    <ol aria-label="Steps to use a custom domain" className="flex list-decimal flex-col gap-3 ps-5">
+      <li>
+        Add <strong className="wrap-anywhere">{hostname}</strong> as a custom domain in {provider}'s project settings and configure the DNS record it
+        provides.
+        <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-2">
+          {dashboard && (
+            <a href={dashboard} target="_blank" rel="noopener" className={BUTTON}>
+              {host?.name ? `Open ${host.name}` : "Open dashboard"}
+            </a>
+          )}
+          <CopyButton text={hostname} label={`Copy ${hostname}`} className={ROUND_BUTTON} />
+        </div>
+      </li>
+      <li>
+        <UseButton label={`Use ${domain}`} domain={domain} changing={changing} use={use} />
+      </li>
+    </ol>
   );
 }
 
