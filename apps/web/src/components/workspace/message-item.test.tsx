@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import { FlashProvider } from "@/components/flash";
 import { BlockingContext } from "@/hooks/use-blocking";
 import { ReportingContext } from "@/hooks/use-reporting";
+import { ThreadFollowContext } from "@/hooks/use-thread-follows";
 import { DirectoryLoaded, PeopleContext, type People } from "@/hooks/use-directory";
 import { RoomsContext, type Rooms } from "@/hooks/use-rooms";
 import { timeLabel } from "@/lib/messages";
@@ -1783,5 +1784,125 @@ describe("Bot cards", () => {
     expect(remove).toHaveFocus();
     await user.click(remove);
     expect(actions.remove).toHaveBeenCalledWith("m1");
+  });
+});
+
+describe("Thread follow in message actions", () => {
+  it("loads follows lazily when More actions opens, updates reactively via subscribe, and hides the toggle on replies", async () => {
+    withMouse();
+    const user = userEvent.setup();
+    let following = false;
+    const listeners = new Set<() => void>();
+    const ensureLoaded = vi.fn();
+    const setFollowing = vi.fn(async (_id: string, next: boolean) => {
+      following = next;
+      for (const listener of listeners) listener();
+    });
+    const store = {
+      isFollowing: () => following,
+      setFollowing,
+      ensureLoaded,
+      subscribe: (listener: () => void) => {
+        listeners.add(listener);
+        return () => void listeners.delete(listener);
+      },
+    };
+    const actions = { boost: vi.fn(() => true), unboost: vi.fn(() => true), edit: vi.fn(() => true), remove: vi.fn(() => true), click: vi.fn(async () => true) };
+    const editors = { open: vi.fn(), close: vi.fn(), returnFocus: vi.fn(), attach: vi.fn(), reply: vi.fn() };
+    const me = { ...ada, administrator: false };
+
+    const { rerender } = render(
+      <FlashProvider workspace>
+        <ThreadFollowContext value={store}>
+          <MessageItem message={message({ id: "m-root", creator: grace })} me={me} threaded={false} editing={false} actions={actions} editors={editors} />
+        </ThreadFollowContext>
+      </FlashProvider>,
+    );
+
+    const openMore = async () => {
+      fireEvent.pointerEnter(screen.getByRole("article"), { pointerType: "mouse" });
+      await user.click(screen.getByRole("button", { name: "Message options" }));
+    };
+
+    // Idle message and bare hover never trigger ensureLoaded or register a store subscriber.
+    expect(ensureLoaded).not.toHaveBeenCalled();
+    expect(listeners.size).toBe(0);
+    fireEvent.pointerEnter(screen.getByRole("article"), { pointerType: "mouse" });
+    expect(ensureLoaded).not.toHaveBeenCalled();
+    expect(listeners.size).toBe(0);
+
+    await user.click(screen.getByRole("button", { name: "Message options" }));
+    expect(ensureLoaded).toHaveBeenCalledTimes(1);
+    expect(listeners.size).toBe(1);
+
+    // Store updating while More actions is open (e.g. GET /thread-follows resolving) flips the item label in place.
+    act(() => {
+      following = true;
+      for (const listener of listeners) listener();
+    });
+    const more = screen.getByRole("group", { name: "More actions" });
+    await user.click(within(more).getByRole("button", { name: "Turn off notifications for replies" }));
+    expect(setFollowing).toHaveBeenCalledExactlyOnceWith("m-root", false);
+    // Closing the menu unsubscribes.
+    expect(listeners.size).toBe(0);
+
+    await openMore();
+    await user.click(within(screen.getByRole("group", { name: "More actions" })).getByRole("button", { name: "Get notified about new replies" }));
+    expect(setFollowing).toHaveBeenLastCalledWith("m-root", true);
+
+    // Replies (parentId !== undefined) must NOT show the follow toggle.
+    rerender(
+      <FlashProvider workspace>
+        <ThreadFollowContext value={store}>
+          <MessageItem message={message({ id: "r1", parentId: "m-root", creator: grace })} me={me} threaded={false} editing={false} actions={actions} editors={editors} />
+        </ThreadFollowContext>
+      </FlashProvider>,
+    );
+    await openMore();
+    const replyMore = screen.getByRole("group", { name: "More actions" });
+    expect(within(replyMore).queryByRole("button", { name: "Get notified about new replies" })).not.toBeInTheDocument();
+    expect(within(replyMore).queryByRole("button", { name: "Turn off notifications for replies" })).not.toBeInTheDocument();
+  });
+
+  it("keeps the follow toggle out of the touch action bar so narrow phones keep their two-rows-of-four layout", async () => {
+    const user = userEvent.setup();
+    const ensureLoaded = vi.fn();
+    const listeners = new Set<() => void>();
+    const store = {
+      isFollowing: () => false,
+      setFollowing: vi.fn(async () => {}),
+      ensureLoaded,
+      subscribe: (listener: () => void) => {
+        listeners.add(listener);
+        return () => void listeners.delete(listener);
+      },
+    };
+    const actions = { boost: vi.fn(() => true), unboost: vi.fn(() => true), edit: vi.fn(() => true), remove: vi.fn(() => true), click: vi.fn(async () => true) };
+    const editors = { open: vi.fn(), close: vi.fn(), returnFocus: vi.fn(), attach: vi.fn(), reply: vi.fn() };
+    const me = { ...ada, administrator: false };
+
+    render(
+      <FlashProvider workspace>
+        <ThreadFollowContext value={store}>
+          <MessageItem
+            message={message({ id: "m-touch", creator: grace, boosts: [boost("b1", grace, "👍")] })}
+            me={me}
+            threaded={false}
+            editing={false}
+            actions={actions}
+            editors={editors}
+          />
+        </ThreadFollowContext>
+      </FlashProvider>,
+    );
+
+    await user.click(screen.getByRole("button", { name: "Message options" }));
+    expect(barNames()).toEqual(["👍Thumbs up", "👏Clapping", "👋Waving hand", "More reactions", "Reply in thread", "Quote", "Copy link", "Block Grace", "Report message"]);
+    expect(ensureLoaded).not.toHaveBeenCalled();
+    expect(listeners.size).toBe(0);
+
+    await user.click(screen.getByRole("button", { name: "Add a boost" }));
+    expect(within(actionBar()).queryByRole("button", { name: "Get notified about new replies" })).not.toBeInTheDocument();
+    expect(ensureLoaded).not.toHaveBeenCalled();
   });
 });

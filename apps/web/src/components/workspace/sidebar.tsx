@@ -1,12 +1,12 @@
 import { useContext, useId, useMemo, type MouseEvent, type ReactNode } from "react";
 import type { Favorites, LiveHuddle, Me, RoomId, Section, SidebarRoom, SidebarSection, UserId } from "@ember/protocol";
-import { ChatPlusIn, Headset, NavArrowDown, NavArrowRight, StarSolid } from "@/components/icons/iconoir";
+import { ChatPlusIn, Headset, MessageText, NavArrowDown, NavArrowRight, StarSolid } from "@/components/icons/iconoir";
 import { RoomIcon } from "@/components/icons/room-icon";
 import { PageLink } from "@/components/page-link";
 import { useAccount } from "@/hooks/use-account";
 import { PeopleContext, useNameOf, usePausedUntil, usePresenceOf, type Presence } from "@/hooks/use-directory";
 import { useFoldedSections } from "@/hooks/use-folded-sections";
-import { HUDDLES_PATH, NEW_DIRECT_PATH, roomPath } from "@/hooks/use-route";
+import { HUDDLES_PATH, NEW_DIRECT_PATH, roomPath, THREADS_PATH } from "@/hooks/use-route";
 import { useStarOrder } from "@/hooks/use-star-order";
 import { membersShown } from "@/lib/directs";
 import { huddlesGoingOn } from "@/lib/huddle-list";
@@ -74,6 +74,12 @@ interface Props {
   huddles: Record<RoomId, LiveHuddle>;
   /** Whether the Huddles page is the one showing, which Huddles, over the rooms, goes to. */
   onHuddles: boolean;
+  /** How many followed threads have unread replies, which bolds Threads without a count pill. */
+  unreadThreads?: number;
+  /** How many unread replies across followed threads directly mention this person, shown on Threads' mention pill. */
+  threadMentions?: number;
+  /** Whether the Threads page is the one showing. */
+  onThreads?: boolean;
   currentRoomId: string | null;
   /** Whether Activity is on, which shows only the rows marked unread. */
   unreadOnly: boolean;
@@ -94,13 +100,14 @@ interface Props {
 
 /**
  * The conversation list: rooms, then DMs, under the workspace name, and under that in small type the
- * tagline an administrator gave it, if it has one. Where huddles are on, Huddles comes over the rooms, as
- * in Slack's sidebar: it goes to the Huddles page, and counts the huddles going on in the rooms and DMs
- * they haven't hidden. The starred rooms come first, then the ones the
- * shared order ranks, in its order, then the rest in the order they were put in them, so a new room
- * comes last, and a starred room's row ends with a star, with no grip, both as the project's owner
- * chose: held, the row can be dragged among the other starred rows, or moved with Alt and an arrow
- * (`useStarOrder`). The rooms in a section that aren't starred come after the others, in the same
+ * tagline an administrator gave it, if it has one. Threads comes over the rooms (and directly above
+ * Huddles where huddles are on), as in Slack's sidebar: bold when any followed thread is unread, with a
+ * mention pill only when an unread reply mentions you. Where huddles are on, Huddles goes to the Huddles
+ * page, and counts the huddles going on in the rooms and DMs they haven't hidden. The starred rooms come
+ * first, then the ones the shared order ranks, in its order, then the rest in the order they were put in
+ * them, so a new room comes last, and a starred room's row ends with a star, with no grip, both as the
+ * project's owner chose: held, the row can be dragged among the other starred rows, or moved with Alt and
+ * an arrow (`useStarOrder`). The rooms in a section that aren't starred come after the others, in the same
  * order, set in under its name, which sits on a line across the sidebar, as the project's owner chose
  * (2026-11-20), with the arrow at its end that folds the section, leaving only its rooms marked unread
  * and the one open, and unfolds it again (`useFoldedSections`). The DMs follow, only the ones they're
@@ -114,10 +121,11 @@ interface Props {
  * A room or DM they've muted, turning its notifications off, is dimmed and never bold, as Slack shows a
  * muted channel, as the project's owner chose (2026-11-23), and is marked only by its count, of the
  * mentions of them in a room and of the messages in a DM (`markedUnread`).
- * With Activity on, only the unread rows show, and with none it says everything's read; with it off and
- * nothing to list, it says it found nothing. Under them all, Available Agents says how many AI agents
- * this person can ask, and opens the list of them, as the project's owner chose (2026-11-15), unless
- * there are none, or Activity is on, which leaves Huddles out too.
+ * With Activity on, only the unread rows show (Threads included while it has unreads), and with none it
+ * says everything's read; with it off and nothing to list, it says it found nothing. Under them all,
+ * Available Agents says how many AI agents this person can ask, and opens the list of them, as the
+ * project's owner chose (2026-11-15), unless there are none, or Activity is on, which leaves Huddles out
+ * too.
  */
 export function Sidebar({
   workspaceName,
@@ -129,6 +137,9 @@ export function Sidebar({
   sections,
   huddles,
   onHuddles,
+  unreadThreads = 0,
+  threadMentions = 0,
+  onThreads = false,
   currentRoomId,
   unreadOnly,
   agents,
@@ -156,7 +167,9 @@ export function Sidebar({
     () => inDirectOrder(directs.filter((room) => room.id === currentRoomId || room.id in huddles || !isQuietWelcome(room, meId))),
     [directs, currentRoomId, huddles, meId],
   );
-  const empty = loaded && listed.length === 0 && directsListed.length === 0;
+  const showThreads = !unreadOnly || unreadThreads > 0;
+  const showHuddles = huddlesOn && !unreadOnly;
+  const empty = loaded && listed.length === 0 && directsListed.length === 0 && (!unreadOnly || unreadThreads === 0);
   const helpId = useId();
   const unreadId = useId();
   const mutedId = useId();
@@ -227,7 +240,12 @@ export function Sidebar({
       </hgroup>
       <DrawerSearchField workspaceName={workspaceName} />
 
-      {huddlesOn && !unreadOnly && <HuddlesRow current={onHuddles} goingOn={goingOn} />}
+      {(showThreads || showHuddles) && (
+        <div className="flex flex-col">
+          {showThreads && <ThreadsRow current={onThreads} unread={unreadThreads} mentions={threadMentions} />}
+          {showHuddles && <HuddlesRow current={onHuddles} goingOn={goingOn} />}
+        </div>
+      )}
 
       <section aria-label="Rooms" className="flex flex-col">
         <p id={helpId} className="sr-only">
@@ -325,6 +343,33 @@ function SectionRooms({ section, folded, onFold, children }: SectionRoomsProps) 
       </h3>
       {children}
     </div>
+  );
+}
+
+/**
+ * Threads: a row as a room's is, with the speech bubble, which goes to the Threads page. Bold while any
+ * followed thread has an unread reply, with no count pill for ordinary replies, and a mention badge pill
+ * only when an unread reply mentions you, as Slack's Threads row works.
+ */
+function ThreadsRow({ current, unread, mentions }: { current: boolean; unread: number; mentions: number }) {
+  const hasUnread = unread > 0 || mentions > 0;
+  const label = mentions > 0 ? `Threads, ${mentions === 1 ? "1 mention" : `${mentions} mentions`}` : hasUnread ? "Threads, unread" : undefined;
+  return (
+    <PageLink
+      href={THREADS_PATH}
+      data-item
+      aria-current={current ? "page" : undefined}
+      aria-label={label}
+      className={cn(ROW, hasUnread && "font-[650]")}
+    >
+      <MessageText className="w-[18px] shrink-0 text-muted-foreground" />
+      <span className="truncate">Threads</span>
+      {mentions > 0 && (
+        <span aria-hidden="true" className={cn(COUNT, "ml-auto bg-mention text-mention-foreground")}>
+          {shownCount(mentions)}
+        </span>
+      )}
+    </PageLink>
   );
 }
 

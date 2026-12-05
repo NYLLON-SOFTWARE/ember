@@ -76,19 +76,21 @@ describe("History", () => {
     expect((await opened(shown)).listed).toEqual([["Huddles", "2 hr"]]);
   });
 
-  it("names a thread by its room or the people in its DM, a search by its filters and words, and someone by their name, as their pages are titled", async () => {
-    visited("/users/u2", 4 * MINUTE);
+  it("names a thread by its room or the people in its DM, a search by its filters and words, someone by their name, and Threads", async () => {
+    visited("/users/u2", 5 * MINUTE);
+    visited("/threads", 4 * MINUTE);
     visited(searchPath({ q: "release notes", in: "general", hasLink: true }), 3 * MINUTE);
     visited("/rooms/general/threads/m1", 2 * MINUTE);
     visited("/rooms/direct-1/threads/m2", MINUTE);
     const { menu, listed } = await opened(showClock("/huddles"));
-    expect(listed.map(([label]) => label)).toEqual(["Thread with Grace Hopper", "Thread in general", "“in:general Has a link release notes”", "Grace Hopper"]);
+    expect(listed.map(([label]) => label)).toEqual(["Thread with Grace Hopper", "Thread in general", "“in:general Has a link release notes”", "Threads", "Grace Hopper"]);
     // Each marked as the sidebar marks it: a DM by the face of the other person in it, a room by its icon.
     const marks = within(menu).getAllByRole("menuitem").map((item) => item.firstElementChild!);
     expect(marks[0]!.querySelector("img")).toHaveAttribute("src", "/users/u2/avatar");
     expect(marks[1]).toHaveTextContent(/^#$/);
     expect(marks[2]!.querySelector("svg")).toHaveClass("iconoir-search");
-    expect(marks[3]!.querySelector("img")).toHaveAttribute("src", "/users/u2/avatar");
+    expect(marks[3]!.querySelector("svg")).toHaveClass("iconoir-message-text");
+    expect(marks[4]!.querySelector("img")).toHaveAttribute("src", "/users/u2/avatar");
   });
 
   it("leaves out a room or DM the sidebar no longer lists, someone unknown, and an address that names nothing it lists", async () => {

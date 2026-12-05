@@ -585,13 +585,13 @@ describe("Pushing an invitation into a huddle", () => {
     )) as [{ members: number; hers: number }];
     expect(members).toBeGreaterThanOrEqual(18);
     // The room and whoever invites, the list Grace is named in, herself and her membership come to 7,
-    // and her subscription to 3 and the conversations she's in, for its badge: nothing of the room's
-    // other people.
-    expect(await rowsRead(INVITATION_PUSHES, room, ada.user.id, JSON.stringify([grace.user.id]), 1, new Date().toISOString())).toBeLessThanOrEqual(7 + 3 + hers);
+    // and her subscription to 3, the conversations she's in and one probe of her unread threads, for its
+    // badge: nothing of the room's other people.
+    expect(await rowsRead(INVITATION_PUSHES, room, ada.user.id, JSON.stringify([grace.user.id]), 1, new Date().toISOString())).toBeLessThanOrEqual(7 + 3 + hers + 1);
 
     const plan = ((await workspaceSql(`EXPLAIN QUERY PLAN ${INVITATION_PUSHES}`, room, ada.user.id, "[]", 1, "2026-11-20T23:30:00.000Z")) as Array<{ detail: string }>).map(({ detail }) => detail).join("; ");
     expect(plan).toContain("index_push_subscriptions_on_user_id_and_endpoint (user_id=?)");
-    expect(plan).not.toMatch(/SCAN (rooms|memberships|users|push_subscriptions|marked|conversations|inviters)\b/);
+    expect(plan).not.toMatch(/SCAN (rooms|memberships|users|push_subscriptions|marked|conversations|inviters|thread_follows|unread_threads|thread_rooms)\b/);
   });
 
   describe("through the room", () => {

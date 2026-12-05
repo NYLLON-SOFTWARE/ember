@@ -37,6 +37,7 @@ import {
   type EmailLinkSignUp,
   type EmailSettings,
   type Favorites,
+  type FollowedThreads,
   type HuddleRelaySetup,
   type HuddleSoundChanges,
   type HuddleSounds,
@@ -92,6 +93,7 @@ import {
   type RoomLayout,
   type RoomSettings,
   type RoomSocketParams,
+  type RoomThreadFollows,
   type SavedPushSubscription,
   type SavedRoomLayout,
   type Search,
@@ -108,6 +110,11 @@ import {
   type StartedDirect,
   type ThemeChoice,
   type ThemeName,
+  type ThreadFollowBody,
+  type ThreadReadBody,
+  type ThreadRepliesPage,
+  type ThreadReplyBody,
+  type ThreadReplyCreated,
   type TurnstileKeysChange,
   type TurnstileSettings,
   type UserId,
@@ -1135,6 +1142,60 @@ export async function answerHuddleInvitation(roomId: RoomId): Promise<void> {
  */
 export async function fetchHuddles(): Promise<PastHuddle[]> {
   return (await request<PastHuddles>("/api/huddles")).huddles;
+}
+
+/**
+ * A page of the threads this person follows in rooms they haven't hidden, unread pinned first, then
+ * newest reply first, with `next` for loading more.
+ */
+export async function fetchThreads(cursor?: string): Promise<FollowedThreads> {
+  const query = cursor ? `?cursor=${encodeURIComponent(cursor)}` : "";
+  return request<FollowedThreads>(`/api/threads${query}`);
+}
+
+/** Marks every unread followed thread read for this person. */
+export async function markAllThreadsRead(): Promise<void> {
+  await request("/api/threads/read", { method: "POST" });
+}
+
+/** Which threads in room `roomId` this person explicitly follows or has explicitly unfollowed. */
+export async function fetchRoomThreadFollows(roomId: RoomId): Promise<RoomThreadFollows> {
+  return request<RoomThreadFollows>(`/api/rooms/${encodeURIComponent(roomId)}/thread-follows`);
+}
+
+/** Follows or unfollows `threadId` in room `roomId`, answering the saved follow state. */
+export async function setThreadFollow(roomId: RoomId, threadId: string, following: boolean): Promise<boolean> {
+  return (
+    await request<ThreadFollowBody>(`/api/rooms/${encodeURIComponent(roomId)}/threads/${encodeURIComponent(threadId)}/follow`, {
+      method: "PUT",
+      body: JSON.stringify({ following } satisfies ThreadFollowBody),
+    })
+  ).following;
+}
+
+/** Marks `threadId` in room `roomId` read, up to `upTo` when given so a reply arriving mid-request isn't cleared. */
+export async function markThreadRead(roomId: RoomId, threadId: string, upTo?: string): Promise<void> {
+  await request(`/api/rooms/${encodeURIComponent(roomId)}/threads/${encodeURIComponent(threadId)}/read`, {
+    method: "POST",
+    ...(upTo !== undefined && { body: JSON.stringify({ upTo } satisfies ThreadReadBody) }),
+  });
+}
+
+/** Posts a reply to `threadId` in room `roomId` over HTTP, answering the stored reply and its updated parent. */
+export async function postThreadReply(roomId: RoomId, threadId: string, reply: ThreadReplyBody): Promise<ThreadReplyCreated> {
+  return request<ThreadReplyCreated>(`/api/rooms/${encodeURIComponent(roomId)}/threads/${encodeURIComponent(threadId)}/replies`, {
+    method: "POST",
+    body: JSON.stringify(reply),
+  });
+}
+
+/** Older replies in `threadId` of room `roomId`, before `before` when given, up to `limit`. */
+export async function fetchThreadReplies(roomId: RoomId, threadId: string, before?: string, limit?: number): Promise<ThreadRepliesPage> {
+  const params = new URLSearchParams();
+  if (before !== undefined) params.set("before", before);
+  if (limit !== undefined) params.set("limit", String(limit));
+  const query = params.size > 0 ? `?${params}` : "";
+  return request<ThreadRepliesPage>(`/api/rooms/${encodeURIComponent(roomId)}/threads/${encodeURIComponent(threadId)}/replies${query}`);
 }
 
 /** A copy of the people directory, and the ETag the server sent it with. */

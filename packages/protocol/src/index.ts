@@ -163,6 +163,7 @@ export {
   signInReturnPathIn,
   SIGN_UP_PATH,
   threadPath,
+  THREADS_PATH,
   TRANSFER_PATH,
   transferLink,
   TURNSTILE_CHECK_PATH,
@@ -467,6 +468,22 @@ export interface Sidebar {
    * they hear them all. `huddle.sounds` frames keep it current.
    */
   huddleSounds?: HuddleSounds;
+  /**
+   * How many of the threads they follow have a reply they haven't seen, in the rooms they haven't hidden,
+   * muted ones included, left out at none. `threads.changed` frames keep it current.
+   */
+  unreadThreads?: number;
+  /**
+   * How many unread replies across those threads mention them, left out at none. Shown as the mention badge
+   * on the sidebar's Threads row, and kept current by `threads.changed` frames.
+   */
+  threadMentions?: number;
+  /**
+   * How many of `unreadThreads` count toward the Activity and app badges: those in rooms they haven't muted,
+   * plus muted rooms' threads with an unread mention of them, left out at none. `threads.changed` frames
+   * keep it current.
+   */
+  badgeUnreadThreads?: number;
 }
 
 /**
@@ -2039,6 +2056,94 @@ export interface ThreadSummary {
   people: User[];
 }
 
+/** How many of the threads someone follows each page of `/api/threads` lists. */
+export const THREADS_PAGE_SIZE = 20;
+
+/** How many of a thread's latest replies the Threads page shows on a card that has no more unread than that. */
+export const THREAD_PREVIEW_REPLIES = 3;
+
+/** The most replies a card on the Threads page loads at once, when more than `THREAD_PREVIEW_REPLIES` are unread. */
+export const MAX_THREAD_CARD_REPLIES = 20;
+
+/**
+ * A thread someone follows, as the Threads page lists it: one whose message they wrote, replied in, were
+ * mentioned in, follow in a 1:1 DM, or chose to follow, once it has a reply.
+ */
+export interface FollowedThread {
+  roomId: RoomId;
+  /** The message the thread is for, with its summary, or its deleted placeholder while replies remain. */
+  parent: Message;
+  /** Its newest replies, oldest first, up to `MAX_THREAD_CARD_REPLIES`. */
+  replies: Message[];
+  /** Whether the thread has replies older than `replies`. */
+  hasMore: boolean;
+  /** How many replies have come that they haven't seen, 0 once they've read it. */
+  unread: number;
+  /** How many of those unread replies mention them, 0 when none do. */
+  mentions: number;
+  /** When the first unread reply came, as an ISO time, or null when the thread is read. */
+  unreadAt: string | null;
+  /** The id of the first unread reply, where the "New" divider sits, or null when the thread is read. */
+  unreadMessageId: string | null;
+  /** When the thread's latest reply came, as an ISO time. */
+  repliedAt: string;
+}
+
+/**
+ * A page of the threads someone follows, from `GET /api/threads`: unread threads first, then read ones,
+ * newest reply first within each, up to `THREADS_PAGE_SIZE`, with `next` for the page after it or null
+ * once there are no more.
+ */
+export interface FollowedThreads {
+  threads: FollowedThread[];
+  next: string | null;
+}
+
+/**
+ * Which of a room's threads someone explicitly or automatically follows, and which they've explicitly
+ * unfollowed, from `GET /api/rooms/<id>/thread-follows`. `thread.follow` frames keep it current.
+ */
+export interface RoomThreadFollows {
+  following: string[];
+  unfollowed: string[];
+}
+
+/** A page of a thread's older replies, oldest first, from `GET /api/rooms/<id>/threads/<threadId>/replies`. */
+export interface ThreadRepliesPage {
+  messages: Message[];
+  hasMore: boolean;
+}
+
+/** What `POST /api/rooms/<id>/threads/<threadId>/replies` answers: the new reply and its updated parent. */
+export interface ThreadReplyCreated {
+  message: Message;
+  parent: Message | null;
+}
+
+/**
+ * What `POST /api/rooms/<id>/threads/<threadId>/replies` takes: a reply to post in a thread from outside
+ * its room's socket, as the Threads page's inline composer sends one.
+ */
+export interface ThreadReplyBody {
+  clientMessageId: string;
+  body: string;
+  alsoSend?: boolean;
+}
+
+/** What `PUT /api/rooms/<id>/threads/<threadId>/follow` takes: whether to follow the thread's replies. */
+export interface ThreadFollowBody {
+  following: boolean;
+}
+
+/**
+ * What `POST /api/rooms/<id>/threads/<threadId>/read` may send: the latest reply time the caller saw, as
+ * an ISO time, so a reply that arrived meanwhile isn't marked read. Left out, it marks the thread read
+ * without a bound.
+ */
+export interface ThreadReadBody {
+  upTo?: string;
+}
+
 /**
  * A message someone has scheduled in a room, as Slack's Schedule for later does, which the room sends as
  * theirs at `sendAt`, as long as they're in the room then. Only they hear of it, on their own sockets in
@@ -2232,9 +2337,21 @@ export type ServerFrame =
   /**
    * Answers thread.open: the message, or null when the room doesn't have it or it's a reply, which has no
    * thread, and its newest page of replies, oldest first, with whether it has older ones, and the cards
-   * of the calls asked in it that wait on whoever opened it, `ephemeral`, if any do.
+   * of the calls asked in it that wait on whoever opened it, `ephemeral`, if any do. When the parent is
+   * found, `following` says whether they're following its replies, and `unreadAt` and `unreadMessageId`
+   * name the first reply they hadn't seen before opening it, or null when they had.
    */
-  | { type: "thread.opened"; parentId: string; parent: Message | null; messages: Message[]; hasMore: boolean; ephemeral?: EphemeralMessage[] }
+  | {
+      type: "thread.opened";
+      parentId: string;
+      parent: Message | null;
+      messages: Message[];
+      hasMore: boolean;
+      ephemeral?: EphemeralMessage[];
+      following?: boolean;
+      unreadAt?: string | null;
+      unreadMessageId?: string | null;
+    }
   /** Answers thread.before: the replies before `before`, oldest first, and whether there are older ones still. */
   | { type: "thread.history"; parentId: string; before: string; messages: Message[]; hasMore: boolean }
   /** Answers card.click once the bot has answered the click: what it does to the room, if anything, comes as any change does. */
@@ -2283,6 +2400,16 @@ export type WorkspaceServerFrame =
   | { type: "room.unread"; roomId: RoomId; at: string; count?: number; mentions?: number }
   /** They've read a room marked unread, in this tab or another. */
   | { type: "room.read"; roomId: RoomId }
+  /**
+   * A thread they follow has a new reply, or they've read, followed or unfollowed one, or a room with one
+   * changed: when their unread counts may have changed, `unread`, `mentions` and `badgeUnread` carry the
+   * new counts, as `Sidebar` keeps them (`unreadThreads`, `threadMentions`, `badgeUnreadThreads`); left
+   * out when a reply landed in a thread already unread without changing the counts, so an open Threads
+   * page still loads again.
+   */
+  | { type: "threads.changed"; unread?: number; mentions?: number; badgeUnread?: number }
+  /** They've turned reply notifications on or off for a thread, in this tab or another. */
+  | { type: "thread.follow"; roomId: RoomId; threadId: string; following: boolean }
   /**
    * Someone changed, as the people directory now lists them: they changed their profile, or an
    * administrator gave them another role, removed them, banned them or lifted their ban. Sent to everyone,
@@ -3301,6 +3428,40 @@ export function parseInvolvementChange(data: unknown): Involvement | null {
   if (typeof data !== "object" || data === null) return null;
   const { involvement } = data as Record<string, unknown>;
   return isInvolvement(involvement) ? involvement : null;
+}
+
+/**
+ * Parses an untrusted `POST /api/rooms/<id>/threads/<threadId>/replies` body, as the Threads page's
+ * inline composer sends one. Returns why it's refused instead of the reply.
+ */
+export function parseThreadReplyBody(data: unknown): (ThreadReplyBody & { alsoSend: boolean }) | string {
+  if (!isJsonObject(data)) return "Expected a JSON object";
+  const { clientMessageId, body, alsoSend } = data;
+  if (!id(clientMessageId)) return "A reply needs an id for its message";
+  if (typeof body !== "string") return "Body must be text";
+  const kept = markup(body);
+  if (kept === null) return MESSAGE_TOO_LONG;
+  if (alsoSend !== undefined && typeof alsoSend !== "boolean") return "alsoSend must be true or false";
+  return { clientMessageId, body: kept, alsoSend: alsoSend === true };
+}
+
+/** Parses an untrusted `PUT /api/rooms/<id>/threads/<threadId>/follow` body. Returns why it's refused instead. */
+export function parseThreadFollowBody(data: unknown): ThreadFollowBody | string {
+  if (!isJsonObject(data)) return "Expected a JSON object";
+  return typeof data.following === "boolean" ? { following: data.following } : "following must be true or false";
+}
+
+/**
+ * Parses an untrusted `POST /api/rooms/<id>/threads/<threadId>/read` body. An empty or missing body
+ * marks the thread read without a bound; otherwise `upTo`, when present, must be a valid ISO time,
+ * returned as `toISOString` writes it. Returns why it's refused instead.
+ */
+export function parseThreadReadBody(data: unknown): ThreadReadBody | string {
+  if (data === undefined || data === null) return {};
+  if (!isJsonObject(data)) return "Expected a JSON object";
+  if (data.upTo === undefined) return {};
+  const upTo = time(data.upTo);
+  return upTo === null ? "upTo must be a valid timestamp" : { upTo };
 }
 
 const PROFILE_FIELDS = {

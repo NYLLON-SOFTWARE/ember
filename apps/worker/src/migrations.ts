@@ -94,6 +94,8 @@ import userThemes from "../migrations/0093_user_themes.sql";
 import joinLines from "../migrations/0094_join_lines.sql";
 import pendingJoinLines from "../migrations/0095_pending_join_lines.sql";
 import userWebsites from "../migrations/0096_user_websites.sql";
+import threadFollows from "../migrations/0097_thread_follows.sql";
+import roomEventThreads from "../migrations/0098_room_event_threads.sql";
 import searchIndex from "../search-migrations/0001_search_index.sql";
 import searchResults from "../search-migrations/0002_search_results.sql";
 import searchFilters from "../search-migrations/0003_search_filters.sql";
@@ -218,6 +220,8 @@ export const MIGRATIONS: Migration[] = [
   { name: "0094_join_lines.sql", scope: "room", sql: joinLines },
   { name: "0095_pending_join_lines.sql", scope: "workspace", sql: pendingJoinLines },
   { name: "0096_user_websites.sql", scope: "workspace", sql: userWebsites },
+  { name: "0097_thread_follows.sql", scope: "workspace", sql: threadFollows },
+  { name: "0098_room_event_threads.sql", scope: "room", sql: roomEventThreads },
 ];
 
 /**

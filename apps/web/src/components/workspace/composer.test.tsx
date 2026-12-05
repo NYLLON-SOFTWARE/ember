@@ -2350,3 +2350,134 @@ describe("Only members see a room", () => {
     expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
   });
 });
+
+describe("Async onSend", () => {
+  it("keeps text and draft until the promise resolves true, blocks duplicate sends, shows refusal reasons, and clears draft if unmounted on success", async () => {
+    let settle!: (result: boolean | string) => void;
+    const onSend = vi.fn(() => new Promise<boolean | string>((resolve) => (settle = resolve)));
+    const user = userEvent.setup();
+    const view = render(
+      <Composer
+        roomId="r1"
+        roomName="general"
+        userId="u1"
+        typing={[]}
+        disabled={false}
+        threadId="m1"
+        onSend={onSend}
+        onSendFiles={vi.fn()}
+      />,
+    );
+    const box = await screen.findByRole("textbox", { name: "Write a reply" });
+    const key = "composer-draft-u1-r1/threads/m1";
+    const sendBtn = sendButton();
+
+    await user.type(box, "Async reply");
+    expect(localStorage.getItem(key)).toBe("<p>Async reply</p>");
+
+    await user.keyboard("{Enter}");
+    expect(onSend).toHaveBeenCalledTimes(1);
+    expect(sendBtn).toBeDisabled();
+    expect(box).toHaveValue("Async reply");
+    expect(localStorage.getItem(key)).toBe("<p>Async reply</p>");
+
+    // Pressing Enter again while in flight does not send a second copy.
+    await user.keyboard("{Enter}");
+    expect(onSend).toHaveBeenCalledTimes(1);
+
+    // Resolving with a refusal string keeps text & draft intact and displays the error.
+    await act(async () => settle("Message rejected"));
+    expect(screen.getByRole("alert")).toHaveTextContent("Message rejected");
+    expect(box).toHaveValue("Async reply");
+    expect(localStorage.getItem(key)).toBe("<p>Async reply</p>");
+    expect(sendBtn).toBeEnabled();
+
+    // Resolving true clears editor and draft once stored.
+    await user.keyboard("{Enter}");
+    await act(async () => settle(true));
+    expect(box).toHaveValue("");
+    expect(localStorage.getItem(key)).toBeNull();
+
+    // Unmounting while in flight clears the saved draft only if the send succeeds.
+    await user.type(box, "Sent before leaving");
+    await user.keyboard("{Enter}");
+    view.unmount();
+    expect(localStorage.getItem(key)).toBe("<p>Sent before leaving</p>");
+    await act(async () => settle(true));
+    expect(localStorage.getItem(key)).toBeNull();
+  });
+
+  it("aborts a pending link preview for the sent message so it still clears, preserves a new draft's preview, and does not steal focus from another composer", async () => {
+    const previewResolvers: Array<(response: Response) => void> = [];
+    const fetchMock = vi.fn((_input: RequestInfo | URL, _init?: RequestInit) => new Promise<Response>((resolve) => previewResolvers.push(resolve)));
+    vi.stubGlobal("fetch", fetchMock);
+
+    let settle!: (result: boolean | string) => void;
+    const onSend = vi.fn(() => new Promise<boolean | string>((resolve) => (settle = resolve)));
+    const user = userEvent.setup();
+    render(
+      <>
+        <Composer roomId="r1" roomName="general" userId="u1" typing={[]} disabled={false} threadId="m1" onSend={onSend} onSendFiles={vi.fn()} />
+        <input aria-label="Other thread composer" />
+      </>,
+    );
+    const box = await screen.findByRole("textbox", { name: "Write a reply" });
+    const other = screen.getByRole("textbox", { name: "Other thread composer" });
+
+    // Paste a URL and press Enter before unfurl resolves; the stale preview request is aborted so the editor clears cleanly.
+    await user.paste("https://example.com/first");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    await user.keyboard("{Enter}");
+    expect(fetchMock.mock.calls[0]![1]?.signal?.aborted).toBe(true);
+    await act(async () =>
+      previewResolvers[0]!(Response.json({ url: "https://example.com/first", title: "First", description: "", image: null } satisfies LinkPreview)),
+    );
+    // Moving focus to another composer while send is in flight must not be stolen back when send completes.
+    other.focus();
+    expect(other).toHaveFocus();
+    await act(async () => settle(true));
+    expect(box).toHaveValue("");
+    expect(other).toHaveFocus();
+
+    // Replacing the draft and pasting a new URL while an async send is in flight keeps the new draft and its preview fetch alive.
+    await user.click(box);
+    await user.type(box, "First reply");
+    await user.keyboard("{Enter}");
+    await user.clear(box);
+    await user.paste("https://example.com/second");
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock.mock.calls[1]![1]?.signal?.aborted).toBe(false);
+
+    await act(async () => settle(true));
+    expect(box).toHaveValue("https://example.com/second");
+    expect(fetchMock.mock.calls[1]![1]?.signal?.aborted).toBe(false);
+    await act(async () =>
+      previewResolvers[1]!(Response.json({ url: "https://example.com/second", title: "Second", description: "", image: null } satisfies LinkPreview)),
+    );
+    expect(await screen.findByRole("link", { name: "Second" })).toBeInTheDocument();
+  });
+
+  it("does not delete a newer draft saved by another composer for the same thread when an async send resolves", async () => {
+    let settle!: (result: boolean | string) => void;
+    const onSend = vi.fn(() => new Promise<boolean | string>((resolve) => (settle = resolve)));
+    const user = userEvent.setup();
+    render(
+      <Composer roomId="r1" roomName="general" userId="u1" typing={[]} disabled={false} threadId="m1" onSend={onSend} onSendFiles={vi.fn()} />,
+    );
+    const box = await screen.findByRole("textbox", { name: "Write a reply" });
+    const key = "composer-draft-u1-r1/threads/m1";
+
+    await user.type(box, "First reply");
+    expect(localStorage.getItem(key)).toBe("<p>First reply</p>");
+
+    await user.keyboard("{Enter}");
+    expect(onSend).toHaveBeenCalledTimes(1);
+
+    // Another composer/tab for the same thread overwrites localStorage while this send is still in flight.
+    localStorage.setItem(key, "<p>Newer draft from another composer</p>");
+
+    await act(async () => settle(true));
+    expect(box).toHaveValue("");
+    expect(localStorage.getItem(key)).toBe("<p>Newer draft from another composer</p>");
+  });
+});

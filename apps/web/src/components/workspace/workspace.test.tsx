@@ -2153,7 +2153,10 @@ describe("Conversations drawer on phones", () => {
     await user.tab();
     expect(within(drawer).getByRole("button", { name: "Search Analytical Engines" })).toHaveFocus();
     await user.tab();
+    expect(within(drawer).getByRole("link", { name: "Threads" })).toHaveFocus();
+    await user.tab();
     expect(within(drawer).getByRole("link", { name: /general/ })).toHaveFocus();
+    await user.tab({ shift: true });
     await user.tab({ shift: true });
     await user.tab({ shift: true });
     await user.tab({ shift: true });
@@ -3756,5 +3759,91 @@ describe("Huddles", () => {
       expect(await screen.findByRole("alert")).toHaveTextContent("Something went wrong");
       expect(await pageHeading()).toBeInTheDocument();
     });
+  });
+});
+
+describe("Threads", () => {
+  const threadsRow = () => within(screen.getByRole("complementary", { name: "Conversations" })).getByRole("link", { name: /^Threads/ });
+  const activityButton = () => within(screen.getByRole("navigation", { name: "Workspace" })).getByRole("button", { name: "Activity" });
+
+  it("opens /threads from the sidebar Threads row and with Cmd/Ctrl+Shift+T (ignoring dialogs)", async () => {
+    vi.stubGlobal("WebSocket", WorkspaceSocket);
+    serve({
+      "GET /api/threads": () => Response.json({ threads: [], next: null }),
+      "GET /api/searches?q=": () => Response.json({ search: null, matches: [], next: null, rooms: [], recent: [] }),
+    });
+    const { user } = showWorkspace("/rooms/general");
+    await roomHeading();
+
+    // Clicking Threads opens /threads and marks Threads current and Home on the rail.
+    await user.click(threadsRow());
+    expect(location.pathname).toBe("/threads");
+    expect(await screen.findByRole("heading", { level: 1, name: "Threads" })).toBeInTheDocument();
+    expect(threadsRow()).toHaveAttribute("aria-current", "page");
+    expect(railCurrent()).toEqual(["Home"]);
+
+    // Go back to a room, then press Ctrl+Shift+T (on non-Mac) to open Threads.
+    act(() => navigate("/rooms/general"));
+    await roomHeading();
+    vi.stubGlobal("navigator", { ...navigator, platform: "Win32" });
+    fireEvent.keyDown(window, { key: "T", code: "KeyT", ctrlKey: true, shiftKey: true });
+    expect(location.pathname).toBe("/threads");
+    expect(await screen.findByRole("heading", { level: 1, name: "Threads" })).toBeInTheDocument();
+
+    // Cmd+Shift+T works on Mac too, and is ignored inside a dialog.
+    act(() => navigate("/rooms/general"));
+    await roomHeading();
+    vi.stubGlobal("navigator", { ...navigator, platform: "MacIntel" });
+    await user.click(topBarSearch());
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.keyDown(dialog, { key: "T", code: "KeyT", metaKey: true, shiftKey: true });
+    expect(location.pathname).toBe("/rooms/general");
+    await user.keyboard("{Escape}");
+    fireEvent.keyDown(window, { key: "T", code: "KeyT", metaKey: true, shiftKey: true });
+    expect(location.pathname).toBe("/threads");
+  });
+
+  it("includes badgeUnreadThreads in Activity unread count and useAppBadge, and refreshes /threads on threads.changed", async () => {
+    vi.stubGlobal("WebSocket", WorkspaceSocket);
+    const badges = badgeTheApp();
+    let threadRequests = 0;
+    const initial = roomList(rooms);
+    serve({
+      "GET /api/sidebar": () =>
+        Response.json({
+          ...initial,
+          rooms: initial.rooms.map((r, i) => (i === 0 ? { ...r, unread: true } : r)),
+          unreadThreads: 2,
+          threadMentions: 0,
+          badgeUnreadThreads: 1,
+        }),
+      "GET /api/threads": () => {
+        threadRequests++;
+        return Response.json({ threads: [], next: null });
+      },
+    });
+
+    showWorkspace("/threads");
+    await screen.findByRole("heading", { level: 1, name: "Threads" });
+
+    // 1 unread room (#general) + 1 badgeUnreadThreads = 2 in Activity and app badge.
+    // Sidebar Threads is bold with no pill because threadMentions is 0.
+    await waitFor(() => expect(activityButton()).toHaveAccessibleDescription("2 unread"));
+    expect(badges.at(-1)).toBe(2);
+    expect(threadsRow()).toHaveClass("font-[650]");
+    expect(threadsRow()).toHaveAccessibleName("Threads, unread");
+
+    // threads.changed updates counts live and reloads /threads.
+    const before = threadRequests;
+    await workspaceSends({ type: "threads.changed", unread: 3, mentions: 2, badgeUnread: 3 });
+    await waitFor(() => expect(activityButton()).toHaveAccessibleDescription("4 unread"));
+    expect(badges.at(-1)).toBe(4);
+    expect(threadsRow()).toHaveAccessibleName("Threads, 2 mentions");
+    await waitFor(() => expect(threadRequests).toBeGreaterThan(before));
+
+    // Count-less threads.changed ping still reloads /threads.
+    const afterCounts = threadRequests;
+    await workspaceSends({ type: "threads.changed" });
+    await waitFor(() => expect(threadRequests).toBe(afterCounts + 1));
   });
 });

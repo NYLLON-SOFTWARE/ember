@@ -49,10 +49,12 @@ import {
   MAX_ROOM_NAME_LENGTH,
   MAX_SHARED_ORDER,
   MAX_TAGLINE_LENGTH,
+  MAX_THREAD_CARD_REPLIES,
   MAX_TURNSTILE_TOKEN_LENGTH,
   MAX_USER_NAME_LENGTH,
   MAX_USERNAME_LENGTH,
   MAX_WEBSITE_LENGTH,
+  MESSAGE_TOO_LONG,
   memberfulProblemOf,
   memberfulSignInPath,
   MIN_PASSWORD_LENGTH,
@@ -86,6 +88,9 @@ import {
   parseMemberfulConnectionCodeRequest,
   parseMemberfulDisconnection,
   parseProfileChanges,
+  parseThreadFollowBody,
+  parseThreadReadBody,
+  parseThreadReplyBody,
   usernameFrom,
   usernameOf,
   websiteLabelOf,
@@ -118,6 +123,8 @@ import {
   signsUpWithEmailDomain,
   startingInvolvement,
   TAGLINE_TOO_LONG,
+  THREAD_PREVIEW_REPLIES,
+  THREADS_PAGE_SIZE,
   TURNSTILE_FAILED,
   TURNSTILE_SECRET_KEY_REFUSED,
   TURNSTILE_SITE_KEY_REFUSED,
@@ -126,6 +133,7 @@ import {
   withEmailAddress,
   withNavigationIcons,
   workspaceSocketQuery,
+  type ServerFrame,
   type WorkspaceServerFrame,
 } from "./index";
 
@@ -263,6 +271,93 @@ describe("Threads", () => {
     expect(read({ visible: "1", apart: "1" })).toMatchObject({ visible: true, apart: true });
     for (const apart of ["0", "", "true", "yes"]) expect(read({ apart }).apart, apart).toBeUndefined();
     expect(read({}).apart).toBeUndefined();
+  });
+
+  it("keeps the Threads view's paging and reply preview sizes", () => {
+    expect(THREADS_PAGE_SIZE).toBe(20);
+    expect(THREAD_PREVIEW_REPLIES).toBe(3);
+    expect(MAX_THREAD_CARD_REPLIES).toBe(20);
+  });
+
+  it("parses an inline thread reply, refusing malformed ids, bodies and flags", () => {
+    expect(parseThreadReplyBody({ clientMessageId: "c1", body: "<p>hi</p>" })).toEqual({ clientMessageId: "c1", body: "<p>hi</p>", alsoSend: false });
+    expect(parseThreadReplyBody({ clientMessageId: "c1", body: "<p>hi</p>", alsoSend: true, extra: 1 })).toEqual({ clientMessageId: "c1", body: "<p>hi</p>", alsoSend: true });
+    expect(parseThreadReplyBody({ clientMessageId: "c1", body: "", alsoSend: false })).toEqual({ clientMessageId: "c1", body: "", alsoSend: false });
+    expect(parseThreadReplyBody({ clientMessageId: "c1", body: "x".repeat(MAX_MESSAGE_HTML_LENGTH) })).toEqual({
+      clientMessageId: "c1",
+      body: "x".repeat(MAX_MESSAGE_HTML_LENGTH),
+      alsoSend: false,
+    });
+    expect(parseThreadReplyBody({ clientMessageId: "c1", body: "x".repeat(MAX_MESSAGE_HTML_LENGTH + 1) })).toBe(MESSAGE_TOO_LONG);
+    for (const bad of [
+      null,
+      undefined,
+      [],
+      "hi",
+      {},
+      { clientMessageId: "", body: "<p>hi</p>" },
+      { clientMessageId: "c".repeat(65), body: "<p>hi</p>" },
+      { clientMessageId: 7, body: "<p>hi</p>" },
+      { clientMessageId: "c1" },
+      { clientMessageId: "c1", body: 7 },
+      { clientMessageId: "c1", body: "<p>hi</p>", alsoSend: "yes" },
+      { clientMessageId: "c1", body: "<p>hi</p>", alsoSend: null },
+    ]) {
+      expect(typeof parseThreadReplyBody(bad), JSON.stringify(bad)).toBe("string");
+    }
+  });
+
+  it("parses a thread follow change, requiring a boolean following flag", () => {
+    expect(parseThreadFollowBody({ following: true })).toEqual({ following: true });
+    expect(parseThreadFollowBody({ following: false, extra: 1 })).toEqual({ following: false });
+    for (const bad of [null, undefined, [], true, {}, { following: "true" }, { following: 1 }, { following: null }]) {
+      expect(typeof parseThreadFollowBody(bad), JSON.stringify(bad)).toBe("string");
+    }
+  });
+
+  it("parses a thread read body, taking an empty or missing body, or an ISO upTo timestamp", () => {
+    expect(parseThreadReadBody(undefined)).toEqual({});
+    expect(parseThreadReadBody(null)).toEqual({});
+    expect(parseThreadReadBody({})).toEqual({});
+    expect(parseThreadReadBody({ upTo: undefined })).toEqual({});
+    expect(parseThreadReadBody({ upTo: "2026-12-04T19:00:00.000Z" })).toEqual({ upTo: "2026-12-04T19:00:00.000Z" });
+    expect(parseThreadReadBody({ upTo: "2026-12-04T11:00:00-08:00", extra: 1 })).toEqual({ upTo: "2026-12-04T19:00:00.000Z" });
+    for (const bad of [
+      [],
+      "",
+      "2026-12-04T19:00:00.000Z",
+      42,
+      true,
+      { upTo: null },
+      { upTo: "" },
+      { upTo: 1_795_000_000_000 },
+      { upTo: "tomorrow" },
+      { upTo: "2026-13-01T00:00:00Z" },
+      { upTo: `2026-12-04T19:00:00.000Z${" ".repeat(7)}` },
+    ]) {
+      expect(typeof parseThreadReadBody(bad), JSON.stringify(bad)).toBe("string");
+    }
+  });
+
+  it("parses thread server frames with optional unread and follow metadata", () => {
+    const opened: ServerFrame = {
+      type: "thread.opened",
+      parentId: "m1",
+      parent: null,
+      messages: [],
+      hasMore: false,
+      following: true,
+      unreadAt: "2026-12-04T19:00:00.000Z",
+      unreadMessageId: "r2",
+    };
+    expect(parseServerFrame(JSON.stringify(opened))).toEqual(opened);
+
+    const changedWithCounts: WorkspaceServerFrame = { type: "threads.changed", unread: 2, mentions: 1, badgeUnread: 1 };
+    const changedNudge: WorkspaceServerFrame = { type: "threads.changed" };
+    const followed: WorkspaceServerFrame = { type: "thread.follow", roomId: "r1", threadId: "m1", following: false };
+    expect(parseServerFrame<WorkspaceServerFrame>(JSON.stringify(changedWithCounts))).toEqual(changedWithCounts);
+    expect(parseServerFrame<WorkspaceServerFrame>(JSON.stringify(changedNudge))).toEqual(changedNudge);
+    expect(parseServerFrame<WorkspaceServerFrame>(JSON.stringify(followed))).toEqual(followed);
   });
 });
 

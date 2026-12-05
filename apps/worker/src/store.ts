@@ -18,7 +18,7 @@ import { statement, type Db, type Statement } from "./db";
 import { fileSigner, type FileUrls } from "./files/addresses";
 import { deletingAllFiles, deletingFilesOf, type AttachedFile } from "./files/blobs";
 import { sortableId } from "./ids";
-import { logEvent, logHuddle, logHuddlesOver, logIndexing, logIndexingEach, logIndexingReplies } from "./room-log";
+import { logEvent, logHuddle, logHuddlesOver, logIndexing, logIndexingEach, logIndexingReplies, logParentThreadChanged, logThreadChanged, logThreadsChanged, logThreadsEmptied, logThreadsGone } from "./room-log";
 import type { IndexedMessage, SearchFacts } from "./search-index";
 
 // Messages for one room, kept in the room's Durable Object SQLite storage or in D1 (see db.ts), each
@@ -362,6 +362,23 @@ export const NEWEST_REPLIES = `${SELECT_MESSAGES} WHERE room_id = ? AND parent_i
 export const REPLIES_BEFORE = `${SELECT_MESSAGES} WHERE room_id = ? AND parent_id = ? AND id < ? ORDER BY id DESC LIMIT ?`;
 
 /**
+ * Whether ?4 wrote or was directly mentioned in any reply to parent ?2 in room ?1 older than ?3,
+ * checking both object mentions (`{"id", "name"}`) and legacy bare-id string mentions. Uses
+ * `index_messages_on_parent_id_and_id` and stops at the first match (`LIMIT 1`).
+ */
+export const THREAD_PARTICIPANT_BEFORE = `SELECT 1 AS found FROM messages
+  WHERE room_id = ?1 AND parent_id = ?2 AND id < ?3
+    AND (
+      creator_id = ?4
+      OR (mentions <> '[]' AND EXISTS (
+        SELECT 1 FROM json_each(messages.mentions) AS mentioned
+        WHERE (mentioned.type = 'object' AND json_extract(mentioned.value, '$.id') = ?4)
+          OR (mentioned.type = 'text' AND mentioned.value = ?4)
+      ))
+    )
+  LIMIT 1`;
+
+/**
  * How many changes behind a tab that connects again can be and still catch up, which is as long as the
  * room keeps a deleted message's id. One further behind gets the newest page, as a new tab does.
  */
@@ -397,6 +414,19 @@ const MAX_INDEXED_ROW = 600_000;
 /** The same in every room, which D1 alone can read at once. */
 const MESSAGES_ANYWHERE_WITH_IDS = `${SELECT_MESSAGES} WHERE id IN (SELECT value FROM json_each(?))`;
 
+/** Whether a message is an undeleted top-level message in a room, and when its newest reply came, if any. */
+export const THREAD_TARGET = `SELECT (
+    SELECT latest.created_at FROM messages AS latest WHERE latest.parent_id = messages.id ORDER BY latest.id DESC LIMIT 1
+  ) AS latest_at
+  FROM messages WHERE room_id = ? AND id = ? AND parent_id IS NULL AND deleted = 0`;
+
+/** A thread's parent (possibly tombstoned) and its newest replies, oldest first, with whether older ones exist. */
+export interface ThreadSnapshot {
+  parent: Message;
+  replies: Message[];
+  hasMore: boolean;
+}
+
 /** A new message's place in a thread: the message it replies to, and whether it's also sent to the room. */
 export interface InThread {
   parent: Message;
@@ -412,14 +442,16 @@ export interface Changed {
 /**
  * What deleting messages did: the ids of those deleted, their deletions numbered from `seq` in that order,
  * and after them the messages changed, each kept without its text for its thread, or a parent whose
- * thread lost replies, and whether any of them all was a huddle's message, which the Workspace's list of
- * the huddles that are over may have to hear of.
+ * thread lost replies, whether any of them all was a huddle's message, which the Workspace's list of
+ * the huddles that are over may have to hear of, and whether any thread went, lost its last reply, or
+ * changed while replies remain, which the Workspace's thread follows have to hear of.
  */
 export interface Deletion {
   deletedIds: string[];
   changed: Changed[];
   seq: number;
   huddles: boolean;
+  threads: boolean;
 }
 
 /** Which page `MessageStore.pageAt` reads: the one before a message, or after one, or with neither the newest. */
@@ -551,6 +583,58 @@ export class MessageStore {
   /** The newest `limit` replies in the thread of `parentId` older than `before`, oldest first. */
   async repliesBefore(parentId: string, before: string, limit: number): Promise<Page> {
     return this.toPage(await this.db.all<MessageRow>(REPLIES_BEFORE, this.roomId, parentId, before, limit + 1), limit);
+  }
+
+  /**
+   * Whether `userId` wrote or was directly mentioned in any reply to `parentId` older than `before`.
+   * Used on `thread.open` when no `thread_follows` row exists yet and the thread spans multiple pages.
+   */
+  async participatedInThreadBefore(parentId: string, before: string, userId: UserId): Promise<boolean> {
+    const rows = await this.db.all<{ found: number }>(THREAD_PARTICIPANT_BEFORE, this.roomId, parentId, before, userId);
+    return rows.length > 0;
+  }
+
+  /** The newest `limit` replies in `parentId`'s thread (or older than `before`), oldest first. */
+  async repliesPage(parentId: string, before: string | undefined, limit: number): Promise<Page> {
+    const rows =
+      before === undefined
+        ? await this.db.all<MessageRow>(NEWEST_REPLIES, this.roomId, parentId, limit + 1)
+        : await this.db.all<MessageRow>(REPLIES_BEFORE, this.roomId, parentId, before, limit + 1);
+    return this.toPage(rows, limit);
+  }
+
+  /**
+   * When `threadId`'s newest reply came (or null if it has none yet), or null when the room has no such
+   * undeleted top-level message.
+   */
+  async parentSummary(threadId: string): Promise<{ latestAt: string | null } | null> {
+    const [row] = await this.db.all<{ latest_at: string | null }>(THREAD_TARGET, this.roomId, threadId);
+    return row ? { latestAt: row.latest_at } : null;
+  }
+
+  /**
+   * Each thread in `wanted` that the room still has with at least one reply, in one batch: statement 0
+   * reads all parent messages by id, and statements 1..k each read the newest `replyLimit + 1` replies
+   * via `index_messages_on_parent_id_and_id`.
+   */
+  async threadsWithReplies(wanted: Array<{ threadId: string; replyLimit: number }>): Promise<Array<{ threadId: string } & ThreadSnapshot>> {
+    if (wanted.length === 0) return [];
+    const results = await this.db.batch([
+      statement(MESSAGES_WITH_IDS, this.roomId, JSON.stringify([...new Set(wanted.map(({ threadId }) => threadId))])),
+      ...wanted.map(({ threadId, replyLimit }) => statement(NEWEST_REPLIES, this.roomId, threadId, replyLimit + 1)),
+    ]);
+    const parents = new Map((await this.messagesOf(results[0] as MessageRow[])).map((message) => [message.id, message]));
+    const snapshots: Array<{ threadId: string } & ThreadSnapshot> = [];
+    for (let i = 0; i < wanted.length; i++) {
+      const { threadId, replyLimit } = wanted[i]!;
+      const parent = parents.get(threadId);
+      if (!parent || parent.parentId !== undefined) continue;
+      const rows = results[i + 1] as MessageRow[];
+      if (rows.length === 0) continue;
+      const replies = await this.messagesOf(rows.slice(0, replyLimit).reverse());
+      snapshots.push({ threadId, parent, replies, hasMore: rows.length > replyLimit });
+    }
+    return snapshots;
   }
 
   /**
@@ -798,7 +882,7 @@ export class MessageStore {
    * thread's replies if what they show of it changes, and answers the message as it is now with the
    * change's number, as the methods below that change a message answer theirs.
    */
-  updateBody(message: Message, body: StoredBody, now: string): Promise<{ message: Message; seq: number }> {
+  updateBody(message: Message, body: StoredBody, now: string): Promise<{ message: Message; seq: number; inThread: boolean }> {
     return this.replaceBody(message, body, now, now);
   }
 
@@ -807,7 +891,7 @@ export class MessageStore {
    * had once the message had gone, as `updateBody` does, but without marking it edited, as a preview that
    * comes in time doesn't.
    */
-  addPreview(message: Message, body: StoredBody, now: string): Promise<{ message: Message; seq: number }> {
+  addPreview(message: Message, body: StoredBody, now: string): Promise<{ message: Message; seq: number; inThread: boolean }> {
     return this.replaceBody(message, body, now, message.editedAt);
   }
 
@@ -815,12 +899,13 @@ export class MessageStore {
    * Gives the card `message` the text and cards `body` in place of its own once it's answered, as
    * `updateBody` does, but without marking it edited, as a card that answers a click hasn't been.
    */
-  answerCard(message: Message, body: StoredBody, now: string): Promise<{ message: Message; seq: number }> {
+  answerCard(message: Message, body: StoredBody, now: string): Promise<{ message: Message; seq: number; inThread: boolean }> {
     return this.replaceBody(message, body, now, message.editedAt);
   }
 
-  private async replaceBody(message: Message, body: StoredBody, now: string, editedAt: string | null): Promise<{ message: Message; seq: number }> {
-    const seq = await this.change((seq) => [
+  private async replaceBody(message: Message, body: StoredBody, now: string, editedAt: string | null): Promise<{ message: Message; seq: number; inThread: boolean }> {
+    const logThread = message.parentId !== undefined ? logThreadChanged(this.roomId, message.parentId, now) : logParentThreadChanged(this.roomId, message.id, now);
+    const { seq, results } = await this.changeWithResults((seq) => [
       statement(
         `UPDATE messages SET body = ?, plain_text = ?, mentions = ?, notifies = ?, updated_at = ?, edited_at = ?, change_seq = ?, cards = ? WHERE room_id = ? AND id = ?`,
         body.html,
@@ -836,10 +921,12 @@ export class MessageStore {
       ),
       logIndexing(this.roomId, message.id),
       ...logIndexingRepliesTo(this.roomId, message, body.plainText),
+      logThread,
     ]);
+    const inThread = message.parentId !== undefined || results.at(-1)!.length > 0;
     const { cards: _, notifies: __, ...rest } = message;
     const replaced = { ...rest, body: body.html, plainText: body.plainText, mentions: body.mentions, ...(body.notifies && { notifies: body.notifies }), updatedAt: now, editedAt };
-    return { message: body.cards ? { ...replaced, cards: body.cards } : replaced, seq };
+    return { message: body.cards ? { ...replaced, cards: body.cards } : replaced, seq, inThread };
   }
 
   /**
@@ -849,9 +936,10 @@ export class MessageStore {
    * when that's its file's name, as a file message's is, and then its thread's replies, which show it,
    * are logged for the search index with it.
    */
-  async updateAttachment(message: Message, posted: PostedFile | null, now: string): Promise<{ message: Message; seq: number }> {
+  async updateAttachment(message: Message, posted: PostedFile | null, now: string): Promise<{ message: Message; seq: number; inThread: boolean }> {
     const plainText = message.body === "" && !message.cards ? (posted?.file.name ?? "") : message.plainText;
-    const seq = await this.change((seq) => [
+    const logThread = message.parentId !== undefined ? logThreadChanged(this.roomId, message.parentId, now) : logParentThreadChanged(this.roomId, message.id, now);
+    const { seq, results } = await this.changeWithResults((seq) => [
       // First, while the message still names the file it had.
       deletingFilesOf(this.roomId, JSON.stringify([message.id]), now),
       statement(
@@ -867,10 +955,12 @@ export class MessageStore {
       logIndexing(this.roomId, message.id),
       ...logIndexingRepliesTo(this.roomId, message, plainText),
       ...(posted ? [posted.finished(message.id)] : []),
+      logThread,
     ]);
+    const inThread = message.parentId !== undefined || results.at(-1)!.length > 0;
     const { attachment: _, ...rest } = message;
     const attachment = posted && (await shownFile(posted.file, await this.sign()));
-    return { message: { ...rest, ...(attachment && { attachment }), plainText, updatedAt: now, editedAt: now }, seq };
+    return { message: { ...rest, ...(attachment && { attachment }), plainText, updatedAt: now, editedAt: now }, seq, inThread };
   }
 
   /** The ids of up to `limit` of `creatorId`'s messages here, only those written by `until` unless it's null. */
@@ -906,8 +996,11 @@ export class MessageStore {
     const emptied = parents.filter((row) => row.deleted === 1 && row.replies_left === 0).map((row) => row.id);
     deletedIds.push(...emptied);
     const changedIds = [...kept, ...parents.map((row) => row.id).filter((id) => !emptied.includes(id))];
+    const threadsGone = [...named.filter((row) => row.replies_left === 0 && row.parent_id === null).map((row) => row.id), ...emptied];
+    const threadsEmptied = parents.filter((row) => row.deleted === 0 && row.replies_left === 0).map((row) => row.id);
+    const threadsChanged = [...kept, ...parents.filter((row) => row.replies_left === 1).map((row) => row.id)];
     const count = deletedIds.length + changedIds.length;
-    if (count === 0) return { deletedIds, changed: [], seq: (await this.latestChange()) + 1, huddles: false };
+    if (count === 0) return { deletedIds, changed: [], seq: (await this.latestChange()) + 1, huddles: false, threads: false };
     const [deletedList, keptList, changedList] = [deletedIds, kept, changedIds].map((list) => JSON.stringify(list)) as [string, string, string];
     const goneOrKept = JSON.stringify([...deletedIds, ...kept]);
     const unindexed = JSON.stringify([...deletedIds, ...changedIds]);
@@ -925,12 +1018,16 @@ export class MessageStore {
         statement(NUMBER_CHANGES, this.roomId, changedList, seq + deletedIds.length),
         logIndexingEach(this.roomId, unindexed),
         logIndexingReplies(this.roomId, keptList),
+        ...(threadsGone.length > 0 ? [logThreadsGone(this.roomId, JSON.stringify(threadsGone), now)] : []),
+        ...(threadsEmptied.length > 0 ? [logThreadsEmptied(this.roomId, JSON.stringify(threadsEmptied), now)] : []),
+        ...(threadsChanged.length > 0 ? [logThreadsChanged(this.roomId, JSON.stringify(threadsChanged), now)] : []),
       ],
       count,
     );
     const changed = new Map((await this.withIds(changedIds)).map((message) => [message.id, message]));
     const huddles = [...named, ...parents].some((row) => row.huddle === 1);
-    return { deletedIds, changed: changedIds.map((id, index) => ({ message: changed.get(id)!, seq: seq + deletedIds.length + index })), seq, huddles };
+    const threads = threadsGone.length > 0 || threadsEmptied.length > 0 || threadsChanged.length > 0;
+    return { deletedIds, changed: changedIds.map((id, index) => ({ message: changed.get(id)!, seq: seq + deletedIds.length + index })), seq, huddles, threads };
   }
 
   /**
@@ -1035,15 +1132,21 @@ export class MessageStore {
    * statements `making` gives for the first number, in one batch, and answers that number.
    */
   private async change(making: (seq: number) => Statement[], count = 1): Promise<number> {
+    return (await this.changeWithResults(making, count)).seq;
+  }
+
+  /** Same as `change`, also returning each statement's rows from the batch. */
+  private async changeWithResults(making: (seq: number) => Statement[], count = 1): Promise<{ seq: number; results: unknown[][] }> {
     const seq = (await this.latestChange()) + 1;
+    let results: unknown[][];
     try {
-      await this.changingMessages(() => this.db.batch(making(seq)));
+      results = await this.changingMessages(() => this.db.batch(making(seq)));
     } catch (error) {
       this.seq = null;
       throw error;
     }
     this.seq = seq + count - 1;
-    return seq;
+    return { seq, results };
   }
 
   /** Runs `write`, which changes the room's messages, forgetting the newest page before and after it. */
@@ -1082,6 +1185,37 @@ export class MessageStore {
  */
 export async function messagesAnywhereWithIds(db: Db, ids: string[], secret: string): Promise<Message[]> {
   return toMessages(await db.all<MessageRow>(MESSAGES_ANYWHERE_WITH_IDS, JSON.stringify(ids)), () => fileSigner(secret));
+}
+
+/**
+ * Parents and newest replies for every thread `wanted` names across any rooms, in one D1 batch, keyed
+ * by `${roomId}:${threadId}`. Threads whose parent is gone or that have no replies left are omitted.
+ */
+export async function readThreadsAcrossRooms(
+  db: Db,
+  wanted: Array<{ roomId: RoomId; threadId: string; replyLimit: number }>,
+  secret: string,
+): Promise<Map<string, ThreadSnapshot>> {
+  const snapshots = new Map<string, ThreadSnapshot>();
+  if (wanted.length === 0) return snapshots;
+  let cached: Promise<Signer> | null = null;
+  const sign = () => (cached ??= fileSigner(secret));
+  const results = await db.batch([
+    statement(MESSAGES_ANYWHERE_WITH_IDS, JSON.stringify([...new Set(wanted.map(({ threadId }) => threadId))])),
+    ...wanted.map(({ roomId, threadId, replyLimit }) => statement(NEWEST_REPLIES, roomId, threadId, replyLimit + 1)),
+  ]);
+  const parents = new Map((await toMessages(results[0] as MessageRow[], sign)).map((message) => [`${message.roomId}:${message.id}`, message]));
+  for (let i = 0; i < wanted.length; i++) {
+    const { roomId, threadId, replyLimit } = wanted[i]!;
+    const key = `${roomId}:${threadId}`;
+    const parent = parents.get(key);
+    if (!parent || parent.parentId !== undefined) continue;
+    const rows = results[i + 1] as MessageRow[];
+    if (rows.length === 0) continue;
+    const replies = await toMessages(rows.slice(0, replyLimit).reverse(), sign);
+    snapshots.set(key, { parent, replies, hasMore: rows.length > replyLimit });
+  }
+  return snapshots;
 }
 
 /** The messages whose rows the search index keeps (`indexable`), their files' addresses signed under `secret`. */

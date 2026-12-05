@@ -26,4 +26,5 @@ export { PushSubscriptionsPage } from "./push-subscriptions-page";
 export { ReportDialog } from "./report-dialog";
 export { RoomSettingsPage } from "./room-settings-page";
 export { SearchPage } from "./search-page";
+export { ThreadsPage } from "./threads-page";
 export { WorkspaceSettingsPage } from "./workspace-settings-page";
