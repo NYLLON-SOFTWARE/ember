@@ -39,6 +39,7 @@ import { NewDirectDialog, startedWithout } from "./new-direct-dialog";
 import { Notices } from "./notices";
 import { PageGrid } from "./page-grid";
 import { DrawerOpen, PageHeader } from "./page-header";
+import { PersonCardProvider } from "./person-card";
 import { Rail, type RailPage } from "./rail";
 import { RoomView, type RoomViewHandle } from "./room-view";
 import { OpenSearchContext, SearchBox, type SearchBoxOptions } from "./search-box";
@@ -688,6 +689,18 @@ export function Workspace({ me, workspaceName, onAccountChanged, onSignOut, onDe
       return false;
     }
   };
+  // Huddle on someone's card opens the preview of the huddle in the DM with them, which starts it or
+  // joins the one going on, starting the DM where they have none, as Slack's does, and listing it.
+  const huddleWith = async (person: User) => {
+    const answered = askForRoom();
+    try {
+      const room = await startDirect([person.id]);
+      answered({ type: "saved", room });
+      if (mounted.current) setHuddlePreview(room.id);
+    } catch (error) {
+      failed(error);
+    }
+  };
   // Following a link in the drawer closes it: one to another page once that page shows, which unsaved
   // changes hold off while they're asked about, and one to the page shown at once. One the browser opens
   // somewhere else, such as in a new tab, leaves this page as it was, so the drawer stays open.
@@ -1166,7 +1179,11 @@ export function Workspace({ me, workspaceName, onAccountChanged, onSignOut, onDe
               <OpenSearchContext value={openSearch}>
                 <HuddlesContext value={huddles}>
                   <BlockingContext value={blocking}>
-                    <ReportingContext value={openReport}>{layout}</ReportingContext>
+                    <ReportingContext value={openReport}>
+                      <PersonCardProvider me={me} rooms={rooms} onMessage={startDirectWith} onHuddle={huddleWith}>
+                        {layout}
+                      </PersonCardProvider>
+                    </ReportingContext>
                   </BlockingContext>
                 </HuddlesContext>
               </OpenSearchContext>

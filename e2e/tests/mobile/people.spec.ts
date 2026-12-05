@@ -1,4 +1,4 @@
-import { cookieHeader, createSession, signInAs, signInAsAdministrator, useOwnAddress } from "../../fixtures";
+import { cookieHeader, createSession, openRoom, signInAs, signInAsAdministrator, useOwnAddress } from "../../fixtures";
 import { expect, test } from "./fixtures";
 
 /** A name as long as the server takes, with a run that only breaks anywhere. */
@@ -45,4 +45,27 @@ test("an administrator's view of someone's page fits the phone, down to their si
   await ban.scrollIntoViewIfNeeded();
   await expect(ban).toBeInViewport();
   await screenIsFine();
+});
+
+test("someone's card opens on a tap of their avatar in a message, in place of their page, fits the phone with Message easy to tap, and a tap outside closes it", async ({ page, participant, request, room, screenIsFine }) => {
+  const person = await participant(LONG_NAME);
+  const response = await request.patch("/api/users/me/profile", { data: { bio: LONG_BIO }, headers: { Cookie: cookieHeader(person.session) } });
+  expect(response.status(), await response.text()).toBe(200);
+  await person.say("Hello from the engine room");
+  await openRoom(page, room);
+
+  const message = page.getByRole("article").filter({ hasText: "Hello from the engine room" });
+  await message.getByRole("link", { name: `${LONG_NAME} – ${LONG_BIO}` }).tap();
+  const card = page.getByRole("dialog", { name: LONG_NAME });
+  await expect(card).toBeVisible();
+  await expect(page).toHaveURL(new RegExp(`/rooms/${room.id}$`));
+  // A tap takes focus into it, as into a dialog.
+  await expect(card.getByRole("button", { name: `Message ${LONG_NAME}` })).toBeFocused();
+  await screenIsFine();
+
+  // A tap outside it, above it or else below it, closes it, as the page under it takes no taps meanwhile.
+  const shown = (await card.boundingBox())!;
+  await page.touchscreen.tap(shown.x + shown.width / 2, shown.y > 60 ? shown.y - 30 : shown.y + shown.height + 30);
+  await expect(card).toBeHidden();
+  await expect(page).toHaveURL(new RegExp(`/rooms/${room.id}$`));
 });

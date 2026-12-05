@@ -10,7 +10,7 @@ import { useMounted } from "@/hooks/use-mounted";
 import { ReportingContext } from "@/hooks/use-reporting";
 import { leave, PROFILE_PATH, useBackPath } from "@/hooks/use-route";
 import { useTitle } from "@/hooks/use-title";
-import { asListed, canAsk } from "@/lib/agents";
+import { adminsOnlyAsk, asListed, canAsk } from "@/lib/agents";
 import { banPerson, fetchPerson, isSignedOut, unbanPerson } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { AgentBadge, isAgent } from "./agent-badge";
@@ -19,9 +19,6 @@ import { isMissing } from "./room-settings-page";
 import { Panel, SettingsPage } from "./settings-page";
 import { SignInLink } from "./sign-in-link";
 import { UserAvatar } from "./user-avatar";
-
-/** What the page of an AI agent kept for administrators, called `name`, says to anyone else, in place of the button that starts a DM with it. */
-export const adminsOnlyAsk = (name: string) => `Only administrators can ask ${name}.`;
 
 /** What Ban and Remove ban ask first. */
 export const CONFIRM_BAN = "Are you sure you want to ban this user? This will log them out, delete their messages, and block their IP addresses.";
