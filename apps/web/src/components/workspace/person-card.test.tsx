@@ -392,10 +392,12 @@ describe("Taps and clicks", () => {
 });
 
 describe("What a card shows", () => {
-  it("shows the workspace, the person's avatar and name linking to their page, their presence, role and bio, and Message and Huddle, with no VIP", async () => {
+  it("shows the person's avatar and name linking to their page, their presence, role and bio, and Message and Huddle, with no VIP, nor the workspace's name", async () => {
     cards();
     const shown = await openFromAvatar();
-    expect(within(shown).getByText("Ember")).toBeVisible();
+    expect(within(shown).queryByText("Ember")).toBeNull();
+    // Nor a website, as Grace has none.
+    expect(within(shown).getAllByRole("link").map((link) => link.textContent)).toEqual(["Grace Hopper"]);
     expect(within(shown).getByRole("link", { name: "Grace Hopper" })).toHaveAttribute("href", `/users/${grace.id}`);
     // The avatar links there too, past screen readers and Tab, which the name takes.
     expect(shown.querySelector('a[aria-hidden="true"][tabindex="-1"] img')).toHaveAttribute("src", grace.avatarUrl);
@@ -404,6 +406,16 @@ describe("What a card shows", () => {
     expect(within(shown).getByText("Wrote the first compiler")).toBeVisible();
     expect(within(shown).getAllByRole("button").map((button) => button.textContent)).toEqual(["Message", "Huddle"]);
     expect(within(shown).getByRole("button", { name: "Huddle with Grace Hopper" })).toHaveAttribute("aria-haspopup", "menu");
+  });
+
+  it("shows their website under their bio, without its scheme, opening it in a new tab", async () => {
+    cards({ people: [ada, { ...grace, website: "https://grace.example/navy" }, recap] });
+    const shown = await openFromAvatar();
+    const website = within(shown).getByRole("link", { name: "grace.example/navy" });
+    expect(website).toHaveAttribute("href", "https://grace.example/navy");
+    expect(website).toHaveAttribute("target", "_blank");
+    expect(website).toHaveAttribute("rel", "noopener");
+    expect(within(shown).getByText("Wrote the first compiler").compareDocumentPosition(website)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
   });
 
   it("says someone's away, or has paused their notifications, and nothing of a bot's presence", async () => {

@@ -713,7 +713,7 @@ async function reportMessage(request: Request, env: Env, roomId: RoomId, message
   return new Response(null, { status: 204 });
 }
 
-/** Reports someone, as Report on their page does, for their name, picture or bio, answering as `reportMessage` does. */
+/** Reports someone, as Report on their page does, for their name, picture, bio or website, answering as `reportMessage` does. */
 async function reportPerson(request: Request, env: Env, userId: UserId): Promise<Response> {
   const credentials = await credentialsOf(request, env);
   if (!credentials) return problem(401, "Not signed in");

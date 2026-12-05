@@ -13,9 +13,8 @@ const BIO = "Wrote the first compiler";
 /** How long a card waits once the mouse has left it and what it opened from, and a little more. */
 const PAST_CLOSING_MS = 500;
 
-/** Gives `session`'s person a bio through the API, as their profile page does. */
-async function giveBio(request: APIRequestContext, session: Session, bio: string): Promise<void> {
-  const changes: ProfileChanges = { bio };
+/** Changes `session`'s person's profile through the API, as their profile page does. */
+async function changeProfile(request: APIRequestContext, session: Session, changes: ProfileChanges): Promise<void> {
   const response = await request.patch("/api/users/me/profile", { data: changes, headers: { Cookie: cookieHeader(session) } });
   expect(response.status(), await response.text()).toBe(200);
 }
@@ -40,7 +39,7 @@ test.describe("Someone's card", () => {
   test("opens once the mouse has rested on a message's avatar, under it, saying who they are and offering Message, and closes once the mouse leaves", async ({ members, participant, request }) => {
     const grace = await participant(unique("Grace"));
     const name = grace.session.user.name;
-    await giveBio(request, grace.session, BIO);
+    await changeProfile(request, grace.session, { bio: BIO });
     await grace.say("Ask me anything");
     const ada = await members.signIn(unique("Ada"));
     const { page } = ada;
@@ -90,7 +89,7 @@ test.describe("Someone's card", () => {
     const grace = await participant(unique("Grace"));
     const linus = await participant(unique("Linus"));
     const name = linus.session.user.name;
-    await giveBio(request, linus.session, "Wrote a kernel");
+    await changeProfile(request, linus.session, { bio: "Wrote a kernel" });
     await grace.post(mentioning(linus.session, " can you review this?"));
     const ada = await members.signIn(unique("Ada"));
     const { page } = ada;
@@ -102,6 +101,27 @@ test.describe("Someone's card", () => {
     await expect(page).toHaveURL(new RegExp(`/users/${linus.session.user.id}$`));
     await expect(page.getByRole("main").getByRole("heading", { level: 1 })).toHaveText(name);
     await expect(card).toBeHidden();
+  });
+
+  test("links the website on their profile, under their bio, opening it in a new tab", async ({ members, participant, request }) => {
+    const grace = await participant(unique("Grace"));
+    const name = grace.session.user.name;
+    await changeProfile(request, grace.session, { bio: BIO, website: "grace.example/navy" });
+    await grace.say("Ask me anything");
+    const ada = await members.signIn(unique("Ada"));
+    const { page } = ada;
+    // The page the new tab opens, so the test doesn't reach the Internet.
+    await page.context().route("https://grace.example/navy", (route) => route.fulfill({ contentType: "text/html", body: "<title>Grace</title>" }));
+
+    await authorOf(ada.message("Ask me anything"), name).hover();
+    const card = cardOf(page, name);
+    const website = card.getByRole("link", { name: "grace.example/navy", exact: true });
+    await expect(website).toHaveAttribute("href", "https://grace.example/navy");
+    const [bio, link] = [await box(card.getByText(BIO)), await box(website)];
+    expect(link.y).toBeGreaterThanOrEqual(bio.y + bio.height);
+    const opened = page.waitForEvent("popup");
+    await website.click();
+    await expect(await opened).toHaveURL("https://grace.example/navy");
   });
 
   test("follows the author's name to their page on a click, rather than opening their card", async ({ members, participant }) => {

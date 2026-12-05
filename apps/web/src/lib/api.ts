@@ -1082,7 +1082,7 @@ export async function reportMessage(roomId: RoomId, messageId: string, report: N
   await request(`/api/rooms/${encodeURIComponent(roomId)}/messages/${encodeURIComponent(messageId)}/report`, { method: "POST", body: JSON.stringify(report) });
 }
 
-/** Reports someone to the workspace's administrators, for their name, picture or bio, as Report on their page does. */
+/** Reports someone to the workspace's administrators, for their name, picture, bio or website, as Report on their page does. */
 export async function reportPerson(userId: UserId, report: NewReport): Promise<void> {
   await request(`/api/users/${encodeURIComponent(userId)}/report`, { method: "POST", body: JSON.stringify(report) });
 }

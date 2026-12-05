@@ -129,6 +129,24 @@ describe("Someone's profile page", () => {
     expect(screen.queryByText(/^@/)).toBeNull();
   });
 
+  it("links someone's website under their bio, opening it in a new tab, as the people directory lists them now", async () => {
+    const online = { ...grace, website: "https://grace.example/navy" };
+    serve(found(online));
+    const { list } = showPage(online, { people: new Map([[grace.id, online]]) });
+    expect(await heading()).toHaveTextContent("Grace Hopper");
+    const website = screen.getByRole("link", { name: "grace.example/navy" });
+    expect(website).toHaveAttribute("href", "https://grace.example/navy");
+    expect(website).toHaveAttribute("target", "_blank");
+    expect(website).toHaveAttribute("rel", "noopener");
+    expect(screen.getByText("Wrote the first compiler").compareDocumentPosition(website)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+
+    list(new Map([[grace.id, { ...online, website: "http://grace.example" }]]));
+    expect(await screen.findByRole("link", { name: "grace.example" })).toHaveAttribute("href", "http://grace.example");
+    // The directory leaves out a website they've taken away.
+    list(new Map([[grace.id, grace]]));
+    await waitFor(() => expect(screen.queryByRole("link", { name: /grace\.example/ })).toBeNull());
+  });
+
   it("goes back home when the app didn't open it, and asks for ids escaped", async () => {
     history.replaceState(null, "", "/users/caf%C3%A9");
     serve(found({ ...grace, id: "café" }));

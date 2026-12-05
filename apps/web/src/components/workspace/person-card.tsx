@@ -1,6 +1,6 @@
 import { useContext, useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
-import type { DirectoryUser, DirectRoom, Me, Room, RoomId, User, UserId } from "@ember/protocol";
+import { websiteLabelOf, type DirectoryUser, type DirectRoom, type Me, type Room, type RoomId, type User, type UserId } from "@ember/protocol";
 import { ChatLines, EditPencil, HalfMoon, Headset, NavArrowDown } from "@/components/icons/iconoir";
 import { PageLink } from "@/components/page-link";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
@@ -269,15 +269,15 @@ interface CardProps {
 }
 
 /**
- * Someone's card, laid out as Slack's is: the workspace over it, their avatar at 72px and their name
- * beside it, after Slack's sizes, both linking to their page, with "(you)" on your own, the agent badge
- * on an AI agent's, and their presence, then whether they're an administrator, their bio, and what keeps
- * you from writing to them, where something does. Under a rule are Message, which starts the DM with
- * them or opens the one you have, and Huddle, whose menu starts the huddle in it, joins the one going
- * on or leaves it, where huddles are on and they join them, as the room's header does, or, on your own,
- * Edit profile.
- * Ember has no VIPs, so it has no VIP. Anyone who can't be written to, as their page offers no DM, has
- * none.
+ * Someone's card, laid out as Slack's is: their avatar at 72px and their name beside it, after Slack's
+ * sizes, both linking to their page, with "(you)" on your own, the agent badge on an AI agent's, and
+ * their presence, then whether they're an administrator, their bio, their website, which opens in a new
+ * tab, and what keeps you from writing to them, where something does. Ember has one workspace, so the
+ * card doesn't name it, as Slack's does. Under a rule are Message, which starts the DM with them or
+ * opens the one you have, and Huddle, whose menu starts the huddle in it, joins the one going on or
+ * leaves it, where huddles are on and they join them, as the room's header does, or, on your own, Edit
+ * profile. Ember has no VIPs, so it has no VIP. Anyone who can't be written to, as their page offers no
+ * DM, has none.
  */
 function PersonCard({ user, me, rooms, onMessage, onHuddle, onLeaveHuddle }: CardProps) {
   const listed = useContext(PeopleContext).get(user.id);
@@ -288,12 +288,12 @@ function PersonCard({ user, me, rooms, onMessage, onHuddle, onLeaveHuddle }: Car
   const mine = user.id === me.id;
   const note = mine ? null : noteOf(person, me, blocked);
   const bio = listed?.bio?.trim();
+  const website = listed?.website;
   const page = personPath(user.id);
   const direct = rooms?.find((room): room is DirectRoom => isDirectWith(room, me.id, user.id));
   const huddleHere = useHuddle()?.roomId;
   return (
     <>
-      <WorkspaceBanner />
       <div className="flex gap-3 p-4">
         {/* The name links to the same page, so screen readers and Tab pass this one by. */}
         <PageLink href={page} tabIndex={-1} aria-hidden="true" className="shrink-0 self-start rounded-[12px] bg-background hover:not-active:brightness-70">
@@ -311,6 +311,14 @@ function PersonCard({ user, me, rooms, onMessage, onHuddle, onLeaveHuddle }: Car
           </div>
           {listed?.role === "administrator" && <div className={NOTE}>Administrator</div>}
           {bio && <p className="mt-1 line-clamp-3 text-[13px] leading-[18px] text-message-ink">{bio}</p>}
+          {website && (
+            // On a line of its own, cut short where it's too long for the card, as a link in a line of text.
+            <div className="mt-1 truncate text-[13px] leading-[18px]">
+              <a href={website} target="_blank" rel="noopener" className="text-link hover:underline">
+                {websiteLabelOf(website)}
+              </a>
+            </div>
+          )}
           {note && <div className={NOTE}>{note}</div>}
         </div>
       </div>
@@ -369,17 +377,6 @@ function noteOf(person: User & Partial<DirectoryUser>, me: Me, blocked: boolean)
   if (blocked) return "You’ve blocked them";
   if (!canAsk(person, me)) return adminsOnlyAsk(person.name);
   return null;
-}
-
-/** The strip over the card naming the workspace, after its logo or Ember's flame, as Slack's names an organization. */
-function WorkspaceBanner() {
-  const { name, logo } = useAccount();
-  return (
-    <div className="flex h-9 items-center gap-2 bg-foreground/6 px-4 text-[13px] font-bold text-message-ink">
-      <img src={logo ?? "/ember-icon.png"} alt="" className={cn("size-5 shrink-0 rounded-[3px]", logo ? "object-cover" : "object-contain")} />
-      <span className="truncate">{name}</span>
-    </div>
-  );
 }
 
 /**

@@ -5,7 +5,7 @@ import { PUSH_ON } from "@/test-push";
 
 const ada: Me = { id: "u1", name: "Ada", administrator: false };
 // All of it, as the profile page reads every part once it loads.
-const adasProfile: Profile = { name: "Ada", username: null, emailAddress: "ada@example.com", bio: null, avatarUrl: "/users/u1/avatar?v=1", avatar: false, password: true, membershipNeeded: false, memberful: null, sso: null, assistant: null, apps: [], outsideAi: null };
+const adasProfile: Profile = { name: "Ada", username: null, emailAddress: "ada@example.com", bio: null, website: null, avatarUrl: "/users/u1/avatar?v=1", avatar: false, password: true, membershipNeeded: false, memberful: null, sso: null, assistant: null, apps: [], outsideAi: null };
 const random: SharedRoom = { id: "random", name: "random", kind: "open", icon: null };
 const ANSWERS: Record<string, () => Response> = {
   "GET /api/sidebar": () =>

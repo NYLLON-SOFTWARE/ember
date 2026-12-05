@@ -65,7 +65,7 @@ async function seed(ember: Ember, password: string): Promise<void> {
   const people = { maya } as Record<PersonName, Session>;
   for (const [name, person] of entries<PersonName, Person>(PEOPLE)) {
     people[name] ??= await ember.join(joinCode, formOf(person), pictureOf(person.avatar));
-    await ember.changeProfile(people[name], { bio: person.bio });
+    await ember.changeProfile(people[name], { bio: person.bio, website: person.website });
   }
 
   const { rooms: firstRooms } = await ember.sidebar(maya);

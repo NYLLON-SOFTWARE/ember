@@ -46,7 +46,7 @@ themselves or turn off in a room. Link a room with #: anyone who isn't in a priv
 and "private room" in place of its name. Quote a message, react with any emoji or a few words of your
 own, and edit or delete what you wrote. You see who's here and who's typing, as it happens. Rest the
 pointer on someone's name or picture, or tap it on a phone, for a Slack-inspired card that says who
-they are, with buttons to message them or start a huddle.
+they are and links their website, with buttons to message them or start a huddle.
 
 ![Ember's Launch room under its top bar: the sidebar in sections, a deploy bot's card, reactions, and a thread open beside the room](docs/screenshots/hero.png)
 
@@ -148,12 +148,12 @@ a key away. Search finds Japanese, Chinese and Korean words inside a sentence, t
 
 ### Keep it safe
 
-Anyone can **Report** a message, or someone's name, picture or bio, and administrators find it in
-Membership, beside **Delete message**, **Remove** and **Ban**. A ban signs someone out, deletes their
-messages and blocks their IP addresses. **Block** someone, and their messages fold away for you.
+Anyone can **Report** a message, or someone's name, picture, bio or website, and administrators find
+it in Membership, beside **Delete message**, **Remove** and **Ban**. A ban signs someone out, deletes
+their messages and blocks their IP addresses. **Block** someone, and their messages fold away for you.
 **Blocked words** keeps the words and phrases an administrator lists out of messages, reactions, the
-names of files and rooms, and people's names, usernames and bios. And **Delete my account**, on
-everyone's profile, deletes their account with their messages, files and reactions.
+names of files and rooms, and people's names, usernames, bios and websites. And **Delete my
+account**, on everyone's profile, deletes their account with their messages, files and reactions.
 
 ### On your phone
 
