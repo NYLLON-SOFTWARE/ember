@@ -20,6 +20,10 @@ It checks that an Ember answers there, over HTTPS (or plain HTTP on your own com
 adds more, lists them with ⌘1 to ⌘9 (Ctrl on Windows and Linux) to bring each to the front, and
 removes the one in front, which forgets its address and your sign-in there.
 
+- Along the bottom of a site's sign-in page, and its other pages for someone who isn't signed in, the
+  app names the Ember server you're signing in to, with **Sign into a different server**, which asks
+  for another site's address, as **Add Site…** does. The app draws it itself, so it shows whatever
+  version of Ember the site runs, in the site's colors.
 - Each site keeps its sign-in, storage and permissions apart from every other site's, as a browser
   profile would.
 - Closing a site's window puts it out of sight, still running, so its notifications keep coming until
@@ -114,13 +118,15 @@ to the site (with `navigation.ts`), `site-session.ts` keeps each site's session 
 pages, Add Site and the page a window shows when its site doesn't answer. A site's pages hand the app
 what Ember's workspace socket says a push would show, since no push service reaches Electron, and how
 many conversations are unread, through `preload/site.cts` and `site-bridge.ts`, which match Ember's
-`apps/web/src/lib/desktop-app.ts`; `site-notifications.ts` shows the notifications, `app-badge.ts`
+`apps/web/src/lib/desktop-app.ts`, and the same preload draws the server bar on the site's signed-out
+pages (`server-bar.ts`); `site-notifications.ts` shows the notifications, `app-badge.ts`
 counts the unread on the app's icon (drawn by `badge-image.ts` on Windows), `tray.ts` keeps the
 tray's icon, `app-icon.ts` gives the windows the app's icon in the system's appearance on Windows
 and Linux, and `app-updates.ts` keeps the app up to date where it was packaged with a feed to update
 from, as the Mac app published to Ember's downloads is. Electron's security checklist holds throughout: every window is sandboxed with context
 isolation and no Node, and only two kinds of page have a preload: Add Site's, which exposes one
-function, and the sites' windows', whose bridge the app heeds only from the site's own pages.
+function, and the sites' windows', whose bridge, and the server bar's button, the app heeds only from
+the site's own pages, and the button only as someone clicks it.
 
 GitHub Actions' **Desktop** workflow type-checks, tests and packages the app on macOS, Windows and
 Linux whenever a pull request changes it, checks that the Mac app starts, and keeps each system's

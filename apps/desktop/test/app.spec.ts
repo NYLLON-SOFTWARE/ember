@@ -396,6 +396,37 @@ test("follows a site to the address its server sends its pages on to once it's m
   expect(await app.openedOutside()).toEqual([]);
 });
 
+test("names the site along the bottom of its signed-out pages, with a button to sign into a different server", async ({ app }) => {
+  const [fernwood, birchwood] = [await fakeEmber("Fernwood"), await fakeEmber("Birchwood")];
+  const page = await app.add(await app.electron.firstWindow(), fernwood.origin);
+  const bar = page.getByRole("region", { name: "Ember server" });
+  await expect(page.getByRole("heading")).toHaveText("Signed out at Fernwood");
+  await expect(bar).toBeHidden();
+
+  // As Ember moves someone signed out to its sign-in, within the page, and on its other pages for them.
+  await page.evaluate(() => history.replaceState(null, "", "/session/new"));
+  await expect(bar).toContainText(`Signing in to ${new URL(fernwood.origin).host}`);
+  for (const path of ["/passwords/new", "/join/x7Kp2"]) {
+    await page.goto(`${fernwood.origin}${path}`);
+    await expect(bar).toBeVisible();
+  }
+
+  // Clicked by the page's own scripts, it does nothing.
+  await page.evaluate(() => document.querySelector("ember-server-bar")?.shadowRoot?.querySelector("button")?.click());
+  await page.waitForTimeout(500);
+  expect(await app.titles("running")).toEqual(["general · Fernwood"]);
+
+  // Clicked by someone, it shows Add Site, which opens the other server's window.
+  const [addSite] = await Promise.all([app.electron.waitForEvent("window"), bar.getByRole("button", { name: "Sign into a different server" }).click()]);
+  await expect(addSite).toHaveTitle("Add a Site");
+  const atBirchwood = await app.add(addSite, birchwood.origin);
+  await expect(atBirchwood.getByRole("heading")).toHaveText("Signed out at Birchwood");
+
+  // Gone as the page moves on, as Ember's does as someone signs in.
+  await page.evaluate(() => history.pushState(null, "", "/rooms/1"));
+  await expect(bar).toBeHidden();
+});
+
 test("removes a site, forgetting its sign-in, and asks for another once there's none", async ({ app }) => {
   const fernwood = await fakeEmber("Fernwood");
   const page = await app.add(await app.electron.firstWindow(), fernwood.origin);
