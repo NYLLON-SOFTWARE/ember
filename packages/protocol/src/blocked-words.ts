@@ -1,8 +1,9 @@
 // Blocked words, which an administrator lists in Membership, as Apple asks of every app where people
-// post: a message, a reaction, a file's or a room's name, or someone's name, username or bio with one of
-// them isn't saved. Words match whole, ignoring case and accents, so a short word doesn't catch longer
-// ones, and a phrase matches its words in order, with anything but letters and numbers between them. The
-// Worker checks them, so no client can get round them, and only administrators see the list.
+// post: a message, a reaction, a file's or a room's name, or someone's name, username, bio or website
+// with one of them isn't saved. Words match whole, ignoring case and accents, so a short word doesn't
+// catch longer ones, and a phrase matches its words in order, with anything but letters and numbers
+// between them. The Worker checks them, so no client can get round them, and only administrators see the
+// list.
 
 /** How many words and phrases a community can block. */
 export const MAX_BLOCKED_WORDS = 500;
@@ -10,7 +11,7 @@ export const MAX_BLOCKED_WORDS = 500;
 /** The most characters each can have. */
 export const MAX_BLOCKED_WORD_LENGTH = 60;
 
-/** Why a message, a reaction, a file's or a room's name, or a name, username or bio with a blocked word isn't saved. */
+/** Why a message, a reaction, a file's or a room's name, or a name, username, bio or website with a blocked word isn't saved. */
 export const BLOCKED_WORDS_REFUSED = "This community doesn't allow one of these words.";
 
 export const BLOCKED_WORDS_NOT_A_LIST = "Blocked words must be a list of words and phrases.";

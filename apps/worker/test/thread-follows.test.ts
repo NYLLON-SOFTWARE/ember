@@ -379,7 +379,7 @@ describe("3-way visibility (alsoSend) and thread viewer snapshots", () => {
     }
     await delivered(room);
 
-    // Remove all thread_follows rows to simulate a thread created before migration 0096 (state.following === null).
+    // Remove all thread_follows rows to simulate a thread created before migration 0097 (state.following === null).
     await workspaceSql("DELETE FROM thread_follows WHERE room_id = ?", room);
 
     expect(await openThread(grace, parent.id)).toMatchObject({ hasMore: true, following: true });

@@ -6,10 +6,10 @@ import { BLOCKED_WORDS_KEPT_MS } from "../src/blocked-words";
 import { api, connect, cookieOf, createRoom, cutOff, freshDeploy, post, roomSql, settle, shown, signIn, startUpload, stopTheClock, upload, workspaceSql, type Session } from "./support";
 
 // Blocked words, which an administrator lists in Membership, as Apple asks of every app where people
-// post: a message, a reaction, a file's or a room's name, or someone's name, username or bio with one of
-// them isn't saved, and whoever wrote it is told why. Each room checks against the list it keeps, which
-// it hears has changed with its next message saved, or asks for again after a minute, so that messages
-// don't wait on the Workspace.
+// post: a message, a reaction, a file's or a room's name, or someone's name, username, bio or website
+// with one of them isn't saved, and whoever wrote it is told why. Each room checks against the list it
+// keeps, which it hears has changed with its next message saved, or asks for again after a minute, so
+// that messages don't wait on the Workspace.
 
 beforeEach(freshDeploy);
 
@@ -297,13 +297,13 @@ describe("names of rooms and files", () => {
 });
 
 describe("people", () => {
-  it("refuses a new name, username or bio with a blocked word, but keeps one from before it was blocked", async () => {
+  it("refuses a new name, username, bio or website with a blocked word, but keeps one from before it was blocked", async () => {
     const { ada } = await setUp();
     const grace = await signIn("Grace");
     expect((await saveProfile(grace, { bio: "Fudge maker" })).status).toBe(200);
     await block(ada, "fudge");
 
-    for (const changes of [{ name: "Fudge Hopper" }, { username: "fudge" }, { bio: "I make fudge" }]) {
+    for (const changes of [{ name: "Fudge Hopper" }, { username: "fudge" }, { bio: "I make fudge" }, { website: "fudge.example" }]) {
       const saved = await saveProfile(grace, changes);
       expect(saved.status, JSON.stringify(changes)).toBe(422);
       expect(await saved.json()).toEqual({ error: BLOCKED_WORDS_REFUSED });
@@ -311,6 +311,22 @@ describe("people", () => {
     const renamed = await saveProfile(grace, { name: "Grace Hopper" });
     expect(renamed.status).toBe(200);
     expect(await renamed.json()).toMatchObject({ profile: { name: "Grace Hopper", bio: "Fudge maker" } });
+  });
+
+  it("reads a website as a browser shows it, finding a blocked word in its domain's own letters or escaped after it", async () => {
+    const { ada } = await setUp();
+    const grace = await signIn("Grace");
+    await block(ada, "bücher", "café");
+
+    // Kept as https://xn--bcher-kva.example, https://grace.example/caf%C3%A9 and so on.
+    for (const website of ["bücher.example", "grace.example/café", "grace.example/caf%C3%A9", "grace.example/notes?from=caf%C3%A9%FF", "grace.example/#café"]) {
+      const saved = await saveProfile(grace, { website });
+      expect(saved.status, website).toBe(422);
+      expect(await saved.json()).toEqual({ error: BLOCKED_WORDS_REFUSED });
+    }
+    const saved = await saveProfile(grace, { website: "grace.example/cafeteria" });
+    expect(saved.status).toBe(200);
+    expect(await saved.json()).toMatchObject({ profile: { website: "https://grace.example/cafeteria" } });
   });
 
   it("turns away someone joining, or signing in with just a name, with a blocked word in their name", async () => {

@@ -7,7 +7,8 @@ import { useAccount } from "@/hooks/use-account";
 import { BlockingContext } from "@/hooks/use-blocking";
 import { ReportingContext } from "@/hooks/use-reporting";
 import { PeopleContext } from "@/hooks/use-directory";
-import { messagePath, permalinkOf, threadPath } from "@/hooks/use-route";
+import { usePersonCard } from "@/hooks/use-person-card";
+import { messagePath, permalinkOf, personPath, threadPath } from "@/hooks/use-route";
 import { cardsQuote, dateTimeLabel, lastReplyLabel, timeLabel } from "@/lib/messages";
 import { isPending, type PendingMessage } from "@/lib/room-state";
 import { cn } from "@/lib/utils";
@@ -20,7 +21,7 @@ import { MessageBody, shownBody } from "./message-body";
 import { MessageBoosts } from "./message-boosts";
 import { FixedMessageEditor, MessageEditor, type MessageEditorHandle } from "./message-editor";
 import { UploadCard } from "./upload-card";
-import { AvatarLink, UserAvatar, userTitle } from "./user-avatar";
+import { AvatarLink, UserAvatar } from "./user-avatar";
 
 export interface MessageActions {
   /** Returns whether the reaction was sent. */
@@ -219,14 +220,17 @@ function BlockedMessage({ onShow, ...place }: StandInProps & { onShow: () => voi
 
 /**
  * The author's name as the people directory lists them now, which runs to an ellipsis rather than wrap,
- * and shows their bio on hover, then the agent badge for an AI agent.
+ * linking to their page and opening their card, as Slack's does, then the agent badge for an AI agent.
  */
 function Author({ user }: { user: User }) {
   const listed = useContext(PeopleContext).get(user.id) ?? user;
+  const opensCard = usePersonCard(user);
   return (
     <>
-      <strong title={userTitle(listed)} className="truncate font-bold text-message-ink">
-        {listed.name}
+      <strong className="truncate font-bold text-message-ink">
+        <PageLink href={personPath(user.id)} {...opensCard} className="hover:underline">
+          {listed.name}
+        </PageLink>
       </strong>
       {isAgent(listed) && <AgentBadge />}
     </>
@@ -243,7 +247,7 @@ export function JoinedItem({ user, at }: { user: User; at: string }) {
   const joined = new Date(at);
   return (
     <article className="relative grid grid-cols-[36px_minmax(0,1fr)] gap-x-2 px-5 pt-1 max-md:grid-cols-[30px_minmax(0,1fr)] max-md:gap-x-2.5 max-md:px-3">
-      <AvatarLink user={user} square className="mt-2 size-9 max-md:size-[30px]" />
+      <AvatarLink user={user} square card className="mt-2 size-9 max-md:size-[30px]" />
       <div className="col-start-2 min-w-0 py-1">
         <h3 className="flex min-h-[22px] items-baseline gap-2 text-[15px] leading-[22px] max-md:flex-wrap max-md:gap-x-2 max-md:gap-y-0.5">
           <Author user={user} />
@@ -271,7 +275,7 @@ export function EphemeralItem({ message, actions }: { message: EphemeralMessage;
   const shown = useMemo(() => shownBody(message.body, message.plainText), [message.body, message.plainText]);
   return (
     <article className="relative grid grid-cols-[36px_minmax(0,1fr)] gap-x-2 px-5 pt-1 max-md:grid-cols-[30px_minmax(0,1fr)] max-md:gap-x-2.5 max-md:px-3">
-      <AvatarLink user={message.creator} square className="mt-2 size-9 max-md:size-[30px]" />
+      <AvatarLink user={message.creator} square card className="mt-2 size-9 max-md:size-[30px]" />
       <div className="col-start-2 min-w-0 py-1">
         <h3 className="flex min-h-[22px] items-baseline gap-2 text-[15px] leading-[22px] max-md:flex-wrap max-md:gap-x-2 max-md:gap-y-0.5">
           <Author user={message.creator} />
@@ -384,7 +388,7 @@ export const MessageItem = memo(function MessageItem({ message, me, threaded: fo
       )}
     >
       {/* The avatar sits 8px down, level with the author's name, and 4px below where the editor starts. */}
-      {!threaded && (message.huddle ? <HuddleTile huddle={message.huddle} /> : <AvatarLink user={message.creator} square className="mt-2 size-9 max-md:size-[30px]" />)}
+      {!threaded && (message.huddle ? <HuddleTile huddle={message.huddle} /> : <AvatarLink user={message.creator} square card className="mt-2 size-9 max-md:size-[30px]" />)}
 
       {editing && (message.attachment || message.cards || message.huddle || message.joined) ? (
         <FixedMessageEditor ref={attachEditor} onDelete={() => actions.remove(message.id) && editors.returnFocus()} onClose={() => editors.close(message.id)}>

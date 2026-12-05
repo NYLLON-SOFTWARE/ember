@@ -452,7 +452,7 @@ describe("Message rows", () => {
     expect(within(headings[0]!).getByText("Agent")).toHaveAttribute("data-slot", "badge");
   });
 
-  it("titles the author with their bio as the people directory lists it, or with just their name", () => {
+  it("links the author's name to their page, named as the people directory lists them, whose card shows their bio in place of a title", () => {
     const listed = (user: User, name: string, bio: string | null) => [user.id, { ...user, name, bio, role: "member", status: "active", avatarUrl: "" }] as const;
     const actions = { boost: vi.fn(), unboost: vi.fn(), edit: vi.fn(), remove: vi.fn(), click: vi.fn() };
     const editors = { open: vi.fn(), close: vi.fn(), returnFocus: vi.fn(), attach: vi.fn(), reply: vi.fn() };
@@ -464,10 +464,14 @@ describe("Message rows", () => {
         ))}
       </PeopleContext>,
     );
-    expect(screen.getByText("Ada King")).toHaveAttribute("title", "Ada King – Countess of Lovelace");
-    expect(screen.getByText("Grace Hopper")).toHaveAttribute("title", "Grace Hopper");
+    const names = screen.getAllByRole("heading", { level: 3 }).map((heading) => within(heading).getAllByRole("link")[0]!);
     // Someone the directory doesn't list keeps the name the message was given.
-    expect(screen.getByText("Linus")).toHaveAttribute("title", "Linus");
+    expect(names.map((name) => name.textContent)).toEqual(["Ada King", "Grace Hopper", "Linus"]);
+    expect(names.map((name) => name.getAttribute("href"))).toEqual(["/users/u1", "/users/u2", "/users/u3"]);
+    for (const name of names) {
+      expect(name).not.toHaveAttribute("title");
+      expect(name.parentElement).not.toHaveAttribute("title");
+    }
   });
 });
 
@@ -1699,12 +1703,18 @@ describe("How mentions look", () => {
 describe("Avatars open people's pages", () => {
   afterEach(() => history.replaceState(null, "", "/"));
 
-  it("links the author's avatar to their page, titled with their name, and goes there in place", async () => {
+  it("links the author's avatar and name to their page, the avatar titled with their name, and goes there in place", async () => {
     const { article, user } = show(message());
-    const link = within(article).getByRole("link", { name: "Ada" });
-    expect(link).toHaveAttribute("href", "/users/u1");
-    expect(link.querySelector("img")).toHaveAttribute("aria-hidden", "true");
-    await user.click(link);
+    const [avatar, name] = within(article).getAllByRole("link", { name: "Ada" });
+    expect(avatar).toHaveAttribute("href", "/users/u1");
+    expect(avatar).toHaveAttribute("title", "Ada");
+    expect(avatar!.querySelector("img")).toHaveAttribute("aria-hidden", "true");
+    expect(name).toHaveAttribute("href", "/users/u1");
+    expect(name!.closest("h3")).not.toBeNull();
+    await user.click(avatar!);
+    expect(location.pathname).toBe("/users/u1");
+    history.replaceState(null, "", "/");
+    await user.click(name!);
     expect(location.pathname).toBe("/users/u1");
   });
 

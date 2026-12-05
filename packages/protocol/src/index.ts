@@ -255,6 +255,8 @@ export interface DirectoryUser extends User {
   username?: string;
   /** What they say about themselves, or null when they haven't said. */
   bio: string | null;
+  /** The address of their website, as their profile keeps it (`websiteOf`), which their card and page link. Left out while they have none. */
+  website?: string;
   role: Role;
   status: UserStatus;
   /** Their avatar, `/users/<token>/avatar?v=<version>`, whose address changes whenever they do, and @ember's with each release too. */
@@ -841,7 +843,7 @@ export interface WorkspaceSettings {
   invitations: EmailInvitation[];
   /** The domains Email domain lets in, as kept, whether it's on or not, for administrators, and none for anyone else. */
   emailDomains: string[];
-  /** The words and phrases Blocked words keeps out of messages, reactions, names, usernames and bios, for administrators, and none for anyone else. */
+  /** The words and phrases Blocked words keeps out of messages, reactions, names, usernames, bios and websites, for administrators, and none for anyone else. */
   blockedWords: string[];
   /** The addresses Ember knows reach it besides its own, which the Custom domain card names, for administrators, and none for anyone else. */
   addresses: EmberAddresses;
@@ -1252,6 +1254,8 @@ export interface Profile {
   emailAddress: string | null;
   /** What you say about yourself, or null when you haven't said. */
   bio: string | null;
+  /** The address of your website, which your card and page link, or null when you haven't given one. */
+  website: string | null;
   /** Your avatar, as the people directory gives it (`DirectoryUser.avatarUrl`). */
   avatarUrl: string;
   /** Whether you've uploaded an avatar, which Remove avatar takes away, though one that can't be resized shows your initials. */
@@ -1302,6 +1306,8 @@ export interface ProfileChanges {
   emailAddress?: string;
   password?: string;
   bio?: string;
+  /** Your website's address, as typed, which is kept as `websiteOf` keeps one, or a blank one to have none. */
+  website?: string;
   /** The password you have, which changing your email address or password needs while you have one. */
   currentPassword?: string;
   /**
@@ -2709,6 +2715,38 @@ export function usernameFrom(name: string): string {
 
 export const EMAIL_ADDRESS_TOO_LONG = `Email address must be at most ${MAX_EMAIL_ADDRESS_LENGTH} characters`;
 
+/**
+ * The profile's Website field's `maxlength`, as long as its Bio, which the server keeps a website within
+ * as it's typed and as it's kept, with the https:// it may add, so that the field can take it again.
+ */
+export const MAX_WEBSITE_LENGTH = 200;
+export const WEBSITE_TOO_LONG = `Website must be at most ${MAX_WEBSITE_LENGTH} characters`;
+export const WEBSITE_REFUSED = "Website must be a web address, such as example.com";
+
+/**
+ * `typed` as Ember keeps a website's address, which someone's card and page link: with https:// before
+ * one typed without a scheme, as people type them, without the slash after a bare domain, and with an
+ * international domain in the ASCII form the URL parser gives a host, so that a look-alike shows as
+ * another domain. "" for a blank one, which takes the website away, and null for anything but an http
+ * or https address at a domain, as a link that runs a script, signs in somewhere or reaches a device
+ * on the network by its IP address would be.
+ */
+export function websiteOf(typed: string): string | null {
+  const address = typed.trim();
+  if (address === "") return "";
+  let url: ParsedUrl;
+  try {
+    url = new URL(/^[a-z][a-z\d+.-]*:\/\//i.test(address) ? address : `https://${address}`);
+  } catch {
+    return null;
+  }
+  if ((url.protocol !== "http:" && url.protocol !== "https:") || url.username !== "" || url.password !== "" || !DOMAIN.test(url.hostname)) return null;
+  return url.pathname === "/" && url.search === "" && url.hash === "" ? url.origin : url.href;
+}
+
+/** A website's address, as `websiteOf` keeps one, as a card or a page shows it: without its scheme, as people say one. */
+export const websiteLabelOf = (website: string) => website.replace(/^https?:\/\//, "");
+
 /** The reactions: the first three are quick reactions, the rest sit in the tray. */
 export const REACTIONS = [
   ["👍", "Thumbs up"],
@@ -3232,13 +3270,26 @@ function emailFromOf(value: unknown): string | null | undefined {
  * The part of the URL parser that reading a domain needs, which every runtime Ember runs in has, though
  * the protocol, made for every runtime, names it itself, as it does `SearchParams`.
  */
-declare const URL: new (url: string) => { readonly hostname: string };
+/** What Ember reads of an address the URL parser has read, as the protocol has no DOM types to say. */
+interface ParsedUrl {
+  readonly href: string;
+  readonly origin: string;
+  readonly protocol: string;
+  readonly username: string;
+  readonly password: string;
+  readonly hostname: string;
+  readonly pathname: string;
+  readonly search: string;
+  readonly hash: string;
+}
+
+declare const URL: new (url: string) => ParsedUrl;
 
 /**
  * A domain as DNS has it, in ASCII: letters, digits and hyphens between dots, in labels of at most 63,
  * and at most 253 in all, with a top-level domain that isn't all digits, as an IP address's would be.
  */
-const EMAIL_DOMAIN = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?=[a-z0-9-]*[a-z])[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+const DOMAIN = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?=[a-z0-9-]*[a-z])[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 
 /**
  * The email domain `text` names, as an administrator lists one for Email domain, with an "@" before it
@@ -3255,7 +3306,7 @@ export function emailDomainOf(text: string): string | null {
   } catch {
     return null;
   }
-  return EMAIL_DOMAIN.test(host) ? host : null;
+  return DOMAIN.test(host) ? host : null;
 }
 
 /** The domain of `emailAddress`, as `emailDomainOf` has domains, or null for an address without one. */
@@ -3419,6 +3470,7 @@ const PROFILE_FIELDS = {
   emailAddress: "Email address",
   password: "Password",
   bio: "Bio",
+  website: "Website",
   currentPassword: "Current password",
   pushSubscriptionEndpoint: "Push subscription endpoint",
 } as const satisfies Record<keyof ProfileChanges, string>;
@@ -3426,8 +3478,10 @@ const PROFILE_FIELDS = {
 /**
  * Parses an untrusted change to your profile. Returns why it's refused instead. Each field is saved as
  * typed, even a blank name, but a username, which is kept as `usernameOf` keeps one, and refused unless
- * it's blank or can be one. The server keeps the form's limits too: a new password from the 8 characters
- * first run takes, to the 72 sign-in can take, and a 200-character bio.
+ * it's blank or can be one, and a website, which is kept as `websiteOf` keeps one, and refused unless it's
+ * blank or can be one. The server keeps the form's limits too: a new password from the 8 characters
+ * first run takes, to the 72 sign-in can take, a 200-character bio and a 200-character website, as
+ * typed and as kept.
  */
 export function parseProfileChanges(data: unknown): ProfileChanges | string {
   if (!isJsonObject(data)) return "Expected a JSON object";
@@ -3448,6 +3502,13 @@ export function parseProfileChanges(data: unknown): ProfileChanges | string {
   // A blank one keeps the password you have.
   if (changes.password && isPasswordTooShort(changes.password)) return PASSWORD_TOO_SHORT;
   if (changes.bio !== undefined && changes.bio.length > MAX_BIO_LENGTH) return `Bio must be at most ${MAX_BIO_LENGTH} characters`;
+  if (changes.website !== undefined) {
+    if (changes.website.length > MAX_WEBSITE_LENGTH) return WEBSITE_TOO_LONG;
+    const website = websiteOf(changes.website);
+    if (website === null) return WEBSITE_REFUSED;
+    if (website.length > MAX_WEBSITE_LENGTH) return WEBSITE_TOO_LONG;
+    changes.website = website;
+  }
   if (changes.pushSubscriptionEndpoint !== undefined && changes.pushSubscriptionEndpoint.length > MAX_PUSH_ENDPOINT_LENGTH) {
     return `Endpoint can't be longer than ${MAX_PUSH_ENDPOINT_LENGTH} characters`;
   }
