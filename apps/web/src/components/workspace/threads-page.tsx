@@ -105,7 +105,8 @@ function mergeRefreshedPages(
     const key = threadKey(previous.roomId, previous.parent.id);
     const updated = freshByKey.get(key);
     if (updated) {
-      if (!updated.hasMore || (expandedPages.get(key) ?? 0) === 0) {
+      const keepOlder = updated.hasMore && ((expandedPages.get(key) ?? 0) > 0 || previous.replies.length > updated.replies.length);
+      if (!keepOlder) {
         kept.push({ ...updated, replies: [...updated.replies], hasMore: updated.hasMore });
       } else {
         const replies = mergedPartialReplies(previous.replies, updated.replies);
@@ -176,6 +177,7 @@ export function ThreadsPage({ me, rooms, unreadThreads = 0, changes, onFailed }:
   const loadedPagesRef = useRef(1);
   const loadedCountRef = useRef(0);
   const refreshGenRef = useRef(0);
+  const unreadEpochRef = useRef(0);
   const activeComposersRef = useRef(new Set<string>());
   const expandedPagesRef = useRef(new Map<string, number>());
   const previousUnreadThreads = useRef(unreadThreads);
@@ -183,7 +185,10 @@ export function ThreadsPage({ me, rooms, unreadThreads = 0, changes, onFailed }:
 
   // Reset the local "marked all" flag if the sidebar hears of new unread threads again.
   useEffect(() => {
-    if (unreadThreads > previousUnreadThreads.current) setMarkedAll(false);
+    if (unreadThreads > previousUnreadThreads.current) {
+      unreadEpochRef.current++;
+      setMarkedAll(false);
+    }
     previousUnreadThreads.current = unreadThreads;
   }, [unreadThreads]);
 
@@ -245,7 +250,10 @@ export function ThreadsPage({ me, rooms, unreadThreads = 0, changes, onFailed }:
       loadedPagesRef.current = pagesFetched;
       loadedCountRef.current = collected.length;
       recordBookmarks(collected);
-      if (collected.some((thread) => thread.unread > 0)) setMarkedAll(false);
+      if (collected.some((thread) => thread.unread > 0)) {
+        unreadEpochRef.current++;
+        setMarkedAll(false);
+      }
 
       // Re-fetch expanded earlier replies for partial threads so edits or deletions in the older range sync.
       const toRefreshEarlier: Array<{ roomId: RoomId; threadId: string; beforeId: string; pages: number }> = [];
@@ -269,6 +277,7 @@ export function ThreadsPage({ me, rooms, unreadThreads = 0, changes, onFailed }:
 
       for (const target of toRefreshEarlier) {
         void (async () => {
+          const targetKey = threadKey(target.roomId, target.threadId);
           const older: Message[] = [];
           const seenIds = new Set<string>();
           let before: string | undefined = target.beforeId;
@@ -276,7 +285,7 @@ export function ThreadsPage({ me, rooms, unreadThreads = 0, changes, onFailed }:
           for (let i = 0; i < target.pages && stillHasMore && before; i++) {
             try {
               const page = await fetchThreadReplies(target.roomId, target.threadId, before);
-              if (stopped) return;
+              if (stopped || (expandedPagesRef.current.get(targetKey) ?? 0) !== target.pages) return;
               const freshOlder = page.messages.filter((message) => message.id < target.beforeId && !seenIds.has(message.id));
               for (const message of freshOlder) seenIds.add(message.id);
               older.unshift(...freshOlder);
@@ -288,11 +297,12 @@ export function ThreadsPage({ me, rooms, unreadThreads = 0, changes, onFailed }:
               return;
             }
           }
-          if (stopped) return;
+          if (stopped || (expandedPagesRef.current.get(targetKey) ?? 0) !== target.pages) return;
           setThreads((current) =>
             current
               ? current.map((thread) => {
                   if (thread.roomId !== target.roomId || thread.parent.id !== target.threadId) return thread;
+                  if ((expandedPagesRef.current.get(targetKey) ?? 0) !== target.pages) return thread;
                   const tail = thread.replies.filter((reply) => reply.id >= target.beforeId);
                   return { ...thread, replies: [...older, ...tail], hasMore: stillHasMore };
                 })
@@ -344,10 +354,21 @@ export function ThreadsPage({ me, rooms, unreadThreads = 0, changes, onFailed }:
   const handleMarkAllRead = async () => {
     if (markingAll) return;
     setMarkingAll(true);
+    const gen = refreshGenRef.current;
+    const epoch = unreadEpochRef.current;
+    const snapshot = new Map((threadsRef.current ?? []).map((thread) => [threadKey(thread.roomId, thread.parent.id), thread.repliedAt]));
     try {
       await markAllThreadsRead();
-      setMarkedAll(true);
-      setThreads((current) => (current ? current.map((thread) => (thread.unread > 0 || thread.mentions > 0 ? { ...thread, unread: 0, mentions: 0 } : thread)) : current));
+      if (refreshGenRef.current === gen && unreadEpochRef.current === epoch) setMarkedAll(true);
+      setThreads((current) =>
+        current
+          ? current.map((thread) => {
+              const seenAt = snapshot.get(threadKey(thread.roomId, thread.parent.id));
+              if (seenAt === undefined || thread.repliedAt > seenAt) return thread;
+              return thread.unread > 0 || thread.mentions > 0 ? { ...thread, unread: 0, mentions: 0 } : thread;
+            })
+          : current,
+      );
     } catch (error) {
       onFailed(error);
     } finally {

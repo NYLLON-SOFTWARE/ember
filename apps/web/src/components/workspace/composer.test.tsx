@@ -2406,4 +2406,54 @@ describe("Async onSend", () => {
     await act(async () => settle(true));
     expect(localStorage.getItem(key)).toBeNull();
   });
+
+  it("aborts a pending link preview for the sent message so it still clears, preserves a new draft's preview, and does not steal focus from another composer", async () => {
+    const previewResolvers: Array<(response: Response) => void> = [];
+    const fetchMock = vi.fn((_input: RequestInfo | URL, _init?: RequestInit) => new Promise<Response>((resolve) => previewResolvers.push(resolve)));
+    vi.stubGlobal("fetch", fetchMock);
+
+    let settle!: (result: boolean | string) => void;
+    const onSend = vi.fn(() => new Promise<boolean | string>((resolve) => (settle = resolve)));
+    const user = userEvent.setup();
+    render(
+      <>
+        <Composer roomId="r1" roomName="general" userId="u1" typing={[]} disabled={false} threadId="m1" onSend={onSend} onSendFiles={vi.fn()} />
+        <input aria-label="Other thread composer" />
+      </>,
+    );
+    const box = await screen.findByRole("textbox", { name: "Write a reply" });
+    const other = screen.getByRole("textbox", { name: "Other thread composer" });
+
+    // Paste a URL and press Enter before unfurl resolves; the stale preview request is aborted so the editor clears cleanly.
+    await user.paste("https://example.com/first");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    await user.keyboard("{Enter}");
+    expect(fetchMock.mock.calls[0]![1]?.signal?.aborted).toBe(true);
+    await act(async () =>
+      previewResolvers[0]!(Response.json({ url: "https://example.com/first", title: "First", description: "", image: null } satisfies LinkPreview)),
+    );
+    // Moving focus to another composer while send is in flight must not be stolen back when send completes.
+    other.focus();
+    expect(other).toHaveFocus();
+    await act(async () => settle(true));
+    expect(box).toHaveValue("");
+    expect(other).toHaveFocus();
+
+    // Replacing the draft and pasting a new URL while an async send is in flight keeps the new draft and its preview fetch alive.
+    await user.click(box);
+    await user.type(box, "First reply");
+    await user.keyboard("{Enter}");
+    await user.clear(box);
+    await user.paste("https://example.com/second");
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock.mock.calls[1]![1]?.signal?.aborted).toBe(false);
+
+    await act(async () => settle(true));
+    expect(box).toHaveValue("https://example.com/second");
+    expect(fetchMock.mock.calls[1]![1]?.signal?.aborted).toBe(false);
+    await act(async () =>
+      previewResolvers[1]!(Response.json({ url: "https://example.com/second", title: "Second", description: "", image: null } satisfies LinkPreview)),
+    );
+    expect(await screen.findByRole("link", { name: "Second" })).toBeInTheDocument();
+  });
 });

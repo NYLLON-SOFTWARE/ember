@@ -42,9 +42,13 @@ export function useThread(roomId: string, frames: RoomFrames, status: Connection
     dispatch({ type: "sent", clientMessageIds: queued.map((m) => m.clientMessageId) });
   });
 
+  const followVersion = useRef(0);
   useEffect(() => {
     return followBus.listen((change) => {
-      if (change.roomId === roomId && change.threadId === parentId) dispatch({ type: "following", following: change.following });
+      if (change.roomId === roomId && change.threadId === parentId) {
+        followVersion.current++;
+        dispatch({ type: "following", following: change.following });
+      }
     });
   }, [followBus, roomId, parentId]);
 
@@ -126,13 +130,14 @@ export function useThread(roomId: string, frames: RoomFrames, status: Connection
       for (const file of files) {
         if (closed.current) return;
         const clientMessageId = crypto.randomUUID();
+        const followGen = followVersion.current;
         const upload = { name: file.name, size: file.size, percent: 0 };
         dispatch({ type: "pending", message: { ...pendingReply(clientMessageId, "", file.name, [], alsoSend), upload } });
         try {
           const thread = { parentId, alsoSend };
           const message = await uploadFile(roomId, file, clientMessageId, (percent) => dispatch({ type: "upload-progress", clientMessageId, percent }), thread);
           dispatch({ type: "uploaded", message });
-          if (latest.current.following === false) {
+          if (followVersion.current === followGen && latest.current.following === false) {
             dispatch({ type: "following", following: true });
             followBus.hear({ roomId, threadId: parentId, following: true });
           }

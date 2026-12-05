@@ -1434,14 +1434,18 @@ export class ChatRoom extends DurableObject<Env> {
         }
         // With the cards of the calls asked in the thread that wait on them, as a welcome brings the room's.
         const ephemeral = isOutdated(ws) ? [] : cards.filter((message) => message.parentId === frame.parentId);
-        const following =
-          state.following !== null
-            ? state.following
-            : thread.parent !== null &&
-              (state.directPair ||
-                thread.parent.creator.id === user.id ||
-                thread.parent.mentions.some((person) => person.id === user.id) ||
-                thread.messages.some((message) => message.creator.id === user.id || message.mentions.some((person) => person.id === user.id)));
+        let following = false;
+        if (state.following !== null) {
+          following = state.following;
+        } else if (thread.parent !== null) {
+          const inLoaded =
+            state.directPair ||
+            thread.parent.creator.id === user.id ||
+            thread.parent.mentions.some((person) => person.id === user.id) ||
+            thread.messages.some((message) => message.creator.id === user.id || message.mentions.some((person) => person.id === user.id));
+          const oldestLoaded = thread.messages[0]?.id;
+          following = inLoaded || (thread.hasMore && oldestLoaded !== undefined && (await store.participatedInThreadBefore(frame.parentId, oldestLoaded, user.id)));
+        }
         return this.send(ws, {
           type: "thread.opened",
           parentId: frame.parentId,

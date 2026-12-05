@@ -756,4 +756,158 @@ describe("ThreadsPage", () => {
     await waitFor(() => expect(screen.getByText("Partial second (edited)")).toBeInTheDocument());
     expect(screen.queryByText("Partial first")).not.toBeInTheDocument();
   });
+
+  it("keeps already-shown replies when an unread card shrinks to 3 preview replies after being marked read, while still dropping deleted older replies", async () => {
+    const replies = [1, 2, 3, 4, 5].map((n) =>
+      msg(`r${n}`, `Reply ${n}`, { creator: grace, parentId: "m-long", alsoSent: false, createdAt: `2026-11-17T10:0${n}:00.000Z` }),
+    );
+    let current: FollowedThread = {
+      roomId: "general",
+      parent: msg("m-long", "Long unread thread", { thread: { count: 5, latestAt: "2026-11-17T10:05:00.000Z", people: [grace] } }),
+      replies,
+      hasMore: false,
+      unread: 5,
+      mentions: 0,
+      unreadAt: "2026-11-17T10:01:00.000Z",
+      unreadMessageId: "r1",
+      repliedAt: "2026-11-17T10:05:00.000Z",
+    };
+
+    serve({
+      "GET /api/threads": () => Response.json({ threads: [current], next: null } satisfies FollowedThreads),
+    });
+
+    const { show } = showPage({ unreadThreads: 1 });
+    await screen.findByText("Reply 1");
+    expect(screen.getByText("Reply 5")).toBeInTheDocument();
+
+    // Card is marked read so server now sends only the 3 newest preview replies with hasMore: true (total count still 5).
+    current = {
+      ...current,
+      replies: replies.slice(2),
+      hasMore: true,
+      unread: 0,
+      unreadAt: null,
+      unreadMessageId: null,
+    };
+    show({ unreadThreads: 0, changes: 1 });
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Mark all read" })).not.toBeInTheDocument());
+    expect(screen.getByText("Reply 1")).toBeInTheDocument();
+    expect(screen.getByText("Reply 2")).toBeInTheDocument();
+    expect(screen.getByText("Reply 5")).toBeInTheDocument();
+
+    // If Reply 1 is subsequently deleted (total count drops to 4), stale older replies are dropped instead of lingering.
+    current = {
+      ...current,
+      parent: { ...current.parent, thread: { count: 4, latestAt: "2026-11-17T10:05:00.000Z", people: [grace] } },
+    };
+    show({ changes: 2 });
+    await waitFor(() => expect(screen.queryByText("Reply 1")).not.toBeInTheDocument());
+    expect(screen.getByRole("button", { name: "Show earlier replies" })).toBeInTheDocument();
+  });
+
+  it("does not let an in-flight background earlier-replies refresh discard a newer Show earlier replies page", async () => {
+    const partialThread: FollowedThread = {
+      ...readThread,
+      roomId: "general",
+      parent: msg("m-deep", "Deep thread", { thread: { count: 6, latestAt: "2026-11-17T10:06:00.000Z", people: [grace] } }),
+      replies: [
+        msg("r5", "Reply 5", { creator: grace, parentId: "m-deep", alsoSent: false }),
+        msg("r6", "Reply 6", { creator: grace, parentId: "m-deep", alsoSent: false }),
+      ],
+      hasMore: true,
+    };
+    let resolveBgRefresh!: (response: Response) => void;
+    let beforeR5Calls = 0;
+
+    serve({
+      "GET /api/threads": () => Response.json({ threads: [partialThread], next: null } satisfies FollowedThreads),
+      "GET /api/rooms/general/threads/m-deep/replies?before=r5": () => {
+        beforeR5Calls++;
+        const page: ThreadRepliesPage = {
+          messages: [
+            msg("r3", "Reply 3", { creator: grace, parentId: "m-deep", alsoSent: false }),
+            msg("r4", "Reply 4", { creator: grace, parentId: "m-deep", alsoSent: false }),
+          ],
+          hasMore: true,
+        };
+        if (beforeR5Calls === 1) return Response.json(page);
+        return new Promise<Response>((resolve) => (resolveBgRefresh = resolve));
+      },
+      "GET /api/rooms/general/threads/m-deep/replies?before=r3": () =>
+        Response.json({
+          messages: [
+            msg("r1", "Reply 1", { creator: grace, parentId: "m-deep", alsoSent: false }),
+            msg("r2", "Reply 2", { creator: grace, parentId: "m-deep", alsoSent: false }),
+          ],
+          hasMore: false,
+        } satisfies ThreadRepliesPage),
+    });
+
+    const { user, show } = showPage();
+    await user.click(await screen.findByRole("button", { name: "Show earlier replies" }));
+    await screen.findByText("Reply 3");
+
+    // Refresh starts a 1-page background refresh for before=r5; before it resolves, the user clicks Show earlier replies again.
+    show({ changes: 1 });
+    await waitFor(() => expect(beforeR5Calls).toBe(2));
+    await user.click(screen.getByRole("button", { name: "Show earlier replies" }));
+    await screen.findByText("Reply 1");
+    expect(screen.queryByRole("button", { name: "Show earlier replies" })).not.toBeInTheDocument();
+
+    // Resolving the stale 1-page background refresh must NOT wipe Reply 1 / Reply 2 or restore hasMore.
+    act(() =>
+      resolveBgRefresh(
+        Response.json({
+          messages: [
+            msg("r3", "Reply 3", { creator: grace, parentId: "m-deep", alsoSent: false }),
+            msg("r4", "Reply 4", { creator: grace, parentId: "m-deep", alsoSent: false }),
+          ],
+          hasMore: true,
+        } satisfies ThreadRepliesPage),
+      ),
+    );
+    await act(async () => {});
+    expect(screen.getByText("Reply 1")).toBeInTheDocument();
+    expect(screen.getByText("Reply 2")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Show earlier replies" })).not.toBeInTheDocument();
+  });
+
+  it("does not clear newer unread replies that arrived while Mark all read was in flight", async () => {
+    let resolveMarkAll!: (response: Response) => void;
+    let currentThread: FollowedThread = unreadThread;
+
+    serve({
+      "GET /api/threads": () => Response.json({ threads: [currentThread], next: null } satisfies FollowedThreads),
+      "POST /api/threads/read": () => new Promise<Response>((resolve) => (resolveMarkAll = resolve)),
+    });
+
+    const { user, show } = showPage({ unreadThreads: 1 });
+    await screen.findByText("Deploy checklist?");
+
+    await user.click(screen.getByRole("button", { name: "Mark all read" }));
+
+    // While POST /api/threads/read is pending, a brand new reply arrives on m1 and refreshes the page.
+    const newerReply = msg("r-newer", "Wait hold deploy!", {
+      creator: grace,
+      parentId: "m1",
+      alsoSent: false,
+      createdAt: "2026-11-17T10:15:00.000Z",
+    });
+    currentThread = {
+      ...unreadThread,
+      replies: [...unreadThread.replies, newerReply],
+      unread: 1,
+      unreadAt: newerReply.createdAt,
+      unreadMessageId: newerReply.id,
+      repliedAt: newerReply.createdAt,
+    };
+    show({ unreadThreads: 1, changes: 1 });
+    await screen.findByText("Wait hold deploy!");
+
+    // Now the older Mark all read resolves: m1's newer unread reply must stay unread and Mark all read stays visible.
+    act(() => resolveMarkAll(new Response(null, { status: 204 })));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Mark all read" })).toBeEnabled());
+    expect(screen.getByRole("button", { name: "Mark all read" })).toBeInTheDocument();
+  });
 });

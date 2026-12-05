@@ -362,6 +362,23 @@ export const NEWEST_REPLIES = `${SELECT_MESSAGES} WHERE room_id = ? AND parent_i
 export const REPLIES_BEFORE = `${SELECT_MESSAGES} WHERE room_id = ? AND parent_id = ? AND id < ? ORDER BY id DESC LIMIT ?`;
 
 /**
+ * Whether ?4 wrote or was directly mentioned in any reply to parent ?2 in room ?1 older than ?3,
+ * checking both object mentions (`{"id", "name"}`) and legacy bare-id string mentions. Uses
+ * `index_messages_on_parent_id_and_id` and stops at the first match (`LIMIT 1`).
+ */
+export const THREAD_PARTICIPANT_BEFORE = `SELECT 1 AS found FROM messages
+  WHERE room_id = ?1 AND parent_id = ?2 AND id < ?3
+    AND (
+      creator_id = ?4
+      OR (mentions <> '[]' AND EXISTS (
+        SELECT 1 FROM json_each(messages.mentions) AS mentioned
+        WHERE (mentioned.type = 'object' AND json_extract(mentioned.value, '$.id') = ?4)
+          OR (mentioned.type = 'text' AND mentioned.value = ?4)
+      ))
+    )
+  LIMIT 1`;
+
+/**
  * How many changes behind a tab that connects again can be and still catch up, which is as long as the
  * room keeps a deleted message's id. One further behind gets the newest page, as a new tab does.
  */
@@ -566,6 +583,15 @@ export class MessageStore {
   /** The newest `limit` replies in the thread of `parentId` older than `before`, oldest first. */
   async repliesBefore(parentId: string, before: string, limit: number): Promise<Page> {
     return this.toPage(await this.db.all<MessageRow>(REPLIES_BEFORE, this.roomId, parentId, before, limit + 1), limit);
+  }
+
+  /**
+   * Whether `userId` wrote or was directly mentioned in any reply to `parentId` older than `before`.
+   * Used on `thread.open` when no `thread_follows` row exists yet and the thread spans multiple pages.
+   */
+  async participatedInThreadBefore(parentId: string, before: string, userId: UserId): Promise<boolean> {
+    const rows = await this.db.all<{ found: number }>(THREAD_PARTICIPANT_BEFORE, this.roomId, parentId, before, userId);
+    return rows.length > 0;
   }
 
   /** The newest `limit` replies in `parentId`'s thread (or older than `before`), oldest first. */

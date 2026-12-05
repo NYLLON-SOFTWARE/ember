@@ -1,4 +1,5 @@
 import {
+  HISTORY_PAGE_SIZE,
   MAX_THREAD_CARD_REPLIES,
   THREAD_PREVIEW_REPLIES,
   THREADS_PAGE_SIZE,
@@ -15,7 +16,7 @@ import {
 import { MENTION_CONTENT_TYPE, mentionSgid } from "@ember/richtext";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { LOG_PARENT_THREAD_CHANGED } from "../src/room-log";
-import { NEWEST_REPLIES, REPLIES_BEFORE, THREAD_TARGET } from "../src/store";
+import { NEWEST_REPLIES, REPLIES_BEFORE, THREAD_PARTICIPANT_BEFORE, THREAD_TARGET } from "../src/store";
 import {
   EMPTY_THREAD,
   FOLLOW_REPLY,
@@ -353,6 +354,42 @@ describe("3-way visibility (alsoSend) and thread viewer snapshots", () => {
     ada.send({ type: "presence.visible", visible: true });
     await settle(ada);
     await vi.waitFor(async () => expect((await followsIn(room, parent.id)).Ada?.unread_count).toBe(0), { timeout: 5_000 });
+  });
+
+  it("infers following: true on thread.opened from older pages of a multi-page pre-existing thread when no follow row exists yet", async () => {
+    const room = await freshRoom("multi-page-follow");
+    const [ada, grace, lin, max, sam] = [
+      await connect(room, "Ada", { visible: false }),
+      await connect(room, "Grace", { visible: false }),
+      await connect(room, "Lin", { visible: false }),
+      await connect(room, "Max", { visible: false }),
+      await connect(room, "Sam", { visible: false }),
+    ];
+
+    const parent = await post(ada, "<p>Long pre-existing thread</p>");
+    // Older-page reply authored by Grace and mentioning Lin (object mention).
+    await reply(grace, parent, `<p>Early reply ${mention(lin.me)}</p>`);
+    // Older-page reply with a legacy bare-string mention of Max.
+    const legacy = await reply(ada, parent, "<p>Legacy mention reply</p>");
+    await roomSql(room, "UPDATE messages SET mentions = ? WHERE room_id = ? AND id = ?", JSON.stringify([max.me.id]), room, legacy.id);
+
+    // Push both older replies off the first page of thread.opened (> HISTORY_PAGE_SIZE).
+    for (let i = 0; i < HISTORY_PAGE_SIZE; i++) {
+      await reply(ada, parent, `<p>Newer reply ${i}</p>`);
+    }
+    await delivered(room);
+
+    // Remove all thread_follows rows to simulate a thread created before migration 0096 (state.following === null).
+    await workspaceSql("DELETE FROM thread_follows WHERE room_id = ?", room);
+
+    expect(await openThread(grace, parent.id)).toMatchObject({ hasMore: true, following: true });
+    expect(await openThread(lin, parent.id)).toMatchObject({ hasMore: true, following: true });
+    expect(await openThread(max, parent.id)).toMatchObject({ hasMore: true, following: true });
+    expect(await openThread(sam, parent.id)).toMatchObject({ hasMore: true, following: false });
+
+    // An explicit unfollow row still takes precedence over historical participation.
+    expect((await setFollow(grace.session, room, parent.id, false)).status).toBe(200);
+    expect(await openThread(grace, parent.id)).toMatchObject({ hasMore: true, following: false });
   });
 });
 
@@ -1010,6 +1047,7 @@ describe("EXPLAIN QUERY PLAN — zero full-table SCAN and zero TEMP B-TREE on bo
       ["THREAD_TARGET", THREAD_TARGET, [room, "t-1"]],
       ["NEWEST_REPLIES", NEWEST_REPLIES, [room, "t-1", 4]],
       ["REPLIES_BEFORE", REPLIES_BEFORE, [room, "t-1", "m-9", 41]],
+      ["THREAD_PARTICIPANT_BEFORE", THREAD_PARTICIPANT_BEFORE, [room, "t-1", "m-9", "u-1"]],
       ["LOG_PARENT_THREAD_CHANGED", LOG_PARENT_THREAD_CHANGED, [room, "t-1", ts]],
     ];
 

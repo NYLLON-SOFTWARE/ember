@@ -730,6 +730,8 @@ export function Composer({
       const sent = onSend(body, sendAlso);
       if (!sent) return;
       if (sent instanceof Promise) {
+        // Cancel any in-flight link preview for this message so a late embed cannot alter editor markup before send resolves.
+        linkPreviews.dropped();
         sending.current = true;
         setSendAwaited(true);
         void sent
@@ -738,16 +740,19 @@ export function Composer({
             sending.current = false;
             setSendAwaited(false);
             if (outcome === true) {
-              linkPreviews.dropped();
               const stillWritten = editor.current;
               if (!stillWritten) {
+                linkPreviews.dropped();
                 forgetDraft(key, body);
               } else if (!stillWritten.isBlank() && stillWritten.value() === body) {
+                const focused = document.activeElement;
+                const keepFocus = !focused || focused === document.body || (form.current?.contains(focused) ?? false);
+                linkPreviews.dropped();
                 wasBlank.current = true;
                 stillWritten.clear();
                 keep(null);
                 setAlsoSend(false);
-                stillWritten.focus();
+                if (keepFocus) stillWritten.focus();
               }
             } else if (typeof outcome === "string" && editor.current) {
               setRefusal({ key, why: outcome });
