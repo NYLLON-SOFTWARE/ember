@@ -313,6 +313,22 @@ describe("people", () => {
     expect(await renamed.json()).toMatchObject({ profile: { name: "Grace Hopper", bio: "Fudge maker" } });
   });
 
+  it("reads a website as a browser shows it, finding a blocked word in its domain's own letters or escaped after it", async () => {
+    const { ada } = await setUp();
+    const grace = await signIn("Grace");
+    await block(ada, "bücher", "café");
+
+    // Kept as https://xn--bcher-kva.example, https://grace.example/caf%C3%A9 and so on.
+    for (const website of ["bücher.example", "grace.example/café", "grace.example/caf%C3%A9", "grace.example/notes?from=caf%C3%A9%FF", "grace.example/#café"]) {
+      const saved = await saveProfile(grace, { website });
+      expect(saved.status, website).toBe(422);
+      expect(await saved.json()).toEqual({ error: BLOCKED_WORDS_REFUSED });
+    }
+    const saved = await saveProfile(grace, { website: "grace.example/cafeteria" });
+    expect(saved.status).toBe(200);
+    expect(await saved.json()).toMatchObject({ profile: { website: "https://grace.example/cafeteria" } });
+  });
+
   it("turns away someone joining, or signing in with just a name, with a blocked word in their name", async () => {
     const { ada } = await setUp();
     const [{ join_code: code }] = (await workspaceSql("SELECT join_code FROM accounts")) as [{ join_code: string }];
