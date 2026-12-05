@@ -272,7 +272,7 @@ test.describe("Sign in with a code Ember emails", () => {
     expect(forgotten.status(), await forgotten.text()).toBe(200);
   });
 
-  /** Has Ember send email, with the Resend API's key and a From address, as Set up email does, or stop, as a new workspace hasn't either. */
+  /** Has Ember send email, with the Resend API's key and a From address, as Email in Admin does, or stop, as a new workspace hasn't either. */
   async function sendEmail(request: APIRequestContext, on: boolean): Promise<void> {
     if (on) await giveResendKey(request);
     const response = await request.patch("/api/account", { data: { emailFrom: on ? FROM : null }, headers: await asAdministrator(request) });

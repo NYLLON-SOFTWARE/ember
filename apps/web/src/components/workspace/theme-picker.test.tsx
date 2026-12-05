@@ -7,7 +7,7 @@ import { THEME_LABELS } from "@/lib/theme";
 import { YourTheme, WorkspaceTheme } from "./theme-picker";
 
 const ada: Me = { id: "u1" as UserId, name: "Ada Lovelace", administrator: true };
-const lagoon: Account = { name: "Analytical Engines", tagline: "", hideTranslationButtons: true, customStyles: "", restrictRoomCreation: false, restrictChannelMentions: false, restrictEveryoneMention: false, warnBeforeNotifying: true, logo: null, customDomain: null, joinLink: true, openSignUp: false, memberfulJoin: false, memberfulSignIn: false, ssoJoin: false, ssoSignIn: false, emailDomainSignUp: false, emailDomains: [], navigationIcons: {}, huddles: false, huddleCameras: true, huddleScreens: true, huddleVideo: "hd", theme: "lagoon" };
+const lagoon: Account = { name: "Analytical Engines", tagline: "", hideTranslationButtons: true, customStyles: "", restrictRoomCreation: false, restrictChannelMentions: false, restrictEveryoneMention: false, warnBeforeNotifying: true, joinMessages: true, logo: null, customDomain: null, joinLink: true, openSignUp: false, memberfulJoin: false, memberfulSignIn: false, ssoJoin: false, ssoSignIn: false, emailDomainSignUp: false, emailDomains: [], navigationIcons: {}, huddles: false, huddleCameras: true, huddleScreens: true, huddleVideo: "hd", theme: "lagoon" };
 
 /** Each request made, as method, path and the body sent. */
 const requests = () => vi.mocked(fetch).mock.calls.map(([path, init]) => [init?.method, String(path), JSON.parse(String(init?.body))]);

@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { HostContext, hostDashboardUrl } from "@/hooks/use-host";
 import { SetupPage } from "./setup-page";
 import { CustomDomainSettings } from "./workspace/custom-domain-settings";
-import { EmailSetup } from "./workspace/email-setup";
+import { EmailSettings } from "./workspace/email-settings";
 import { EmberVersion } from "./workspace/ember-version";
 import { MemberfulSettings } from "./workspace/memberful-settings";
 
@@ -78,21 +78,20 @@ describe("Host-aware copy on non-Cloudflare deployments", () => {
     expect(screen.queryByText(/Set up huddles/i)).not.toBeInTheDocument();
   });
 
-  it("skips the Cloudflare Email Service choice when nativeEmail is false", () => {
+  it("hides the Cloudflare Email Service chooser in EmailSettings when nativeEmail is false", () => {
     render(
       <HostContext value={CUSTOM_HOST}>
-        <EmailSetup
+        <EmailSettings
           email={{ provider: null, from: null, cloudflare: false, resendKey: null }}
           askForAccount={() => () => {}}
           onEmailChanged={() => {}}
           onFromSaved={() => {}}
-          onClose={() => {}}
+          onSaved={() => {}}
           onFailed={() => {}}
         />
       </HostContext>,
     );
-    expect(screen.getByRole("heading", { name: "Send with Resend" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Cancel" })).toBeInTheDocument();
+    expect(screen.getByLabelText("API key")).toBeInTheDocument();
     expect(screen.queryByText(/Cloudflare Email Service/)).not.toBeInTheDocument();
   });
 
@@ -127,7 +126,6 @@ describe("Host-aware copy on non-Cloudflare deployments", () => {
           webhooks={false}
           keys="secret"
           onSetUp={() => {}}
-          onSetUpEmail={() => {}}
           checked
           onCheckedChange={() => {}}
           membersOnly={false}

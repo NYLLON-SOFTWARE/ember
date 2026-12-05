@@ -1,21 +1,23 @@
 import { useState, type FormEvent } from "react";
 import { emailAddressesIn, INVITATION_DAYS, INVITATIONS_AT_ONCE, NO_EMAIL_ADDRESSES, type EmailInvitation, type InvitationOutcome } from "@ember/protocol";
 import { FIELD_INPUT, Field } from "@/components/field";
+import { PageLink } from "@/components/page-link";
 import { useMounted } from "@/hooks/use-mounted";
 import { ApiError, inviteByEmail, isSignedOut, resendInvitation, revokeInvitation } from "@/lib/api";
 import { dateLabel } from "@/lib/messages";
 import { cn } from "@/lib/utils";
 import { CopyButton, ROUND_BUTTON } from "./link-buttons";
+import { workspaceSectionPath } from "./settings-navigation";
 
 // The Invite by email card in Membership, for administrators, whichever ways to join are on: email
 // addresses to invite, which it sends `INVITATIONS_AT_ONCE` at a time, and the invitations no one has
 // accepted yet, each to send again or revoke. While Ember can't email them, it holds each new link for
-// the administrator to copy, since the server keeps only their digests. Laid out as the Email card is.
+// the administrator to copy, since the server keeps only their digests. Laid out as the other cards are.
 
 /** What revoking an invitation asks first. */
 export const CONFIRM_REVOKE = "Are you sure you want to revoke this invitation? Its link will stop working.";
 
-/** The card's buttons, as the Email card's are. */
+/** The card's buttons, as the other cards' are. */
 const BUTTON = "inline-flex min-h-11 items-center justify-center rounded-[9px] border bg-background px-3.5 py-2.5 font-medium disabled:opacity-50";
 const NOTE = "text-[0.8em] text-muted-foreground max-md:text-[12px]";
 
@@ -26,8 +28,6 @@ interface Props {
   invitations: EmailInvitation[];
   /** Whether Ember emails invitations, as it does while it can send email and has a From address. */
   emails: boolean;
-  /** Opens Set up email. */
-  onSetUpEmail: () => void;
   /** Changes the invitations workspace settings holds as `change` says. */
   onInvitationsChanged: (change: (invitations: EmailInvitation[]) => EmailInvitation[]) => void;
   /** Says why sending, sending again or revoking failed, as the workspace's alerts do. */
@@ -47,7 +47,7 @@ const withSaved = (invitations: EmailInvitation[], saved: EmailInvitation[]) => 
 const counted = (count: number, thing: string) => `${count} ${thing}${count === 1 ? "" : "s"}`;
 
 /** Invitations by email, for administrators: addresses to invite, and the invitations waiting to be accepted. */
-export function InviteByEmail({ invitations, emails, onSetUpEmail, onInvitationsChanged, onFailed }: Props) {
+export function InviteByEmail({ invitations, emails, onInvitationsChanged, onFailed }: Props) {
   const [text, setText] = useState("");
   const [sent, setSent] = useState<Sent | null>(null);
   // The links of the invitations Ember didn't email, by their ids, since only now are they known.
@@ -109,9 +109,9 @@ export function InviteByEmail({ invitations, emails, onSetUpEmail, onInvitations
           ) : (
             <>
               Ember can't send email yet, so you'll get each person's link to send them yourself. A link works once, for {INVITATION_DAYS} days.{" "}
-              <button type="button" onClick={onSetUpEmail} className="cursor-pointer underline">
+              <PageLink href={workspaceSectionPath("email-settings")} className="underline">
                 Set up email
-              </button>{" "}
+              </PageLink>{" "}
               to have Ember send them.
             </>
           )}

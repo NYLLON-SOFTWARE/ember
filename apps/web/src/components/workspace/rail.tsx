@@ -14,10 +14,14 @@ import { OpenSearchContext, opensSearch } from "./search-box";
 import { openReportsNamed } from "./settings-navigation";
 import { UserAvatar } from "./user-avatar";
 
-const RAIL_LINK = cn(
-  "relative flex size-14 shrink-0 flex-col items-center justify-center gap-[5px] rounded-[10px] px-[3px] py-1.5 text-[11px] text-muted-foreground",
-  "hover:bg-hover hover:text-foreground aria-[current=page]:bg-hover aria-[current=page]:text-foreground",
-);
+/** One of the rail's links, as Slack's are: its icon in a 36px tile, and its name in bold under the tile, both in full ink. */
+const RAIL_LINK = "group relative flex w-[52px] shrink-0 flex-col items-center gap-1 text-[11px] leading-4 font-bold text-foreground";
+
+/** The tile round a rail link's icon, which a pointer fills, as the page shown and Activity while it's on fill it. */
+const RAIL_TILE = "relative grid size-9 place-items-center rounded-md group-hover:bg-hover group-aria-[current=page]:bg-hover group-aria-pressed:bg-hover";
+
+/** The rail's own icons draw 1.5px lines at 20px, as Slack's rail icons do, where Iconoir's 1.5 on its 24px grid would draw 1.25px. */
+const RAIL_ICON_STROKE = 1.8;
 
 interface RailLinkProps {
   slot: NavigationSlot;
@@ -33,10 +37,12 @@ interface RailLinkProps {
 /** One of the rail's links, marked when it's the page shown, with a dot in ink when something's waiting there. */
 function RailLink({ slot, label, href, current, notice, onClick, className }: RailLinkProps) {
   return (
-    <PageLink href={href} data-item aria-current={current ? "page" : undefined} aria-description={notice} onClick={onClick} className={cn(RAIL_LINK, className)}>
-      <NavigationIcon slot={slot} size={22} className="size-[22px]" />
+    <PageLink href={href} aria-current={current ? "page" : undefined} aria-description={notice} onClick={onClick} className={cn(RAIL_LINK, className)}>
+      <span data-item className={RAIL_TILE}>
+        <NavigationIcon slot={slot} size={20} strokeWidth={RAIL_ICON_STROKE} className="size-5" />
+        {notice && <span aria-hidden="true" className="absolute top-[5px] right-[5px] size-[11px] rounded-full border-2 border-surface bg-foreground" />}
+      </span>
       <span>{label}</span>
-      {notice && <span aria-hidden="true" className="absolute top-[5px] right-[13px] size-[11px] rounded-full border-2 border-surface bg-foreground" />}
     </PageLink>
   );
 }
@@ -57,23 +63,24 @@ function ActivityButton({ on, unread, onToggle }: Activity) {
   return (
     <button
       type="button"
-      data-item
       aria-pressed={on}
       aria-description={unread > 0 ? `${unread} unread` : undefined}
       title="Show unread conversations"
       onClick={onToggle}
-      className={cn(RAIL_LINK, "aria-pressed:bg-hover aria-pressed:text-foreground")}
+      className={RAIL_LINK}
     >
-      <NavigationIcon slot="activity" size={22} className="size-[22px]" />
+      <span data-item className={RAIL_TILE}>
+        <NavigationIcon slot="activity" size={20} strokeWidth={RAIL_ICON_STROKE} className="size-5" />
+        {unread > 0 && (
+          <span
+            aria-hidden="true"
+            className="absolute top-px -right-[3px] inline-flex h-[17px] min-w-[17px] items-center justify-center rounded-[12px] border-2 border-surface bg-badge px-[3px] text-[10px] leading-none font-semibold text-badge-foreground"
+          >
+            {unread}
+          </span>
+        )}
+      </span>
       <span>Activity</span>
-      {unread > 0 && (
-        <span
-          aria-hidden="true"
-          className="absolute top-px right-[5px] inline-flex h-[17px] min-w-[17px] items-center justify-center rounded-[12px] border-2 border-surface bg-badge px-[3px] text-[10px] leading-none font-semibold text-badge-foreground"
-        >
-          {unread}
-        </span>
-      )}
     </button>
   );
 }
@@ -122,25 +129,27 @@ export function Rail({ me, workspaceName, current, activity, newRelease, openRep
   const marked = activity.on ? null : current;
   const notices = [newRelease !== null && `Ember ${newRelease} is available`, openReports > 0 && openReportsNamed(openReports)].filter((notice) => notice !== false);
   return (
-    // Starts 8px under the top bar, as Slack's rail does, or 16px down where the bar's left out. Scrolls
-    // when a short screen (a phone in landscape) can't fit it all; widens by the notch's inset.
+    // Starts 8px under the top bar, as Slack's rail does, or 16px down where the bar's left out, with the
+    // logo 26px over Home's tile, as Slack's workspace icon is over its first. Scrolls when a short screen
+    // (a phone in landscape) can't fit it all; widens by the notch's inset.
     <nav
       aria-label="Workspace"
       data-on-frame
-      className="flex h-full w-[calc(var(--spacing-rail)+env(safe-area-inset-left))] flex-col items-center gap-3 overflow-y-auto overscroll-contain border-r bg-surface pt-2 pr-3 pb-[max(16px,env(safe-area-inset-bottom))] pl-[calc(12px+env(safe-area-inset-left))] [scrollbar-width:none] no-top-bar:pt-4"
+      className="flex h-full w-[calc(var(--spacing-rail)+env(safe-area-inset-left))] flex-col items-center gap-3 overflow-y-auto overscroll-contain border-r bg-surface pt-2 pr-[7px] pb-[max(16px,env(safe-area-inset-bottom))] pl-[calc(7px+env(safe-area-inset-left))] [scrollbar-width:none] no-top-bar:pt-4"
     >
       <PageLink
         href="/"
         aria-label="Ember home"
         title={workspaceName}
         aria-current={marked === "home" ? "page" : undefined}
-        className="mb-1 flex size-14 shrink-0 items-center justify-center rounded-[10px]"
+        className="mb-3.5 flex size-9 shrink-0 items-center justify-center rounded-md touch:mb-2.5 touch:size-11 touch:p-1"
       >
-        {/* The logo, or the flame, fills the 56px square, its corners rounded, on no background of its own. */}
+        {/* The logo, or the flame, fills a 36px square, as Slack's workspace icon does, its corners rounded as a
+            tile's are, on no background of its own; for fingers the link is 44px around it. */}
         {logo ? (
-          <img src={logo} alt="" width={56} height={56} className="size-14 rounded-[inherit] object-cover" />
+          <img src={logo} alt="" width={36} height={36} className="size-9 rounded-[inherit] object-cover" />
         ) : (
-          <img src="/ember-icon.png" alt="" width={56} height={56} className="size-14 rounded-[inherit] object-contain" />
+          <img src="/ember-icon.png" alt="" width={36} height={36} className="size-9 rounded-[inherit] object-contain" />
         )}
       </PageLink>
       <RailLink slot="home" label="Home" href="/" current={marked === "home" || marked === "room"} />

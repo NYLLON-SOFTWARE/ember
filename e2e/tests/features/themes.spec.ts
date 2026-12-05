@@ -106,7 +106,7 @@ test.describe("Themes", () => {
     const header = ada.page.getByRole("navigation", { name: "Page" });
     const rect = (await header.boundingBox())!;
     // 8px short of the window's right edge, as the card is, which starts beside the conversations.
-    expect(Math.round(rect.x)).toBe(360);
+    expect(Math.round(rect.x)).toBe(350);
     expect(Math.round(rect.x + rect.width)).toBe(1272);
     await expect(header).toHaveCSS("border-top-left-radius", "12px");
     await expect(ada.page.getByRole("banner")).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");

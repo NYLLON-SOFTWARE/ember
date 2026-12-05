@@ -65,12 +65,14 @@ describe("Rail", () => {
     const { rerender } = render(railAt("home", activityOff, grace, () => {}, "0.2"));
     const admin = screen.getByRole("link", { name: "Admin" });
     expect(admin).toHaveAccessibleDescription("Ember 0.2 is available");
-    const dot = admin.lastElementChild;
+    // On the tile round the icon, by the icon's corner.
+    const tile = admin.firstElementChild!;
+    const dot = tile.lastElementChild;
     expect(dot).toHaveAttribute("aria-hidden", "true");
-    expect(dot).toHaveClass("absolute", "rounded-full", "border-2", "border-surface", "bg-foreground");
+    expect(dot).toHaveClass("absolute", "top-[5px]", "right-[5px]", "rounded-full", "border-2", "border-surface", "bg-foreground");
     rerender(railAt("home", activityOff, grace));
     expect(admin).not.toHaveAccessibleDescription();
-    expect(admin.lastElementChild).toHaveTextContent("Admin");
+    expect(tile.children).toHaveLength(1);
   });
 
   it("marks Admin with a dot while reports are open too, saying how many", () => {
@@ -91,11 +93,35 @@ describe("Rail", () => {
     const { rerender } = render(rail(1));
     const admin = screen.getByRole("link", { name: "Admin" });
     expect(admin).toHaveAccessibleDescription("1 open report");
-    expect(admin.lastElementChild).toHaveClass("absolute", "rounded-full", "bg-foreground");
+    expect(admin.firstElementChild!.lastElementChild).toHaveClass("absolute", "rounded-full", "bg-foreground");
     rerender(rail(3, "0.2"));
     expect(admin).toHaveAccessibleDescription("Ember 0.2 is available. 3 open reports");
     rerender(rail(0));
     expect(admin).not.toHaveAccessibleDescription();
+  });
+
+  it("draws each link as Slack's rail does: its icon in a 36px tile, which the page shown fills, and its name in bold under the tile, in full ink", () => {
+    render(railAt("home"));
+    const home = screen.getByRole("link", { name: "Home" });
+    expect(home).toHaveAttribute("aria-current", "page");
+    // Every link's icon and name are in the ink, not muted, the page shown's and the others'.
+    for (const link of [home, screen.getByRole("link", { name: "DMs" })]) {
+      expect(link).toHaveClass("w-[52px]", "flex-col", "gap-1", "text-[11px]", "font-bold", "text-foreground");
+      expect(link).not.toHaveClass("text-muted-foreground");
+    }
+    const [tile, label] = home.children;
+    // The tile is what a theme marks as open, as it does the open room's row.
+    expect(tile).toHaveAttribute("data-item");
+    expect(tile).toHaveClass("size-9", "rounded-md", "group-hover:bg-hover", "group-aria-[current=page]:bg-hover");
+    expect(tile!.querySelector("svg")).toHaveClass("size-5");
+    // Its lines 1.5px wide at 20px, as Slack's, where Iconoir's 1.5 on its 24px grid draws 1.25px.
+    expect(tile!.querySelector("svg")).toHaveAttribute("stroke-width", "1.8");
+    expect(screen.getByRole("button", { name: "Activity" }).querySelector("svg")).toHaveAttribute("stroke-width", "1.8");
+    // The round buttons at its foot keep Iconoir's 1.5, as the top bar's and the menus' icons do.
+    expect(screen.getByRole("button", { name: "Pause notifications" }).querySelector("svg")).toHaveAttribute("stroke-width", "1.5");
+    expect(screen.getByRole("button", { name: "Appearance: System" }).querySelector("svg")).toHaveAttribute("stroke-width", "1.5");
+    expect(label).toHaveTextContent("Home");
+    expect(home).not.toHaveAttribute("data-item");
   });
 
   it("titles the logo with the workspace's name", () => {
@@ -215,7 +241,8 @@ describe("Activity filter", () => {
 
     rerender(railAt("home", { ...activityOff, on: true, onToggle }));
     expect(activity).toHaveAttribute("aria-pressed", "true");
-    expect(activity).toHaveClass("aria-pressed:bg-hover", "aria-pressed:text-foreground");
+    expect(activity).toHaveClass("text-foreground");
+    expect(activity.firstElementChild).toHaveClass("group-aria-pressed:bg-hover");
   });
 
   it("counts unread conversations in a pill at its corner, hidden at none", () => {
@@ -241,27 +268,28 @@ describe("Initials avatars", () => {
 });
 
 describe("Workspace logo", () => {
-  it("shows Ember's flame, or the workspace's logo, filling a 56px square with rounded corners", () => {
-    const account = { name: "Analytical Engines", tagline: "", hideTranslationButtons: true, customStyles: "", restrictRoomCreation: false, restrictChannelMentions: false, restrictEveryoneMention: false, warnBeforeNotifying: true, logo: null, customDomain: null, joinLink: true, openSignUp: false, memberfulJoin: false, memberfulSignIn: false, ssoJoin: false, ssoSignIn: false, emailDomainSignUp: false, emailDomains: [], navigationIcons: {}, huddles: false, huddleCameras: true, huddleScreens: true, huddleVideo: "hd" as const, theme: "ember" as const };
+  it("shows Ember's flame, or the workspace's logo, filling a 36px square with a tile's rounded corners, as Slack's workspace icon", () => {
+    const account = { name: "Analytical Engines", tagline: "", hideTranslationButtons: true, customStyles: "", restrictRoomCreation: false, restrictChannelMentions: false, restrictEveryoneMention: false, warnBeforeNotifying: true, joinMessages: true, logo: null, customDomain: null, joinLink: true, openSignUp: false, memberfulJoin: false, memberfulSignIn: false, ssoJoin: false, ssoSignIn: false, emailDomainSignUp: false, emailDomains: [], navigationIcons: {}, huddles: false, huddleCameras: true, huddleScreens: true, huddleVideo: "hd" as const, theme: "ember" as const };
     const { rerender } = render(<AccountContext value={account}>{railAt("home")}</AccountContext>);
     const brand = screen.getByRole("link", { name: "Ember home" });
     expect(brand.querySelector("img")).toHaveAttribute("src", "/ember-icon.png");
-    expect(brand).toHaveClass("size-14", "rounded-[10px]");
-    expect(brand.querySelector("img")).toHaveClass("size-14", "rounded-[inherit]", "object-contain");
+    expect(brand).toHaveClass("size-9", "rounded-md", "touch:size-11", "touch:p-1");
+    expect(brand.querySelector("img")).toHaveClass("size-9", "rounded-[inherit]", "object-contain");
 
     rerender(<AccountContext value={{ ...account, logo: "/account/logo?v=20261017120000" }}>{railAt("home")}</AccountContext>);
     expect(brand.querySelector("img")).toHaveAttribute("src", "/account/logo?v=20261017120000");
     expect(brand.querySelector("img")).toHaveAttribute("alt", "");
-    expect(brand.querySelector("img")).toHaveClass("size-14", "rounded-[inherit]", "object-cover");
+    expect(brand.querySelector("img")).toHaveClass("size-9", "rounded-[inherit]", "object-cover");
     // On no background of its own.
     expect(brand).not.toHaveClass("bg-background");
   });
 
-  it("starts the rail with it 8px under the top bar, as Slack's rail starts, or 16px down where the bar is left out", () => {
+  it("starts the rail with it 8px under the top bar, as Slack's rail starts, or 16px down where the bar is left out, 26px over Home's tile", () => {
     render(railAt("home"));
     const rail = screen.getByRole("navigation", { name: "Workspace" });
     expect(rail.firstElementChild).toBe(screen.getByRole("link", { name: "Ember home" }));
-    expect(rail).toHaveClass("pt-2", "no-top-bar:pt-4");
+    expect(rail).toHaveClass("pt-2", "no-top-bar:pt-4", "gap-3");
+    expect(rail.firstElementChild).toHaveClass("mb-3.5");
   });
 });
 
@@ -276,6 +304,7 @@ describe("Navigation icons", () => {
       restrictChannelMentions: false,
       restrictEveryoneMention: false,
       warnBeforeNotifying: true,
+      joinMessages: true,
       logo: null,
       customDomain: null,
       joinLink: true,
@@ -296,9 +325,9 @@ describe("Navigation icons", () => {
     render(<AccountContext value={account}>{railAt("home", activityOff, { ...ada, administrator: true })}</AccountContext>);
     const icon = (name: string) => screen.getByRole(name === "Activity" ? "button" : "link", { name }).querySelector("[data-icon], svg");
     expect(icon("Home")).toHaveAttribute("data-icon", "coffee");
-    expect(icon("Home")).toHaveStyle({ maskImage: "url(/lucide/icons/coffee.svg)", width: "22px", height: "22px" });
+    expect(icon("Home")).toHaveStyle({ maskImage: "url(/lucide/icons/coffee.svg)", width: "20px", height: "20px" });
     expect(icon("Search")).toHaveStyle({ maskImage: "url(/iconoir/icons/solid/heart.svg)" });
-    expect(icon("DMs")).toHaveClass("iconoir-multi-bubble", "size-[22px]");
+    expect(icon("DMs")).toHaveClass("iconoir-multi-bubble", "size-5");
     expect(icon("Activity")).toHaveClass("iconoir-bell");
     expect(icon("Admin")).toHaveClass("iconoir-box");
   });

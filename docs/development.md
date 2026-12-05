@@ -113,7 +113,10 @@ in whichever of its sizes the room asks for. It answers for Cloudflare's TURN se
 servers at an address where nothing listens, so the spec sees which servers each tab's connections
 go by, and nothing is relayed. The ways-to-join spec runs there before the rest, since Ember stops
 anyone signing up without a link once 50 people have joined in the hour, as the other specs' new
-people soon have.
+people soon have. First run turns Show a message when people join rooms off on both servers, and
+on the main one signs in 20 people with just a name, so that someone joining with the link puts no
+line in another test's rooms; a spec that looks at join lines uses a private room, or turns the
+switch on while it does.
 
 The features suite (`e2e/tests/features/`) has a spec per area of the app. Each test gets rooms of
 its own, and `members.signIn` opens a browser per person, so tests can chat, react and watch

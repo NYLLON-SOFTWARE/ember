@@ -59,6 +59,7 @@ const isSameAccount = (a: Account, b: Account) =>
   a.restrictChannelMentions === b.restrictChannelMentions &&
   a.restrictEveryoneMention === b.restrictEveryoneMention &&
   a.warnBeforeNotifying === b.warnBeforeNotifying &&
+  a.joinMessages === b.joinMessages &&
   a.logo === b.logo &&
   a.customDomain === b.customDomain &&
   a.joinLink === b.joinLink &&

@@ -998,6 +998,17 @@ describe("What an answer's calls read of the room", () => {
     expect(roomRead.left).toBe(1);
   });
 
+  it("says who joined at a join line, which says nothing of its own", async () => {
+    const joined = message("m0", "joined the room", { creator: { id: "grace", name: "Grace Hopper" }, joined: true });
+    const question = message("m1", "@Ember who's new here?");
+    const read = toolIn(roomOf([joined, question]), question, leaving(10_000), "read_room");
+    expect(textOf(await read.run({})).split("\n\n")).toEqual([
+      "The room's 1 message before the message you're asked, oldest first:",
+      "[2026-10-31 12:00 UTC, id m0] (Grace Hopper joined the room.)",
+      "That's the start of the room.",
+    ]);
+  });
+
   it("reads the message a thread is under only with a reply, and each message only so far", async () => {
     const launch = message("m0", "The launch moved to March 3.", { thread: { count: 1, latestAt: AT, people: [] } });
     const reply = message("r0", `Is the party on? ${"Yes ".repeat(MAX_READ_LENGTH)}`, { parentId: "m0" });

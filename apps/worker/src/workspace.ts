@@ -1,4 +1,4 @@
-import { DurableObject } from "cloudflare:workers";
+import { DurableObject, timingSafeEqual } from "./runtime";
 import {
   ASSISTANT_ID,
   ASSISTANT_NAME,
@@ -505,6 +505,7 @@ const accountOf = (
     restrictChannelMentions,
     restrictEveryoneMention,
     warnBeforeNotifying,
+    joinMessages,
     customDomain,
     joinLink,
     openSignUp,
@@ -532,6 +533,7 @@ const accountOf = (
   restrictChannelMentions,
   restrictEveryoneMention,
   warnBeforeNotifying,
+  joinMessages,
   logo: storedLogo && accountLogoPath(updatedAt),
   customDomain,
   joinLink,
@@ -997,7 +999,7 @@ const encoder = new TextEncoder();
 /** Whether `code` is the join code, compared in constant time. Every code is as long as the next, so that much needn't be hidden. */
 function isCode(code: string, joinCode: string): boolean {
   const [given, expected] = [encoder.encode(code), encoder.encode(joinCode)];
-  return given.length === expected.length && crypto.subtle.timingSafeEqual(given, expected);
+  return timingSafeEqual(given, expected);
 }
 
 /** Sends `frame` on a workspace socket, unless it has closed since. */
@@ -1648,6 +1650,7 @@ export class Workspace extends DurableObject<Env> {
         restrictChannelMentions,
         restrictEveryoneMention,
         warnBeforeNotifying,
+        joinMessages,
         huddleCameras,
         huddleScreens,
         joinLink,
@@ -1667,6 +1670,7 @@ export class Workspace extends DurableObject<Env> {
         ...(restrictChannelMentions !== undefined && restrictChannelMentions !== account.restrictChannelMentions && { restrictChannelMentions }),
         ...(restrictEveryoneMention !== undefined && restrictEveryoneMention !== account.restrictEveryoneMention && { restrictEveryoneMention }),
         ...(warnBeforeNotifying !== undefined && warnBeforeNotifying !== account.warnBeforeNotifying && { warnBeforeNotifying }),
+        ...(joinMessages !== undefined && joinMessages !== account.joinMessages && { joinMessages }),
         ...(huddleCameras !== undefined && huddleCameras !== account.huddleCameras && { huddleCameras }),
         ...(huddleScreens !== undefined && huddleScreens !== account.huddleScreens && { huddleScreens }),
         ...(huddleVideo !== undefined && huddleVideo !== account.huddleVideo && { huddleVideo }),
@@ -1760,7 +1764,7 @@ export class Workspace extends DurableObject<Env> {
     });
   }
 
-  /** How Ember sends email, as Membership shows it, with the From address and Resend API key `account` has. */
+  /** How Ember sends email, as Admin's Email tab shows it, with the From address and Resend API key `account` has. */
   private async emailSettings(account: Pick<JoinableAccount, "emailFrom" | "resendApiKey">): Promise<EmailSettings> {
     const sender = await this.senderOf(account);
     const resendKey = sender?.provider !== "resend" ? null : sender.secret ? "secret" : "saved";
@@ -2578,9 +2582,9 @@ export class Workspace extends DurableObject<Env> {
 
   /**
    * Sends the person `credentials` signs in a test email, at their email address, from the workspace's
-   * From address, as Membership's Send me a test email does, answering the address it went to, or why it
-   * wasn't sent, as `TestEmail` has it: "forbidden" unless they're an administrator, or null without a
-   * valid session. `origin` is Ember's address, which the email names.
+   * From address, as Admin's Email tab's Send me a test email does, answering the address it went to, or
+   * why it wasn't sent, as `TestEmail` has it: "forbidden" unless they're an administrator, or null
+   * without a valid session. `origin` is Ember's address, which the email names.
    */
   async sendTestEmail(credentials: Credentials, origin: string): Promise<TestEmail | "forbidden" | null> {
     const user = await this.authenticate(credentials);
@@ -2987,22 +2991,26 @@ export class Workspace extends DurableObject<Env> {
   }
 
   /**
-   * Adds `person` as a member, in every open room, with the session their cookie's token opens, and tells
-   * everyone's workspace sockets, as joining does, answering who they are, "agent's name" for a name
-   * that's an agent's, which nobody can take (`takesAgentsName`), "blocked words" for one with a word
-   * Blocked words keeps out, or null if someone already has their email address.
+   * Adds `person` as a member, in every open room, where their join lines are queued, with the session
+   * their cookie's token opens, and tells everyone's workspace sockets, as joining does, answering who
+   * they are, "agent's name" for a name that's an agent's, which nobody can take (`takesAgentsName`),
+   * "blocked words" for one with a word Blocked words keeps out, or null if someone already has their
+   * email address.
    */
   private async addMember(person: Omit<NewPerson, "id">, tokenDigest: string, client: Client): Promise<Me | NameRefusal | null> {
     if (await this.takesAgentsName(null, person.name)) return "agent's name";
     if (await this.hasBlockedWord(person.name)) return "blocked words";
     const session: StoredSession = { id: sortableId(), user: { id: sortableId(), name: person.name }, administrator: false, guest: false, lastActiveAt: Date.now(), theme: null };
+    const now = new Date(session.lastActiveAt).toISOString();
     let welcomed: DirectRoom[];
     try {
-      welcomed = await this.store.createMember({ ...person, id: session.user.id }, await this.welcomes(), session.id, tokenDigest, client, new Date(session.lastActiveAt).toISOString());
+      welcomed = await this.store.createMember({ ...person, id: session.user.id }, await this.welcomes(), session.id, tokenDigest, client, now, await this.joinLinesEverywhere());
     } catch (error) {
       if (await this.store.hasEmailAddress(person.emailAddress)) return null;
       throw error;
     }
+    // For the join lines it queued.
+    await this.wakeAt(session.lastActiveAt);
     this.sessions.remember(tokenDigest, session);
     await this.publishPerson(session.user.id);
     this.tellWelcomed(session.user.id, welcomed);
@@ -3039,7 +3047,9 @@ export class Workspace extends DurableObject<Env> {
       const roomId = await this.store.welcomeRoom();
       if (roomId === null) return;
       const access = { bot: { id: ASSISTANT_ID, name: ASSISTANT_NAME }, authorizedAt };
-      const posting = this.env.CHAT_ROOM.getByName(roomId).postWelcome(roomId, access, welcomeMarkup(newcomer.id, account.name));
+      const joinedAt = await this.store.pendingJoinLine(roomId, newcomer.id);
+      const joined = joinedAt === null ? null : { user: newcomer, joinedAt };
+      const posting = this.env.CHAT_ROOM.getByName(roomId).postWelcome(roomId, access, welcomeMarkup(newcomer.id, account.name), joined);
       this.ctx.waitUntil(
         posting.then((refused) => {
           if (refused !== null) console.warn("@ember's welcome to someone who joined wasn't posted:", refused);
@@ -3240,11 +3250,14 @@ export class Workspace extends DurableObject<Env> {
       let welcomed: DirectRoom[];
       try {
         const now = new Date(session.lastActiveAt).toISOString();
-        welcomed = await this.store.createLinkedMember(person, linkedAccountOf(issuer, member), via, readAt, await this.welcomes(), session.id, tokenDigest, client, now, kept);
+        const welcomes = await this.welcomes();
+        welcomed = await this.store.createLinkedMember(person, linkedAccountOf(issuer, member), via, readAt, welcomes, session.id, tokenDigest, client, now, kept, await this.joinLinesEverywhere());
       } catch (error) {
         if (member.emailAddress !== null && (await this.store.hasEmailAddress(member.emailAddress))) return "taken";
         throw error;
       }
+      // For the join lines it queued.
+      await this.wakeAt(session.lastActiveAt);
       this.linkedSites.add(issuer);
       await this.keepChecking(via, kept);
       this.sessions.remember(tokenDigest, session);
@@ -6049,11 +6062,12 @@ export class Workspace extends DurableObject<Env> {
       let queued = changes.kind === "closed";
       let saved: SavedRoomChange;
       try {
-        saved = await this.store.changeRoom(roomId, { ...changes, listener: picked }, moved, CloseCode.Reconnect, now, new Date(now).toISOString());
+        saved = await this.store.changeRoom(roomId, { ...changes, listener: picked }, moved, CloseCode.Reconnect, now, new Date(now).toISOString(), await this.joinLinesEverywhere());
         queued = saved.removedIds.length > 0 || saved.madePrivate;
       } finally {
         if (queued) await this.revocationsQueued(now);
-        // The database may have queued telling the search index who can read it, though its answer was lost.
+        // The database may have queued telling the search index who can read it, and the join lines of
+        // whoever a private room's settings put in, though its answer was lost.
         if (changes.kind) await this.wakeAt(now);
       }
       // Who's in it now says whether the agent picked for its conversation can be in it.
@@ -6086,10 +6100,12 @@ export class Workspace extends DurableObject<Env> {
       let queued = change.removedIds.length > 0;
       let saved: SavedRoomChange;
       try {
-        saved = await this.store.changeMembers(roomId, change, CloseCode.Reconnect, now, new Date(now).toISOString());
+        saved = await this.store.changeMembers(roomId, change, CloseCode.Reconnect, now, new Date(now).toISOString(), await this.joinLinesEverywhere());
         queued = saved.removedIds.length > 0;
       } finally {
         if (queued) await this.revocationsQueued(now);
+        // The database may have queued the join lines of whoever it puts in, though its answer was lost.
+        if (change.addedIds.length > 0) await this.wakeAt(now);
       }
       const { listener: _, ...room } = found.room;
       const shared: SharedRoom = { ...room, ...listenedBy(saved.listener) };
@@ -6583,8 +6599,9 @@ export class Workspace extends DurableObject<Env> {
     const revocations = await this.deliverRevocations((now) => this.store.dueRevocations(now, DELIVERIES_PER_RUN));
     const purges = await this.deliverPurges(DELIVERIES_PER_RUN - revocations);
     const reindexes = await this.deliverReindexes(DELIVERIES_PER_RUN - revocations - purges);
+    const joinLines = await this.deliverJoinLines(DELIVERIES_PER_RUN - revocations - purges - reindexes);
     await this.deliverReaders();
-    await this.deletePictures(DELIVERIES_PER_RUN - revocations - purges - reindexes);
+    await this.deletePictures(DELIVERIES_PER_RUN - revocations - purges - reindexes - joinLines);
     await this.checkMemberships();
     await this.checkSsoAccounts();
     await this.scheduleDelivery();
@@ -6869,6 +6886,42 @@ export class Workspace extends DurableObject<Env> {
     });
     await this.store.settleReindexes(delivered, failed, Date.now());
     return due.length;
+  }
+
+  /**
+   * Sends rooms the join lines due, up to `limit` of them, each room its own in one call, which writes
+   * those it doesn't have yet. A room's lines are read again as its turn comes, since whoever joined may
+   * have left it, or stopped being active, while other rooms were sent theirs, and those it's no longer to
+   * show are forgotten unsent. A room that can't be reached has them sent again later, as a revocation is.
+   * Answers how many it read.
+   */
+  private async deliverJoinLines(limit: number): Promise<number> {
+    if (limit <= 0) return 0;
+    const due = await this.store.dueJoinLines(Date.now(), limit);
+    if (due.length === 0) return 0;
+    const delivered: number[] = [];
+    const failed: number[] = [];
+    await eachAtMost([...Map.groupBy(due, (line) => line.roomId)], ROOMS_AT_ONCE, async ([roomId, lines]) => {
+      const ids = lines.map((line) => line.id);
+      try {
+        const standing = await this.store.standingJoinLines(roomId, lines);
+        if (standing.length > 0) await this.env.CHAT_ROOM.getByName(roomId).postJoinLines(roomId, standing.map(({ user, joinedAt }) => ({ user, joinedAt })));
+        delivered.push(...ids);
+      } catch (error) {
+        console.error(`Could not post join lines in room ${roomId}; trying again later`, error);
+        failed.push(...ids);
+      }
+    });
+    await this.store.settleJoinLines(delivered, failed, Date.now());
+    return due.length;
+  }
+
+  /**
+   * Whether every room shows who joins it, as Show a message when people join rooms says, or only private
+   * rooms and small ones (`SHOWS_JOIN_LINE`).
+   */
+  private async joinLinesEverywhere(): Promise<boolean> {
+    return (await this.joinableAccount())?.joinMessages ?? true;
   }
 
   /**

@@ -10,6 +10,7 @@ import { avatarOf, newAvatarKey, pictureFormOf, storePicture, variantKey, type P
 import { hasBody } from "./files/serving";
 import { NO_STORAGE } from "./files/uploads";
 import { empty, signInFirst } from "./pages";
+import type { FileStore } from "./runtime";
 import { workspace } from "./workspace";
 
 // People's avatars, as Campfire's Users::AvatarsController serves them: an image at the address
@@ -105,7 +106,7 @@ async function image(request: Request, svg: string, bot: boolean): Promise<Respo
  * it, or why it's refused (`avatarOf`). Whatever gives someone the avatar takes the reservation, and R2
  * deletes it once the reservation runs out if nothing has, however the request ends.
  */
-export async function storeAvatar(env: Env, files: R2Bucket, form: FormData): Promise<StoredPicture | PictureRefusal> {
+export async function storeAvatar(env: Env, files: FileStore, form: FormData): Promise<StoredPicture | PictureRefusal> {
   const upload = await avatarOf(form);
   if ("error" in upload) return upload;
   const key = newAvatarKey();
