@@ -108,7 +108,7 @@ export interface Env {
   TURNSTILE_SITEVERIFY_URL?: string;
   /**
    * Cloudflare Email Service's binding, which Ember sends its email with, from the address an
-   * administrator gives in Membership (mail.ts). wrangler.jsonc declares it, but it only delivers from a
+   * administrator gives under Email in Admin (mail.ts). wrangler.jsonc declares it, but it only delivers from a
    * domain onboarded to Email Sending, and to anyone but the account's own verified addresses only on
    * the Workers Paid plan.
    */

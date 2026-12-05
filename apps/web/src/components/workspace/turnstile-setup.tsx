@@ -17,7 +17,7 @@ import { DIALOG, DIALOG_BACKDROP, DIALOG_CLOSE, DIALOG_TITLE, MAIN_ACTION, OTHER
 // for Ember's hostname, and its keys; then its check, drawn with the site key by a page of Ember's own
 // in a frame, since only that page's policy lets Turnstile load, which says what came of it. Once it
 // passes, the Worker asks siteverify about its token with the secret key, which says that the keys are
-// one widget's and that it checks people here, and keeps them. Styled as Set up email is.
+// one widget's and that it checks people here, and keeps them. Styled as Unsaved Changes is.
 
 /** Where Turnstile's widgets are made, in the Cloudflare dashboard. */
 export const TURNSTILE_DASHBOARD = "https://dash.cloudflare.com/?to=/:account/turnstile";
@@ -137,7 +137,7 @@ export function TurnstileSetup({ turnstile, onSaved, onClose, onFailed }: Props)
   );
 }
 
-/** The buttons at a step's foot, as Set up email's are: going back, or else cancelling, and going on. */
+/** The buttons at a step's foot: going back, or else cancelling, and going on. */
 function Actions({
   back,
   backLabel = "Back",
