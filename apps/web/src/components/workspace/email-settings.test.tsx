@@ -144,6 +144,13 @@ const domainNote = () => within(sendingCard()).getByRole("status");
 const testStatus = () => within(testCard()!).getByRole("status");
 const noted = (text: string) => waitFor(() => expect(domainNote()).toHaveTextContent(text), { timeout: 3000 });
 
+/** Hides the page, as another of the browser's tabs in front of it does, or shows it again. */
+const showPage = (state: DocumentVisibilityState) =>
+  act(() => {
+    vi.spyOn(document, "visibilityState", "get").mockReturnValue(state);
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+
 afterEach(() => vi.restoreAllMocks());
 
 describe("Sending email", () => {
@@ -356,6 +363,73 @@ describe("Sending email", () => {
       ["POST /api/account/sending_domain_checks", { domain: "example.net" }],
       ["PATCH /api/account", { emailFrom: "ember@example.net" }],
     ]);
+  });
+
+  it("checks a domain again once the page is shown again, as after onboarding it in the Cloudflare dashboard's tab", async () => {
+    const before = held(() => Response.json({ onboarded: false }));
+    const after = held(() => Response.json({ onboarded: true }));
+    const checks = [before, after];
+    serve(NEW_EMAIL, { domainChecked: () => checks.shift()!.answered() });
+    const { user } = showSettings(NEW_EMAIL);
+    await user.click(choice("Cloudflare Email Service"));
+    await user.type(fromField(), "ember@example.org");
+    await noted("Checking that example.org is onboarded to Cloudflare Email Sending…");
+    await before.answer();
+    await noted("example.org isn't onboarded to Cloudflare Email Sending yet");
+
+    // Typing the address again while the page stays in sight asks nothing more.
+    await user.clear(fromField());
+    await user.type(fromField(), "ember@example.org");
+    await new Promise((resolve) => setTimeout(resolve, 650));
+    expect(asked()).toHaveLength(1);
+
+    // The administrator onboards it in the Cloudflare dashboard's tab, then comes back.
+    await showPage("hidden");
+    await showPage("visible");
+    await noted("Checking that example.org is onboarded to Cloudflare Email Sending…");
+    await after.answer();
+    await noted("example.org is onboarded to Cloudflare Email Sending.");
+    expect(asked()).toEqual([
+      ["POST /api/account/sending_domain_checks", { domain: "example.org" }],
+      ["POST /api/account/sending_domain_checks", { domain: "example.org" }],
+    ]);
+  });
+
+  it("checks a domain again once the Email tab is opened again", async () => {
+    let onboarded = false;
+    serve(NEW_EMAIL, { domainChecked: () => Response.json({ onboarded }) });
+    const { user, setShown } = showSettings(NEW_EMAIL);
+    await user.click(choice("Cloudflare Email Service"));
+    await user.type(fromField(), "ember@example.org");
+    await noted("example.org isn't onboarded to Cloudflare Email Sending yet");
+
+    setShown(false);
+    onboarded = true;
+    setShown(true);
+    await noted("example.org is onboarded to Cloudflare Email Sending.");
+    expect(asked()).toEqual([
+      ["POST /api/account/sending_domain_checks", { domain: "example.org" }],
+      ["POST /api/account/sending_domain_checks", { domain: "example.org" }],
+    ]);
+  });
+
+  it("lets go of a check answered once the page was left, as the domain may have been onboarded since", async () => {
+    const before = held(() => Response.json({ onboarded: false }));
+    const after = held(() => Response.json({ onboarded: true }));
+    const checks = [before, after];
+    serve(NEW_EMAIL, { domainChecked: () => checks.shift()!.answered() });
+    const { user } = showSettings(NEW_EMAIL);
+    await user.click(choice("Cloudflare Email Service"));
+    await user.type(fromField(), "ember@example.org");
+    await noted("Checking that example.org is onboarded to Cloudflare Email Sending…");
+
+    await showPage("hidden");
+    await showPage("visible");
+    await waitFor(() => expect(asked()).toHaveLength(2), { timeout: 3000 });
+    await after.answer();
+    await noted("example.org is onboarded to Cloudflare Email Sending.");
+    await before.answer();
+    expect(domainNote()).toHaveTextContent("example.org is onboarded to Cloudflare Email Sending.");
   });
 
   it("hides provider choices and API key while RESEND_API_KEY is a Worker secret, allowing direct From edits", async () => {

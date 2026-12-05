@@ -14,6 +14,7 @@ import { FIELD_INPUT, Field, SubmitButton } from "@/components/field";
 import { Input } from "@/components/ui/input";
 import { useHost } from "@/hooks/use-host";
 import { useMounted } from "@/hooks/use-mounted";
+import { usePageShown } from "@/hooks/use-page-shown";
 import { useSecretField } from "@/hooks/use-secret-field";
 import { ApiError, changeAccount, checkSendingDomain, forgetResendApiKey, isSignedOut, saveResendApiKey, sendTestEmail } from "@/lib/api";
 import { cn } from "@/lib/utils";
@@ -77,23 +78,37 @@ type Onboarding = "checking" | boolean | null;
 
 /**
  * Whether `domain` is onboarded to Cloudflare Email Sending, checked once typing has stopped for
- * `CHECK_DELAY_MS`, and once for each domain: undefined until then, or while there's none to check.
+ * `CHECK_DELAY_MS`, and once for each domain while the Email tab stays in sight, as it is while `shown` and
+ * the page is: undefined until then, or while there's none to check. Out of sight, as while its administrator
+ * onboards the domain in the Cloudflare dashboard, its DNS may change, so coming back checks it again.
  */
-function useOnboarding(domain: string | null): Onboarding | undefined {
-  // What it found of each domain it asked about, "checking" until that's answered, so that it asks once.
+function useOnboarding(domain: string | null, shown: boolean): Onboarding | undefined {
+  // What it found of each domain it asked about, "checking" until that's answered.
   const [found, setFound] = useState<ReadonlyMap<string, Onboarding>>(new Map());
+  // The domains it asked about since the Email tab came into sight, so that it asks once each time it does:
+  // a new set each time, so that an answer to what was asked before is let go.
+  const asked = useRef(new Set<string>());
+  const pageShown = usePageShown();
+  const inSight = shown && pageShown;
   const mounted = useMounted();
 
   useEffect(() => {
-    if (domain === null || found.has(domain)) return;
+    if (!inSight) asked.current = new Set();
+  }, [inSight]);
+
+  useEffect(() => {
+    if (!inSight || domain === null || asked.current.has(domain)) return;
     const wait = setTimeout(() => {
-      const remember = (onboarding: Onboarding) => mounted.current && setFound((found) => new Map(found).set(domain, onboarding));
+      const askedNow = asked.current;
+      askedNow.add(domain);
+      const remember = (onboarding: Onboarding) =>
+        mounted.current && asked.current === askedNow && setFound((found) => new Map(found).set(domain, onboarding));
       remember("checking");
       // Failing to check says no more than DNS not answering.
       checkSendingDomain(domain).then(remember, () => remember(null));
     }, CHECK_DELAY_MS);
     return () => clearTimeout(wait);
-  }, [domain, found, mounted]);
+  }, [domain, inSight, mounted]);
 
   return domain === null ? undefined : found.get(domain);
 }
@@ -165,7 +180,7 @@ type Tested = "sending" | { to: string } | { refusal: string };
 
 interface Props {
   email: Email;
-  /** Whether the Email tab is currently shown, so Cloudflare DNS checks only run while visible. */
+  /** Whether the Email tab is currently shown, so Cloudflare DNS checks only run while visible, and run again once it's shown again. */
   shown?: boolean;
   /** As workspace settings asks for the workspace, which it says the server answers with. */
   askForAccount: () => (account: Account) => void;
@@ -209,8 +224,8 @@ export function EmailSettings({ email, shown = true, askForAccount, onEmailChang
   const dirty = fromChanged || (provider === "resend" && keyTyped) || switchingToCloudflare || (switchingToResend && sends);
   const busy = saving !== null || stopping;
 
-  const domain = shown && provider === "cloudflare" && email.cloudflare ? domainTyped(from) : null;
-  const onboarding = useOnboarding(domain);
+  const domain = provider === "cloudflare" && email.cloudflare ? domainTyped(from) : null;
+  const onboarding = useOnboarding(domain, shown);
   const onboardingNote = fromRefusal === null && domain !== null && onboarding !== undefined ? { domain, onboarding } : null;
 
   const chooseProvider = (next: EmailProvider) => {
