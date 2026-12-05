@@ -122,29 +122,45 @@ button:focus-visible {
   }
 }`;
 
-/** The page's server bar while it shows one, and the host it names. */
-let serverBar: { host: string; element: HTMLElement } | null = null;
+/**
+ * Room for the server bar at the end of Ember's main content, where its pages scroll, so that a page
+ * taller than the window scrolls its last line, Ember's version, clear of the bar. A shorter one has
+ * room already, its main content filling the window at the least.
+ */
+const ROOM_FOR_SERVER_BAR = "main#main-content { padding-bottom: calc(68px + env(safe-area-inset-bottom, 0px)) !important; }";
+
+/** The page's server bar while it shows one: the host it names, and a way to take it away. */
+let serverBar: { host: string; remove(): void } | null = null;
 
 electron.ipcRenderer.on(SERVER_BAR, (_event, host: string | null) => {
   // The app says again once the page is ready, and has a body to draw the bar in.
   if (document.readyState === "loading" || host === (serverBar?.host ?? null)) return;
-  serverBar?.element.remove();
-  serverBar = host === null ? null : { host, element: drawServerBar(host) };
+  serverBar?.remove();
+  serverBar = host === null ? null : drawServerBar(host);
 });
 
 /**
  * Draws the server bar naming `host` at the end of the page, in a shadow root of its own, which the
- * page's styles leave alone. Its button asks the app to show Add Site only as someone clicks it, not as
- * the page's own scripts do.
+ * page's styles leave alone, and makes room for it. Its button asks the app to show Add Site only as
+ * someone clicks it, not as the page's own scripts do.
  */
-function drawServerBar(host: string): HTMLElement {
-  const element = document.createElement("ember-server-bar");
-  const root = element.attachShadow({ mode: "open" });
+function drawServerBar(host: string): { host: string; remove(): void } {
+  const bar = document.createElement("ember-server-bar");
+  const root = bar.attachShadow({ mode: "open" });
   root.innerHTML = `<style>${SERVER_BAR_STYLE}</style><div class="bar" role="region" aria-label="Ember server"><p><span class="signing-in">Signing in to </span><strong></strong></p><button type="button">${SERVER_ICON}Sign into a different server</button></div>`;
   root.querySelector("strong")!.textContent = host;
   root.querySelector("button")!.addEventListener("click", (event) => {
     if (event.isTrusted) electron.ipcRenderer.send(SHOW_ADD_SITE);
   });
-  document.body.append(element);
-  return element;
+  const room = document.createElement("style");
+  room.textContent = ROOM_FOR_SERVER_BAR;
+  document.head.append(room);
+  document.body.append(bar);
+  return {
+    host,
+    remove() {
+      bar.remove();
+      room.remove();
+    },
+  };
 }

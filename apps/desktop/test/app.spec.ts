@@ -411,6 +411,14 @@ test("names the site along the bottom of its signed-out pages, with a button to 
     await expect(bar).toBeVisible();
   }
 
+  // A page taller than the window scrolls its end, Ember's version, clear of the bar.
+  await page.evaluate(() => {
+    document.querySelector("h1")!.style.height = "2000px";
+    scrollTo(0, document.scrollingElement!.scrollHeight);
+  });
+  const [version, barBox] = [await page.getByText("Ember version").boundingBox(), await bar.boundingBox()];
+  expect(version!.y + version!.height).toBeLessThanOrEqual(barBox!.y);
+
   // Clicked by the page's own scripts, it does nothing.
   await page.evaluate(() => document.querySelector("ember-server-bar")?.shadowRoot?.querySelector("button")?.click());
   await page.waitForTimeout(500);
@@ -422,9 +430,10 @@ test("names the site along the bottom of its signed-out pages, with a button to 
   const atBirchwood = await app.add(addSite, birchwood.origin);
   await expect(atBirchwood.getByRole("heading")).toHaveText("Signed out at Birchwood");
 
-  // Gone as the page moves on, as Ember's does as someone signs in.
+  // Gone as the page moves on, as Ember's does as someone signs in, and its room with it.
   await page.evaluate(() => history.pushState(null, "", "/rooms/1"));
   await expect(bar).toBeHidden();
+  await expect(page.getByRole("main")).toHaveCSS("padding-bottom", "0px");
 });
 
 test("removes a site, forgetting its sign-in, and asks for another once there's none", async ({ app }) => {
