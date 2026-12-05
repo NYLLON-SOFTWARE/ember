@@ -144,7 +144,16 @@ import { banProblem, type BanProblem } from "./bans";
 import { blockedWordsVersion, type BlockedWords } from "./blocked-words";
 import { botKeyOf, isBotToken, newBotToken, webhookTokenOf } from "./bots/keys";
 import { openDb, type Db } from "./db";
-import { alreadyAMemberEmail, emailDomainLinkEmail, invitationEmail, memberfulCodeEmail, memberfulConnectionCodeEmail, passwordResetCodeEmail, testEmail } from "./emails";
+import {
+  alreadyAMemberEmail,
+  emailDomainLinkEmail,
+  invitationEmail,
+  memberfulCodeEmail,
+  memberfulConnectionCodeEmail,
+  passwordResetCodeEmail,
+  testEmail,
+  type EmailBranding,
+} from "./emails";
 import { guestSignIn, type Env } from "./env";
 import { pictureObjects, type StoredPicture } from "./files/pictures";
 import type { RelayKey } from "./huddles/relay";
@@ -438,6 +447,18 @@ const letsInEmailDomain = (account: Pick<Account, "emailDomainSignUp" | "emailDo
 function fromOf(account: Pick<JoinableAccount, "name" | "emailFrom">): Mailbox | null {
   const from = account.emailFrom === null ? null : mailboxOf(account.emailFrom);
   return from && mailboxUnder(from, account.name);
+}
+
+/**
+ * How an email from `account` is branded: its theme and its address, using its custom domain when set,
+ * else `origin` (the request's origin), else where a deploy put it, if known.
+ */
+function emailBrandingOf(account: Pick<JoinableAccount, "theme" | "customDomain" | "deployedAddress">, origin?: string): EmailBranding {
+  const trimmed = origin?.trim();
+  const address = account.customDomain
+    ? `${trimmed?.startsWith("http://") ? "http:" : "https:"}//${account.customDomain}`
+    : trimmed || (account.deployedAddress ? `https://${account.deployedAddress}` : undefined);
+  return { theme: account.theme, ...(address !== undefined && { origin: address }) };
 }
 
 /**
@@ -2596,7 +2617,7 @@ export class Workspace extends DurableObject<Env> {
     const from = fromOf(account);
     if (!from) return { status: 422, refusal: NO_EMAIL_FROM };
     if (!person?.emailAddress) return { status: 422, refusal: NO_EMAIL_ADDRESS };
-    const refusal = await sendEmail(sender, from, testEmail(person.emailAddress, account.name, origin));
+    const refusal = await sendEmail(sender, from, testEmail(person.emailAddress, account.name, origin, emailBrandingOf(account, origin)));
     return refusal === null ? { to: person.emailAddress } : { status: 502, refusal };
   }
 
@@ -2673,7 +2694,8 @@ export class Workspace extends DurableObject<Env> {
   ): Promise<Array<{ invitation: EmailInvitation; link: string | null }>> {
     const sending = await this.emailSender(account);
     const links = invitations.map(({ link }) => `${origin}${invitationLink(link.token)}`);
-    const emails = invitations.map(({ emailAddress }, index) => invitationEmail(emailAddress, account.name, inviter.name, links[index]!));
+    const branding = emailBrandingOf(account, origin);
+    const emails = invitations.map(({ emailAddress }, index) => invitationEmail(emailAddress, account.name, inviter.name, links[index]!, branding));
     const refusals = sending ? await sendEmails(sending.sender, sending.from, emails) : null;
     if (refusals) await this.store.recordDeliveries(invitations.map(({ link }, index) => ({ tokenDigest: link.digest, refusal: refusals[index] ?? null })), new Date().toISOString());
     return invitations.map(({ id, emailAddress, createdAt, expiresAt }, index) => {
@@ -2937,12 +2959,12 @@ export class Workspace extends DurableObject<Env> {
         await this.store.uncountEmailRequest(emailAddress, countedSince);
         return "enough";
       }
-      return { name: current.name, member: (await this.store.takenEmailAddresses([emailAddress])).size > 0, countedSince };
+      return { name: current.name, branding: emailBrandingOf(current, origin), member: (await this.store.takenEmailAddresses([emailAddress])).size > 0, countedSince };
     });
     if (asked === "off" || asked === "enough") return;
     const email = asked.member
-      ? alreadyAMemberEmail(emailAddress, asked.name, `${origin}/session/new?${new URLSearchParams({ email_address: emailAddress })}`)
-      : emailDomainLinkEmail(emailAddress, asked.name, `${origin}${emailSignUpLink(link.token)}`);
+      ? alreadyAMemberEmail(emailAddress, asked.name, `${origin}/session/new?${new URLSearchParams({ email_address: emailAddress })}`, asked.branding)
+      : emailDomainLinkEmail(emailAddress, asked.name, `${origin}${emailSignUpLink(link.token)}`, asked.branding);
     if ((await sendEmail(sending.sender, sending.from, email)) !== null) return this.store.uncountEmailRequest(emailAddress, asked.countedSince);
     if (asked.member) return;
     // Saved one at a time, as people join, so that someone who joined as it was sent gets no link to join with again.
@@ -3707,15 +3729,16 @@ export class Workspace extends DurableObject<Env> {
    * looking for them changes what's stored either way (`passwordToReset`), and the code is emailed
    * afterwards, one at a time with the others asked for (`emailResetCode`).
    */
-  async askForPasswordReset(ip: string, emailAddress: string, code: NewResetCode, limited: boolean): Promise<PasswordResetAsk> {
+  async askForPasswordReset(ip: string, emailAddress: string, code: NewResetCode, limited: boolean, origin?: string): Promise<PasswordResetAsk> {
     const account = await this.joinableAccount();
     const sending = account && (await this.emailSender(account));
     if (!account || !sending) return "unsendable";
     if (limited && !this.passwordResetAsks.attempt(ip)) return "limited";
     const person = await this.store.passwordToReset(emailAddress);
     if (person) {
+      const branding = emailBrandingOf(account, origin);
       const emailing = this.lastResetCode
-        .then(() => this.emailResetCode(person, emailAddress, code, account.name, sending))
+        .then(() => this.emailResetCode(person, emailAddress, code, account.name, branding, sending))
         .catch((error: unknown) => console.error("Could not email a code to reset a password", error));
       this.lastResetCode = emailing;
       this.ctx.waitUntil(emailing);
@@ -3735,13 +3758,14 @@ export class Workspace extends DurableObject<Env> {
     emailAddress: string,
     code: NewResetCode,
     workspace: string,
+    branding: EmailBranding,
     sending: { sender: Sender; from: Mailbox },
   ): Promise<void> {
     const now = Date.now();
     const { count, countedSince } = await this.store.countEmailRequest(emailAddress, new Date(now).toISOString(), new Date(now - EMAIL_ASK_WINDOW_MS).toISOString());
     // The count is of the emails sent, or being sent, so that one the provider refuses frees a place.
     if (count > EMAILS_PER_ADDRESS) return this.store.uncountEmailRequest(emailAddress, countedSince);
-    if ((await sendEmail(sending.sender, sending.from, passwordResetCodeEmail(emailAddress, workspace, code.code))) !== null) {
+    if ((await sendEmail(sending.sender, sending.from, passwordResetCodeEmail(emailAddress, workspace, code.code, branding))) !== null) {
       return this.store.uncountEmailRequest(emailAddress, countedSince);
     }
     const { userId, passwordDigest } = person;
@@ -3792,13 +3816,13 @@ export class Workspace extends DurableObject<Env> {
    * whether or not it has a member with the address, so that neither the answer nor how soon it comes
    * says who's a member: only the email does, which only the address's owner reads (`emailMemberfulCode`).
    */
-  async askForMemberfulCode(ip: string, emailAddress: string, code: NewResetCode, api: MemberfulApi | null, limited: boolean): Promise<MemberfulCodeAsk> {
+  async askForMemberfulCode(ip: string, emailAddress: string, code: NewResetCode, api: MemberfulApi | null, limited: boolean, origin?: string): Promise<MemberfulCodeAsk> {
     const account = await this.joinableAccount();
     const sending = account && (await this.emailSender(account));
     if (!account || !sending) return "unsendable";
     if (api === null || !(await this.offersMemberfulSignIn(api.site))) return "off";
     if (limited && !this.memberfulCodeAsks.attempt(ip)) return "limited";
-    const email = memberfulCodeEmail(emailAddress, account.name, code.code);
+    const email = memberfulCodeEmail(emailAddress, account.name, code.code, emailBrandingOf(account, origin));
     const keep = (kept: SavedMemberfulCode) => this.store.saveMemberfulCode(kept);
     this.emailInTurn(emailAddress, () => this.emailMemberfulCode(emailAddress, email, code.digest, api, sending, keep), "Could not email a code to sign in with Memberful");
     return "asked";
@@ -3866,13 +3890,20 @@ export class Workspace extends DurableObject<Env> {
    * sign-in page does while Ember lacks Turnstile's keys, since no check of the sort guards the profile. It
    * answers "asked" before Memberful is asked anything, as the sign-in page's ask does (`emailMemberfulCode`).
    */
-  async askForMemberfulConnectionCode(connecting: Connecting, ip: string, emailAddress: string, code: NewResetCode, api: MemberfulApi): Promise<MemberfulConnectionCodeAsk> {
+  async askForMemberfulConnectionCode(
+    connecting: Connecting,
+    ip: string,
+    emailAddress: string,
+    code: NewResetCode,
+    api: MemberfulApi,
+    origin?: string,
+  ): Promise<MemberfulConnectionCodeAsk> {
     const account = await this.joinableAccount();
     const sending = account && (await this.emailSender(account));
     if (!account || !sending) return "unsendable";
     if (!rulesOf(account, "memberful").only) return "unneeded";
     if (!this.memberfulCodeAsks.attempt(ip)) return "limited";
-    const email = memberfulConnectionCodeEmail(emailAddress, account.name, code.code);
+    const email = memberfulConnectionCodeEmail(emailAddress, account.name, code.code, emailBrandingOf(account, origin));
     // Kept for them only while their password is the one that checked out, as a connection started on Memberful's page is.
     const keep = (kept: SavedMemberfulCode) => this.store.saveMemberfulConnectionCode({ ...kept, ...connecting });
     this.emailInTurn(emailAddress, () => this.emailMemberfulCode(emailAddress, email, code.digest, api, sending, keep), "Could not email a code to connect Memberful");

@@ -309,9 +309,25 @@ describe("Join with an email domain", () => {
         from: { name: "Ember", email: "ember@example.com" },
         to: "Hal@Example.org",
         subject: "Your link to join Ember",
-        text: `Someone asked to join Ember with this email address.\n\nJoin here: ${link}\n\nThe link works once, for an hour, and joins with Hal@Example.org. If you didn't ask for it, you can ignore this email: nobody joins without the link.\n`,
-        html: expect.stringContaining(`<a href="${link}">Join Ember</a>`) as unknown,
+        text: [
+          "Ember — Join workspace",
+          "",
+          "Here's your link to join",
+          "",
+          "We received a request to join Ember with this email address. Use the link below to set up your account:",
+          "",
+          `Join here: ${link}`,
+          "",
+          "This link works once, for an hour, and joins with Hal@Example.org. Didn't ask to join? You can safely ignore this email — nobody can join without this link.",
+          "",
+          "—",
+          "Sent to Hal@Example.org for Ember",
+          "ember.test",
+          "",
+        ].join("\n"),
+        html: expect.stringContaining(`href="${link}"`) as unknown,
       });
+      expect(email!.html).toContain(">Join Ember</a>");
 
       // Only the secret's digest is kept, with the address as given.
       const [row] = (await workspaceSql("SELECT kind, email_address, token_digest, invited_by, created_at, expires_at FROM email_links")) as Array<Record<string, string | null>>;

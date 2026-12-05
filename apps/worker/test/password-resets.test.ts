@@ -140,8 +140,8 @@ async function asked(emailAddress: string, options: Parameters<typeof ask>[1] = 
   });
 }
 
-/** The code in an email. */
-const codeIn = (email: EmailMessageBuilder) => /Your code: (\d+)/.exec(email.text ?? "")![1]!;
+/** The code in an email, formatted in two groups of four digits. */
+const codeIn = (email: EmailMessageBuilder) => /^\s*(\d{4}) (\d{4})\s*$/m.exec(email.text ?? "")!.slice(1).join("");
 
 /** Asks for a code for `emailAddress`, which has an account, answering the code Ember emailed. */
 async function codeFor(emailAddress: string): Promise<string> {
@@ -236,12 +236,30 @@ describe("Reset a forgotten password with an emailed code", () => {
       expect(more).toEqual([]);
       const code = codeIn(email!);
       expect(code).toMatch(/^[0-9]{8}$/);
+      const spaced = `${code.slice(0, 4)} ${code.slice(4)}`;
       expect(email).toEqual({
         from: { name: "Ember", email: "ember@example.com" },
         to: "ada@example.com",
         subject: "Reset your password at Ember",
-        text: `Someone asked to reset the password for this email address at Ember.\n\nYour code: ${code}\n\nEnter it within ${PASSWORD_RESET_CODE_MINUTES} minutes, with a new password, where you asked for it. Don't give it to anyone.\n\nIf you didn't ask, you can ignore this email: your password stays as it is.\n`,
-        html: expect.stringContaining(`>${code}</strong>`) as unknown,
+        text: [
+          "Ember — Password reset",
+          "",
+          "Reset your password",
+          "",
+          "Enter this one-time code where you asked to reset your password at Ember, along with a new password:",
+          "",
+          `    ${spaced}`,
+          "",
+          `Expires in ${PASSWORD_RESET_CODE_MINUTES} minutes. Please keep this code private and don't share it with anyone.`,
+          "",
+          "Didn't ask to reset your password? You can safely ignore this email — your password at Ember stays as it is, and please don't share this code with anyone.",
+          "",
+          "—",
+          "Sent to ada@example.com for Ember",
+          "ember.test",
+          "",
+        ].join("\n"),
+        html: expect.stringContaining(`>${spaced}</div>`) as unknown,
       });
 
       const [row] = (await workspaceSql("SELECT user_id, code_digest, email_address, password_digest, created_at, expires_at, attempts FROM password_resets")) as Array<Record<string, string | number>>;
