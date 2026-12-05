@@ -1022,7 +1022,14 @@ async function askForMemberfulConnectionCode(request: Request, env: Env): Promis
   if (check instanceof Response) return check;
   const connecting = { userId: check.userId, passwordDigest: check.passwordDigest };
   const code = await newMemberfulConnectionCode(env);
-  const outcome = await workspace(env).askForMemberfulConnectionCode(connecting, clientOf(request, env).ip ?? "unknown", asked.emailAddress.trim(), code, api);
+  const outcome = await workspace(env).askForMemberfulConnectionCode(
+    connecting,
+    clientOf(request, env).ip ?? "unknown",
+    asked.emailAddress.trim(),
+    code,
+    api,
+    urlOf(request).origin,
+  );
   if (outcome === "unsendable") return problem(503, CANT_EMAIL_CODES);
   if (outcome === "unneeded") return problem(403, MEMBERFUL_SIGN_IN_PROBLEMS.unneeded);
   if (outcome === "limited") return problem(429, PASSWORD_RESETS_LIMITED);

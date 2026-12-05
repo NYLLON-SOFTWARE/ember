@@ -19,6 +19,7 @@ import type { Env } from "./env";
 import { digits } from "./ids";
 import { appPage, empty, formAnswer } from "./pages";
 import { passwordHasher } from "./passwords";
+import { urlOf } from "./request-url";
 import { passedTurnstile, turnstileKeysFor } from "./turnstile";
 import { workspace, type NewResetCode } from "./workspace";
 
@@ -66,7 +67,7 @@ export async function askForPasswordReset(request: Request, env: Env): Promise<R
     return formAnswer({ error: TURNSTILE_FAILED, field: "turnstile" }, 422);
   }
   // Turnstile's check stops the scripts the network's limit guards against, so it holds only without its keys.
-  const outcome = await workspace(env).askForPasswordReset(client.ip ?? "unknown", asked.emailAddress, await newResetCode(env), turnstile === null);
+  const outcome = await workspace(env).askForPasswordReset(client.ip ?? "unknown", asked.emailAddress, await newResetCode(env), turnstile === null, urlOf(request).origin);
   if (outcome === "unsendable") return formAnswer({ error: CANT_EMAIL_CODES }, 503);
   if (outcome === "limited") return formAnswer({ error: PASSWORD_RESETS_LIMITED }, 429);
   return formAnswer({}, 202);

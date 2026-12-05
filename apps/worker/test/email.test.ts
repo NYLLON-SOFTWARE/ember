@@ -209,11 +209,27 @@ describe("Sending email", () => {
         from: { name: "Ember Team", email: "chat@example.com" },
         to: "ada@example.com",
         subject: "Test email from Ember",
-        text: "This is a test email from Ember, at https://ember.test.\n\nIt reached you, so Ember can send email.\n",
-        html: expect.stringContaining('<a href="https://ember.test">https://ember.test</a>') as unknown,
+        text: [
+          "Ember — Email delivery test",
+          "",
+          "Email delivery is working",
+          "",
+          "This is a test email from Ember, at https://ember.test. Since it reached your inbox, your workspace is ready to send email.",
+          "",
+          "Workspace address: https://ember.test",
+          "",
+          "You requested this test from workspace settings at Ember. No action is needed.",
+          "",
+          "—",
+          "Sent to ada@example.com for Ember",
+          "ember.test",
+          "",
+        ].join("\n"),
+        html: expect.stringContaining('href="https://ember.test"') as unknown,
       },
       expect.objectContaining({ from: { name: "Ember", email: "chat@example.com" }, to: "ada@example.com" }),
     ]);
+    expect(sent[0]!.html).toContain(">https://ember.test</a>");
   });
 
   it("sends under the workspace's name while the From address has none, as a From line can hold it", async () => {
@@ -238,7 +254,21 @@ describe("Sending email", () => {
     await withWorkspaceEnv({ EMAIL: binding }, async () => expect((await sendTest(administrator)).status).toBe(200));
     expect(sent[0]!.subject).toBe("Test email from Grace's <b>lab</b>");
     expect(sent[0]!.text).toContain("from Grace's <b>lab</b>, at https://chat.example.com.");
-    expect(sent[0]!.html).toContain('from Grace&#39;s &lt;b&gt;lab&lt;/b&gt;, at <a href="https://chat.example.com">https://chat.example.com</a>.');
+    expect(sent[0]!.html).toContain("Grace&#39;s &lt;b&gt;lab&lt;/b&gt;");
+    expect(sent[0]!.html).not.toContain("<b>lab</b>");
+    expect(sent[0]!.html).toContain('href="https://chat.example.com"');
+    expect(sent[0]!.html).toContain(">https://chat.example.com</a>");
+    expect(sent[0]!.html).toContain(">chat.example.com</div>");
+  });
+
+  it("brands sent emails with the workspace's theme", async () => {
+    const administrator = await setUp();
+    await saveFrom(administrator, "chat@example.com");
+    const themed = await api("/api/account", { method: "PATCH", headers: as(administrator), body: JSON.stringify({ theme: "lagoon" }) });
+    expect(themed.status).toBe(200);
+    const { binding, sent } = fakeBinding();
+    await withWorkspaceEnv({ EMAIL: binding }, async () => expect((await sendTest(administrator)).status).toBe(200));
+    expect(sent[0]!.html).toContain("background-color:#017BBC;");
   });
 
   it("sends with the binding as wrangler dev has it, which takes the email as Ember gives it", async () => {
@@ -304,8 +334,23 @@ describe("Sending email", () => {
       from: '"Acme, Inc." <chat@acme.example>',
       to: ["ada@example.com"],
       subject: "Test email from Ember",
-      text: "This is a test email from Ember, at https://ember.test.\n\nIt reached you, so Ember can send email.\n",
-      html: expect.stringContaining("It reached you, so Ember can send email.") as unknown,
+      text: [
+        "Ember — Email delivery test",
+        "",
+        "Email delivery is working",
+        "",
+        "This is a test email from Ember, at https://ember.test. Since it reached your inbox, your workspace is ready to send email.",
+        "",
+        "Workspace address: https://ember.test",
+        "",
+        "You requested this test from workspace settings at Ember. No action is needed.",
+        "",
+        "—",
+        "Sent to ada@example.com for Ember",
+        "ember.test",
+        "",
+      ].join("\n"),
+      html: expect.stringContaining("Email delivery is working") as unknown,
     });
   });
 
