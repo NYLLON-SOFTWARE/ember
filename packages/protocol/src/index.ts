@@ -119,15 +119,21 @@ export {
   MAX_FILE_TYPE_LENGTH,
   MAX_PREVIEW_PIXELS,
   MAX_PREVIEW_SIZE,
+  parseCompleteUpload,
   parseNewUpload,
   PREVIEW_MAX_HEIGHT,
   PREVIEW_MAX_WIDTH,
+  uploadCompletePath,
   uploadPartPath,
   uploadPreviewPath,
   uploadsPath,
   WAVEFORM_LENGTH,
   WAVEFORM_LOUDEST,
   WAVEFORM_REFUSED,
+  type CompleteUpload,
+  type DirectUpload,
+  type DirectUploadPartReceipt,
+  type DirectUploadTarget,
   type NewUpload,
   type StoredFile,
   type Upload,
@@ -1305,6 +1311,25 @@ export interface SetupPlaceholders {
  */
 export type SetupAccess = "password" | "link" | "open" | "closed";
 
+/**
+ * Deployment host metadata reported by `GET /api/bootstrap` when Ember runs outside its default
+ * Cloudflare Workers hosting. Omitted on Cloudflare Workers, where the app uses its built-in defaults.
+ */
+export interface HostInfo {
+  /** Display name of the hosting platform when referenced in settings copy. */
+  name?: string;
+  /** Where this deployment keeps its environment variables and secrets (shown in setup and settings copy). */
+  secretsLocation?: string;
+  /** Whether first-run setup prompts to configure huddles right after creating the admin account. Defaults to `true`. */
+  huddlesOnboarding?: boolean;
+  /** Whether custom-domain instructions use Cloudflare DNS/Workers steps (`"cloudflare"`, default) or generic host-managed steps (`"generic"`). */
+  customDomainSteps?: "cloudflare" | "generic";
+  /** Whether this deployment offers a host-native email binding (Cloudflare Email Service). Defaults to `true`. */
+  nativeEmail?: boolean;
+  /** Optional `https://` link to the host's dashboard for managing domains or environment variables. */
+  dashboardUrl?: string;
+}
+
 /** What the app asks first (`GET /api/bootstrap`): whether Ember is set up, and who this browser is signed in as. */
 export interface Bootstrap {
   /** "pending" until first run creates the workspace and its first administrator. */
@@ -1361,6 +1386,8 @@ export interface Bootstrap {
   vapidPublicKey: string | null;
   /** The browser and system that asked, which choose the steps the notification setup help gives. */
   platform: Platform;
+  /** Optional host metadata for non-Cloudflare deployments; omitted on Cloudflare Workers. */
+  host?: HostInfo;
   user: Me | null;
 }
 

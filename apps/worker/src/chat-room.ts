@@ -1,4 +1,4 @@
-import { DurableObject } from "cloudflare:workers";
+import { DurableObject } from "./runtime";
 import {
   ASSISTANT_ID,
   CloseCode,
@@ -1118,6 +1118,14 @@ export class ChatRoom extends DurableObject<Env> {
     return this.serially(async () => {
       if (await this.revocationsFor(roomId).refuse(uploader.tags, uploader.authorizedAt)) return null;
       return this.blobsFor(roomId).recordPreview(key, uploader.user.id, size);
+    });
+  }
+
+  /** Records the provider multipart upload id of a direct-to-storage upload so completion and purge can use it. */
+  async recordDirectMultipart(roomId: RoomId, uploader: Uploader, key: string, multipartUploadId: string): Promise<void> {
+    return this.serially(async () => {
+      if (await this.revocationsFor(roomId).refuse(uploader.tags, uploader.authorizedAt)) return;
+      await this.blobsFor(roomId).setMultipartUpload(key, uploader.user.id, multipartUploadId);
     });
   }
 

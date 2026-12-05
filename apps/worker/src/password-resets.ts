@@ -60,7 +60,7 @@ async function newResetCode(env: Env): Promise<NewResetCode> {
 export async function askForPasswordReset(request: Request, env: Env): Promise<Response> {
   const asked = parsePasswordResetRequest(await jsonBodyOf(request));
   if (typeof asked === "string") return formAnswer({ error: asked, field: "emailAddress" }, 422);
-  const client = clientOf(request);
+  const client = clientOf(request, env);
   const turnstile = await turnstileKeysFor(env);
   if (turnstile && !(await passedTurnstile(env, turnstile.secretKey, asked.turnstileToken, client.ip))) {
     return formAnswer({ error: TURNSTILE_FAILED, field: "turnstile" }, 422);
@@ -87,7 +87,7 @@ export async function resetPasswordWithCode(request: Request, env: Env): Promise
   if ("error" in reset) return formAnswer(reset, reset.field ? 422 : 400);
   if (isPasswordTooLong(reset.password)) return formAnswer({ error: PASSWORD_TOO_LONG, field: "password" }, 422);
   if (isPasswordTooShort(reset.password)) return formAnswer({ error: PASSWORD_TOO_SHORT, field: "password" }, 422);
-  const client = clientOf(request);
+  const client = clientOf(request, env);
   const codeDigest = await resetCodeDigest(reset.code, env);
   const checked = await workspace(env).beginPasswordReset(client.ip ?? "unknown", reset.emailAddress, codeDigest);
   if (checked === "limited") return formAnswer({ error: PASSWORD_RESET_LIMITED }, 429);

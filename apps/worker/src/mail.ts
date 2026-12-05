@@ -1,6 +1,7 @@
 import { mailboxText, type Mailbox } from "@ember/protocol";
 import type { Env } from "./env";
 import { isLoopback } from "./loopback";
+import type { EmailSender } from "./runtime";
 
 // How Ember sends email: with Resend's API while it has an API key, the deployment's secret
 // `RESEND_API_KEY` or the one an administrator gave it under Email in Admin, or else with Cloudflare Email
@@ -34,7 +35,7 @@ export interface ResendSender {
 }
 
 /** What sends Ember's email: Resend's API, or Cloudflare Email Service's binding. */
-export type Sender = ResendSender | { provider: "cloudflare"; binding: SendEmail };
+export type Sender = ResendSender | { provider: "cloudflare"; binding: EmailSender };
 
 /**
  * What sends Ember's email: Resend, with the deployment's secret `RESEND_API_KEY`, or else with
@@ -125,7 +126,7 @@ const CLOUDFLARE_REFUSALS: Partial<Record<string, string>> = {
   E_INTERNAL_SERVER_ERROR: "Cloudflare Email Service isn't answering as it should. Try again later.",
 };
 
-async function sendWithCloudflare(binding: SendEmail, from: Mailbox, { to, subject, text, html }: Email): Promise<string | null> {
+async function sendWithCloudflare(binding: EmailSender, from: Mailbox, { to, subject, text, html }: Email): Promise<string | null> {
   try {
     await binding.send({ from: from.name === null ? from.address : { name: from.name, email: from.address }, to, subject, text, html });
     return null;

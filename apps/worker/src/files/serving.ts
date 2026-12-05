@@ -1,6 +1,7 @@
 import { toHex } from "../encoding";
 import type { Env } from "../env";
 import { urlOf } from "../request-url";
+import { byteStream, type FileStore, type StoredObject, type StoredObjectBody } from "../runtime";
 import { isFileSignature } from "./addresses";
 import { objectKey, previewKey } from "./blobs";
 import { forcedDisposition, typeForServing } from "./content-types";
@@ -53,8 +54,8 @@ export function fileAddressOf(pathname: string): FileAddress | null {
 /** `head :not_found`: an empty answer, as HTML. */
 const notFound = () => new Response(null, { status: 404, headers: { "Content-Type": "text/html" } });
 
-/** Whether R2 sent the file's bytes along with what it knows of it. */
-export const hasBody = (object: R2Object): object is R2ObjectBody => "body" in object;
+/** Whether the store sent the file's bytes along with what it knows of it. */
+export const hasBody = (object: StoredObject): object is StoredObjectBody => "body" in object;
 
 /** What `?disposition=` asks for, the last one if there are several, as Rack reads the query. */
 const dispositionOf = (request: Request) => urlOf(request).searchParams.getAll("disposition").at(-1) ?? "inline";
@@ -111,7 +112,7 @@ export async function serveFile(request: Request, env: Env, { key, signature, pr
  * 206 with `ranges` of the file R2 keeps as `stored`: one as it is, or several as a multipart/byteranges
  * body, each part with the file's type for serving and its range, read from R2 in turn as the body is sent.
  */
-async function partialContent(request: Request, files: R2Bucket, stored: string, ranges: ByteRange[], size: number, headers: Headers): Promise<Response> {
+async function partialContent(request: Request, files: FileStore, stored: string, ranges: ByteRange[], size: number, headers: Headers): Promise<Response> {
   const head = request.method === "HEAD";
   const read = ([start, end]: ByteRange) => files.get(stored, { range: { offset: start, length: end - start + 1 } });
   if (ranges.length === 1) {
@@ -133,7 +134,7 @@ async function partialContent(request: Request, files: R2Bucket, stored: string,
   headers.set("Content-Length", String(length));
   if (head) return new Response(null, { status: 206, headers });
 
-  const { readable, writable } = new FixedLengthStream(length);
+  const { readable, writable } = byteStream(length);
   void (async () => {
     const write = async (bytes: Uint8Array) => {
       const writer = writable.getWriter();

@@ -12,6 +12,7 @@ import {
 } from "@ember/protocol";
 import { FIELD_INPUT, Field, SubmitButton } from "@/components/field";
 import { Input } from "@/components/ui/input";
+import { useHost } from "@/hooks/use-host";
 import { useMounted } from "@/hooks/use-mounted";
 import { usePageShown } from "@/hooks/use-page-shown";
 import { useSecretField } from "@/hooks/use-secret-field";
@@ -195,10 +196,12 @@ interface Props {
 
 /** How Ember sends email, for administrators: provider, API key, From address, test email, and Stop sending email directly on the page. */
 export function EmailSettings({ email, shown = true, askForAccount, onEmailChanged, onFromSaved, onSaved, onFailed }: Props) {
+  const host = useHost();
+  const resendOnly = host?.nativeEmail === false;
   const sends = sendsEmail(email);
   const secret = email.resendKey === "secret";
   const hasSavedKey = email.resendKey === "saved";
-  const savedProvider = initialProvider(email);
+  const savedProvider = resendOnly ? "resend" : initialProvider(email);
   const [pickedProvider, setPickedProvider] = useState<EmailProvider | null>(null);
   const [typedKey, setTypedKey] = useState("");
   const [typedFrom, setTypedFrom] = useState<string | null>(null);
@@ -211,7 +214,7 @@ export function EmailSettings({ email, shown = true, askForAccount, onEmailChang
   const keyField = useSecretField(typedKey);
   const mounted = useMounted();
 
-  const provider = secret ? "resend" : (pickedProvider ?? savedProvider);
+  const provider = secret || resendOnly ? "resend" : (pickedProvider ?? savedProvider);
   const keyTyped = typedKey.trim() !== "";
   const from = typedFrom ?? email.from ?? "";
   const normalizedFrom = fromTyped(from);
@@ -352,22 +355,25 @@ export function EmailSettings({ email, shown = true, askForAccount, onEmailChang
         <form onSubmit={(event) => void save(event)} className="flex flex-col gap-4">
           {secret ? (
             <p className={NOTE}>
-              Ember sends email with Resend, using this Worker's <code>RESEND_API_KEY</code> secret. Add and verify the domain you send from in Resend.{" "}
+              Ember sends email with Resend, using {host?.secretsLocation ? "this deployment's" : "this Worker's"} <code>RESEND_API_KEY</code>{" "}
+              {host?.secretsLocation ? "environment variable" : "secret"}. Add and verify the domain you send from in Resend.{" "}
               <Out href={RESEND_DOMAINS}>Open Resend's domains</Out>
             </p>
           ) : (
             <>
-              <fieldset disabled={busy} className="flex flex-col gap-2.5">
-                <legend className="mb-1.5 text-[13px] font-[550]">Send email with</legend>
-                <ProviderChoice provider="resend" title="Resend" chosen={provider} onChoose={chooseProvider}>
-                  Free for up to 100 emails a day, and 3,000 a month, whatever your Cloudflare plan. It takes a Resend account, and a domain to send from.
-                </ProviderChoice>
-                <ProviderChoice provider="cloudflare" title="Cloudflare Email Service" chosen={provider} onChoose={chooseProvider} disabled={!email.cloudflare}>
-                  {email.cloudflare
-                    ? "Needs the Workers Paid plan ($5 a month) on the Cloudflare account that runs Ember."
-                    : "This Worker has no EMAIL binding, which Cloudflare Email Service sends with."}
-                </ProviderChoice>
-              </fieldset>
+              {!resendOnly && (
+                <fieldset disabled={busy} className="flex flex-col gap-2.5">
+                  <legend className="mb-1.5 text-[13px] font-[550]">Send email with</legend>
+                  <ProviderChoice provider="resend" title="Resend" chosen={provider} onChoose={chooseProvider}>
+                    Free for up to 100 emails a day, and 3,000 a month, whatever your Cloudflare plan. It takes a Resend account, and a domain to send from.
+                  </ProviderChoice>
+                  <ProviderChoice provider="cloudflare" title="Cloudflare Email Service" chosen={provider} onChoose={chooseProvider} disabled={!email.cloudflare}>
+                    {email.cloudflare
+                      ? "Needs the Workers Paid plan ($5 a month) on the Cloudflare account that runs Ember."
+                      : "This Worker has no EMAIL binding, which Cloudflare Email Service sends with."}
+                  </ProviderChoice>
+                </fieldset>
+              )}
 
               {provider === "resend" && (
                 <div className="flex flex-col gap-3">

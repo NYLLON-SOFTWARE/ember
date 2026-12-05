@@ -27,6 +27,9 @@ export const uploadPartPath = (roomId: RoomId, uploadId: string, n: number) => `
 /** Where the preview of upload `uploadId` in `roomId` goes, before its last part. */
 export const uploadPreviewPath = (roomId: RoomId, uploadId: string) => `${uploadsPath(roomId)}/${uploadId}/preview`;
 
+/** Where a direct-to-storage upload `uploadId` in `roomId` is verified and posted once its bytes are in storage. */
+export const uploadCompletePath = (roomId: RoomId, uploadId: string) => `${uploadsPath(roomId)}/${uploadId}/complete`;
+
 /**
  * The box a file's preview fits within: Campfire's `Message::Attachment::THUMBNAIL_MAX_WIDTH` and
  * `THUMBNAIL_MAX_HEIGHT`.
@@ -113,6 +116,29 @@ export interface NewUpload {
   duration?: number;
 }
 
+/** A direct-to-storage HTTP upload target returned by the host. */
+export interface DirectUploadTarget {
+  url: string;
+  /** HTTP method to upload with; defaults to "PUT". */
+  method?: "PUT";
+  /** Extra request headers required by the storage provider. */
+  headers?: Record<string, string>;
+}
+
+/**
+ * An optional direct-to-storage upload plan returned when the host accepts browser uploads straight
+ * to storage instead of streaming parts through the server. Either `target` (single PUT of the whole
+ * file) or `parts` (one target per part, matching `Upload.partSize` and `Upload.parts`) is provided.
+ */
+export interface DirectUpload {
+  /** Single-request target for the whole file. */
+  target?: DirectUploadTarget;
+  /** Per-part targets (`parts.length === Upload.parts`) for direct multipart uploads. */
+  parts?: DirectUploadTarget[];
+  /** Optional direct target for the file's preview; when omitted, the browser uses `uploadPreviewPath`. */
+  preview?: DirectUploadTarget;
+}
+
 /**
  * An upload under way, as starting one answers it: the bytes each part but the last carries, the last
  * having the rest, and how many parts there are, at least one, even for an empty file.
@@ -121,6 +147,19 @@ export interface Upload {
   id: string;
   partSize: number;
   parts: number;
+  /** Present when the host accepts direct browser-to-storage uploads instead of server-proxied parts. */
+  direct?: DirectUpload;
+}
+
+/** The receipt a storage provider returns for one part of a direct multipart upload. */
+export interface DirectUploadPartReceipt {
+  partNumber: number;
+  etag: string;
+}
+
+/** What the browser sends to `POST /api/rooms/<room>/uploads/<id>/complete` once bytes are in storage. */
+export interface CompleteUpload {
+  parts?: DirectUploadPartReceipt[];
 }
 
 /**
@@ -181,4 +220,22 @@ export function parseNewUpload(data: unknown): NewUpload | string {
   if (parentId === undefined) return { name, type, size, clientMessageId, ...measured };
   if (typeof parentId !== "string" || parentId.length === 0 || parentId.length > MAX_ID_LENGTH) return "A reply's thread must be a message's id";
   return { name, type, size, clientMessageId, parentId, alsoSend: alsoSend === true, ...measured };
+}
+
+/** Parses an untrusted `CompleteUpload` body, or returns why it's refused. An empty/null body completes a single-PUT upload. */
+export function parseCompleteUpload(data: unknown): CompleteUpload | string {
+  if (data === null || data === undefined) return {};
+  if (typeof data !== "object" || Array.isArray(data)) return "Expected a JSON object";
+  const { parts } = data as Record<string, unknown>;
+  if (parts === undefined) return {};
+  if (!Array.isArray(parts) || parts.length === 0 || parts.length > 10_000) return "Uploaded parts must be a non-empty list";
+  const parsed: DirectUploadPartReceipt[] = [];
+  for (const part of parts) {
+    if (typeof part !== "object" || part === null || Array.isArray(part)) return "Each uploaded part needs a partNumber and etag";
+    const { partNumber, etag } = part as Record<string, unknown>;
+    if (typeof partNumber !== "number" || !Number.isInteger(partNumber) || partNumber < 1) return "A part's number must be a positive integer";
+    if (typeof etag !== "string" || etag.length === 0 || etag.length > 512) return "A part's etag must be non-empty text";
+    parsed.push({ partNumber, etag });
+  }
+  return { parts: parsed };
 }

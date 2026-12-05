@@ -189,7 +189,7 @@ export async function firstRun(request: Request, env: Env): Promise<Response> {
   const passwordDigest = await passwordHasher(env).hash(form.password);
   const token = newSessionToken();
   const administrator = { name: form.name, emailAddress: form.emailAddress, passwordDigest, avatar };
-  const created = await workspace(env).createWorkspace(administrator, await tokenDigest(token, env.SESSION_SECRET), clientOf(request));
+  const created = await workspace(env).createWorkspace(administrator, await tokenDigest(token, env.SESSION_SECRET), clientOf(request, env));
   // Another first run finished first, so this one goes home without signing in.
   if (!created) return formAnswer(ALREADY_SET_UP, 409);
   return formAnswer(created satisfies NewWorkspace, 201, sessionCookie(request, token));

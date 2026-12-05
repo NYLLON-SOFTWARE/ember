@@ -1,6 +1,7 @@
 import { ASSISTANT_ID, type UserId } from "@ember/protocol";
 import { toBase64url } from "./encoding";
 import { hmacKey } from "./hmac";
+import { timingSafeEqual } from "./runtime";
 import { VERSION } from "./version";
 import type { DirectoryEntry } from "./workspace-store";
 
@@ -33,7 +34,7 @@ export async function avatarTokenUser(token: string, secret: string): Promise<Us
   const userId = token.slice(0, Math.max(token.lastIndexOf("."), 0));
   if (!userId) return null;
   const [given, expected] = [encoder.encode(token), encoder.encode(await (await avatarTokens(secret))(userId))];
-  return given.length === expected.length && crypto.subtle.timingSafeEqual(given, expected) ? userId : null;
+  return timingSafeEqual(given, expected) ? userId : null;
 }
 
 /** `updated_at.to_fs(:number)`: when someone or something last changed, to the second, as 14 digits. */
