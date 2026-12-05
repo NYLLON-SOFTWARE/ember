@@ -1,5 +1,6 @@
 import {
   FILE_TOO_LARGE,
+  isVariable,
   MAX_PREVIEW_SIZE,
   parseCompleteUpload,
   parseNewUpload,
@@ -38,7 +39,7 @@ import { isPreviewType, keepPreview, previewFromImages } from "./previews";
 /** How much of a file each part but the last carries: more than R2's least, 5 MiB, and few enough parts for the largest file. */
 export const UPLOAD_PART_SIZE = 10 * 1024 * 1024;
 
-/** Prefix bytes read from a directly-uploaded file to sniff its real MIME type and image dimensions. */
+/** Initial prefix read from a directly-uploaded file to sniff MIME type and image dimensions. */
 const DIRECT_SNIFF_BYTES = 256 * 1024;
 
 /** Direct-to-storage plan returned by a host's `DirectUploadPlanner`. */
@@ -55,6 +56,12 @@ export interface DirectUploadPlan {
 
 /** Optional host hook enabling direct browser-to-storage file uploads without proxying file bytes through the server. */
 export interface DirectUploadPlanner {
+  /**
+   * External HTTPS origins the browser uploads to directly (e.g. `https://storage.example.com` or
+   * `https://*.storage.example.com`), appended to the page's `Content-Security-Policy` `connect-src`.
+   */
+  readonly connectOrigins?: readonly string[];
+
   /**
    * Produces a direct-to-storage upload plan for `objectKey` (and optionally `previewKey`), or returns
    * `null` to fall back to the standard server-proxied part upload path for this file.
@@ -76,8 +83,11 @@ export interface DirectUploadPlanner {
     parts: DirectUploadPartReceipt[];
   }): Promise<void>;
 
-  /** Records server-verified content type and filename on the stored object once magic-byte sniffing finishes. */
-  finalize?(input: {
+  /**
+   * Persists server-verified `contentType` and `filename` on the stored object (or metadata store)
+   * once magic-byte sniffing finishes so `serveFile` serves verified headers rather than client claims.
+   */
+  finalize(input: {
     key: string;
     objectKey: string;
     contentType: string;
@@ -236,7 +246,13 @@ export async function completeUpload(request: Request, env: Env, roomId: RoomId,
     if (!slice) return problem(409, UPLOAD_INCOMPLETE);
     sample = new Uint8Array(await slice.arrayBuffer());
   }
-  const identified = identifiedOf(sample, upload.filename, upload.contentType);
+  let identified = identifiedOf(sample, upload.filename, upload.contentType);
+  // Images with large leading metadata (e.g. >256 KiB EXIF/APP blocks) need more of the first part to read dimensions.
+  if (upload.byteSize > DIRECT_SNIFF_BYTES && isVariable(identified.contentType) && imageSize(sample, identified.contentType) === null) {
+    const wider = await files.get(objectKey(key), { range: { offset: 0, length: Math.min(upload.byteSize, UPLOAD_PART_SIZE) } });
+    if (!wider) return problem(409, UPLOAD_INCOMPLETE);
+    identified = identifiedOf(new Uint8Array(await wider.arrayBuffer()), upload.filename, upload.contentType);
+  }
 
   if (upload.preview === null) {
     const validated = await validateDirectPreview(files, key, upload.filename);
@@ -246,7 +262,7 @@ export async function completeUpload(request: Request, env: Env, roomId: RoomId,
     }
   }
 
-  await planner.finalize?.({
+  await planner.finalize({
     key,
     objectKey: objectKey(key),
     contentType: identified.contentType,
