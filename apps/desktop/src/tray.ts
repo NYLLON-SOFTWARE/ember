@@ -34,7 +34,7 @@ export class AppTray {
     const template: MenuItemConstructorOptions[] = [
       ...sites.map((site): MenuItemConstructorOptions => ({ label: labelOf(site, sites), click: () => this.#actions.showSite(site) })),
       ...(sites.length > 0 ? [{ type: "separator" as const }] : []),
-      { label: "Add Site…", click: () => this.#actions.addSite() },
+      { label: "Add Server…", click: () => this.#actions.addSite() },
       { type: "separator" },
       { label: "Quit Ember", role: "quit" },
     ];

@@ -38,7 +38,7 @@ export class AddSiteWindow {
       resizable: false,
       maximizable: false,
       fullscreenable: false,
-      title: "Add a Site",
+      title: "Add a Server",
       show: false,
       backgroundColor: nativeTheme.shouldUseDarkColors ? "#1c1c1c" : "#fafafa",
       webPreferences: { preload: PRELOAD, sandbox: true, contextIsolation: true, nodeIntegration: false },
