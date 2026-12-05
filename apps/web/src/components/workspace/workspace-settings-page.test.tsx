@@ -1004,7 +1004,7 @@ describe("Workspace logo", () => {
   it("shows administrators Ember's stock icon above the workspace's name, to change with a logo", async () => {
     showPage();
     await nameField();
-    expect(logo()).toHaveAttribute("src", "/logos/app-icon.png");
+    expect(logo()).toHaveAttribute("src", "/logos/stock-logo.png");
     expect(picker()).toBeEnabled();
     expect(picker()).toHaveAttribute("type", "file");
     expect(picker()).toHaveAttribute("accept", "image/*");
@@ -1048,7 +1048,7 @@ describe("Workspace logo", () => {
     await user.click(removeButton()!);
 
     await waitFor(() => expect(removeButton()).toBeNull());
-    expect(logo()).toHaveAttribute("src", "/logos/app-icon.png");
+    expect(logo()).toHaveAttribute("src", "/logos/stock-logo.png");
     expect(fetch).toHaveBeenCalledWith(LOGO_PATH, expect.objectContaining({ method: "DELETE" }));
     expect(onAccountChanged).toHaveBeenLastCalledWith(asAdministrator.account);
     expect(screen.queryByRole("alert")).toBeNull();
@@ -1063,7 +1063,7 @@ describe("Workspace logo", () => {
 
     expect(await screen.findByRole("alert")).toHaveTextContent(LOGO_TOO_LARGE);
     expect(uploads()).toEqual([]);
-    expect(logo()).toHaveAttribute("src", "/logos/app-icon.png");
+    expect(logo()).toHaveAttribute("src", "/logos/stock-logo.png");
   });
 
   it("says why a logo couldn't be saved, showing the logo as it was", async () => {
@@ -1096,7 +1096,7 @@ describe("Workspace logo", () => {
     expect(screen.queryByRole("button", { name: "Remove icon" })).toBeNull();
 
     act(() => workspaceSays(asMember.account));
-    expect(screen.getByRole("img", { name: "Account logo" })).toHaveAttribute("src", "/logos/app-icon.png");
+    expect(screen.getByRole("img", { name: "Account logo" })).toHaveAttribute("src", "/logos/stock-logo.png");
   });
 });
 
