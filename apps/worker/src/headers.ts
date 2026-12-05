@@ -72,7 +72,9 @@ export function withHeaders(response: Response, request: Request, env: Env, { ve
   for (const [name, value] of DEFAULT_HEADERS) {
     if (!answer.headers.has(name)) answer.headers.set(name, value);
   }
-  if (policy && !answer.headers.has("Content-Security-Policy")) answer.headers.set("Content-Security-Policy", contentSecurityPolicy(request));
+  if (policy && !answer.headers.has("Content-Security-Policy")) {
+    answer.headers.set("Content-Security-Policy", contentSecurityPolicy(request, [], false, env.DIRECT_UPLOADS?.connectOrigins));
+  }
   if (version) {
     answer.headers.set("X-Version", versionOf(env));
     // Rails leaves out a header that's nil, but sends one that's blank.

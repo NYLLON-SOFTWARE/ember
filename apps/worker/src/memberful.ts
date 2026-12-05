@@ -14,6 +14,7 @@ import { originFor } from "./custom-domain";
 import { fromHex } from "./encoding";
 import type { Env } from "./env";
 import { notFound } from "./error-pages";
+import { clientIpOf } from "./runtime";
 import { backTo as backToPage, backToSignIn as backToSignInWith, expiredStateCookie as expiredCookie, keptStateOf as keptCookieOf, redirect, returnPathOf, stateCookie as cookieKeeping } from "./external-sign-in";
 import {
   deployedMemberfulOf,
@@ -172,7 +173,7 @@ async function signedInWithMemberful(request: Request, env: Env): Promise<Respon
   // nobody in and connects nothing, nor does a callback without a code.
   if (!kept || state === null || !(await isToken(state, kept.state)) || !code) return backToSignIn(request, "failed");
   // Each try counts against the address's sign-in limit, before Memberful is asked anything.
-  const ip = request.headers.get("CF-Connecting-IP") ?? "unknown";
+  const ip = clientIpOf(request, env) ?? "unknown";
   const connection = kept.connecting ? await tokenDigest(kept.state, env.SESSION_SECRET) : null;
   const [begun, signedIn] = await Promise.all([workspace(env).beginSignInElsewhere(ip, connection), authenticate(request, env)]);
   const back = (problem: MemberfulSignInProblem) => (signedIn ? backTo(request, kept.returnPath, problem) : backToSignIn(request, problem));
@@ -187,8 +188,8 @@ async function signedInWithMemberful(request: Request, env: Env): Promise<Respon
   const staying = connecting !== null && signedIn?.user.id === connecting.userId;
   const user =
     connecting === null
-      ? await workspace(env).signInElsewhere("memberful", keys.site, member, begunAt, digest, clientOf(request), NOTHING_KEPT)
-      : await workspace(env).connectElsewhere("memberful", keys.site, member, begunAt, connecting, staying ? null : digest, clientOf(request), NOTHING_KEPT);
+      ? await workspace(env).signInElsewhere("memberful", keys.site, member, begunAt, digest, clientOf(request, env), NOTHING_KEPT)
+      : await workspace(env).connectElsewhere("memberful", keys.site, member, begunAt, connecting, staying ? null : digest, clientOf(request, env), NOTHING_KEPT);
   if (user === "connected") return backTo(request, kept.returnPath, MEMBERFUL_CONNECTED);
   // Someone new chooses how people here see them first.
   if (user === "joined") return redirect(new URL(welcomePath(kept.returnPath), request.url).href, sessionCookie(request, token));

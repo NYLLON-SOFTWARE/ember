@@ -89,7 +89,7 @@ export function HuddlesPage({ me, rooms, changes, onFailed }: Props) {
     <>
       <PageHeader>
         <Headset className="size-[22px] shrink-0 text-muted-foreground" />
-        <h1 className="truncate text-[17px] leading-[1.4] font-[650] max-md:text-base">Huddles</h1>
+        <h1 className="truncate text-[18px] leading-[1.4] font-extrabold max-md:text-base">Huddles</h1>
       </PageHeader>
       <MainContent
         aria-busy={recent === null || undefined}

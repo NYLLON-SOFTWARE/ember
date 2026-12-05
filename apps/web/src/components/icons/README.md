@@ -63,7 +63,7 @@ unless it's given an `aria-label`, as the setup help's pictures of buttons are.
 
 The icons draw in the color of the text around them, so a button that's white on red or reversed
 sets its own text color (`text-white`, `text-primary-foreground`), and a faint picture its opacity.
-Size an icon for its place (the rail's are 22px, sidebar headings 15px, message actions 16px, composer
+Size an icon for its place (the rail's are 20px, sidebar headings 15px, message actions 16px, composer
 buttons 18px), setting both its width and its height, since an icon is 24px square until it's told
 otherwise. Adding a shadcn/ui component brings `lucide-react` imports with it, so swap those for icons
 from here.

@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent, type KeyboardEvent } from "react";
-import { MAX_CUSTOM_STYLES_LENGTH, type Account } from "@ember/protocol";
+import { MAX_CUSTOM_STYLES_LENGTH, type Account, type Me } from "@ember/protocol";
 import { useFlash } from "@/components/flash";
 import { CheckCircle, WarningTriangle } from "@/components/icons/iconoir";
 import { TranslationButton } from "@/components/translation-button";
@@ -10,10 +10,12 @@ import { ApiError, changeCustomStyles, fetchCustomStyles, isSignedOut } from "@/
 import { cn } from "@/lib/utils";
 import { NavigationIconSettings } from "./navigation-icon-settings";
 import { Panel, SettingsPage, TITLE } from "./settings-page";
+import { WorkspaceTheme } from "./theme-picker";
 
 interface Props {
+  me: Me;
   /**
-   * Called as the page saves the navigation icons or the CSS. What it returns is called with the
+   * Called as the page saves the theme, the navigation icons or the CSS. What it returns is called with the
    * workspace as saving leaves it, for every page to apply.
    */
   askForAccount: () => (account: Account) => void;
@@ -22,12 +24,12 @@ interface Props {
 }
 
 /**
- * Custom styles: the rail's icons (`NavigationIconSettings`), which the project's owner moved here from
- * Community, then the Custom CSS page, where administrators write CSS for every page, which saving
+ * Custom styles: the workspace's theme (`WorkspaceTheme`), the rail's icons (`NavigationIconSettings`),
+ * which the project's owner moved here from Community, then the Custom CSS page, where administrators write CSS for every page, which saving
  * applies at once, here and in everyone's tabs, with the notice "✓". Ctrl or ⌘ + Enter saves too. Anyone
  * else is sent to workspace settings with an alert.
  */
-export function CustomStylesPage({ askForAccount, onFailed }: Props) {
+export function CustomStylesPage({ me, askForAccount, onFailed }: Props) {
   const [customStyles, setCustomStyles] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const flash = useFlash();
@@ -75,6 +77,7 @@ export function CustomStylesPage({ askForAccount, onFailed }: Props) {
 
   return (
     <SettingsPage back={WORKSPACE_SETTINGS_PATH}>
+      <WorkspaceTheme yours={me.theme} askForAccount={askForAccount} onFailed={onFailed} loading={customStyles === null} />
       <NavigationIconSettings askForAccount={askForAccount} onFailed={onFailed} loading={customStyles === null} />
       {/* `.panel--wide`: 900px. Named for its heading, as the navigation icons' is, so each Save changes is told apart. */}
       <Panel aria-labelledby="custom-styles-heading" aria-busy={customStyles === null} className="relative w-[900px] text-center">

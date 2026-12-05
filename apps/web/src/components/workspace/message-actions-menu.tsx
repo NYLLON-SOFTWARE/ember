@@ -139,8 +139,8 @@ export function MessageActionsMenu({ message, nodes, row, threaded, editable, th
   const menuId = useId();
   const trayId = useId();
   // What Copy text copies: the message's plain text, which holds a bot's cards' too. A file message has none
-  // but its file's name, and a huddle's message none that it shows.
-  const text = message.attachment || message.huddle ? null : message.plainText;
+  // but its file's name, and a huddle's message and a join line none that they show.
+  const text = message.attachment || message.huddle || message.joined ? null : message.plainText;
 
   const show = (byHovering: boolean) => {
     hoverOpened.current = byHovering;
@@ -461,12 +461,13 @@ export function MessageActionsMenu({ message, nodes, row, threaded, editable, th
                 </PageLink>
               </ActionTooltip>
             )}
-            {/* More actions holds Quote and Copy link with a mouse. A huddle's message has nothing of its author's to quote. */}
+            {/* More actions holds Quote and Copy link with a mouse. A huddle's message and a join line have nothing of their authors' to quote. */}
             {message.attachment ? (
               <FileActions file={message.attachment} />
             ) : (
               !overlapping &&
-              !message.huddle && (
+              !message.huddle &&
+              !message.joined && (
                 <ActionTooltip label="Quote">
                   <QuoteButton message={message} nodes={nodes} aria-label="Quote" className={ACTION} onQuote={quote}>
                     <QuoteMessage />
@@ -524,8 +525,8 @@ export function MessageActionsMenu({ message, nodes, row, threaded, editable, th
             hidden={!actionsOpen}
             className={cn(PANEL, "w-max max-w-full justify-self-end overflow-y-auto overscroll-contain p-1 group-data-[panel-above]/menu:-order-1")}
           >
-            {/* Quoting a file message would quote nothing, as its text is empty, and a huddle's message shows none of its own. */}
-            {!message.attachment && !message.huddle && (
+            {/* Quoting a file message would quote nothing, as its text is empty, and a huddle's message and a join line show none of their own. */}
+            {!message.attachment && !message.huddle && !message.joined && (
               <QuoteButton message={message} nodes={nodes} className={ITEM} onQuote={quote}>
                 <QuoteMessage />
                 Quote
@@ -558,8 +559,8 @@ export function MessageActionsMenu({ message, nodes, row, threaded, editable, th
             {editable && (
               <>
                 <hr className="my-1 border-message-border" />
-                {/* The text of a file message, of a bot's cards or of a huddle's message can't be changed, so only the bar's Edit opens their editor. */}
-                {!message.attachment && !message.cards && !message.huddle && (
+                {/* The text of a file message, of a bot's cards, of a huddle's message or of a join line can't be changed, so only the bar's Edit opens their editor. */}
+                {!message.attachment && !message.cards && !message.huddle && !message.joined && (
                   <button type="button" className={ITEM} onClick={edit}>
                     <Edit />
                     Edit message

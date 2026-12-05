@@ -277,6 +277,7 @@ const account = (memberful: Partial<Pick<Account, "memberfulJoin" | "memberfulSi
   restrictChannelMentions: false,
   restrictEveryoneMention: false,
   warnBeforeNotifying: true,
+  joinMessages: true,
   logo: null,
   customDomain: null,
   joinLink: true,
@@ -292,6 +293,7 @@ const account = (memberful: Partial<Pick<Account, "memberfulJoin" | "memberfulSi
   huddleCameras: true,
   huddleScreens: true,
   huddleVideo: "hd",
+  theme: "ember",
   ...memberful,
 });
 
@@ -343,7 +345,7 @@ describe("Sign in with Memberful", () => {
     ])("read %s", async (_, stored, memberful) => {
       await setUp();
       await workspaceSql("UPDATE accounts SET settings = ?", stored);
-      // Started afresh, the Workspace has to read the account again.
+      // Started afresh, the Workspace has to read the account again, which, stored before Ember had themes, has Ember's.
       await evictDurableObject(workspaceStub());
       expect((await bootstrap()).account).toEqual(account(memberful));
     });

@@ -1,7 +1,11 @@
+import type { HostInfo } from "@ember/protocol";
 import type { AppConnector } from "./apps/connector";
 import type { ChatRoom } from "./chat-room";
+import type { DbDriver } from "./db";
+import type { DirectUploadPlanner } from "./files/uploads";
 import type { OutsideAi } from "./outside/endpoint";
 import type { PasswordHasher } from "./passwords";
+import type { AssetFetcher, EmailSender, FileStore, ImageTransformer } from "./runtime";
 import type { SearchIndex } from "./search-index";
 import type { Unfurler } from "./unfurl";
 import type { Workspace } from "./workspace";
@@ -9,7 +13,7 @@ import type { Workspace } from "./workspace";
 export type StorageBackend = "do-sqlite" | "d1";
 
 export interface Env {
-  ASSETS: Fetcher;
+  ASSETS: AssetFetcher;
   CHAT_ROOM: DurableObjectNamespace<ChatRoom>;
   WORKSPACE: DurableObjectNamespace<Workspace>;
   PASSWORD_HASHER: DurableObjectNamespace<PasswordHasher>;
@@ -19,19 +23,26 @@ export interface Env {
   OUTSIDE_AI: DurableObjectNamespace<OutsideAi>;
   /** Only bound when D1 is configured in wrangler.jsonc. */
   DB?: D1Database;
+  /** An alternative SQL driver for hosts that supply their own database in place of Durable Object storage and D1 (db.ts). Unset on Cloudflare. */
+  DB_DRIVER?: DbDriver;
   /**
-   * The R2 bucket that keeps the files people upload to rooms. Unbound, Ember keeps none: uploading
-   * answers 503 and a file's address 404.
+   * The object store that keeps the files people upload to rooms (R2 on Cloudflare). Unbound, Ember
+   * keeps none: uploading answers 503 and a file's address 404.
    */
-  FILES?: R2Bucket;
+  FILES?: FileStore;
   /**
-   * Cloudflare Images, which makes the preview of a picture that came without one, as from a bot or a
-   * browser that couldn't read it, where its message would otherwise show it as a file: one over 5 MiB,
-   * or that not every browser shows (files/previews.ts). It makes 5,000 a month free. Unbound, or past
-   * what the account's plan makes, such a picture shows as a file.
+   * Optional server-side image transformer (Cloudflare Images on Cloudflare), which makes the preview
+   * of a picture that came without one, as from a bot or a browser that couldn't read it, where its
+   * message would otherwise show it as a file: one over 5 MiB, or that not every browser shows
+   * (files/previews.ts). Unbound, or past what the account's plan makes, such a picture shows as a file.
    */
-  IMAGES?: ImagesBinding;
+  IMAGES?: ImageTransformer;
   STORAGE_BACKEND: StorageBackend;
+  /**
+   * Trusted proxy header carrying the client's IP address (runtime.ts `clientIpOf`). Unset, Ember reads
+   * `CF-Connecting-IP`.
+   */
+  CLIENT_IP_HEADER?: string;
   /**
    * Comma-separated addresses of rooms from before the Workspace kept a list, which it registers as
    * open rooms so their messages stay reachable. Only the old preview Worker, `ember-preview`, was
@@ -108,11 +119,11 @@ export interface Env {
   TURNSTILE_SITEVERIFY_URL?: string;
   /**
    * Cloudflare Email Service's binding, which Ember sends its email with, from the address an
-   * administrator gives in Membership (mail.ts). wrangler.jsonc declares it, but it only delivers from a
+   * administrator gives under Email in Admin (mail.ts). wrangler.jsonc declares it, but it only delivers from a
    * domain onboarded to Email Sending, and to anyone but the account's own verified addresses only on
    * the Workers Paid plan.
    */
-  EMAIL?: SendEmail;
+  EMAIL?: EmailSender;
   /**
    * An API key of Resend's, which Ember sends its email with in place of Cloudflare's binding, as an
    * account on Workers Free can, from a domain verified in Resend.
@@ -177,6 +188,10 @@ export interface Env {
    * out HSTS. Loopback addresses, where `wrangler dev` serves, never need it.
    */
   DISABLE_SSL?: string;
+  /** Optional host metadata surfaced by `/api/bootstrap` on non-Cloudflare deployments. */
+  HOST?: HostInfo;
+  /** Optional direct-to-storage upload planner for hosts that avoid proxying large uploads through the server. */
+  DIRECT_UPLOADS?: DirectUploadPlanner;
 }
 
 /** Whether people may sign in with just a name, and guests who did may stay signed in. */

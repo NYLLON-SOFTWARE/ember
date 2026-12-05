@@ -1,6 +1,7 @@
 import type { LinkPreview } from "@ember/protocol";
 import type { Locator } from "@playwright/test";
-import { expect, paste, test, type Member } from "./fixtures";
+import { editorField } from "../../fixtures";
+import { expect, paste, pasteInto, test, type Member } from "./fixtures";
 
 const basecamp: LinkPreview = {
   title: "Basecamp",
@@ -38,6 +39,12 @@ const box = async (locator: Locator) => {
   if (!rect) throw new Error("Not visible");
   return rect;
 };
+
+/** Whether the image of Basecamp's preview in `card` is under its title, rather than beside it. */
+async function imageUnderTitle(card: Locator): Promise<boolean> {
+  const title = await box(card.getByRole("link", { name: "Basecamp", exact: true }));
+  return (await box(card.locator("img"))).y > title.y + title.height;
+}
 
 test.describe("Link previews while writing", () => {
   test("adds a pasted link's preview below it, which goes with the message", async ({ members }) => {
@@ -155,6 +162,42 @@ test.describe("Link previews in messages", () => {
 
     await expect(grace.message("Basecamp").locator(".message-content img")).toHaveAttribute("src", basecamp.image!);
     expect(await (await image).headerValue("referer")).toBeNull();
+  });
+
+  test("opens the page from its image too, in a new tab, as from its title", async ({ members }) => {
+    const ada = await members.signIn("Ada");
+    await previewWith(ada, basecamp);
+    // The page the new tab opens, so the test doesn't reach the Internet.
+    await ada.page.context().route(basecamp.url, (route) => route.fulfill({ contentType: "text/html", body: "<title>Basecamp</title>" }));
+    await paste(ada, "https://basecamp.com/");
+    await expect(ada.composer().locator("action-text-attachment")).toHaveCount(1);
+    await ada.composer().press("Enter");
+
+    const content = ada.message("Basecamp").locator(".message-content");
+    // The title is the one link to the page a keyboard or screen reader reaches.
+    await expect(content.getByRole("link")).toHaveCount(1);
+    const opened = ada.page.waitForEvent("popup");
+    await content.locator("img").click();
+    await expect(await opened).toHaveURL(basecamp.url);
+  });
+
+  test("shows a preview's image under its text where there's too little room beside it, as in a thread beside the room", async ({ members }) => {
+    const ada = await members.signIn("Ada", { context: { viewport: { width: 1280, height: 800 } } });
+    await previewWith(ada, basecamp);
+    await ada.send("Who has the keys?");
+    await (await ada.actions("Who has the keys?")).getByRole("link", { name: "Reply in thread" }).click();
+    const thread = ada.page.getByRole("complementary", { name: "Thread" });
+    const reply = editorField(thread, "Write a reply");
+    await pasteInto(reply, "https://basecamp.com/");
+
+    // In the reply as it's written, and once it's sent.
+    const draft = thread.locator("action-text-attachment .og-embed");
+    await expect(draft.locator("img")).toBeVisible();
+    expect(await imageUnderTitle(draft)).toBe(true);
+    await reply.press("Enter");
+    const content = thread.getByRole("article").filter({ hasText: "Basecamp" }).locator(".message-content");
+    await expect(content.locator("img")).toBeVisible();
+    expect(await imageUnderTitle(content)).toBe(true);
   });
 
   test("shows a preview's image under its text on a phone", async ({ members }) => {

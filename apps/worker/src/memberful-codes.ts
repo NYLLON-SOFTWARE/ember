@@ -70,7 +70,7 @@ export const memberfulApiFor = async (env: Env) => memberfulApiOf(await memberfu
 export async function askForMemberfulCode(request: Request, env: Env): Promise<Response> {
   const asked = parseMemberfulCodeRequest(await jsonBodyOf(request));
   if (typeof asked === "string") return formAnswer({ error: asked, field: "emailAddress" }, 422);
-  const client = clientOf(request);
+  const client = clientOf(request, env);
   const turnstile = await turnstileKeysFor(env);
   if (turnstile && !(await passedTurnstile(env, turnstile.secretKey, asked.turnstileToken, client.ip))) {
     return formAnswer({ error: TURNSTILE_FAILED, field: "turnstile" }, 422);
@@ -100,7 +100,7 @@ export async function signInWithMemberfulCode(request: Request, env: Env): Promi
   if ("error" in given) return formAnswer(given, given.field ? 422 : 400);
   const api = await memberfulApiFor(env);
   if (api === null) return formAnswer({ error: MEMBERFUL_CODES_OFF }, 403);
-  const client = clientOf(request);
+  const client = clientOf(request, env);
   const token = newSessionToken();
   const [codeDigest, digest] = await Promise.all([memberfulCodeDigest(given.code, env), tokenDigest(token, env.SESSION_SECRET)]);
   const outcome = await workspace(env).signInWithMemberfulCode(client.ip ?? "unknown", given.emailAddress.trim(), codeDigest, api, digest, client);

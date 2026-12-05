@@ -79,6 +79,8 @@ interface Props {
   thread?: ThreadPlace;
   /** Whether the message's thread is open beside its room, which marks it there, as Slack does. */
   open?: boolean;
+  /** The name of the room the message is in, which a join line says its author joined, unless `thread` names it. */
+  roomName?: string;
 }
 
 /**
@@ -291,10 +293,19 @@ export function EphemeralItem({ message, actions }: { message: EphemeralMessage;
 }
 
 /**
- * One message: a 36px avatar gutter, author and time, then the body. A huddle's message shows its huddle
- * where its author and its text would be (./huddle-message.tsx).
+ * What a join line says in place of its text (`Message.joined`): that its author joined the room, by the
+ * name it has now, as Slack's say who joined a channel, and as `JoinedItem` says who joined the workspace.
  */
-export const MessageItem = memo(function MessageItem({ message, me, threaded: follows, editing: editorOpen, actions, editors, thread, open }: Props) {
+function JoinedRoom({ roomName, className }: { roomName: string | undefined; className?: string }) {
+  return <p className={cn("text-[15px] leading-[22px] text-message-muted", className)}>{roomName === undefined ? "joined the room" : `joined #${roomName}`}</p>;
+}
+
+/**
+ * One message: a 36px avatar gutter, author and time, then the body. A huddle's message shows its huddle
+ * where its author and its text would be (./huddle-message.tsx), and a join line says that its author
+ * joined the room in place of its text.
+ */
+export const MessageItem = memo(function MessageItem({ message, me, threaded: follows, editing: editorOpen, actions, editors, thread, open, roomName }: Props) {
   const article = useRef<HTMLElement>(null);
   const menu = useRef<MessageActionsHandle>(null);
   const attachEditor = useCallback((editor: MessageEditorHandle | null) => editors.attach(message.id, editor), [editors, message.id]);
@@ -307,7 +318,7 @@ export const MessageItem = memo(function MessageItem({ message, me, threaded: fo
   // The Custom reaction form goes as the editor opens, as the editor replaces the whole message.
   if (customizing && (editing || !actions)) setCustomizing(false);
   const mine = message.creator.id === me.id;
-  // Someone you've blocked's messages collapse until you show them, but for a huddle's, which is the room's.
+  // Someone you've blocked's messages collapse until you show them, but for a huddle's and a join line, which are the room's.
   const blocking = useContext(BlockingContext);
   const openReport = useContext(ReportingContext);
   const blocked = !mine && blocking.blocked.has(message.creator.id);
@@ -355,7 +366,7 @@ export const MessageItem = memo(function MessageItem({ message, me, threaded: fo
   );
 
   if (message.deleted) return <DeletedMessage message={message} thread={thread} open={open} />;
-  if (blocked && !shownAnyway && !message.huddle) return <BlockedMessage message={message} thread={thread} open={open} onShow={() => setShownAnyway(true)} />;
+  if (blocked && !shownAnyway && !message.huddle && !message.joined) return <BlockedMessage message={message} thread={thread} open={open} onShow={() => setShownAnyway(true)} />;
   if (shown === null) return <UnrenderableMessage />;
 
   return (
@@ -390,12 +401,14 @@ export const MessageItem = memo(function MessageItem({ message, me, threaded: fo
       {/* The avatar sits 8px down, level with the author's name, and 4px below where the editor starts. */}
       {!threaded && (message.huddle ? <HuddleTile huddle={message.huddle} /> : <AvatarLink user={message.creator} square className="mt-2 size-9 max-md:size-[30px]" />)}
 
-      {editing && (message.attachment || message.cards || message.huddle) ? (
+      {editing && (message.attachment || message.cards || message.huddle || message.joined) ? (
         <FixedMessageEditor ref={attachEditor} onDelete={() => actions.remove(message.id) && editors.returnFocus()} onClose={() => editors.close(message.id)}>
           {message.attachment ? (
             <Attachment file={message.attachment} />
           ) : message.huddle ? (
             <HuddleShown huddle={message.huddle} roomId={message.roomId} meId={me.id} />
+          ) : message.joined ? (
+            <JoinedRoom roomName={thread?.roomName ?? roomName} />
           ) : (
             message.body !== "" && <MessageBody nodes={shown} mentions={message.mentions} />
           )}
@@ -438,14 +451,16 @@ export const MessageItem = memo(function MessageItem({ message, me, threaded: fo
           {/* A grouped message has no header, so its mark follows the text, or the file a bot replaced. Where
               Message options is 44px, the text stops 32px short of the row's end, clear of it. A file message
               shows its file in place of its text, and its upload's
-              card until the room has it, and a huddle's message what it says of its huddle. A bot's cards
-              follow, with no text before them where it sent none. */}
+              card until the room has it, a huddle's message what it says of its huddle, and a join line
+              that its author joined. A bot's cards follow, with no text before them where it sent none. */}
           {upload ? (
             <div className={threaded ? "col-start-1 row-start-1" : "touch:pr-8"}>
               <UploadCard upload={upload} />
             </div>
           ) : message.huddle ? (
             <HuddleSummary huddle={message.huddle} roomId={message.roomId} meId={me.id} />
+          ) : message.joined ? (
+            <JoinedRoom roomName={thread?.roomName ?? roomName} className="touch:pr-8" />
           ) : message.attachment ? (
             <div dir="auto" className={threaded ? "col-start-1 row-start-1" : "touch:pr-8"}>
               <Attachment file={message.attachment} />
@@ -511,7 +526,7 @@ export const MessageItem = memo(function MessageItem({ message, me, threaded: fo
           onNewBoost={() => (customizing ? customField.current?.focus() : setCustomizing(true))}
           // As the message collapses, the composer takes focus, as it does once a message goes.
           block={
-            mine || message.huddle
+            mine || message.huddle || message.joined
               ? undefined
               : {
                   blocked,
@@ -522,7 +537,7 @@ export const MessageItem = memo(function MessageItem({ message, me, threaded: fo
                 }
           }
           // The composer takes focus once Report closes.
-          onReport={mine || message.huddle ? undefined : () => openReport({ kind: "message", message }, editors.returnFocus)}
+          onReport={mine || message.huddle || message.joined ? undefined : () => openReport({ kind: "message", message }, editors.returnFocus)}
           onMarkUnread={thread || !actions.markUnread ? undefined : () => actions.markUnread!(message.id)}
         />
       )}

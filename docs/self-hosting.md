@@ -353,7 +353,7 @@ Workspace settings' Membership, where each way has a switch:
   administrator lists, such as their company's. They ask for a link at
   `https://<Ember's address>/join/email`, which the sign-in page offers as "Have an address at
   example.com? Join with it", and Ember emails them one that joins with that address, once, within
-  an hour, so turning it on before Ember can send email sets that up first, below. Ember emails an
+  an hour, so it stays off until email is set up under Email in Admin, below. Ember emails an
   address at most 3 times an hour, whoever asks, links and the codes that [reset a forgotten
   password](#resetting-a-password) together, so nobody can fill someone's inbox with them, counting
   only the emails the provider takes, and until Ember has Turnstile's keys, each network can ask for
@@ -684,25 +684,28 @@ expiration in the instance's OIDC settings for longer.
 
 Ember sends email with [Resend](https://resend.com), with an API key an administrator gives it, or
 with [Cloudflare Email Service](https://developers.cloudflare.com/email-service/), which wrangler.jsonc
-binds as `EMAIL`. Under Email, in Workspace settings' Membership, Set up email walks an administrator
-through either, then the From address Ember's email comes from, under the community's name unless it
-names another, and sends them a test email as it finishes, so that it checks itself. Turning
-on Email domain, or Invite by email's Set up email, opens it too while Ember can't send email, as
-does Memberful's card while its members would sign in with a code Ember emails them. Stop
-sending email, beside it, takes the From address away, after which Ember emails nothing until email is
-set up again.
+binds as `EMAIL`. Under **Email** in Admin (`/account/edit#email-settings`), an administrator picks
+either provider, enters its settings and the From address Ember's email comes from (under the
+community's name unless it names another), and clicks **Save changes** directly on the page. Once
+saved, **Send me a test email** sends a test email to the administrator's own address to verify
+delivery, and **Stop sending email** clears the From address, stopping Ember from emailing anything
+until a From address is saved again (without forgetting a saved Resend API key). While Ember can't
+send email, Membership's Email domain, Invite by email and Memberful cards link directly to **Email**
+in Admin.
 
 With Resend, which sends 3,000 emails a month, at most 100 a day, for free, on Workers Free too:
 
 1. Under Domains in Resend, add the domain to send from, and the DNS records it gives, until Resend
    says it's verified.
-2. Under API Keys, create a key with Sending access, and paste it into Set up email. Ember asks Resend
-   whether it takes the key, then keeps it in the workspace's settings encrypted with AES-GCM under a
-   key derived from `SESSION_SECRET`, so a copy of the database alone doesn't give it away. A new
+2. Under API Keys, create a key with Sending access, and paste it into the API key field under
+   **Email** in Admin. Ember asks Resend whether it takes the key, then keeps it in the workspace's
+   settings encrypted with AES-GCM under a key derived from `SESSION_SECRET`, so a copy of the
+   database alone doesn't give it away. Once saved, updating the From address or other settings
+   keeps the existing key without needing to enter it again; pasting a new key replaces it. A new
    `SESSION_SECRET` leaves it unreadable until an administrator pastes it again.
 
-A Worker can have the key as a secret instead, which takes the place of one pasted in, leaving Set up
-email only the From address to ask for:
+A Worker can have the key as a secret instead, which takes the place of one pasted in, leaving only
+the From address to edit under **Email** in Admin:
 
 ```sh
 pnpm exec wrangler secret put RESEND_API_KEY     # add --name <worker> for a Worker not named in wrangler.jsonc
@@ -719,13 +722,14 @@ With Cloudflare Email Service, in beta since April 2026:
    domain on Cloudflare DNS, such as the one Ember's custom domain is on. Cloudflare adds the records
    sending takes.
 
-Choosing Cloudflare Email Service in Set up email forgets a pasted Resend key. Once the From address
-is typed, Set up email looks its domain up for the records Onboard Domain adds, the MX records on
-`cf-bounce.<domain>` and the DKIM key at `cf-bounce._domainkey.<domain>`, and says whether it's
-onboarded, with no Cloudflare API token, which Ember never holds. The records can't say whether the
-account is on Workers Paid; the test email does. When the provider refuses it, Membership says why,
-such as a domain that isn't onboarded or a day's quota used up. `wrangler dev` sends nothing with Cloudflare's binding: it logs each email and saves it to a
-file.
+Choosing Cloudflare Email Service and saving forgets any pasted Resend API key while keeping the
+From address. While Cloudflare Email Service is selected, typing a From address looks its domain up
+for the records Onboard Domain adds, the MX records on `cf-bounce.<domain>` and the DKIM key at
+`cf-bounce._domainkey.<domain>`, and says whether it's onboarded, with no Cloudflare API token,
+which Ember never holds. The records can't say whether the account is on Workers Paid; **Send me a
+test email** does. When the provider refuses it, the **Email** tab says why, such as a domain that
+isn't onboarded or a day's quota used up. `wrangler dev` sends nothing with Cloudflare's binding: it
+logs each email and saves it to a file.
 
 ### Inviting people by email
 
@@ -860,7 +864,7 @@ AI Gateway Run, until Ember AI is set up again, which has Ember ask them again.
 
 While Ember AI is on, the Agents card under it lists @ember, marked Built in, then the agents, each
 linking to its page. @ember's page, headed Ember, has the settings below: its avatar, its instructions,
-the models people can pick, Search the web and the limits.
+the models people can pick, Search the web, Welcome new members and the limits.
 
 @ember's avatar is Ember's flame until an administrator picks a picture in the Avatar section of
 @ember's page, which R2 keeps as it does people's avatars, and Use Ember's flame brings the flame back.
@@ -1028,6 +1032,16 @@ when the switch is turned on. A model that stops taking the tools is asked again
 it can't search this time. Its searches are written from the conversation, so the provider's search
 sees what the room was asking about. While it's off, @ember is told it can't search, and that an
 administrator can turn Search the web on.
+
+Welcome new members, on @ember's page, has @ember welcome each person who joins, as Slack says in
+#general who has joined: with the join link, an invitation or an email link, open sign-up, Memberful or
+single sign-on, though not a guest, who signs in by name alone. As they join, @ember posts "Please
+welcome @Grace Hopper, who just joined Fernwood! 👋" in the workspace's first room, general unless it's
+been renamed, by their name and the workspace's, mentioning them, so that everyone there can say hello
+and they hear of it as of any mention. It's posted as @ember's answers are, so no bot's webhook, agent or
+@ember itself answers it, and asks the model nothing. It's on until an administrator turns it off,
+which stays so while Ember AI is off, when @ember welcomes nobody, as it doesn't while the first room is
+private.
 
 ### AI agents
 
@@ -1873,8 +1887,8 @@ What a self-hoster should know, beyond keeping the setup password and link to th
   Turnstile, given its keys, keeps most bots out, and until then its limits keep a flood from
   filling the free plan. The join link has no limits, since its secrecy is the gate: regenerate it
   if it gets out.
-- A Resend API key pasted into Set up email is kept encrypted, and never shown again, even to
-  administrators: Membership says only that Ember has one. Make it a key with Sending access, as Resend
+- A Resend API key pasted under Email in Admin is kept encrypted, and never shown again, even to
+  administrators: the Email tab says only that Ember has one. Make it a key with Sending access, as Resend
   suggests, so that one that got out could do no more than send email. A Turnstile secret key given in
   Set up Turnstile, an API token given in Set up Ember AI, an SFU app's secret given in Set up
   huddles, and a Memberful app's secret and API key and its webhook's secret key given in Set up

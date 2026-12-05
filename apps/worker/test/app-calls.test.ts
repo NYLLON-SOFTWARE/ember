@@ -13,7 +13,7 @@ import { CALL_DECLINED } from "../src/assistant/tool-calls";
 import { slackMessage } from "../src/bots/slack";
 import type { Env } from "../src/env";
 import { seal } from "../src/sealed";
-import { api, connect, cookieOf, createRoom, freshDeploy, post, reconnect, roomSql, roomStub, shown, startDirect, workspaceSql, workspaceStub, type Client, type Session } from "./support";
+import { api, connect, cookieOf, createRoom, freshDeploy, post, reconnect, roomSql, roomStub, shown, startDirect, withoutWelcomes, workspaceSql, workspaceStub, type Client, type Session } from "./support";
 
 // Calls of connected apps' tools: @ember or an agent calls one picked for it, the room asks first on a
 // card only whoever asked sees, and the call runs, and the answer goes on, once they allow it, or at once,
@@ -131,6 +131,7 @@ async function setUp(): Promise<{ ada: Session; tracker: App; general: RoomId; i
   const [{ id: general }] = (await workspaceSql("SELECT id FROM rooms WHERE name = 'general'")) as [{ id: RoomId }];
   const on = await api("/api/account/assistant", { method: "PUT", headers: as(ada), body: JSON.stringify({ accountId: ACCOUNT_ID, apiToken: API_TOKEN, model: CLAUDE }) });
   expect(on.status, await on.clone().text()).toBe(200);
+  await withoutWelcomes(ada);
   const connected = await api("/api/account/apps", { method: "POST", headers: as(ada), body: JSON.stringify({ name: "Tracker", url: MCP, token: MCP_TOKEN }) });
   expect(connected.status, await connected.clone().text()).toBe(201);
   const { app: tracker } = (await connected.json()) as AppAnswer;

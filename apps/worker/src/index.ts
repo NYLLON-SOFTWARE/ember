@@ -61,6 +61,7 @@ import {
   parseSendingDomainCheck,
   parseRoomChanges,
   parseSectionName,
+  parseThemeChoice,
   parseTurnstileKeysChange,
   PROFILE_PATH,
   SIGN_IN_LIMITED,
@@ -98,6 +99,7 @@ import {
   type Section,
   type SectionId,
   type SendingDomainCheck,
+  type ThemeChoice,
   type SentTestEmail,
   type Sidebar,
   type StartedDirect,
@@ -191,7 +193,7 @@ import { failed, notFound } from "./error-pages";
 import { jsonWithETag } from "./etag";
 import { fileAddressOf, serveFile } from "./files/serving";
 import { pictureFormOf } from "./files/pictures";
-import { NO_STORAGE, startUpload, uploadPart, uploadPreview } from "./files/uploads";
+import { completeUpload, NO_STORAGE, startUpload, uploadPart, uploadPreview } from "./files/uploads";
 import { CSP_REPORT_PATH, cspReport } from "./csp";
 import { addressRefusal, answerProbe, deployedAddressOf, lookUpDns, originFor, probeOf, reachOf } from "./custom-domain";
 import { redirectToHttps, requiresHttps, withHeaders } from "./headers";
@@ -224,6 +226,7 @@ import { RECOVERY_PATH, resetPassword } from "./recovery";
 import { releaseCheck } from "./releases";
 import { urlOf } from "./request-url";
 import { taggedAddress } from "./revocations";
+import { clientIpOf } from "./runtime";
 import { clearSearches, recordSearch, searchMessages } from "./searches";
 import { isOnboardedToEmailSending } from "./sending-domain";
 import { checkSetup, firstRun, isSetupPath, setupAccessOf, setupPage, setupPlaceholdersOf } from "./setup";
@@ -288,7 +291,7 @@ async function signInWithPassword({ emailAddress, password, returnTo }: Record<s
     typeof password === "string" &&
     password !== "" &&
     !isPasswordTooLong(password);
-  const ip = request.headers.get("CF-Connecting-IP") ?? "unknown";
+  const ip = clientIpOf(request, env) ?? "unknown";
   const found = await workspace(env).beginSignIn(ip, given ? emailAddress : null);
   if (found === "limited") return problem(429, SIGN_IN_LIMITED);
   if (!given) return problem(401, SIGN_IN_REJECTED);
@@ -296,7 +299,7 @@ async function signInWithPassword({ emailAddress, password, returnTo }: Record<s
   const { matches, rehash } = await passwordHasher(env).verify(password, found?.passwordDigest ?? DUMMY_DIGEST);
   const token = newSessionToken();
   const digest = await tokenDigest(token, env.SESSION_SECRET);
-  const client = clientOf(request);
+  const client = clientOf(request, env);
   let user = found && matches ? await workspace(env).startSession(found.userId, found.passwordDigest, rehash, digest, client) : null;
   // Two sign-ins with the same password can arrive together while its digest is one from before
   // scrypt: the first keeps a new digest, and the second finds the one it checked gone. Its password
@@ -327,7 +330,7 @@ async function signInGuest(given: unknown, request: Request, env: Env): Promise<
   if (isReservedName(name)) return problem(422, NAME_RESERVED);
 
   const token = newSessionToken();
-  const user = await workspace(env).signInGuest(name, await tokenDigest(token, env.SESSION_SECRET), clientOf(request));
+  const user = await workspace(env).signInGuest(name, await tokenDigest(token, env.SESSION_SECRET), clientOf(request, env));
   if (user === "agent's name") return problem(422, agentsName(name));
   if (user === "blocked words") return problem(422, BLOCKED_WORDS_REFUSED);
   if (typeof user === "string") return problem(403, signInNeededWith(user));
@@ -361,6 +364,7 @@ async function bootstrap(request: Request, env: Env): Promise<Response> {
     version: versionOf(env),
     vapidPublicKey: push.on ? push.keys.publicKey : null,
     platform: platformOf(request.headers.get("User-Agent")),
+    ...(env.HOST && { host: env.HOST }),
     user,
   };
   const headers = new Headers({ "Cache-Control": "no-store" });
@@ -413,7 +417,7 @@ async function saveTurnstileKeys(request: Request, env: Env): Promise<Response> 
   if (!administrator) return problem(403, "Only administrators can change the workspace");
   const keys = parseTurnstileKeysChange(await jsonBodyOf(request));
   if ("error" in keys) return formAnswer(keys, 422);
-  const refusal = await refusalOfTurnstileKeys(env, keys.secretKey, keys.turnstileToken, clientOf(request).ip);
+  const refusal = await refusalOfTurnstileKeys(env, keys.secretKey, keys.turnstileToken, clientOf(request, env).ip);
   if (refusal) return formAnswer({ error: refusal.error, ...(refusal.field && { field: refusal.field }) }, refusal.status);
   return turnstileAnswer(env, await workspace(env).changeTurnstileKeys(credentials, { siteKey: keys.siteKey, secretKey: keys.secretKey }));
 }
@@ -432,8 +436,8 @@ function turnstileAnswer(env: Env, changed: { saved: boolean } | "forbidden" | n
 }
 
 /**
- * Sends the administrator asking a test email, as Membership's Send me a test email does, answering the
- * address it went to, or why it wasn't sent, with the status the Workspace gives that.
+ * Sends the administrator asking a test email, as Admin's Email tab's Send me a test email does,
+ * answering the address it went to, or why it wasn't sent, with the status the Workspace gives that.
  */
 async function sendTestEmail(request: Request, env: Env): Promise<Response> {
   const credentials = await credentialsOf(request, env);
@@ -445,9 +449,9 @@ async function sendTestEmail(request: Request, env: Env): Promise<Response> {
 }
 
 /**
- * Gives Ember a Resend API key to send email with, as Set up email's Send with Resend does, once Resend
- * takes it (`checkResendApiKey`), after who's asking, as changing the workspace does, answering how Ember
- * sends email then.
+ * Gives Ember a Resend API key to send email with, as Admin's Email tab does, once Resend takes it
+ * (`checkResendApiKey`), after who's asking, as changing the workspace does, answering how Ember sends
+ * email then.
  */
 async function saveResendApiKey(request: Request, env: Env): Promise<Response> {
   const credentials = await credentialsOf(request, env);
@@ -462,8 +466,8 @@ async function saveResendApiKey(request: Request, env: Env): Promise<Response> {
 }
 
 /**
- * Checks whether a domain is onboarded to Cloudflare Email Sending, as Set up email's From step asks
- * once an address is typed there, after who's asking, as changing the workspace does.
+ * Checks whether a domain is onboarded to Cloudflare Email Sending, as Admin's Email tab asks once a
+ * From address is typed there, after who's asking, as changing the workspace does.
  */
 async function checkSendingDomain(request: Request, env: Env): Promise<Response> {
   const credentials = await credentialsOf(request, env);
@@ -475,7 +479,7 @@ async function checkSendingDomain(request: Request, env: Env): Promise<Response>
   return json({ onboarded: await isOnboardedToEmailSending(check.domain) } satisfies SendingDomainCheck, { headers: { "Cache-Control": "no-store" } });
 }
 
-/** Takes away the Resend API key Ember was given, as Set up email does when Cloudflare Email Service is chosen instead, answering how Ember sends email then. */
+/** Takes away the Resend API key Ember was given, as Admin's Email tab does when Cloudflare Email Service is chosen instead, answering how Ember sends email then. */
 async function forgetResendApiKey(request: Request, env: Env): Promise<Response> {
   const credentials = await credentialsOf(request, env);
   return emailSettingsAnswer(credentials && (await workspace(env).changeResendApiKey(credentials, null)));
@@ -844,7 +848,7 @@ async function changeProfile(request: Request, env: Env): Promise<Response> {
   if (typeof changes === "string") return problem(422, changes);
   const { password, currentPassword, pushSubscriptionEndpoint, ...rest } = changes;
   const memberfulSite = await memberfulSiteFor(env);
-  const check = await workspace(env).profileCheck(credentials, request.headers.get("CF-Connecting-IP") ?? "unknown", rest.emailAddress, Boolean(password), memberfulSite);
+  const check = await workspace(env).profileCheck(credentials, clientIpOf(request, env) ?? "unknown", rest.emailAddress, Boolean(password), memberfulSite);
   if (!check) return problem(401, "Not signed in");
   if (check === "limited") return problem(429, SIGN_IN_LIMITED);
   if (check === "memberful") return problem(422, PASSWORD_WITH_MEMBERFUL);
@@ -882,7 +886,7 @@ async function deleteAccount(request: Request, env: Env): Promise<Response> {
   const deletion = parseAccountDeletion(await jsonBodyOf(request));
   if (typeof deletion === "string") return problem(422, deletion);
   const { currentPassword, name } = deletion;
-  const check = await workspace(env).accountDeletionCheck(credentials, request.headers.get("CF-Connecting-IP") ?? "unknown");
+  const check = await workspace(env).accountDeletionCheck(credentials, clientIpOf(request, env) ?? "unknown");
   if (!check) return problem(401, "Not signed in");
   if (check === "limited") return problem(429, SIGN_IN_LIMITED);
   if (check === "only administrator") return problem(409, ONLY_ADMINISTRATOR);
@@ -983,7 +987,7 @@ async function connectElsewhere(request: Request, env: Env, elsewhere: Connectin
  * that says why not.
  */
 async function connectorOf(request: Request, env: Env, elsewhere: ConnectingElsewhere, credentials: Credentials, issuer: string, currentPassword: unknown) {
-  const check = await workspace(env).connectionCheck(elsewhere.via, credentials, request.headers.get("CF-Connecting-IP") ?? "unknown", issuer, await memberfulSiteFor(env));
+  const check = await workspace(env).connectionCheck(elsewhere.via, credentials, clientIpOf(request, env) ?? "unknown", issuer, await memberfulSiteFor(env));
   if (!check) return problem(401, "Not signed in");
   if (check === "limited") return problem(429, SIGN_IN_LIMITED);
   if (check === "unneeded") return problem(403, elsewhere.unneeded);
@@ -1018,7 +1022,7 @@ async function askForMemberfulConnectionCode(request: Request, env: Env): Promis
   if (check instanceof Response) return check;
   const connecting = { userId: check.userId, passwordDigest: check.passwordDigest };
   const code = await newMemberfulConnectionCode(env);
-  const outcome = await workspace(env).askForMemberfulConnectionCode(connecting, clientOf(request).ip ?? "unknown", asked.emailAddress.trim(), code, api);
+  const outcome = await workspace(env).askForMemberfulConnectionCode(connecting, clientOf(request, env).ip ?? "unknown", asked.emailAddress.trim(), code, api);
   if (outcome === "unsendable") return problem(503, CANT_EMAIL_CODES);
   if (outcome === "unneeded") return problem(403, MEMBERFUL_SIGN_IN_PROBLEMS.unneeded);
   if (outcome === "limited") return problem(429, PASSWORD_RESETS_LIMITED);
@@ -1042,7 +1046,7 @@ async function connectMemberfulWithCode(request: Request, env: Env): Promise<Res
   if ("error" in given) return problem(given.field ? 422 : 400, given.error);
   const api = await memberfulApiFor(env);
   if (!api) return problem(403, (await memberfulSiteFor(env)) ? MEMBERFUL_CONNECTION_CODES_OFF : MEMBERFUL_SIGN_IN_PROBLEMS.unavailable);
-  const client = clientOf(request);
+  const client = clientOf(request, env);
   const codeDigest = await memberfulConnectionCodeDigest(given.code, env);
   const outcome = await workspace(env).connectMemberfulWithCode(credentials, client.ip ?? "unknown", given.emailAddress.trim(), codeDigest, api, client);
   if (!outcome) return problem(401, "Not signed in");
@@ -1073,7 +1077,7 @@ async function disconnectElsewhere(request: Request, env: Env, elsewhere: Connec
   const disconnection = parseMemberfulDisconnection(await jsonBodyOf(request));
   if (typeof disconnection === "string") return problem(422, disconnection);
   const { currentPassword, pushSubscriptionEndpoint } = disconnection;
-  const check = await workspace(env).disconnectionCheck(credentials, request.headers.get("CF-Connecting-IP") ?? "unknown", issuer);
+  const check = await workspace(env).disconnectionCheck(credentials, clientIpOf(request, env) ?? "unknown", issuer);
   if (!check) return problem(401, "Not signed in");
   if (check === "limited") return problem(429, SIGN_IN_LIMITED);
   if (check === "forbidden") return problem(403, `Guests can't disconnect ${elsewhere.name}`);
@@ -1198,6 +1202,19 @@ async function changeHuddleSounds(request: Request, env: Env): Promise<Response>
   if (typeof changes === "string") return problem(422, changes);
   const sounds = await workspace(env).setHuddleSounds(credentials, changes);
   return sounds ? json({ sounds } satisfies HuddleSoundsChanged) : problem(401, "Not signed in");
+}
+
+/**
+ * `PUT /api/users/me/theme`, `{ theme }`: keeps the theme the signed-in person chose on their profile, or
+ * null to see the workspace's, answering it: 422 for a theme Ember hasn't.
+ */
+async function chooseTheme(request: Request, env: Env): Promise<Response> {
+  const credentials = await credentialsOf(request, env);
+  if (!credentials) return problem(401, "Not signed in");
+  const choice = parseThemeChoice(await jsonBodyOf(request));
+  if (typeof choice === "string") return problem(422, choice);
+  const theme = await workspace(env).setTheme(credentials, choice.theme);
+  return theme === undefined ? problem(401, "Not signed in") : json({ theme } satisfies ThemeChoice);
 }
 
 /**
@@ -1615,7 +1632,7 @@ async function connectToRoom(request: Request, env: Env, roomId: RoomId, huddle 
   headers.set(BANNED_HEADER, String(access.banned));
   // Set either way, so that only the address a socket asks at says which it is.
   headers.set(HUDDLE_HEADER, String(huddle));
-  const address = taggedAddress(clientOf(request).ip);
+  const address = taggedAddress(clientOf(request, env).ip);
   if (address !== null) headers.set(ADDRESS_HEADER, address);
   else headers.delete(ADDRESS_HEADER);
   return env.CHAT_ROOM.getByName(roomId).fetch(new Request(request, { headers }));
@@ -1721,6 +1738,7 @@ function apiAction(request: Request, env: Env, pathname: string): (() => Respons
   if (pathname === "/api/users/me" && request.method === "DELETE") return () => deleteAccount(request, env);
   if (pathname === "/api/users/me/assistant" && request.method === "PATCH") return () => changeYourAssistant(request, env);
   if (pathname === "/api/users/me/huddle-sounds" && request.method === "PATCH") return () => changeHuddleSounds(request, env);
+  if (pathname === "/api/users/me/theme" && request.method === "PUT") return () => chooseTheme(request, env);
   if (pathname === "/api/users/me/notifications-pause" && request.method === "PUT") return () => pauseNotifications(request, env);
   if (pathname === "/api/huddles" && request.method === "GET") return () => pastHuddles(request, env);
   const ownAppSignIn = pathname.match(/^\/api\/users\/me\/apps\/([^/]+)\/sign-in$/);
@@ -1816,6 +1834,9 @@ function apiAction(request: Request, env: Env, pathname: string): (() => Respons
   const preview = pathname.match(/^\/api\/rooms\/([^/]+)\/uploads\/([^/]+)\/preview$/);
   if (preview && request.method === "PUT")
     return () => (isRoomId(preview[1]!) ? uploadPreview(request, env, preview[1]!, preview[2]!) : problem(404, ROOM_NOT_FOUND));
+  const complete = pathname.match(/^\/api\/rooms\/([^/]+)\/uploads\/([^/]+)\/complete$/);
+  if (complete && request.method === "POST")
+    return () => (isRoomId(complete[1]!) ? completeUpload(request, env, complete[1]!, complete[2]!) : problem(404, ROOM_NOT_FOUND));
   const messageReport = pathname.match(/^\/api\/rooms\/([^/]+)\/messages\/([^/]+)\/report$/);
   if (messageReport && request.method === "POST")
     return () => (isRoomId(messageReport[1]!) ? reportMessage(request, env, messageReport[1]!, segmentText(messageReport[2]!)) : problem(404, ROOM_NOT_FOUND));
@@ -1827,7 +1848,7 @@ function apiAction(request: Request, env: Env, pathname: string): (() => Respons
 
 /** Whether the request comes from an IP address a ban blocks. */
 async function isFromBannedAddress(request: Request, env: Env): Promise<boolean> {
-  const { ip } = clientOf(request);
+  const { ip } = clientOf(request, env);
   return ip !== null && (await workspace(env).isBanned(ip));
 }
 

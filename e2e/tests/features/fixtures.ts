@@ -144,8 +144,11 @@ export async function startDirect(request: APIRequestContext, member: Member, ot
 }
 
 /** Pastes `text` into the composer, and `html` if given, as Campfire's tests do. */
-export const paste = (member: Member, text: string, html?: string) =>
-  member.composer().evaluate(
+export const paste = (member: Member, text: string, html?: string) => pasteInto(member.composer(), text, html);
+
+/** Pastes `text` into the editor `field`, and `html` if given. */
+export const pasteInto = (field: Locator, text: string, html?: string) =>
+  field.evaluate(
     (content, [text, html]) => {
       const clipboardData = new DataTransfer();
       clipboardData.setData("text/plain", text);

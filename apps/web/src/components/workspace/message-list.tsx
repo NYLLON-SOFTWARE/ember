@@ -410,6 +410,7 @@ export function MessageList({
                     editors={editors}
                     thread={thread?.place}
                     open={message.id === openThread}
+                    roomName={roomName}
                   />
                 </div>
               );

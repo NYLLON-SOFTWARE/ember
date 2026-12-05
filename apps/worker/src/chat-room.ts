@@ -1,4 +1,4 @@
-import { DurableObject } from "cloudflare:workers";
+import { DurableObject } from "./runtime";
 import {
   ASSISTANT_ID,
   CloseCode,
@@ -115,7 +115,7 @@ import { listed, ScheduledMessages, type KeptScheduled } from "./scheduled-messa
 import { searchIndex } from "./search-index";
 import { narrowed, widestOf } from "./special-mentions";
 import { CLOSE_REASONS, closedAtOnce, closeTooLarge, isTooLarge, MAX_ROOM_FRAME_SIZE, RESERVED_CLOSE_CODES } from "./sockets";
-import { MessageStore, type Deletion, type InThread, type PageCursor, type PostedFile, type StoredBody } from "./store";
+import { MessageStore, type Deletion, type InThread, type JoinLine, type PageCursor, type PostedFile, type StoredBody } from "./store";
 import { unfurler } from "./unfurl";
 import { viewersOf, type Viewing } from "./viewing";
 import { workspace, type AssistantAccess, type BotAccess, type OutsideSender, type WebhookAccess } from "./workspace";
@@ -189,6 +189,8 @@ export const EMPTY = "Your message is empty.";
 const HAS_CARDS = "Messages with cards can't be edited.";
 /** Why it changes nothing of a huddle's message that a person edits: the room writes it, and it shows its huddle rather than its text. */
 const OF_A_HUDDLE = "A huddle's message can't be edited.";
+/** Why it changes nothing of a join line that a person edits: the room writes it, and it shows who joined rather than its text. */
+const A_JOIN_LINE = "A join line can't be edited.";
 /** What the room tells a tab running an app older than its protocol, whose messages and edits it refuses. */
 const OUTDATED = "Ember has been updated. Reload the page to keep chatting.";
 /**
@@ -244,7 +246,7 @@ const isOutdated = (ws: WebSocket) => ((ws.deserializeAttachment() as Attachment
  * `LATE_PREVIEW_MS` of `now`.
  */
 function takesLatePreview(message: Message, now: string): boolean {
-  if (message.deleted || message.editedAt !== null || message.attachment || message.cards || message.huddle) return false;
+  if (message.deleted || message.editedAt !== null || message.attachment || message.cards || message.huddle || message.joined) return false;
   return Date.parse(now) - Date.parse(message.createdAt) <= LATE_PREVIEW_MS && !hasPreview(message.body);
 }
 
@@ -827,7 +829,8 @@ export class ChatRoom extends DurableObject<Env> {
    * then deletes up to `limit` of their messages here, whenever they wrote them, as `removeMessagesBy`
    * does, then once none are left, up to `limit` of the boosts they gave others' messages, telling
    * everyone in the room of each, and answers whether any of theirs are left. Once none are, what's kept
-   * of their messages for their threads' replies takes the name a deleted account goes by.
+   * of their messages for their threads' replies takes the name a deleted account goes by, and the room
+   * forgets the join lines it wrote for them.
    */
   async removeEverythingBy(roomId: RoomId, userId: UserId, limit: number): Promise<boolean> {
     return this.serially(async () => {
@@ -847,6 +850,7 @@ export class ChatRoom extends DurableObject<Env> {
         if (boosts.length > limit) return true;
       }
       await store.renameAuthor(userId, DELETED_PERSON_NAME);
+      await store.forgetJoinLinesOf(userId);
       return false;
     });
   }
@@ -914,6 +918,38 @@ export class ChatRoom extends DurableObject<Env> {
       const body = await this.prepare(markup);
       if (typeof body === "string") return body;
       return this.create(store, user, crypto.randomUUID(), body, new Date().toISOString(), { kind: "reply", inThread });
+    });
+  }
+
+  /**
+   * Posts `markup`, @ember's welcome to someone who has just joined, which mentions them, as the Workspace
+   * let @ember in (`Workspace.welcomeInFirstRoom`): as its answers are posted, as a reply, which reaches
+   * the room and the person it mentions as any message does, but goes to no bot, so that no webhook, no
+   * agent and not @ember itself answers it. Their join line, `joined`, when the room is to show one,
+   * comes first, as Slack says who joined before anyone welcomes them, and the Workspace's outbox finds
+   * it written already. Answers why the room keeps nothing of the welcome, as when it's been deleted, or
+   * has heard that @ember left it, after the Workspace checked, or else null.
+   */
+  async postWelcome(roomId: RoomId, { bot, authorizedAt }: BotAccess, markup: string, joined: JoinLine | null = null): Promise<string | null> {
+    return this.serially(async () => {
+      if (await this.isDeleted()) return "the room is gone";
+      const store = this.storeFor(roomId);
+      if (joined) await this.writeJoinLines(store, [joined]);
+      if (await this.revocationsFor(roomId).refuse([bot.id], authorizedAt)) return answererGone(bot.id);
+      const body = await this.prepare(markup);
+      if (typeof body === "string") return body;
+      await this.create(store, bot, crypto.randomUUID(), body, new Date().toISOString(), { kind: "reply" });
+      return null;
+    });
+  }
+
+  /**
+   * Writes the join lines of `lines` the room doesn't have yet, as the Workspace's outbox sends them
+   * (`Workspace.deliverJoinLines`), and tells everyone in the room. A room deleted since keeps none.
+   */
+  async postJoinLines(roomId: RoomId, lines: JoinLine[]): Promise<void> {
+    return this.serially(async () => {
+      if (!(await this.isDeleted())) await this.writeJoinLines(this.storeFor(roomId), lines);
     });
   }
 
@@ -1114,6 +1150,14 @@ export class ChatRoom extends DurableObject<Env> {
     });
   }
 
+  /** Records the provider multipart upload id of a direct-to-storage upload so completion and purge can use it. */
+  async recordDirectMultipart(roomId: RoomId, uploader: Uploader, key: string, multipartUploadId: string): Promise<void> {
+    return this.serially(async () => {
+      if (await this.revocationsFor(roomId).refuse(uploader.tags, uploader.authorizedAt)) return;
+      await this.blobsFor(roomId).setMultipartUpload(key, uploader.user.id, multipartUploadId);
+    });
+  }
+
   /**
    * Posts `uploader`'s upload `key`, which R2 has all of, as their message: records that the upload has
    * finished, what its one part said the file is when `identified` says, and the message, in one
@@ -1290,6 +1334,7 @@ export class ChatRoom extends DurableObject<Env> {
         if (isOutdated(ws)) return this.send(ws, { type: "error", message: OUTDATED, failed: frame.type });
         if (message.cards) return this.send(ws, { type: "error", message: HAS_CARDS, failed: frame.type });
         if (message.huddle) return this.send(ws, { type: "error", message: OF_A_HUDDLE, failed: frame.type });
+        if (message.joined) return this.send(ws, { type: "error", message: A_JOIN_LINE, failed: frame.type });
         const body = await this.prepare(frame.body);
         if (typeof body === "string") return this.send(ws, { type: "error", message: body, failed: frame.type });
         await this.edit(store, message, body, now);
@@ -1572,6 +1617,15 @@ export class ChatRoom extends DurableObject<Env> {
     // A reply in a huddle's thread is counted in the list of the huddles that are over, once it is.
     if (inThread?.parent.huddle) couriers.huddles.deliver();
     return message;
+  }
+
+  /**
+   * Stores the join lines of `lines` the room doesn't have yet (`MessageStore.createJoinLines`) and tells
+   * everyone in the room of each. Nothing goes to the Workspace or the search index, since a join line
+   * marks no room unread, notifies nobody, and isn't found by a search.
+   */
+  private async writeJoinLines(store: MessageStore, lines: JoinLine[]): Promise<void> {
+    for (const created of await store.createJoinLines(lines, new Date().toISOString())) this.broadcast({ type: "message.created", ...created });
   }
 
   /**
@@ -2820,7 +2874,6 @@ export class ChatRoom extends DurableObject<Env> {
     return this.serially(async () => {
       if (await this.isDeleted()) return "the room is gone";
       if (!access || (await this.revocationsFor(roomId).refuse([access.bot.id], access.authorizedAt))) return turn ? LISTENER_GONE : answererGone(bot.id);
-      if (turn?.outrun) return OUTRUN;
       const store = this.storeFor(roomId);
       if (!(await this.findUndeleted(store, message.id))) return "the message is gone";
       const inThread = message.parentId === undefined ? undefined : await this.inThread(store, message.parentId, false);
@@ -2829,6 +2882,9 @@ export class ChatRoom extends DurableObject<Env> {
       // An answer with a blocked word isn't posted: the answerer says why it can't answer instead.
       const body = answered === BLOCKED_WORDS_REFUSED ? blockedAnswerBody() : answered;
       if (typeof body === "string") return body;
+      // Looked at last, as someone can ask it something there while the body's readied: the Workspace says
+      // so outside the room's queue.
+      if (turn?.outrun) return OUTRUN;
       await this.create(store, access.bot, crypto.randomUUID(), body, new Date().toISOString(), { kind: "reply", inThread });
       return null;
     });

@@ -64,6 +64,7 @@ const ON: Assistant = {
   webTools: [],
   instructions: "",
   promptTemplate: null,
+  welcomes: true,
   avatarUrl: "/users/ember.abc/avatar?v=20261101120000",
   avatar: false,
 };

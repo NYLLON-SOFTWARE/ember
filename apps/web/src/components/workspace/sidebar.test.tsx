@@ -24,7 +24,7 @@ type Props = ComponentProps<typeof Sidebar>;
 const agent = (id: string, name: string): DirectoryUser => ({ id, name, bio: null, role: "bot", status: "active", avatarUrl: `/users/${id}/avatar`, agent: true });
 
 /** The workspace, as it's set up. */
-const EMBER: Account = { name: "Ember", tagline: "", hideTranslationButtons: true, customStyles: "", restrictRoomCreation: false, restrictChannelMentions: false, restrictEveryoneMention: false, warnBeforeNotifying: true, logo: null, customDomain: null, joinLink: true, openSignUp: false, memberfulJoin: false, memberfulSignIn: false, ssoJoin: false, ssoSignIn: false, emailDomainSignUp: false, emailDomains: [], navigationIcons: {}, huddles: false, huddleCameras: true, huddleScreens: true, huddleVideo: "hd" };
+const EMBER: Account = { name: "Ember", tagline: "", hideTranslationButtons: true, customStyles: "", restrictRoomCreation: false, restrictChannelMentions: false, restrictEveryoneMention: false, warnBeforeNotifying: true, joinMessages: true, logo: null, customDomain: null, joinLink: true, openSignUp: false, memberfulJoin: false, memberfulSignIn: false, ssoJoin: false, ssoSignIn: false, emailDomainSignUp: false, emailDomains: [], navigationIcons: {}, huddles: false, huddleCameras: true, huddleScreens: true, huddleVideo: "hd", theme: "ember" };
 
 /**
  * The sidebar, with `props` in place of an unstarred one listing `rooms` with none open, in `account`'s
@@ -112,6 +112,14 @@ describe("Workspace tagline", () => {
     rerender({}, EMBER);
     expect([...heading.children].map((child) => child.tagName)).toEqual(["H2"]);
   });
+
+  it("sets the name 16px in and level with the rail's 36px logo, as Slack's is", () => {
+    renderSidebar({ workspaceName: "Analytical Engines" });
+    const heading = screen.getByRole("heading", { level: 2, name: "Analytical Engines" }).closest("hgroup")!;
+    expect(heading).toHaveClass("px-2");
+    // 10px down under the top bar, where the logo's 8px down, or 20px where the bar's left out and the logo's 16px down.
+    expect(heading.parentElement).toHaveClass("px-2", "pt-2.5", "md:no-top-bar:pt-5");
+  });
 });
 
 describe("Search in the drawer", () => {
@@ -119,7 +127,7 @@ describe("Search in the drawer", () => {
     const { openSearch } = renderSidebar({ workspaceName: "Analytical Engines" });
     const search = screen.getByRole("button", { name: "Search Analytical Engines" });
     expect(search.previousElementSibling?.tagName).toBe("HGROUP");
-    expect(search).toHaveClass("md:hidden", "min-h-11", "text-base", "bg-background");
+    expect(search).toHaveClass("md:hidden", "min-h-11", "text-base", "bg-field");
     expect(search.querySelector("svg")).toHaveClass("iconoir-search");
     await userEvent.click(search);
     expect(openSearch).toHaveBeenCalledExactlyOnceWith({ opener: search });
@@ -535,8 +543,8 @@ describe("Huddles, over the rooms", () => {
     expect(row.previousElementSibling).toBe(screen.getByRole("button", { name: "Search Ember" }));
     expect(row.previousElementSibling?.previousElementSibling?.tagName).toBe("HGROUP");
     expect(row.nextElementSibling).toBe(screen.getByRole("region", { name: "Rooms" }));
-    // As tall as a room's row, and for a fingertip.
-    expect(row).toHaveClass("min-h-9", "touch:min-h-11");
+    // As a room's row is: 28px tall with 15px words, as Slack's are, and 44px for a fingertip.
+    expect(row).toHaveClass("min-h-7", "text-[15px]", "touch:min-h-11");
 
     await userEvent.click(row);
     expect(location.pathname).toBe("/huddles");
@@ -851,15 +859,17 @@ describe("Group DMs and DM names", () => {
     expect(listed()).toEqual(["#general", "#random"]);
   });
 
-  it("shows the other person's avatar at 24px, or up to four of a group's at 14px", () => {
+  it("shows the other person's avatar at 20px, or up to four of a group's at 12px, which keep the row 28px tall, and at 24px or 14px for fingers", () => {
     renderSidebar({ rooms: [direct("d1", [ada!, grace!], false, at(2)), direct("d2", [ada!, grace!, linus!, alan!, edsger!, barbara!], false, at(1))] });
     const [one, group] = directRows();
-    expect([...one!.querySelectorAll("img")].map((img) => img.getAttribute("class"))).toEqual([expect.stringContaining("size-6")]);
+    expect([...one!.querySelectorAll("img")]).toHaveLength(1);
+    expect(one!.querySelector("img")).toHaveClass("size-5", "touch:size-6");
     const faces = [...group!.querySelectorAll("img")];
     expect(faces).toHaveLength(4);
-    for (const face of faces) expect(face).toHaveClass("size-3.5");
+    // Each round at its full size, in columns sized to them, which the grid centers on the single avatar's 20px.
+    for (const face of faces) expect(face).toHaveClass("size-3", "max-w-none", "touch:size-3.5");
     expect(faces[0]!.parentElement).toHaveAttribute("aria-hidden", "true");
-    expect(faces[0]!.parentElement).toHaveClass("size-6", "grid-cols-2");
+    expect(faces[0]!.parentElement).toHaveClass("size-5", "touch:size-6", "grid-cols-[repeat(2,min-content)]", "place-content-center");
   });
 
   it("names people as the people directory lists them now, which follows a rename", () => {
@@ -971,7 +981,7 @@ describe("Unread rooms", () => {
     const counted = (room: SidebarRoom, unreadCount: number): SidebarRoom => ({ ...room, unreadCount });
     renderSidebar({ rooms: [counted(direct("d1", [ada!, grace!], true, at(3)), 1), counted(direct("d2", [ada!, linus!], true, at(2)), 120), direct("d3", [ada!, alan!], true, at(1))] });
     const [one, many, uncounted] = directRows();
-    expect(within(one!).getByText("1")).toHaveClass("rounded-full", "bg-foreground", "text-background", "tabular-nums");
+    expect(within(one!).getByText("1")).toHaveClass("rounded-full", "bg-badge", "text-badge-foreground", "tabular-nums");
     expect(one).toHaveClass("font-[650]");
     expect(one).toHaveAccessibleDescription("1 unread message");
     expect(within(many!).getByText("99+")).toHaveClass("rounded-full");
@@ -991,7 +1001,7 @@ describe("Who's active", () => {
     const [withGrace, withLinus] = directRows();
     expect(presences()).toEqual(["active", "away"]);
     expect(withGrace!.querySelector("[data-presence]")).toHaveClass("absolute", "rounded-full", "bg-positive", "ring-2", "ring-surface");
-    expect(withGrace!.querySelector("[data-presence]")!.parentElement!.firstElementChild).toHaveClass("size-6");
+    expect(withGrace!.querySelector("[data-presence]")!.parentElement!.firstElementChild).toHaveClass("size-5");
     expect(withGrace).toHaveAccessibleDescription("Active");
     expect(withLinus!.querySelector("[data-presence]")).toHaveClass("border-muted-foreground", "bg-surface", "ring-surface");
     expect(withLinus).toHaveAccessibleDescription("Away Unread");
@@ -1155,10 +1165,10 @@ describe("Mute a room", () => {
     const [one, group, other] = directRows();
     expect(one).toHaveClass(...DIMMED);
     expect(one).not.toHaveClass("font-[650]");
-    expect(within(one!).getByText("2")).toHaveClass("rounded-full", "bg-foreground");
+    expect(within(one!).getByText("2")).toHaveClass("rounded-full", "bg-badge");
     expect(one).toHaveAccessibleDescription("2 unread messages Muted");
     expect(one!.querySelector("img")!.parentElement).toHaveClass("opacity-50", "group-hover:opacity-100", "group-aria-[current=page]:opacity-100");
-    expect(group!.querySelector("img")!.parentElement).toHaveClass("grid-cols-2", "opacity-50");
+    expect(group!.querySelector("img")!.parentElement).toHaveClass("grid-cols-[repeat(2,min-content)]", "opacity-50");
     expect(group).toHaveAccessibleDescription("Muted");
 
     expect(other).not.toHaveClass("text-muted-foreground");
