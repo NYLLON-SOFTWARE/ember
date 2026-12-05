@@ -1764,7 +1764,7 @@ export class Workspace extends DurableObject<Env> {
     });
   }
 
-  /** How Ember sends email, as Membership shows it, with the From address and Resend API key `account` has. */
+  /** How Ember sends email, as Admin's Email tab shows it, with the From address and Resend API key `account` has. */
   private async emailSettings(account: Pick<JoinableAccount, "emailFrom" | "resendApiKey">): Promise<EmailSettings> {
     const sender = await this.senderOf(account);
     const resendKey = sender?.provider !== "resend" ? null : sender.secret ? "secret" : "saved";
@@ -2582,9 +2582,9 @@ export class Workspace extends DurableObject<Env> {
 
   /**
    * Sends the person `credentials` signs in a test email, at their email address, from the workspace's
-   * From address, as Membership's Send me a test email does, answering the address it went to, or why it
-   * wasn't sent, as `TestEmail` has it: "forbidden" unless they're an administrator, or null without a
-   * valid session. `origin` is Ember's address, which the email names.
+   * From address, as Admin's Email tab's Send me a test email does, answering the address it went to, or
+   * why it wasn't sent, as `TestEmail` has it: "forbidden" unless they're an administrator, or null
+   * without a valid session. `origin` is Ember's address, which the email names.
    */
   async sendTestEmail(credentials: Credentials, origin: string): Promise<TestEmail | "forbidden" | null> {
     const user = await this.authenticate(credentials);

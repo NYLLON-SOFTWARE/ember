@@ -434,8 +434,8 @@ function turnstileAnswer(env: Env, changed: { saved: boolean } | "forbidden" | n
 }
 
 /**
- * Sends the administrator asking a test email, as Membership's Send me a test email does, answering the
- * address it went to, or why it wasn't sent, with the status the Workspace gives that.
+ * Sends the administrator asking a test email, as Admin's Email tab's Send me a test email does,
+ * answering the address it went to, or why it wasn't sent, with the status the Workspace gives that.
  */
 async function sendTestEmail(request: Request, env: Env): Promise<Response> {
   const credentials = await credentialsOf(request, env);
@@ -447,9 +447,9 @@ async function sendTestEmail(request: Request, env: Env): Promise<Response> {
 }
 
 /**
- * Gives Ember a Resend API key to send email with, as Set up email's Send with Resend does, once Resend
- * takes it (`checkResendApiKey`), after who's asking, as changing the workspace does, answering how Ember
- * sends email then.
+ * Gives Ember a Resend API key to send email with, as Admin's Email tab does, once Resend takes it
+ * (`checkResendApiKey`), after who's asking, as changing the workspace does, answering how Ember sends
+ * email then.
  */
 async function saveResendApiKey(request: Request, env: Env): Promise<Response> {
   const credentials = await credentialsOf(request, env);
@@ -464,8 +464,8 @@ async function saveResendApiKey(request: Request, env: Env): Promise<Response> {
 }
 
 /**
- * Checks whether a domain is onboarded to Cloudflare Email Sending, as Set up email's From step asks
- * once an address is typed there, after who's asking, as changing the workspace does.
+ * Checks whether a domain is onboarded to Cloudflare Email Sending, as Admin's Email tab asks once a
+ * From address is typed there, after who's asking, as changing the workspace does.
  */
 async function checkSendingDomain(request: Request, env: Env): Promise<Response> {
   const credentials = await credentialsOf(request, env);
@@ -477,7 +477,7 @@ async function checkSendingDomain(request: Request, env: Env): Promise<Response>
   return json({ onboarded: await isOnboardedToEmailSending(check.domain) } satisfies SendingDomainCheck, { headers: { "Cache-Control": "no-store" } });
 }
 
-/** Takes away the Resend API key Ember was given, as Set up email does when Cloudflare Email Service is chosen instead, answering how Ember sends email then. */
+/** Takes away the Resend API key Ember was given, as Admin's Email tab does when Cloudflare Email Service is chosen instead, answering how Ember sends email then. */
 async function forgetResendApiKey(request: Request, env: Env): Promise<Response> {
   const credentials = await credentialsOf(request, env);
   return emailSettingsAnswer(credentials && (await workspace(env).changeResendApiKey(credentials, null)));
