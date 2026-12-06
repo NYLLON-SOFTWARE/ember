@@ -32,6 +32,7 @@
     "electron-updater": "6.8.12"
   },
   "devDependencies": {
+    "@electron/fuses": "1.8.0",
     "@playwright/test": "1.64.0",
     "@types/node": "^24.19.2",
     "electron": "45.3.4",

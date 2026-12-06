@@ -72,8 +72,10 @@ internet does. No other build is signed, so each system warns before it opens on
   when macOS asks again, with your password if it asks for it, and Ember opens, as it does from then on.
   Since macOS 15, Control-clicking Ember and choosing **Open** no longer gets past the warning. Or run
   `xattr -dr com.apple.quarantine /Applications/Ember.app` in Terminal, then open Ember, which also works
-  when macOS says Ember is damaged. An unsigned build keeps your sign-ins unencrypted on your Mac, since
-  macOS would ask for your keychain's password as each new one starts; signed builds encrypt them.
+  when macOS says Ember is damaged. An ad hoc build encrypts your sign-ins too, though macOS may ask for
+  your keychain's password when each new build starts because each build has a new identity.
+  If you used an older ad hoc build, sign out of each Ember site, replace the app, and sign in again
+  to start a fresh session.
 - **Windows:** run the installer, and when SmartScreen says it protected your PC, choose **More info**,
   then **Run anyway**.
 - **Linux:** make the `.AppImage` runnable (`chmod +x Ember-*.AppImage`) and run it, or install the
@@ -91,11 +93,12 @@ pnpm typecheck
 pnpm test             # the unit tests beside the code (src/*.test.ts)
 pnpm test:app         # starts the built app with Playwright and drives it (test/)
 pnpm package          # packages it for the system you're on, into release/
-pnpm check:mac        # on a Mac, checks the package starts and its signature holds; --signed, that it's notarized
+pnpm check:mac        # checks startup, cookie encryption and signatures on a Mac, plus notarization with --signed
 ```
 
-On a Mac without a Developer ID certificate, package it as CI does for a pull request, signed ad hoc
-with sign-ins unencrypted: `pnpm package -c.mac.identity=- -c.mac.hardenedRuntime=false -c.electronFuses.enableCookieEncryption=false`.
+On a Mac without a Developer ID certificate, package it as CI does for a pull request, signed ad hoc:
+`pnpm package -c.mac.identity=- -c.mac.hardenedRuntime=false`. Sign-ins stay encrypted, so macOS may
+ask for the keychain's password when each ad hoc build starts because each build has a new identity.
 Packaging on a Mac needs Xcode 26 or later, whose `actool` compiles the app's Icon Composer icon,
 `build/icon.icon`: where another Xcode is selected, point `DEVELOPER_DIR` at Xcode 26's
 `Contents/Developer`, as CI does.
