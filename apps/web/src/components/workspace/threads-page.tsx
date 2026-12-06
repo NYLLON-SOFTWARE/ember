@@ -49,7 +49,10 @@ interface UnconfirmedReply {
  */
 const unconfirmedKey = (userId: string, roomId: RoomId, threadId: string) => `composer-unconfirmed-${userId}-${roomId}/threads/${threadId}`;
 
-/** Unanswered replies by their `unconfirmedKey`, where this browser can't keep them, for as long as the page is open. */
+/**
+ * Unanswered replies by their `unconfirmedKey` that this browser couldn't keep, as where storage is
+ * unavailable or full, for as long as the page is open: newer than any it kept, until it keeps one again.
+ */
 const unconfirmedReplies = new Map<string, UnconfirmedReply>();
 
 const isUnconfirmedReply = (value: unknown): value is UnconfirmedReply => {
@@ -66,11 +69,13 @@ const isUnconfirmedReply = (value: unknown): value is UnconfirmedReply => {
 /** `userId`'s unanswered reply in thread `threadId` of room `roomId`, as this page, or one before it here, sent it. */
 function unconfirmedReply(userId: string, roomId: RoomId, threadId: string): UnconfirmedReply | undefined {
   const key = unconfirmedKey(userId, roomId, threadId);
+  const unkept = unconfirmedReplies.get(key);
+  if (unkept) return unkept;
   try {
     const kept: unknown = JSON.parse(localStorage.getItem(key) ?? "null");
-    return isUnconfirmedReply(kept) ? kept : unconfirmedReplies.get(key);
+    return isUnconfirmedReply(kept) ? kept : undefined;
   } catch {
-    return unconfirmedReplies.get(key);
+    return undefined;
   }
 }
 

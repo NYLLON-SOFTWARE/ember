@@ -736,6 +736,41 @@ describe("ThreadsPage", () => {
     expect(localStorage.length).toBe(0);
   });
 
+  it("sends an unanswered inline reply again with the client id it went with when this browser couldn't keep it over an older one", async () => {
+    const sent: string[] = [];
+    serve({
+      "GET /api/threads": () => Response.json({ threads: [readThread], next: null } satisfies FollowedThreads),
+      "POST /api/rooms/design/threads/m2/replies": async (_path, init) => {
+        const { clientMessageId, body, alsoSend } = JSON.parse(String(init?.body)) as ThreadReplyBody;
+        sent.push(clientMessageId);
+        if (sent.length < 3) throw new TypeError("Failed to fetch");
+        const created = msg("r-1", "Reply", { roomId: "design", clientMessageId, body, parentId: "m2", alsoSent: alsoSend, createdAt: "2026-11-17T10:10:00.000Z" });
+        return Response.json({ message: created, parent: readThread.parent } satisfies ThreadReplyCreated, { status: 201 });
+      },
+    });
+
+    const { user } = showPage();
+    const card = await screen.findByRole("listitem");
+    await user.click(within(card).getByRole("button", { name: /Reply…/ }));
+    const box = await within(card).findByRole("textbox", { name: "Write a reply" });
+    await user.type(box, "On it{Enter}");
+    await waitFor(() => expect(sent).toHaveLength(1));
+    await waitFor(() => expect(within(card).getByRole("alert")).toHaveTextContent("Couldn't reach Ember."));
+
+    // Storage fills up, keeping the first reply, which the next isn't kept over.
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new DOMException("Storage is full", "QuotaExceededError");
+    });
+    await user.clear(box);
+    await user.type(box, "Done{Enter}");
+    await waitFor(() => expect(sent).toHaveLength(2));
+    await waitFor(() => expect(within(card).getByRole("alert")).toHaveTextContent("Couldn't reach Ember."));
+    await user.type(box, "{Enter}");
+    await waitFor(() => expect(box).toHaveValue(""));
+    expect(sent).toEqual([sent[0], sent[1], sent[1]]);
+    expect(sent[1]).not.toBe(sent[0]);
+  });
+
   it("sends an unanswered inline reply as another once Also send is ticked, so the room posts it there as asked", async () => {
     const sent: ThreadReplyBody[] = [];
     serve({
