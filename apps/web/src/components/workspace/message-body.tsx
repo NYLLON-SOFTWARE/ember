@@ -146,7 +146,7 @@ function LinkPreview({ preview, mentions, inLink }: { preview: DisplayPreview; m
   const linked = preview.href !== undefined && !inLink;
   const title = preview.title.map((node) => nodeOf(node, mentions, undefined, inLink || linked));
   const described = preview.description.length > 0;
-  const host = preview.href === undefined ? undefined : hostOf(preview.href);
+  const page = preview.href === undefined ? undefined : pageOf(preview.href);
   return (
     <div
       className={cn(
@@ -166,7 +166,7 @@ function LinkPreview({ preview, mentions, inLink }: { preview: DisplayPreview; m
             {preview.description.map((node) => nodeOf(node, mentions, undefined, inLink))}
           </div>
         )}
-        {host !== undefined && <SiteName key={host} host={host} className={cn(described && "pt-1")} />}
+        {page !== undefined && <SiteName key={page.origin} page={page} className={cn(described && "pt-1")} />}
       </div>
       {preview.image !== undefined && <RemoteImage src={preview.image} alt="" className={cn("shrink-0 object-cover", described ? "size-[106px]" : "size-20")} />}
     </div>
@@ -174,22 +174,26 @@ function LinkPreview({ preview, mentions, inLink }: { preview: DisplayPreview; m
 }
 
 /**
- * The site a link preview is of, as Slack names it under the text: its icon, the site's /favicon.ico, which
- * goes where a site has none, and its host, without a leading www. In the dark the icon sits on white, as
- * most are drawn for a browser's light tabs, where Slack shows a site's touch icon, which has its own ground.
+ * The site a link preview's `page` is on, as Slack names it under the text: its icon, the /favicon.ico of the
+ * page's origin, which goes where a site has none, and its host's name, without a leading www. In the dark the
+ * icon sits on white, as most are drawn for a browser's light tabs, where Slack shows a site's touch icon,
+ * which has its own ground.
  */
-function SiteName({ host, className }: { host: string; className?: string }) {
+function SiteName({ page, className }: { page: URL; className?: string }) {
   const [iconShown, setIconShown] = useState(true);
   return (
     <div className={cn("flex min-w-0 items-center text-[13px] leading-[1.25] text-message-muted", className)}>
-      {iconShown && <RemoteImage src={`https://${host}/favicon.ico`} alt="" onError={() => setIconShown(false)} className="me-2 size-4 shrink-0 rounded-[4px] dark:bg-white" />}
-      <span className="truncate">{host.replace(/^www\./, "")}</span>
+      {iconShown && <RemoteImage src={new URL("/favicon.ico", page).href} alt="" onError={() => setIconShown(false)} className="me-2 size-4 shrink-0 rounded-[4px] dark:bg-white" />}
+      <span className="truncate">{page.hostname.replace(/^www\./, "")}</span>
     </div>
   );
 }
 
-/** The host of a link preview's page, as an address names it. */
-const hostOf = (href: string) => urlOf(href)?.hostname || undefined;
+/** The address of a link preview's page, where it names a site. */
+function pageOf(href: string): URL | undefined {
+  const url = urlOf(href);
+  return url?.hostname ? url : undefined;
+}
 
 /** A list item that holds only a list, as Lexxy nests one list in another, which shows no marker of its own. */
 function holdsOnlyAList(item: DisplayElement): boolean {

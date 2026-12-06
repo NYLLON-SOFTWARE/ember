@@ -343,6 +343,12 @@ describe("Link previews in messages", () => {
     expect(content).toHaveTextContent(/basecamp.com$/);
   });
 
+  it("takes a site's icon from the page's own origin, its port included", () => {
+    const content = show(preview({ ...basecamp, href: "https://basecamp.com:8443/calm" }));
+    expect(image(content, "https://basecamp.com:8443/favicon.ico")).toBeInTheDocument();
+    expect(content).toHaveTextContent(/basecamp.com$/);
+  });
+
   it("opens the page from anywhere on the card, for a pointer only, as the title is the link a keyboard or screen reader reaches", () => {
     const content = show(preview(basecamp));
     const title = within(content).getByRole("link", { name: "Basecamp" });
