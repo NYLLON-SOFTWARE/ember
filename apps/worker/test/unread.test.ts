@@ -905,6 +905,31 @@ describe("Mark unread from a message", () => {
     expect(await grace.next("error")).toEqual({ type: "error", message: MESSAGE_GONE, unreadFrom: sentToo.id, failed: "room.unread" });
   });
 
+  it("keeps the message a mark names when that message is deleted before the mark is delivered", async () => {
+    const room = await freshRoom("deleted-mark");
+    const ada = await connect(room, "Ada", { visible: true });
+    const grace = await connect(room, "Grace", { visible: true });
+    const gracesTab = await openWorkspaceSocket(grace.session);
+    await settle(ada, grace);
+    await delivered(room);
+
+    // Hold the message's delivery so the mark waits for the call after it, letting the message be deleted first.
+    const call = await holdNextCall(room);
+    const first = await post(ada, "one");
+    await call.called();
+
+    grace.send({ type: "room.unread", messageId: first.id });
+    await settle(grace);
+    ada.send({ type: "message.delete", messageId: first.id });
+    await ada.next("message.deleted");
+    call.release();
+
+    expect(await heard(gracesTab, room)).toEqual([{ type: "room.unread", roomId: room, at: first.createdAt, from: first.id }]);
+    expect(await mark(room, grace.session)).toEqual({ unread_at: first.createdAt, unread_count: 1, mention_count: 0 });
+    expect(await markedFrom(room, grace.session)).toBe(first.id);
+    expect(await listed(grace.session, room)).toMatchObject({ unread: true, unreadSince: first.createdAt, unreadFrom: first.id });
+  });
+
   it("counts a mention stored as a bare id, from before mentions kept names", async () => {
     const room = await freshRoom("bare-mention");
     const ada = await connect(room, "Ada", { visible: true });

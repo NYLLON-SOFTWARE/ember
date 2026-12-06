@@ -71,7 +71,7 @@ export interface PushedMessage {
  * message of the thread.
  */
 export const UNDELIVERED_EVENTS = `SELECT room_events.seq, room_events.kind, room_events.user_id AS userId, room_events.at, room_events.in_room AS inRoom,
-    room_events.unread_count AS unreadCount, room_events.mention_count AS mentionCount,
+    room_events.unread_count AS unreadCount, room_events.mention_count AS mentionCount, room_events.message_id AS eventMessageId,
     messages.id AS messageId, messages.plain_text AS plainText, messages.mentions, messages.notifies, messages.parent_id AS parentId,
     CASE WHEN messages.parent_id IS NULL THEN NULL ELSE (
       SELECT json_group_array(json_array(thread.creator_id, json(thread.mentions))) FROM messages AS thread
@@ -88,6 +88,8 @@ interface EventRow extends Omit<RoomEvent, "message" | "threadOnly" | "unreadCou
   unreadCount: number | null;
   mentionCount: number | null;
   messageId: string | null;
+  /** The event's own message ID, kept when that message has since been deleted. */
+  eventMessageId: string | null;
   plainText: string | null;
   mentions: string | null;
   notifies: SpecialMention | null;
@@ -103,11 +105,12 @@ function followersOf(thread: string): UserId[] {
   return [...new Set(followers)];
 }
 
-function eventOf({ messageId, plainText, mentions, notifies, parentId, thread, inRoom, unreadCount, mentionCount, ...logged }: EventRow): RoomEvent {
+function eventOf({ messageId, eventMessageId, plainText, mentions, notifies, parentId, thread, inRoom, unreadCount, mentionCount, ...logged }: EventRow): RoomEvent {
   // A mark from a message names that message, for the New line, and carries its counts itself.
   // It isn't a new message: nothing about it is pushed, delivered or counted again.
+  // The mark keeps naming that message after it's deleted; the saved time lets the timeline fall back.
   if (logged.kind === "unread") {
-    return { ...logged, ...(unreadCount !== null && { unreadCount }), ...(mentionCount !== null && { mentionCount }), ...(messageId !== null && { unreadFrom: messageId }) };
+    return { ...logged, ...(unreadCount !== null && { unreadCount }), ...(mentionCount !== null && { mentionCount }), ...(eventMessageId !== null && { unreadFrom: eventMessageId }) };
   }
   const event: RoomEvent = { ...logged, ...(inRoom === 0 && { threadOnly: true }) };
   if (messageId === null) return event;
