@@ -48,6 +48,16 @@ async function lengthOf(media: Locator): Promise<number | null> {
  */
 const TWO_SECOND_LENGTHS = [2, 3];
 
+/**
+ * How long a card or a player says such a clip is, in whole seconds rounded down, as the recorder's timer
+ * counts: 0:02, or 0:03 as above, or 0:01 where the MP4 the browser records, as Chromium does, says it's a
+ * little under the 2 seconds the timer counted. A WebM says what the timer counted, which Ember writes in.
+ */
+const TWO_SECOND_SHOWN = "0:0[123]";
+
+/** What a player's position says before such a clip has played. */
+const UNPLAYED = new RegExp(`^0:00 of ${TWO_SECOND_SHOWN}$`);
+
 /** The player of the video clip a message holds. */
 const videoPlayer = (member: Member) => member.page.getByRole("article").getByRole("group", { name: /^Video clip .+\.(mp4|webm)$/ });
 
@@ -93,7 +103,7 @@ test.describe("Clips", () => {
       const player = videoPlayer(member);
       // Its card says when it was recorded and how long it is, which Ada's browser read as she sent it, loading none of it.
       await expect(player.getByText("Video clip", { exact: true })).toBeVisible();
-      await expect(player.getByText(/^Recorded \w+ \d+ at .+ · 0:0[23]$/)).toBeVisible();
+      await expect(player.getByText(new RegExp(`^Recorded \\w+ \\d+ at .+ · ${TWO_SECOND_SHOWN}$`))).toBeVisible();
       const video = player.locator("video");
       await expect(video).toHaveAttribute("poster", /^\/previews\//);
       expect(await video.evaluate((element: HTMLVideoElement) => element.readyState)).toBe(0);
@@ -138,7 +148,7 @@ test.describe("Clips", () => {
       // At its full width, though it follows its text as a message of its own, in a column only as wide as what it holds.
       expect((await player.boundingBox())?.width).toBe(380);
       expect(TWO_SECOND_LENGTHS).toContain(await lengthOf(player.locator("audio")));
-      await expect(player.getByRole("slider", { name: "Position" })).toHaveAttribute("aria-valuetext", /^0:00 of 0:0[23]$/);
+      await expect(player.getByRole("slider", { name: "Position" })).toHaveAttribute("aria-valuetext", UNPLAYED);
       // The fake microphone's beeps, between silences.
       const heights = await barHeights(player);
       expect(Math.max(...heights)).toBe(30);
