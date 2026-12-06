@@ -2,7 +2,7 @@ import type { ProfileChanges } from "@ember/protocol";
 import { MENTION_CONTENT_TYPE, mentionSgid } from "@ember/richtext";
 import type { APIRequestContext, Locator, Page } from "@playwright/test";
 import { cookieHeader, type Session } from "../../fixtures";
-import { expect, test, unique } from "./fixtures";
+import { expect, type Member, type Members, test, unique } from "./fixtures";
 
 // Slack-style cards of people, which a message's avatar, its author's name and a mention open after a
 // mouse has rested on them a moment, and a tap opens at once (tests/mobile/people.spec.ts). Huddle's
@@ -35,13 +35,23 @@ async function box(locator: Locator) {
   return found;
 }
 
+/**
+ * Signs `name` in and waits for the composer to take focus, as it does once its editor is ready. Focus moving
+ * out of a card closes it, so a card the mouse opened before then would close as the composer takes it.
+ */
+async function signIn(members: Members, name: string): Promise<Member> {
+  const member = await members.signIn(name);
+  await expect(member.composer()).toBeFocused();
+  return member;
+}
+
 test.describe("Someone's card", () => {
   test("opens once the mouse has rested on a message's avatar, under it, saying who they are and offering Message, and closes once the mouse leaves", async ({ members, participant, request }) => {
     const grace = await participant(unique("Grace"));
     const name = grace.session.user.name;
     await changeProfile(request, grace.session, { bio: BIO });
     await grace.say("Ask me anything");
-    const ada = await members.signIn(unique("Ada"));
+    const ada = await signIn(members, unique("Ada"));
     const { page } = ada;
 
     const avatar = ada.message("Ask me anything").getByRole("link", { name: `${name} – ${BIO}` });
@@ -68,7 +78,7 @@ test.describe("Someone's card", () => {
     const grace = await participant(unique("Grace"));
     const name = grace.session.user.name;
     await grace.say("Ask me anything");
-    const ada = await members.signIn(unique("Ada"));
+    const ada = await signIn(members, unique("Ada"));
     const { page } = ada;
 
     await authorOf(ada.message("Ask me anything"), name).hover();
@@ -91,7 +101,7 @@ test.describe("Someone's card", () => {
     const name = linus.session.user.name;
     await changeProfile(request, linus.session, { bio: "Wrote a kernel" });
     await grace.post(mentioning(linus.session, " can you review this?"));
-    const ada = await members.signIn(unique("Ada"));
+    const ada = await signIn(members, unique("Ada"));
     const { page } = ada;
 
     await ada.message("can you review this?").getByRole("paragraph").getByText(name, { exact: true }).hover();
@@ -108,7 +118,7 @@ test.describe("Someone's card", () => {
     const name = grace.session.user.name;
     await changeProfile(request, grace.session, { bio: BIO, website: "grace.example/navy" });
     await grace.say("Ask me anything");
-    const ada = await members.signIn(unique("Ada"));
+    const ada = await signIn(members, unique("Ada"));
     const { page } = ada;
     // The page the new tab opens, so the test doesn't reach the Internet.
     await page.context().route("https://grace.example/navy", (route) => route.fulfill({ contentType: "text/html", body: "<title>Grace</title>" }));
@@ -128,7 +138,7 @@ test.describe("Someone's card", () => {
     const grace = await participant(unique("Grace"));
     const name = grace.session.user.name;
     await grace.say("Ask me anything");
-    const ada = await members.signIn(unique("Ada"));
+    const ada = await signIn(members, unique("Ada"));
     const { page } = ada;
 
     await authorOf(ada.message("Ask me anything"), name).click();
@@ -138,7 +148,7 @@ test.describe("Someone's card", () => {
   });
 
   test("says (you) on your own card, which offers Edit profile, and closes on Escape", async ({ members }) => {
-    const ada = await members.signIn(unique("Ada"));
+    const ada = await signIn(members, unique("Ada"));
     const { page } = ada;
     await ada.send("Morning");
 
