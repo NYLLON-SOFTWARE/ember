@@ -144,7 +144,7 @@ import { eachAtMost, ROOMS_AT_ONCE } from "./at-once";
 import { directoryOf, TooSoon, tooSoonAfter, versionOf } from "./avatar-tokens";
 import { banProblem, type BanProblem } from "./bans";
 import { blockedWordsVersion, type BlockedWords } from "./blocked-words";
-import { botKeyOf, isBotToken, newBotToken, webhookTokenOf } from "./bots/keys";
+import { botKeyOf, directBotToken, isBotToken, newBotToken, webhookTokenOf } from "./bots/keys";
 import { openDb, type Db } from "./db";
 import {
   alreadyAMemberEmail,
@@ -4992,7 +4992,9 @@ export class Workspace extends DurableObject<Env> {
 
   /** Bots as administrators see them: with their avatars' addresses, and their keys in place of their tokens. */
   private async shownBots(bots: StoredBot[]): Promise<Bot[]> {
-    return (await directoryOf(bots, this.env.SESSION_SECRET)).map(({ token, ...bot }) => ({ ...bot, key: botKeyOf(bot.id, token) }));
+    const secret = this.env.SESSION_SECRET;
+    const directory = await directoryOf(bots, secret);
+    return Promise.all(directory.map(async ({ token, ...bot }) => ({ ...bot, key: botKeyOf(bot.id, await directBotToken(secret, bot.id, token)) })));
   }
 
   /** A bot as its edit page shows it to administrators. */
@@ -6523,7 +6525,9 @@ export class Workspace extends DurableObject<Env> {
     // Before anything is read, as `roomAccess` takes it.
     const authorizedAt = Date.now();
     const [found, account] = await Promise.all([this.store.activeBotKey(botId, roomId), this.joinableAccount()]);
-    if (!found || !(isBotToken(token, found.token) || (await this.isWebhookToken(token, roomId, found)))) return null;
+    if (!found) return null;
+    const direct = await directBotToken(this.env.SESSION_SECRET, botId, found.token);
+    if (!isBotToken(token, direct) && !(await this.isWebhookToken(token, roomId, found))) return null;
     return found.member ? { bot: found.bot, authorizedAt, customDomain: account?.customDomain ?? null, takesClicks: found.webhook !== null } : "not found";
   }
 

@@ -1858,6 +1858,10 @@ What a self-hoster should know, beyond keeping the setup password and link to th
 - A file's address is signed and never expires: whoever has it can open the file until its message
   is deleted, as with Active Storage's links. A bot is given the addresses of the files in its rooms,
   with the messages its webhook is sent and those the bot API answers, so it can read them.
+- On the first upgrade to versioned bot keys, existing direct bot API keys are replaced, including
+  for bots whose webhook has been removed. Copy each replacement from **Admin → Chat bots** into any
+  integration that uses the direct key. Current room-scoped webhook callbacks keep working. Changing
+  `SESSION_SECRET` also changes these replacement keys until you use **Reset key** for that bot.
 - A bot's webhook payload carries a key of the webhook's own, never the bot's. It posts and reads as
   the bot in the message's room alone, and stops working once the webhook's URL changes or it's
   removed, or the bot's key is reset, so a server Ember no longer delivers to can't go on posting as

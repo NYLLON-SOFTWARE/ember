@@ -748,9 +748,9 @@ Objects, D1 or speed call for something else.
   shown in its attachment, as a room's socket does.
 - **A bot is found by its id, so its token needs no index.** Campfire keeps a bot's token in
   `users.bot_token` under a unique index, and finds the bot a key names by its id and token together
-  (`User.authenticate_bot`). Ours keeps the token in the same column (workspace migration 0027)
-  without the index: a key is the bot's id and its token, so the primary key finds the bot, and two
-  bots with the same token would still have different keys. A bot has at most one webhook, so
+  (`User.authenticate_bot`). Ember uses the same column (workspace migration 0027) and looks up the bot by id.
+  New records hold a versioned token. For older records Ember derives the direct API token from the
+  stored value and the workspace secret. A bot has at most one webhook, so
   `webhooks` is keyed by the bot, where Campfire's numbers its rows and indexes their `user_id`, and
   a bot has a row only while it has a URL to deliver to.
 - **A file's record lives in its room, and R2 keeps what serving it needs.** Campfire keeps every
