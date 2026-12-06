@@ -2855,9 +2855,25 @@ export const EMPTY_THREAD = `UPDATE thread_follows
   WHERE room_id = ?1 AND thread_id = ?2 AND replied_at IS NOT NULL AND ?3 > (SELECT applied_seq FROM rooms WHERE id = ?1)
   RETURNING user_id, following AS recount, following`;
 
-/** Active followers of thread ?2 in room ?1 to nudge when a message in it changes (event ?3). */
-export const THREAD_CHANGED_FOLLOWERS = `SELECT user_id, 0 AS recount, 1 AS following FROM thread_follows
+/**
+ * Active followers of thread ?2 in room ?1 to nudge when a message in it changes (event ?3), whose newest
+ * reply then came at ?4, recounting those whose unread replies all came after it, so were deleted.
+ */
+export const THREAD_CHANGED_FOLLOWERS = `SELECT user_id, coalesce(unread_at > ?4, 0) AS recount, 1 AS following FROM thread_follows
   WHERE room_id = ?1 AND thread_id = ?2 AND following = 1 AND ?3 > (SELECT applied_seq FROM rooms WHERE id = ?1)`;
+
+/**
+ * Keeps thread ?2 in room ?1 from seeming to have a reply newer than ?4, when its newest reply came as a
+ * message in it changed (event ?3), as a reply deleted can have been, and clears the unread state of each
+ * follower whose unread replies all came after it, which `THREAD_CHANGED_FOLLOWERS` read first.
+ */
+export const TRIM_THREAD = `UPDATE thread_follows SET
+    replied_at = CASE WHEN replied_at > ?4 THEN ?4 ELSE replied_at END,
+    unread_at = CASE WHEN unread_at > ?4 THEN NULL ELSE unread_at END,
+    unread_message_id = CASE WHEN unread_at > ?4 THEN NULL ELSE unread_message_id END,
+    unread_count = CASE WHEN unread_at > ?4 THEN 0 ELSE unread_count END,
+    mention_count = CASE WHEN unread_at > ?4 THEN 0 ELSE mention_count END
+  WHERE room_id = ?1 AND thread_id = ?2 AND (replied_at > ?4 OR unread_at > ?4) AND ?3 > (SELECT applied_seq FROM rooms WHERE id = ?1)`;
 
 /** Manually follows thread ?3 in room ?2 for member ?1, storing its latest reply time ?4 (or NULL if 0 replies). */
 export const FOLLOW_THREAD = `INSERT INTO thread_follows (user_id, room_id, thread_id, following, replied_at, unread_at, unread_message_id, unread_count, mention_count)
@@ -3139,14 +3155,14 @@ function mentionCountsOf(roomId: RoomId, { seq, userId, at, threadOnly, message 
  * viewers) and `roomSeeing` (room viewers, used only on `alsoSend` replies): a reply marks/follows via
  * `FOLLOW_REPLY`, `thread-read` clears via `READ_THREAD`, `thread-gone` deletes via `FORGET_THREAD`,
  * `thread-emptied` resets via `EMPTY_THREAD`, and `thread-changed` looks up active followers to nudge
- * via `THREAD_CHANGED_FOLLOWERS`.
+ * via `THREAD_CHANGED_FOLLOWERS`, before `threadTrimOf` trims what it says of the thread.
  */
 function threadMarkOf(roomId: RoomId, event: RoomEvent, threadSeeing: string, roomSeeing: string): Statement | null {
   const { seq, kind, userId, at, threadOnly, message, threadId } = event;
   if (kind === "thread-read" && threadId !== undefined) return statement(READ_THREAD, roomId, userId, threadId, seq);
   if (kind === "thread-gone" && threadId !== undefined) return statement(FORGET_THREAD, roomId, threadId, seq);
   if (kind === "thread-emptied" && threadId !== undefined) return statement(EMPTY_THREAD, roomId, threadId, seq);
-  if (kind === "thread-changed" && threadId !== undefined) return statement(THREAD_CHANGED_FOLLOWERS, roomId, threadId, seq);
+  if (kind === "thread-changed" && threadId !== undefined) return statement(THREAD_CHANGED_FOLLOWERS, roomId, threadId, seq, at);
   if (!isNewMessage(event) || message?.parentId === undefined) return null;
   const followers = [...new Set([...(message.followerIds ?? []), userId, ...message.mentionIds])];
   return statement(
@@ -3163,6 +3179,11 @@ function threadMarkOf(roomId: RoomId, event: RoomEvent, threadSeeing: string, ro
     message.id,
     seq,
   );
+}
+
+/** What trims a thread's follows in room `roomId` to when its newest reply came, after a `thread-changed` event's nudge reads them. */
+function threadTrimOf(roomId: RoomId, { seq, kind, at, threadId }: RoomEvent): Statement | null {
+  return kind === "thread-changed" && threadId !== undefined ? statement(TRIM_THREAD, roomId, threadId, seq, at) : null;
 }
 
 /** How many people are in room ?1 but ?2, those whose accounts are active, but bots, which no mention notifies. */
@@ -6316,6 +6337,8 @@ export class WorkspaceStore {
       const threadSeeing = event.threadViewerIds !== undefined ? JSON.stringify(event.threadViewerIds) : event.threadOnly ? seeing : "[]";
       const threadMark = threadMarkOf(roomId, event, threadSeeing, seeing);
       const followed = threadMark && statements.push(threadMark) - 1;
+      const trim = threadTrimOf(roomId, event);
+      if (trim) statements.push(trim);
       const counting = mentionCountsOf(roomId, event, seeing, activeIds);
       const mentioned = counting && statements.push(counting) - 1;
       const mentions = event.message ? JSON.stringify(event.message.mentionIds) : null;

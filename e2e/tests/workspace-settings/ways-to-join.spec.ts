@@ -1,5 +1,5 @@
 import type { AccountSettings } from "@ember/protocol";
-import type { APIRequestContext, Browser, Page } from "@playwright/test";
+import type { APIRequestContext, Browser, Locator, Page } from "@playwright/test";
 import { expect, test } from "../../fixtures";
 import { administratorSession, cookieHeader, SAME_ORIGIN, signInAsAdministrator, useOwnAddress } from "../../fixtures";
 
@@ -22,6 +22,17 @@ async function openMembership(page: Page): Promise<void> {
   await signInAsAdministrator(page);
 }
 
+/**
+ * Flips one of the ways' switches, which saves as it's flipped, and waits for the save: the switch
+ * moves, and its card shows or hides its link, before it's saved, so a page loaded then finds the way
+ * as it was.
+ */
+async function flip(page: Page, way: Locator): Promise<void> {
+  const saved = page.waitForResponse((response) => response.request().method() === "PATCH" && new URL(response.url()).pathname === "/api/account");
+  await way.click();
+  expect((await saved).status()).toBe(200);
+}
+
 /** A page signed out, in a browser of its own, from an IP address of its own. */
 async function signedOut(browser: Browser, baseURL: string): Promise<Page> {
   const page = await (await browser.newContext({ baseURL, ignoreHTTPSErrors: true })).newPage();
@@ -35,7 +46,7 @@ test.describe("Sign up without a link", () => {
     const open = page.getByRole("switch", { name: "Open" });
     await expect(open).not.toBeChecked();
     page.once("dialog", (dialog) => void dialog.accept());
-    await open.click();
+    await flip(page, open);
     await expect(open).toBeChecked();
     await expect(page.getByRole("textbox", { name: "Share so anyone can sign up" })).toHaveValue(`${baseURL}/join`);
     await expect(page.getByRole("switch", { name: "Join link" })).toBeDisabled();
@@ -53,7 +64,7 @@ test.describe("Sign up without a link", () => {
     await newcomer.context().close();
 
     // Turning it off asks nothing.
-    await open.click();
+    await flip(page, open);
     await expect(open).not.toBeChecked();
     await expect(page.getByRole("switch", { name: "Join link" })).toBeEnabled();
     const latecomer = await signedOut(browser, baseURL!);
@@ -71,7 +82,7 @@ test.describe("Ways to join", () => {
     const field = page.getByRole("textbox", { name: "Share to invite more people" });
     const joinUrl = await field.inputValue();
     const link = page.getByRole("switch", { name: "Join link" });
-    await link.click();
+    await flip(page, link);
     await expect(link).not.toBeChecked();
     await expect(field).toHaveCount(0);
 
@@ -80,7 +91,7 @@ test.describe("Ways to join", () => {
     await expect(visitor.getByRole("alert")).toHaveText("Joining by link is off.");
     await expect(visitor).toHaveURL(/\/session\/new$/);
 
-    await link.click();
+    await flip(page, link);
     await expect(field).toHaveValue(joinUrl);
     await visitor.goto(joinUrl);
     await expect(visitor.getByRole("heading", { level: 1 })).toHaveText(/^Join /);

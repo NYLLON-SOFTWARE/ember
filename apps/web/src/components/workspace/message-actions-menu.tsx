@@ -128,9 +128,12 @@ export function MessageActionsMenu({ message, nodes, row, threaded, editable, th
     subscribeFollow,
     () => (canFollow && threadFollows ? threadFollows.isFollowing(message) : false),
   );
+  // Until the thread's state has loaded, the toggle waits, as its label may be the default's.
+  const followKnown = useSyncExternalStore(subscribeFollow, () => !canFollow || !threadFollows?.isKnown || threadFollows.isKnown(message));
   const threadFollow = canFollow
     ? {
         following,
+        known: followKnown,
         onChange: () => {
           void threadFollows.setFollowing(message.id, !following);
         },
@@ -160,8 +163,8 @@ export function MessageActionsMenu({ message, nodes, row, threaded, editable, th
   const text = message.attachment || message.huddle || message.joined ? null : message.plainText;
 
   useEffect(() => {
-    if (actionsOpen && canFollow) threadFollows.ensureLoaded?.();
-  }, [actionsOpen, canFollow, threadFollows]);
+    if (actionsOpen && canFollow) threadFollows.ensureLoaded?.(message);
+  }, [actionsOpen, canFollow, threadFollows, message]);
 
   const show = (byHovering: boolean) => {
     hoverOpened.current = byHovering;
@@ -563,7 +566,7 @@ export function MessageActionsMenu({ message, nodes, row, threaded, editable, th
               Copy link
             </button>
             {threadFollow && (
-              <button type="button" className={ITEM} onClick={toggleFollow}>
+              <button type="button" className={cn(ITEM, "disabled:cursor-default disabled:opacity-50 disabled:hover:bg-transparent")} disabled={!threadFollow.known} onClick={toggleFollow}>
                 {threadFollow.following ? <BellOff /> : <Bell />}
                 {threadFollowLabel(threadFollow.following)}
               </button>

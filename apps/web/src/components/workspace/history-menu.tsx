@@ -1,4 +1,4 @@
-import { useContext, useEffect, type ReactNode } from "react";
+import { useContext, useEffect, useState, type ReactNode } from "react";
 import { searchOfQuery, type Me, type Room } from "@ember/protocol";
 import { Clock, Headset, MessageText, Search as SearchIcon } from "@/components/icons/iconoir";
 import { PageLink } from "@/components/page-link";
@@ -96,9 +96,10 @@ export function HistoryMenu({ me, rooms, className }: Props) {
     if (here !== null) recordVisit(me.id, here);
   }, [me.id, here]);
   const places = visits.filter(({ address }) => address !== here).flatMap((visit) => placeOf(visit, me, rooms, people, names) ?? []);
+  const [open, setOpen] = useState(false);
   return (
-    <DropdownMenu>
-      <ShortcutTooltip label="History">
+    <DropdownMenu open={open} onOpenChange={setOpen}>
+      <ShortcutTooltip label="History" hidden={open}>
         <DropdownMenuTrigger aria-label="History" className={className}>
           <Clock className="size-5" />
         </DropdownMenuTrigger>

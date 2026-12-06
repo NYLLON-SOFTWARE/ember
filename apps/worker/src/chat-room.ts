@@ -873,6 +873,21 @@ export class ChatRoom extends DurableObject<Env> {
   }
 
   /**
+   * Whether `userId` follows the thread of message `parentId` with no follow of theirs saying, as
+   * `thread.open` decides it: in a DM of two (`directPair`), as the message's author or someone it
+   * mentions, or as someone who wrote a reply or was mentioned in one. Null if the room has no such message.
+   */
+  async followsByDefault(roomId: RoomId, parentId: string, userId: UserId, directPair: boolean): Promise<boolean | null> {
+    return this.serially(async () => {
+      const store = this.storeFor(roomId);
+      const parent = await store.find(parentId);
+      if (!parent || parent.parentId !== undefined) return null;
+      if (directPair || parent.creator.id === userId || parent.mentions.some((person) => person.id === userId)) return true;
+      return store.participatedInThread(parentId, userId);
+    });
+  }
+
+  /**
    * Posts an inline reply to `parentId` from HTTP (`POST /api/rooms/:id/threads/:threadId/replies`),
    * idempotent on `clientMessageId`, going through the standard `inThread` → `prepare` → `create` pipeline.
    * Answers `{ message, parent }`, a refusal string (`MESSAGE_GONE` / body error), or `null` if revoked/deleted.
@@ -1427,11 +1442,8 @@ export class ChatRoom extends DurableObject<Env> {
           this.waitingCallsFor(store.roomId).cardsFor(user.id),
           workspace(this.env).threadState(user.id, store.roomId, frame.parentId),
         ]);
-        if (!thread.parent) {
-          this.closeThread(ws, frame.parentId);
-        } else if (attachment.visible) {
-          await this.readThread(store.roomId, user.id, frame.parentId);
-        }
+        // A huddle's thread can open before the room has written its message, and is viewed from then on.
+        if (thread.parent && attachment.visible) await this.readThread(store.roomId, user.id, frame.parentId);
         // With the cards of the calls asked in the thread that wait on them, as a welcome brings the room's.
         const ephemeral = isOutdated(ws) ? [] : cards.filter((message) => message.parentId === frame.parentId);
         let following = false;

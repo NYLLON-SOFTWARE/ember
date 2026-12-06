@@ -378,6 +378,19 @@ export const THREAD_PARTICIPANT_BEFORE = `SELECT 1 AS found FROM messages
     )
   LIMIT 1`;
 
+/** Whether ?3 wrote or was directly mentioned in any reply to parent ?2 in room ?1, as `THREAD_PARTICIPANT_BEFORE` asks of older ones. */
+export const THREAD_PARTICIPANT = `SELECT 1 AS found FROM messages
+  WHERE room_id = ?1 AND parent_id = ?2
+    AND (
+      creator_id = ?3
+      OR (mentions <> '[]' AND EXISTS (
+        SELECT 1 FROM json_each(messages.mentions) AS mentioned
+        WHERE (mentioned.type = 'object' AND json_extract(mentioned.value, '$.id') = ?3)
+          OR (mentioned.type = 'text' AND mentioned.value = ?3)
+      ))
+    )
+  LIMIT 1`;
+
 /**
  * How many changes behind a tab that connects again can be and still catch up, which is as long as the
  * room keeps a deleted message's id. One further behind gets the newest page, as a new tab does.
@@ -591,6 +604,12 @@ export class MessageStore {
    */
   async participatedInThreadBefore(parentId: string, before: string, userId: UserId): Promise<boolean> {
     const rows = await this.db.all<{ found: number }>(THREAD_PARTICIPANT_BEFORE, this.roomId, parentId, before, userId);
+    return rows.length > 0;
+  }
+
+  /** Whether `userId` wrote or was directly mentioned in any reply to `parentId`, for a thread no follow of theirs names. */
+  async participatedInThread(parentId: string, userId: UserId): Promise<boolean> {
+    const rows = await this.db.all<{ found: number }>(THREAD_PARTICIPANT, this.roomId, parentId, userId);
     return rows.length > 0;
   }
 

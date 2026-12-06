@@ -9,8 +9,7 @@ import { useMessageEditors } from "@/hooks/use-message-editors";
 import type { RoomFrames } from "@/hooks/use-room";
 import { roomPath, useVisit } from "@/hooks/use-route";
 import { useThread } from "@/hooks/use-thread";
-import { ThreadFollowBusContext, ThreadFollowContext, threadFollowLabel, type ThreadFollowActions } from "@/hooks/use-thread-follows";
-import { setThreadFollow } from "@/lib/api";
+import { saveThreadFollow, ThreadFollowBusContext, ThreadFollowContext, threadFollowLabel, type ThreadFollowActions } from "@/hooks/use-thread-follows";
 import { isPending, type ConnectionStatus } from "@/lib/room-state";
 import type { CommandRunner, SlashCommand } from "@/lib/slash-commands";
 import { cn } from "@/lib/utils";
@@ -80,7 +79,8 @@ export function ThreadPanel({ room, name, me, parentId, replyId, frames, status,
   const toggleFollow = useCallback(
     async (next: boolean) => {
       try {
-        const saved = await setThreadFollow(room.id, parentId, next);
+        const saved = await saveThreadFollow(followBus, room.id, parentId, next);
+        if (saved === null) return;
         thread.setFollowing(saved);
         followBus.hear({ roomId: room.id, threadId: parentId, following: saved });
       } catch (error) {

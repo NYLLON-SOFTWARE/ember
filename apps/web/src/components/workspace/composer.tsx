@@ -466,6 +466,8 @@ interface Props {
    * to the room is ticked for that, until they've gone.
    */
   threadId?: string;
+  /** Whether Also send to the room starts ticked, as a reply that went with it ticked, but unanswered, left it. */
+  defaultAlsoSend?: boolean;
   /**
    * Sends a message, its body markup, answering how to add the preview of a link in it that comes once
    * it has gone, `true` when sent without post-send preview updates, null when it didn't go, or a
@@ -549,6 +551,7 @@ export function Composer({
   disabled,
   deferEditor = false,
   threadId,
+  defaultAlsoSend = false,
   onSend,
   onSendFiles,
   onTyping = ignoreTyping,
@@ -566,7 +569,7 @@ export function Composer({
   const formatting = useFormatting(editor);
   const rooms = useContext(RoomsContext);
   const [formattingShown, showFormatting] = useFormattingShown();
-  const [alsoSend, setAlsoSend] = useState(false);
+  const [alsoSend, setAlsoSend] = useState(defaultAlsoSend);
   const key = draftKey(userId, roomId, threadId);
   const [draft, setDraft] = useState(() => readDraft(key));
   // What's kept of the draft as far as this composer knows: what it read as it opened, or has kept since.

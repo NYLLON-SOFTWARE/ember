@@ -22,7 +22,10 @@ export interface RoomEvent {
   kind: "message" | "reply" | "read" | "thread-read" | "thread-gone" | "thread-emptied" | "thread-changed";
   /** Who wrote the message, or read the room or thread; empty for `thread-gone`, `thread-emptied`, and `thread-changed`. */
   userId: UserId;
-  /** When, as an ISO time: a message's is its `createdAt`. */
+  /**
+   * When, as an ISO time: a message's is its `createdAt`, and a `thread-changed`'s when its thread's newest
+   * reply came, as it changed.
+   */
   at: string;
   /** Set for a reply sent only to its thread, or a thread-only event, which marks the room unread for nobody and isn't its activity. */
   threadOnly?: true;
@@ -150,25 +153,34 @@ export const logThreadsEmptied = (roomId: RoomId, listed: string, at: string): S
   );
 
 /**
+ * When the newest reply to the message whose id SQL expression `parentId` gives came, as a SQL expression:
+ * a `thread-changed` event's time, which the Workspace keeps a thread's latest reply from being newer than,
+ * as one deleted can have been. Read in the batch that logs the event, it's as new as every reply logged
+ * before it, which a time taken before the batch, as a reply came meanwhile, may not be.
+ */
+const newestReplyAt = (parentId: string) => `(SELECT max(created_at) FROM messages WHERE parent_id = ${parentId})`;
+
+/**
  * Logs that a reply in `threadId`'s thread was edited or changed, so the Workspace nudges active
- * followers to refresh `/threads`. Logged with `in_room = 0` and `message_id = NULL` for rollback safety.
+ * followers to refresh `/threads`, at when its newest reply came, or `at` should it have none. Logged
+ * with `in_room = 0` and `message_id = NULL` for rollback safety.
  */
 export const logThreadChanged = (roomId: RoomId, threadId: string, at: string): Statement =>
   statement(
     `INSERT INTO room_events (room_id, kind, user_id, at, message_id, in_room, thread_id)
-       VALUES (?, 'thread-changed', '', ?, NULL, 0, ?)`,
+       VALUES (?1, 'thread-changed', '', coalesce(${newestReplyAt("?3")}, ?2), NULL, 0, ?3)`,
     roomId,
     at,
     threadId,
   );
 
 /**
- * Logs that top-level message ?2 in room ?1 was edited or changed when it has replies, returning the
- * inserted event's `seq` (or no rows for a plain message without replies). Logged with `in_room = 0`
- * and `message_id = NULL` for rollback safety.
+ * Logs that top-level message ?2 in room ?1 was edited or changed when it has replies, at when its newest
+ * reply came, returning the inserted event's `seq` (or no rows for a plain message without replies), at
+ * ?3 should that time be missing. Logged with `in_room = 0` and `message_id = NULL` for rollback safety.
  */
 export const LOG_PARENT_THREAD_CHANGED = `INSERT INTO room_events (room_id, kind, user_id, at, message_id, in_room, thread_id)
-  SELECT ?1, 'thread-changed', '', ?3, NULL, 0, ?2
+  SELECT ?1, 'thread-changed', '', coalesce(${newestReplyAt("?2")}, ?3), NULL, 0, ?2
   WHERE EXISTS (SELECT 1 FROM messages WHERE parent_id = ?2)
   RETURNING seq`;
 
@@ -178,13 +190,14 @@ export const logParentThreadChanged = (roomId: RoomId, threadId: string, at: str
 
 /**
  * Logs that each of the threads whose parent ids a JSON array lists had a message deleted or tombstoned
- * while replies remain, so the Workspace nudges active followers to refresh `/threads`. Logged with
- * `in_room = 0` and `message_id = NULL` for rollback safety.
+ * while replies remain, so the Workspace nudges active followers to refresh `/threads`, each at when its
+ * newest reply left came, which the batch that deletes the messages reads once they've gone, or `at`
+ * should it have none. Logged with `in_room = 0` and `message_id = NULL` for rollback safety.
  */
 export const logThreadsChanged = (roomId: RoomId, listed: string, at: string): Statement =>
   statement(
     `INSERT INTO room_events (room_id, kind, user_id, at, message_id, in_room, thread_id)
-       SELECT ?, 'thread-changed', '', ?, NULL, 0, value FROM json_each(?)`,
+       SELECT ?1, 'thread-changed', '', coalesce(${newestReplyAt("threads.value")}, ?2), NULL, 0, threads.value FROM json_each(?3) AS threads`,
     roomId,
     at,
     listed,

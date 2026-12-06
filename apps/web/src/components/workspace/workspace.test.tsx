@@ -2809,6 +2809,18 @@ describe("Huddles", () => {
       await settle();
       expect(preview()).toHaveAccessibleName("Start a huddle with Linus");
     });
+
+    it("shows the preview of a room's huddle opened from its header since, rather than the one a slower answer to the card brings", async () => {
+      vi.stubGlobal("WebSocket", talkingIn([grace]));
+      const found = findDirects(withGrace);
+      const { user } = showWorkspace("/rooms/general", ada, HUDDLES_ON);
+      await startHuddleFromCardOf("Grace");
+      await user.click(screen.getByRole("button", { name: "Start huddle" }));
+      expect(await screen.findByRole("dialog", { name: "Start a huddle in general" })).toBeInTheDocument();
+      found();
+      await settle();
+      expect(preview()).toHaveAccessibleName("Start a huddle in general");
+    });
   });
 
   it("has no huddle button in a DM with nobody to huddle with, their own or one with an AI agent alone", async () => {
