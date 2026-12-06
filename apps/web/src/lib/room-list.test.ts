@@ -592,3 +592,22 @@ describe("Huddle sounds, which each person turns on or off for themselves", () =
     expect(roomListReducer(NO_ROOM_LIST, { type: "unanswered" }).list).not.toHaveProperty("huddleSounds");
   });
 });
+
+describe("Threads counts", () => {
+  const list = sidebar([room("r1", "general")]);
+  const loaded = roomListReducer(NO_ROOM_LIST, { type: "loaded", list });
+
+  it("updates unreadThreads, threadMentions, and badgeUnreadThreads, omitting counts at zero", () => {
+    const withUnread = roomListReducer(loaded, { type: "threads", unread: 2, mentions: 1, badgeUnread: 2 });
+    expect(withUnread.list).toMatchObject({ unreadThreads: 2, threadMentions: 1, badgeUnreadThreads: 2 });
+
+    // Partial updates leave unspecified counts intact, and count-less updates are a no-op.
+    const unchanged = roomListReducer(withUnread, { type: "threads" });
+    expect(unchanged.list).toBe(withUnread.list);
+
+    const cleared = roomListReducer(withUnread, { type: "threads", unread: 0, mentions: 0, badgeUnread: 0 });
+    expect(cleared.list).not.toHaveProperty("unreadThreads");
+    expect(cleared.list).not.toHaveProperty("threadMentions");
+    expect(cleared.list).not.toHaveProperty("badgeUnreadThreads");
+  });
+});

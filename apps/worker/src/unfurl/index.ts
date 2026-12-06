@@ -1,5 +1,5 @@
 import type { LinkPreview } from "@ember/protocol";
-import { DurableObject } from "cloudflare:workers";
+import { DurableObject } from "../runtime";
 import { credentialsOf } from "../auth";
 import { jsonBodyOf } from "../bodies";
 import type { Env } from "../env";

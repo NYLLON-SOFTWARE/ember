@@ -2,6 +2,7 @@ import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { routeOf } from "@/hooks/use-route";
+import { PageGrid } from "./page-grid";
 import { SettingsNavigation, settingsSectionOf, workspaceSectionOf, workspaceSectionPath, type SettingsSection } from "./settings-navigation";
 
 /** The links the navigation shows, by their labels, top to bottom. */
@@ -27,6 +28,15 @@ describe("Community settings page", () => {
       "/account/edit#membership-settings",
     ]);
     for (const link of links()) expect(link.querySelector("svg")).toHaveAttribute("aria-hidden", "true");
+  });
+
+  it("has the page's grid make room for it, which a theme's card takes in", () => {
+    render(
+      <PageGrid>
+        <SettingsNavigation section="community-settings" administrator={false} />
+      </PageGrid>,
+    );
+    expect(document.querySelector("[data-page-grid]")).toHaveAttribute("data-with-navigation");
   });
 
   it("marks the section shown", () => {
@@ -86,6 +96,7 @@ describe("Community settings page", () => {
       ["/account/edit#channel-settings", "channel-settings"],
       ["/account/edit#membership-settings", "membership-settings"],
       ["/account/edit#domain-settings", "domain-settings"],
+      ["/account/edit#email-settings", "email-settings"],
       ["/account/edit#assistant-settings", "assistant-settings"],
       ["/account/edit#huddles-settings", "huddles-settings"],
       ["/account/edit#nowhere", "community-settings"],
@@ -117,6 +128,7 @@ describe("Community settings page", () => {
     expect(workspaceSectionOf("")).toBe("community-settings");
     expect(workspaceSectionOf("#membership-settings")).toBe("membership-settings");
     expect(workspaceSectionOf("#domain-settings")).toBe("domain-settings");
+    expect(workspaceSectionOf("#email-settings")).toBe("email-settings");
     expect(workspaceSectionOf("#chat-bots")).toBe("community-settings");
     expect(workspaceSectionPath("channel-settings")).toBe("/account/edit#channel-settings");
   });
@@ -127,7 +139,17 @@ describe("Chat bots page", () => {
     const { rerender } = render(<SettingsNavigation section="chat-bots" administrator />);
     expect(screen.getByRole("link", { name: "Chat bots" })).toHaveAttribute("href", "/account/bots");
     expect(current()).toHaveTextContent("Chat bots");
-    expect(links().map((link) => link.textContent)).toEqual(["General", "Rooms and permissions", "Membership", "Domain settings", "Chat bots", "AI assistant", "Huddles", "Custom styles"]);
+    expect(links().map((link) => link.textContent)).toEqual([
+      "General",
+      "Rooms and permissions",
+      "Membership",
+      "Domain settings",
+      "Email",
+      "Chat bots",
+      "AI assistant",
+      "Huddles",
+      "Custom styles",
+    ]);
     rerender(<SettingsNavigation section="community-settings" administrator={false} />);
     expect(screen.queryByRole("link", { name: "Chat bots" })).not.toBeInTheDocument();
   });
@@ -182,5 +204,19 @@ describe("Custom domain", () => {
     expect(current()).toBe(domain);
     rerender(<SettingsNavigation section="community-settings" administrator={false} />);
     expect(screen.queryByRole("link", { name: "Domain settings" })).not.toBeInTheDocument();
+  });
+});
+
+describe("Sending email", () => {
+  it("links administrators to Email, after Domain settings, with Mail, and members not at all", () => {
+    const { rerender } = render(<SettingsNavigation section="email-settings" administrator />);
+    const email = screen.getByRole("link", { name: "Email" });
+    expect(email).toHaveAttribute("href", "/account/edit#email-settings");
+    expect(email.querySelector("svg")).toHaveClass("iconoir-mail");
+    expect(email.querySelector("svg")).toHaveAttribute("aria-hidden", "true");
+    expect(links()[links().indexOf(screen.getByRole("link", { name: "Domain settings" })) + 1]).toBe(email);
+    expect(current()).toBe(email);
+    rerender(<SettingsNavigation section="community-settings" administrator={false} />);
+    expect(screen.queryByRole("link", { name: "Email" })).not.toBeInTheDocument();
   });
 });

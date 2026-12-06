@@ -232,7 +232,8 @@ export type SidebarChange =
   | { type: "join code"; joinCode: string }
   | { type: "invitation dismissed" }
   | { type: "huddle sounds"; sounds: HuddleSounds }
-  | { type: "reports"; open: number };
+  | { type: "reports"; open: number }
+  | { type: "threads"; unread?: number; mentions?: number; badgeUnread?: number };
 
 /**
  * Someone's rooms: the server's list, once it arrives, with the changes made since it was asked for,
@@ -308,6 +309,20 @@ function changed(list: Sidebar, change: SidebarChange): Sidebar {
     // The socket's counts come in order, and the last of them is the newest, even replayed over a list that's newer than some.
     case "reports":
       return { ...list, openReports: change.open };
+    // As the reports' count, the last counts the socket says are the newest, omitting any at none.
+    case "threads": {
+      if (change.unread === undefined && change.mentions === undefined && change.badgeUnread === undefined) return list;
+      const { unreadThreads, threadMentions, badgeUnreadThreads, ...rest } = list;
+      const nextUnread = change.unread !== undefined ? change.unread : unreadThreads;
+      const nextMentions = change.mentions !== undefined ? change.mentions : threadMentions;
+      const nextBadge = change.badgeUnread !== undefined ? change.badgeUnread : badgeUnreadThreads;
+      return {
+        ...rest,
+        ...(nextUnread ? { unreadThreads: nextUnread } : {}),
+        ...(nextMentions ? { threadMentions: nextMentions } : {}),
+        ...(nextBadge ? { badgeUnreadThreads: nextBadge } : {}),
+      };
+    }
   }
 }
 

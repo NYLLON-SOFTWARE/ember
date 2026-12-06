@@ -76,8 +76,20 @@ function d1Db(db: D1Database): Db {
   };
 }
 
-/** The D1 database every object keeps its tables in when STORAGE_BACKEND is "d1", or null when each keeps its own. */
+/**
+ * An alternative database provider, when a host supplies its own SQLite driver in place of Durable
+ * Object storage and D1.
+ */
+export interface DbDriver {
+  /** The database that a Durable Object of `scope`'s kind keeps its tables in. */
+  open(scope: Scope): Db;
+  /** The shared database every room and workspace keeps its tables in, or null when each keeps its own. */
+  shared(): Db | null;
+}
+
+/** The shared database every room and workspace keeps its tables in (D1 when STORAGE_BACKEND is "d1", or DB_DRIVER's), or null when each keeps its own. */
 export function sharedDb(env: Env): Db | null {
+  if (env.DB_DRIVER) return env.DB_DRIVER.shared();
   if (env.STORAGE_BACKEND !== "d1") return null;
   if (!env.DB) throw new Error('STORAGE_BACKEND is "d1" but no D1 database is bound as DB in wrangler.jsonc.');
   return d1Db(env.DB);
@@ -86,12 +98,16 @@ export function sharedDb(env: Env): Db | null {
 /**
  * The database that a Durable Object of `scope`'s kind keeps its tables in. On DO SQLite that's the
  * object's own storage, which first gets whichever of the scope's migrations it's missing; wrangler
- * applies every migration to D1. The search index keeps its tables in its own storage whatever the
- * backend (`SEARCH_MIGRATIONS`), so it has no scope here.
+ * applies every migration to D1, except the search index's (`SEARCH_MIGRATIONS`), which stay in its
+ * own storage on either Cloudflare backend. When a host supplies `DB_DRIVER`, it provides the
+ * database instead.
  */
-export function openDb(env: Env, storage: DurableObjectStorage, scope: Exclude<Scope, "search">): Db {
-  const shared = sharedDb(env);
-  if (shared) return shared;
+export function openDb(env: Env, storage: DurableObjectStorage, scope: Scope): Db {
+  if (env.DB_DRIVER) return env.DB_DRIVER.open(scope);
+  if (scope !== "search") {
+    const shared = sharedDb(env);
+    if (shared) return shared;
+  }
   migrate(storage, scope);
   return durableObjectDb(storage);
 }

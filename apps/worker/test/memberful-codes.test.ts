@@ -26,7 +26,7 @@ import {
   type NewWorkspace,
   type ProfileAnswer,
 } from "@ember/protocol";
-import { runInDurableObject } from "cloudflare:test";
+import { evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Env } from "../src/env";
 import type { Workspace } from "../src/workspace";
@@ -195,8 +195,8 @@ async function asked(emailAddress: string, options: Parameters<typeof ask>[1] = 
   });
 }
 
-/** The code in an email. */
-const codeIn = (email: EmailMessageBuilder) => /Your code: (\d+)/.exec(email.text ?? "")![1]!;
+/** The code in an email, formatted in two groups of four digits. */
+const codeIn = (email: EmailMessageBuilder) => /^\s*(\d{4}) (\d{4})\s*$/m.exec(email.text ?? "")!.slice(1).join("");
 
 /** Asks for a code for `emailAddress`, which a member has, answering the code Ember emailed. */
 async function codeFor(emailAddress: string): Promise<string> {
@@ -283,12 +283,30 @@ describe("Sign in with a code Ember emails a Memberful member", () => {
       expect(more).toEqual([]);
       const code = codeIn(email!);
       expect(code).toMatch(/^[0-9]{8}$/);
+      const spaced = `${code.slice(0, 4)} ${code.slice(4)}`;
       expect(email).toEqual({
         from: { name: "Ember", email: "ember@example.com" },
         to: "Katherine@Example.com",
-        subject: "Sign in to Ember",
-        text: `Someone asked to sign in to Ember with the Memberful account that has this email address.\n\nYour code: ${code}\n\nEnter it within ${PASSWORD_RESET_CODE_MINUTES} minutes, where you asked for it. Don't give it to anyone.\n\nIf you didn't ask, you can ignore this email: nobody signs in without the code.\n`,
-        html: expect.stringContaining(`>${code}</strong>`) as unknown,
+        subject: "Your Ember sign-in code",
+        text: [
+          "Ember — Memberful sign-in",
+          "",
+          "Here's your sign-in code",
+          "",
+          "Welcome back to Ember. Enter this one-time code where you asked to sign in with your Memberful account:",
+          "",
+          `    ${spaced}`,
+          "",
+          `Expires in ${PASSWORD_RESET_CODE_MINUTES} minutes. Please keep this code private and don't share it with anyone.`,
+          "",
+          "Didn't ask to sign in? You can safely ignore this email — nobody can sign in to Ember without this code, so please don't share it with anyone.",
+          "",
+          "—",
+          "Sent to Katherine@Example.com for Ember",
+          "ember.test",
+          "",
+        ].join("\n"),
+        html: expect.stringContaining(`>${spaced}</div>`) as unknown,
       });
 
       // The query that finds a member by email address is the one the schema has, asked with the API key.
@@ -303,6 +321,19 @@ describe("Sign in with a code Ember emails a Memberful member", () => {
       expect(row!.code_digest).not.toContain(code);
       expect(Date.parse(row!.expires_at as string) - Date.parse(row!.created_at as string)).toBe(PASSWORD_RESET_CODE_MINUTES * 60 * 1000);
       expect(await workspaceSql("SELECT email_address, count FROM email_link_requests")).toEqual([{ email_address: "katherine@example.com", count: 1 }]);
+    });
+
+    it("brands code emails with the workspace's theme and custom domain", async () => {
+      const administrator = await setUp();
+      await change(administrator, { theme: "moss" });
+      await workspaceSql("UPDATE accounts SET settings = json_set(settings, '$.custom_domain', ?)", "community.example.com");
+      await evictDurableObject(workspaceStub());
+      fakeMemberful();
+      const [email] = await asked("katherine@example.com");
+      expect(email!.html).toContain("background-color:#3B7A52;");
+      expect(email!.html).toContain(">community.example.com</div>");
+      expect(email!.html).not.toContain(">ember.test</div>");
+      expect(email!.text).toMatch(/community\.example\.com\n$/);
     });
 
     it("answers the same for an address nobody at Memberful has, emailing it nothing", async () => {
@@ -696,12 +727,30 @@ describe("Connect Memberful from your profile with a code Ember emails", () => {
     expect(more).toEqual([]);
     const code = codeIn(email!);
     expect(code).toMatch(/^[0-9]{8}$/);
+    const spaced = `${code.slice(0, 4)} ${code.slice(4)}`;
     expect(email).toEqual({
       from: { name: "Ember", email: "ember@example.com" },
       to: "Katherine@Example.com",
       subject: "Connect Memberful to Ember",
-      text: `Someone signed in to Ember asked to connect the Memberful account that has this email address to their account there.\n\nYour code: ${code}\n\nEnter it within ${PASSWORD_RESET_CODE_MINUTES} minutes, where you asked for it. Don't give it to anyone.\n\nIf you didn't ask, you can ignore this email: nothing is connected without the code.\n`,
-      html: expect.stringContaining(`>${code}</strong>`) as unknown,
+      text: [
+        "Ember — Memberful connection",
+        "",
+        "Connect your Memberful account",
+        "",
+        "Enter this one-time code on your profile at Ember to connect the Memberful account with this email address:",
+        "",
+        `    ${spaced}`,
+        "",
+        `Expires in ${PASSWORD_RESET_CODE_MINUTES} minutes. Please keep this code private and don't share it with anyone.`,
+        "",
+        "Didn't ask to connect Memberful? You can safely ignore this email — nothing is connected at Ember without this code, so please don't share it with anyone.",
+        "",
+        "—",
+        "Sent to Katherine@Example.com for Ember",
+        "ember.test",
+        "",
+      ].join("\n"),
+      html: expect.stringContaining(`>${spaced}</div>`) as unknown,
     });
     expect(askedAfter(site.requests)).toEqual(["schema", "Katherine@Example.com"]);
     const [row] = (await workspaceSql("SELECT user_id, email_address, site, code_digest, created_at, expires_at, attempts FROM memberful_connection_codes")) as Array<

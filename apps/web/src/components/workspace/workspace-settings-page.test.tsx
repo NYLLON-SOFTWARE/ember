@@ -70,7 +70,7 @@ vi.mock("@/lib/previews", () => ({
 const JOIN_CODE = "aB3d-Ef5h-iJ7k";
 const NEW_JOIN_CODE = "Zy9x-Wv8u-Ts7r";
 const asAdministrator: WorkspaceSettings = {
-  account: { name: "Analytical Engines", tagline: "", hideTranslationButtons: true, customStyles: "", restrictRoomCreation: false, restrictChannelMentions: false, restrictEveryoneMention: false, warnBeforeNotifying: true, logo: null, customDomain: null, joinLink: true, openSignUp: false, memberfulJoin: false, memberfulSignIn: false, ssoJoin: false, ssoSignIn: false, emailDomainSignUp: false, emailDomains: [], navigationIcons: {}, huddles: false, huddleCameras: true, huddleScreens: true, huddleVideo: "hd" },
+  account: { name: "Analytical Engines", tagline: "", hideTranslationButtons: true, customStyles: "", restrictRoomCreation: false, restrictChannelMentions: false, restrictEveryoneMention: false, warnBeforeNotifying: true, joinMessages: true, logo: null, customDomain: null, joinLink: true, openSignUp: false, memberfulJoin: false, memberfulSignIn: false, ssoJoin: false, ssoSignIn: false, emailDomainSignUp: false, emailDomains: [], navigationIcons: {}, huddles: false, huddleCameras: true, huddleScreens: true, huddleVideo: "hd", theme: "ember" },
   joinCode: JOIN_CODE,
   canAdminister: true,
   memberfulSite: null,
@@ -209,6 +209,7 @@ function serve(settings: WorkspaceSettings, { saved, regenerated, roleChanged, r
           restrictChannelMentions: changed?.restrictChannelMentions ?? account.restrictChannelMentions,
           restrictEveryoneMention: changed?.restrictEveryoneMention ?? account.restrictEveryoneMention,
           warnBeforeNotifying: changed?.warnBeforeNotifying ?? account.warnBeforeNotifying,
+          joinMessages: changed?.joinMessages ?? account.joinMessages,
           huddleCameras: changed?.huddleCameras ?? account.huddleCameras,
           huddleScreens: changed?.huddleScreens ?? account.huddleScreens,
           huddleVideo,
@@ -237,6 +238,11 @@ function serve(settings: WorkspaceSettings, { saved, regenerated, roleChanged, r
       case "PUT /api/account/resend_api_key":
         email = { ...email, provider: "resend", resendKey: "saved" };
         return Response.json(email);
+      case "DELETE /api/account/resend_api_key":
+        email = { ...email, provider: email.cloudflare ? "cloudflare" : null, resendKey: null };
+        return Response.json(email);
+      case "POST /api/account/sending_domain_checks":
+        return Response.json({ onboarded: true });
       case "POST /api/account/test_email":
         return Response.json({ to: "ada@example.com" });
       case "PUT /api/account/turnstile_keys":
@@ -265,6 +271,7 @@ function serve(settings: WorkspaceSettings, { saved, regenerated, roleChanged, r
           webTools: [],
           instructions: assistant?.instructions ?? "",
           promptTemplate: assistant?.promptTemplate ?? null,
+          welcomes: assistant?.welcomes ?? true,
           avatarUrl: assistant?.avatarUrl ?? EMBER_FLAME,
           avatar: assistant?.avatar ?? false,
         };
@@ -448,6 +455,7 @@ describe("Community settings page", () => {
   const rooms = () => screen.queryByRole("region", { name: "Room order and permissions" });
   const membership = () => screen.queryByRole("region", { name: "Membership" });
   const domain = () => screen.queryByRole("region", { name: "Domain settings" });
+  const email = () => screen.queryByRole("region", { name: "Email" });
   const assistant = () => screen.queryByRole("region", { name: "AI assistant" });
   const huddles = () => screen.queryByRole("region", { name: "Huddles" });
 
@@ -484,8 +492,14 @@ describe("Community settings page", () => {
     expect(screen.getByRole("heading", { level: 1, name: "Domain settings" })).toBeInTheDocument();
     expect(screen.getByText("Choose the address people open your community at.")).toBeInTheDocument();
 
-    act(() => navigate(workspaceSectionPath("assistant-settings")));
+    act(() => navigate(workspaceSectionPath("email-settings")));
     expect(domain()).not.toBeInTheDocument();
+    expect(email()).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 1, name: "Email" })).toBeInTheDocument();
+    expect(screen.getByText("Choose how Ember sends invitations, join links, and sign-in codes.")).toBeInTheDocument();
+
+    act(() => navigate(workspaceSectionPath("assistant-settings")));
+    expect(email()).not.toBeInTheDocument();
     expect(assistant()).toBeInTheDocument();
     expect(screen.getByRole("heading", { level: 1, name: "AI assistant" })).toBeInTheDocument();
     expect(screen.getByText("Add AI agents people can ask in the chat.")).toBeInTheDocument();
@@ -990,7 +1004,7 @@ describe("Workspace logo", () => {
   it("shows administrators Ember's stock icon above the workspace's name, to change with a logo", async () => {
     showPage();
     await nameField();
-    expect(logo()).toHaveAttribute("src", "/logos/app-icon.png");
+    expect(logo()).toHaveAttribute("src", "/logos/stock-logo.png");
     expect(picker()).toBeEnabled();
     expect(picker()).toHaveAttribute("type", "file");
     expect(picker()).toHaveAttribute("accept", "image/*");
@@ -1034,7 +1048,7 @@ describe("Workspace logo", () => {
     await user.click(removeButton()!);
 
     await waitFor(() => expect(removeButton()).toBeNull());
-    expect(logo()).toHaveAttribute("src", "/logos/app-icon.png");
+    expect(logo()).toHaveAttribute("src", "/logos/stock-logo.png");
     expect(fetch).toHaveBeenCalledWith(LOGO_PATH, expect.objectContaining({ method: "DELETE" }));
     expect(onAccountChanged).toHaveBeenLastCalledWith(asAdministrator.account);
     expect(screen.queryByRole("alert")).toBeNull();
@@ -1049,7 +1063,7 @@ describe("Workspace logo", () => {
 
     expect(await screen.findByRole("alert")).toHaveTextContent(LOGO_TOO_LARGE);
     expect(uploads()).toEqual([]);
-    expect(logo()).toHaveAttribute("src", "/logos/app-icon.png");
+    expect(logo()).toHaveAttribute("src", "/logos/stock-logo.png");
   });
 
   it("says why a logo couldn't be saved, showing the logo as it was", async () => {
@@ -1082,7 +1096,7 @@ describe("Workspace logo", () => {
     expect(screen.queryByRole("button", { name: "Remove icon" })).toBeNull();
 
     act(() => workspaceSays(asMember.account));
-    expect(screen.getByRole("img", { name: "Account logo" })).toHaveAttribute("src", "/logos/app-icon.png");
+    expect(screen.getByRole("img", { name: "Account logo" })).toHaveAttribute("src", "/logos/stock-logo.png");
   });
 });
 
@@ -1108,6 +1122,30 @@ describe("Warn before notifying a room of six or more", () => {
       { name: "Analytical Engines", tagline: "", settings: { warnBeforeNotifying: true } },
     ]);
     expect(warn).toBeChecked();
+  });
+});
+
+describe("Show a message when people join rooms", () => {
+  it("lets an administrator turn off join lines in open rooms of more than 20 people, as Slack's switch does, and on again, saved by Save changes", async () => {
+    const { onAccountChanged, user } = showPage();
+    const joins = await screen.findByRole("switch", { name: "Show a message when people join rooms" });
+    expect(joins).toBeChecked();
+    expect(joins).toHaveAccessibleDescription("Post a line in each room as someone joins it. When it's off, only private rooms and rooms of 20 people or fewer do.");
+
+    await user.click(joins);
+    expect(saved()).toEqual([]);
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    await waitFor(() => expect(onAccountChanged).toHaveBeenLastCalledWith({ ...asAdministrator.account, joinMessages: false }));
+    expect(joins).not.toBeChecked();
+
+    await user.click(joins);
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    await waitFor(() => expect(onAccountChanged).toHaveBeenLastCalledWith(asAdministrator.account));
+    expect(saved()).toEqual([
+      { name: "Analytical Engines", tagline: "", settings: { joinMessages: false } },
+      { name: "Analytical Engines", tagline: "", settings: { joinMessages: true } },
+    ]);
+    expect(joins).toBeChecked();
   });
 });
 
@@ -1507,7 +1545,7 @@ describe("Sign in with Memberful", () => {
     expect(await memberfulSwitch()).toHaveAccessibleDescription(
       `Members of ${SITE} join and sign in with their Memberful account. They sign in on Ember's own sign-in page with a code it emails them, or on Memberful's. Turned off, it lets nobody new join, but those who did keep signing in with it. A member whose membership lapses is signed out until it's renewed.`,
     );
-    expect(within(memberfulCard()).queryByRole("button", { name: "Set up email" })).not.toBeInTheDocument();
+    expect(within(memberfulCard()).queryByRole("link", { name: "Set up email" })).not.toBeInTheDocument();
   });
 
   it("offers Set up email beside Change keys until Ember can send email, after which members sign in with a code it emails them", async () => {
@@ -1515,26 +1553,33 @@ describe("Sign in with Memberful", () => {
     const { user } = showPage();
     const on = await memberfulSwitch();
     expect(on).toHaveAccessibleDescription(LETS_MEMBERS_IN);
-    expect(within(memberfulCard()).getAllByRole("button").map((button) => button.textContent)).toEqual(["Change keys", "Set up email"]);
+    expect(within(memberfulCard()).getAllByRole("button").map((button) => button.textContent)).toEqual(["Change keys"]);
+    const setUpEmail = within(memberfulCard()).getByRole("link", { name: "Set up email" });
+    expect(setUpEmail).toHaveAttribute("href", workspaceSectionPath("email-settings"));
 
-    await user.click(within(memberfulCard()).getByRole("button", { name: "Set up email" }));
-    await user.click(await screen.findByRole("radio", { name: "Cloudflare Email Service" }));
-    await user.click(screen.getByRole("button", { name: "Continue" }));
-    await user.click(await screen.findByRole("button", { name: "Continue" }));
-    await user.type(await screen.findByRole("textbox", { name: "From" }), "Ember <ember@example.com>{Enter}");
-    await user.click(await screen.findByRole("button", { name: "Done" }));
+    await user.click(setUpEmail);
+    expect(location.hash).toBe("#email-settings");
+    const emailPanel = screen.getByRole("region", { name: "Email" });
+    await user.click(within(emailPanel).getByRole("radio", { name: "Cloudflare Email Service" }));
+    await user.type(within(emailPanel).getByRole("textbox", { name: "From" }), "Ember <ember@example.com>");
+    await user.click(within(emailPanel).getByRole("button", { name: "Save changes" }));
+    await screen.findByText(CHANGES_SAVED);
     expect(saved()).toEqual([{ emailFrom: "Ember <ember@example.com>" }]);
+
+    act(() => navigate(workspaceSectionPath("membership-settings")));
     expect(on).toHaveAccessibleDescription(
       `Members of ${SITE} join and sign in with their Memberful account. They sign in on Ember's own sign-in page with a code it emails them, or on Memberful's. Turned off, it lets nobody new join, but those who did keep signing in with it. A member whose membership lapses is signed out until it's renewed.`,
     );
     expect(within(memberfulCard()).getAllByRole("button").map((button) => button.textContent)).toEqual(["Change keys"]);
+    expect(within(memberfulCard()).queryByRole("link", { name: "Set up email" })).not.toBeInTheDocument();
   });
 
   it("offers Set up email alone while the deployment's secrets give the keys and take webhooks, and Ember can't send email", async () => {
     serve(withMemberful({ ...withKeys, memberfulKeys: "secret" }));
     showPage();
     expect(await memberfulSwitch()).toHaveAccessibleDescription(LETS_MEMBERS_IN);
-    expect(within(memberfulCard()).getAllByRole("button").map((button) => button.textContent)).toEqual(["Set up email"]);
+    expect(within(memberfulCard()).queryByRole("button")).not.toBeInTheDocument();
+    expect(within(memberfulCard()).getByRole("link", { name: "Set up email" })).toHaveAttribute("href", workspaceSectionPath("email-settings"));
   });
 
   it("says the deployment's secrets give the keys, with nothing to set up, and how to hear Memberful's webhooks while they lack what that takes", async () => {
@@ -1647,12 +1692,12 @@ describe("Ways to join", () => {
     const link = await way("Join link");
     expect(link).toBeChecked();
     expect(link).toHaveAccessibleDescription("Anyone with the link can create an account.");
-    // Ember emails its links, so until it can send email, turning it on sets that up first.
+    // Ember emails its links, so until it can send email, its switch stays off and links to Email in Admin.
     const emailDomain = await way("Email domain");
     expect(emailDomain).not.toBeChecked();
-    expect(emailDomain).toBeEnabled();
+    expect(emailDomain).toBeDisabled();
     expect(emailDomain).toHaveAccessibleDescription(
-      "People with an email address at your domains join with a link Ember emails them. Ember can't send email yet, so turning this on sets that up first.",
+      "People with an email address at your domains join with a link Ember emails them. Set up email first to turn this on.",
     );
     expect(await way("Memberful")).not.toBeChecked();
     const sso = await way("Single sign-on");
@@ -1980,71 +2025,61 @@ describe("Join with an email domain", () => {
     expect(screen.queryByText(CHANGES_SAVED)).not.toBeInTheDocument();
   });
 
-  it("says when it's on but Ember can email nobody a link until email is set up, with Set up email, and can still be turned off", async () => {
+  it("says when it's on but Ember can email nobody a link until email is set up, with a link to Email, and can still be turned off", async () => {
     serve(letsIn(["example.org"], asAdministrator));
     const { user } = showPage();
     const toggle = await emailDomain();
     expect(toggle).toBeChecked();
     expect(toggle).toBeEnabled();
     expect(toggle).toHaveAccessibleDescription("It's on, but Ember can't send email, so nobody gets a link to join with until email is set up.");
-    await user.click(within(card()).getByRole("button", { name: "Set up email" }));
-    expect(await screen.findByRole("dialog", { name: "Set up email" })).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(within(card()).getByRole("link", { name: "Set up email" })).toHaveAttribute("href", workspaceSectionPath("email-settings"));
 
     await user.click(toggle);
     await waitFor(() => expect(saved()).toEqual([{ settings: { emailDomainSignUp: false } }]));
-    expect(within(card()).queryByRole("button", { name: "Set up email" })).not.toBeInTheDocument();
+    expect(toggle).not.toBeChecked();
+    expect(toggle).toBeDisabled();
+    expect(toggle).toHaveAccessibleDescription("People with an email address at your domains join with a link Ember emails them. Set up email first to turn this on.");
+    expect(within(card()).getByRole("link", { name: "Set up email" })).toHaveAttribute("href", workspaceSectionPath("email-settings"));
   });
 
-  /** Sets up email with Resend in Set up email, from `from`, as an administrator does. */
-  async function setUpResend(user: ReturnType<typeof userEvent.setup>, from = "Ember <ember@example.com>") {
-    await user.click(await screen.findByRole("radio", { name: "Resend" }));
-    await user.click(screen.getByRole("button", { name: "Continue" }));
-    await user.type(await screen.findByRole("textbox", { name: "API key" }), "re_123{Enter}");
-    await user.type(await screen.findByRole("textbox", { name: "From" }), `${from}{Enter}`);
-    await user.click(await screen.findByRole("button", { name: "Done" }));
-  }
-
-  it("sets up email as it's turned on before Ember can send any, then opens its list", async () => {
+  it("disables its switch and links to the Email tab until Ember can send email, then lets the administrator turn it on", async () => {
     const { user } = showPage();
     const toggle = await emailDomain();
-    await user.click(toggle);
-    expect(await screen.findByRole("dialog", { name: "Set up email" })).toBeInTheDocument();
     expect(toggle).not.toBeChecked();
-    await setUpResend(user);
+    expect(toggle).toBeDisabled();
+    expect(toggle).toHaveAccessibleDescription("People with an email address at your domains join with a link Ember emails them. Set up email first to turn this on.");
 
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-    expect(toggle).toBeChecked();
+    await user.click(within(card()).getByRole("link", { name: "Set up email" }));
+    expect(location.hash).toBe("#email-settings");
+    const emailPanel = screen.getByRole("region", { name: "Email" });
+    await user.click(within(emailPanel).getByRole("radio", { name: "Resend" }));
+    await user.type(within(emailPanel).getByRole("textbox", { name: "API key" }), "re_123");
+    await user.type(within(emailPanel).getByRole("textbox", { name: "From" }), "Ember <ember@example.com>");
+    await user.click(within(emailPanel).getByRole("button", { name: "Save changes" }));
+    await screen.findByText(CHANGES_SAVED);
+    expect(emailPanel).toHaveTextContent("Ember sends email from Ember <ember@example.com> with Resend.");
+
+    act(() => navigate(workspaceSectionPath("membership-settings")));
+    expect(toggle).toBeEnabled();
     expect(toggle).toHaveAccessibleDescription("People with an email address at your domains join with a link Ember emails them.");
+    expect(within(card()).queryByRole("link", { name: "Set up email" })).not.toBeInTheDocument();
+
+    await user.click(toggle);
+    expect(toggle).toBeChecked();
     expect(domainField()).toBeInTheDocument();
     expect(saveButton()).toHaveAccessibleName("Save and turn on");
     expect(saved()).toEqual([{ emailFrom: "Ember <ember@example.com>" }]);
-    expect(screen.getByRole("region", { name: "Email" })).toHaveTextContent("Ember sends email from Ember <ember@example.com> with Resend.");
-  });
 
-  it("turns on with the domains it kept once email is set up", async () => {
-    serve({ ...asAdministrator, emailDomains: ["example.org"] });
-    const { onAccountChanged, user } = showPage();
-    await user.click(await emailDomain());
-    await setUpResend(user);
-    await waitFor(() => expect(onAccountChanged).toHaveBeenLastCalledWith({ ...asAdministrator.account, emailDomainSignUp: true, emailDomains: ["example.org"] }));
-    expect(saved()).toEqual([{ emailFrom: "Ember <ember@example.com>" }, { settings: { emailDomainSignUp: true } }]);
-    expect(domainsListed()).toEqual(["example.org"]);
-  });
+    // Stopping email while adding the first domain closes the editor instead of leaving the switch checked and disabled.
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    act(() => navigate(workspaceSectionPath("email-settings")));
+    await user.click(within(emailPanel).getByRole("button", { name: "Stop sending email" }));
+    await waitFor(() => expect(within(emailPanel).queryByRole("button", { name: "Stop sending email" })).not.toBeInTheDocument());
 
-  it("stays off when Set up email closes before Ember can send email", async () => {
-    const { user } = showPage();
-    const toggle = await emailDomain();
-    await user.click(toggle);
-    await user.click(await screen.findByRole("radio", { name: "Resend" }));
-    await user.click(screen.getByRole("button", { name: "Continue" }));
-    await user.type(await screen.findByRole("textbox", { name: "API key" }), "re_123{Enter}");
-    await screen.findByRole("dialog", { name: "Choose the From address" });
-    await user.click(screen.getByRole("button", { name: "Close" }));
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    act(() => navigate(workspaceSectionPath("membership-settings")));
     expect(toggle).not.toBeChecked();
+    expect(toggle).toBeDisabled();
     expect(within(card()).queryByRole("textbox", { name: "Add a domain" })).not.toBeInTheDocument();
-    expect(saved()).toEqual([]);
   });
 
   it.each([
@@ -2170,29 +2205,34 @@ describe("Blocked words", () => {
 });
 
 describe("Sending email", () => {
-  showingSection("membership-settings");
+  showingSection("email-settings");
 
-  it("gives administrators the Email card after Who can join, whose Set up email shows what it set up", async () => {
+  it("gives administrators email settings directly on the Email tab, without an Email card in Membership", async () => {
     const { user } = showPage();
     const email = await screen.findByRole("region", { name: "Email" });
-    const following = (a: Element, b: Element) => (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
-    expect(following(screen.getByRole("region", { name: "Who can join" }), email)).toBe(true);
     expect(email).toHaveTextContent("Ember can't send email yet, so it can't email invitations, the links people at your email domains join with, or codes to reset a forgotten password or sign in.");
 
-    await user.click(within(email).getByRole("button", { name: "Set up email" }));
-    await user.click(await screen.findByRole("radio", { name: "Cloudflare Email Service" }));
-    await user.click(screen.getByRole("button", { name: "Continue" }));
-    await user.click(await screen.findByRole("button", { name: "Continue" }));
-    await user.type(await screen.findByRole("textbox", { name: "From" }), "Ember <ember@example.com>{Enter}");
-    await user.click(await screen.findByRole("button", { name: "Done" }));
+    await user.click(within(email).getByRole("radio", { name: "Resend" }));
+    await user.type(within(email).getByRole("textbox", { name: "API key" }), "re_123");
+    await user.type(within(email).getByRole("textbox", { name: "From" }), "Ember <ember@example.com>");
+    await user.click(within(email).getByRole("button", { name: "Save changes" }));
+    expect(await screen.findByText(CHANGES_SAVED)).toBeInTheDocument();
     expect(saved()).toEqual([{ emailFrom: "Ember <ember@example.com>" }]);
-    expect(email).toHaveTextContent("Ember sends email from Ember <ember@example.com> with Cloudflare Email Service.");
+    expect(email).toHaveTextContent("Ember sends email from Ember <ember@example.com> with Resend.");
     expect(within(email).getByRole("button", { name: "Send me a test email" })).toBeEnabled();
-    // Nothing else changed, so Who can join stays as it was.
-    expect(await screen.findByRole("switch", { name: "Email domain" })).not.toBeChecked();
 
-    await user.click(within(email).getByRole("button", { name: "Change" }));
-    expect(await screen.findByRole("radio", { name: "Cloudflare Email Service" })).toBeChecked();
+    // Changing From directly works without re-entering the saved Resend API key.
+    const from = within(email).getByRole("textbox", { name: "From" });
+    await user.clear(from);
+    await user.type(from, "Ember <chat@example.com>");
+    await user.click(within(email).getByRole("button", { name: "Save changes" }));
+    await waitFor(() => expect(saved()).toEqual([{ emailFrom: "Ember <ember@example.com>" }, { emailFrom: "Ember <chat@example.com>" }]));
+    expect(email).toHaveTextContent("Ember sends email from Ember <chat@example.com> with Resend.");
+
+    // Membership has no Email card, and Who can join stays as it was.
+    act(() => navigate(workspaceSectionPath("membership-settings")));
+    expect(screen.queryByRole("region", { name: "Sending email" })).not.toBeInTheDocument();
+    expect(screen.getByRole("switch", { name: "Email domain" })).not.toBeChecked();
   });
 
   it("stops sending email once the administrator confirms Stop sending email, as Invite by email and Email domain then say", async () => {
@@ -2206,20 +2246,22 @@ describe("Sending email", () => {
     const { user } = showPage();
     const email = await screen.findByRole("region", { name: "Email" });
     await user.click(within(email).getByRole("button", { name: "Stop sending email" }));
-    expect(await within(email).findByRole("button", { name: "Set up email" })).toBeInTheDocument();
+    await waitFor(() => expect(within(email).queryByRole("button", { name: "Stop sending email" })).not.toBeInTheDocument());
     expect(saved()).toEqual([{ emailFrom: null }]);
     expect(email).toHaveTextContent("Ember can't send email yet, so it can't email invitations, the links people at your email domains join with, or codes to reset a forgotten password or sign in.");
+
+    act(() => navigate(workspaceSectionPath("membership-settings")));
     expect(within(screen.getByRole("region", { name: "Invite by email" })).getByRole("button", { name: "Create invite links" })).toBeInTheDocument();
     expect(screen.getByRole("switch", { name: "Email domain" })).toHaveAccessibleDescription(
       "It's on, but Ember can't send email, so nobody gets a link to join with until email is set up.",
     );
   });
 
-  it("shows members no Email card", async () => {
+  it("tells members community admins manage email", async () => {
     serve({ ...asMember, email: { provider: "cloudflare", resendKey: null, cloudflare: true, from: "Ember <ember@example.com>" } });
     showPage(asLinus);
-    expect(await joinLink()).toBeInTheDocument();
-    expect(screen.queryByRole("region", { name: "Email" })).not.toBeInTheDocument();
+    expect(await screen.findByText("Community admins manage email.")).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Sending email" })).not.toBeInTheDocument();
   });
 });
 
@@ -2230,11 +2272,11 @@ describe("Check that people are people with Cloudflare Turnstile", () => {
   /** Workspace settings for administrators while Open lets anyone sign up, with Turnstile's keys from `turnstile`. */
   const open = (turnstile: WorkspaceSettings["turnstile"]): WorkspaceSettings => ({ ...asAdministrator, account: { ...asAdministrator.account, openSignUp: true }, turnstile });
 
-  it("gives administrators the Turnstile card after Email, whose switch sets up Turnstile, lifting the limits Who can join says", async () => {
+  it("gives administrators the Turnstile card after Invite by email, whose switch sets up Turnstile, lifting the limits Who can join says", async () => {
     serve(open(null));
     const { user } = showPage();
     const turnstile = await screen.findByRole("region", { name: "Turnstile" });
-    expect(following(screen.getByRole("region", { name: "Email" }), turnstile)).toBe(true);
+    expect(following(screen.getByRole("region", { name: "Invite by email" }), turnstile)).toBe(true);
     const openCard = screen.getByRole("region", { name: "Open" });
     expect(openCard).toHaveTextContent("Setting up Turnstile lifts these limits.");
 
@@ -2287,6 +2329,7 @@ describe("Ember AI", () => {
     webTools: [],
     instructions: "",
     promptTemplate: null,
+    welcomes: true,
     avatarUrl: EMBER_FLAME,
     avatar: false,
   };
@@ -2652,12 +2695,12 @@ describe("Invite people by email", () => {
 
   const following = (a: Element, b: Element) => (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
 
-  it("gives administrators Invite by email between Who can join and Email, with the invitations waiting, which it adds to", async () => {
+  it("gives administrators Invite by email between Who can join and Turnstile, with the invitations waiting, which it adds to", async () => {
     serve({ ...asAdministrator, invitations: [invitationTo("ann@example.com")] });
     const { user } = showPage();
     const invite = await screen.findByRole("region", { name: "Invite by email" });
     expect(following(screen.getByRole("region", { name: "Who can join" }), invite)).toBe(true);
-    expect(following(invite, screen.getByRole("region", { name: "Email" }))).toBe(true);
+    expect(following(invite, screen.getByRole("region", { name: "Turnstile" }))).toBe(true);
     expect(within(invite).getByRole("region", { name: "Pending invitations" })).toHaveTextContent("ann@example.com");
 
     // Without a From address, Ember can't email them.
@@ -2672,16 +2715,21 @@ describe("Invite people by email", () => {
     showPage();
     const invite = await screen.findByRole("region", { name: "Invite by email" });
     expect(within(invite).getByRole("button", { name: "Send invitations" })).toBeInTheDocument();
-    expect(within(invite).queryByRole("button", { name: "Set up email" })).not.toBeInTheDocument();
+    expect(within(invite).queryByRole("link", { name: "Set up email" })).not.toBeInTheDocument();
   });
 
-  it("sets up email from Invite by email, which then emails invitations", async () => {
+  it("links to the Email tab from Invite by email, after which it emails invitations", async () => {
     serve({ ...asAdministrator, email: { provider: "resend", resendKey: "secret", cloudflare: true, from: null } });
     const { user } = showPage();
     const invite = await screen.findByRole("region", { name: "Invite by email" });
-    await user.click(within(invite).getByRole("button", { name: "Set up email" }));
-    await user.type(await screen.findByRole("textbox", { name: "From" }), "Ember <ember@example.com>{Enter}");
-    await user.click(await screen.findByRole("button", { name: "Done" }));
+    await user.click(within(invite).getByRole("link", { name: "Set up email" }));
+    expect(location.hash).toBe("#email-settings");
+    const emailPanel = screen.getByRole("region", { name: "Email" });
+    await user.type(within(emailPanel).getByRole("textbox", { name: "From" }), "Ember <ember@example.com>");
+    await user.click(within(emailPanel).getByRole("button", { name: "Save changes" }));
+    await screen.findByText(CHANGES_SAVED);
+
+    act(() => navigate(workspaceSectionPath("membership-settings")));
     expect(within(invite).getByRole("button", { name: "Send invitations" })).toBeInTheDocument();
   });
 

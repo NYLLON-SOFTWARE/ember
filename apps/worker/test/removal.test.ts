@@ -148,7 +148,7 @@ describe("Remove someone from the workspace", () => {
 
     await remove(administrator, member.user.id);
     expect(await roomsOf(member.user.id)).toEqual([dm, group, own].sort());
-    expect(await roomSql(lobby, "SELECT id FROM messages WHERE creator_id = ?", member.user.id)).toEqual([{ id: message.id }]);
+    expect(await roomSql(lobby, "SELECT id FROM messages WHERE room_id = ? AND creator_id = ?", lobby, member.user.id)).toEqual([{ id: message.id }]);
     expect((await connect(lobby, administrator)).welcome.messages).toContainEqual(expect.objectContaining({ id: message.id, body: message.body }));
   });
 

@@ -14,7 +14,7 @@ const RELEASE = path.join(import.meta.dirname, "..", "release");
 /** Each chip's app, by electron-builder's name for the chip. */
 const APPS: Record<string, string> = Object.fromEntries(Object.entries(CHIPS).map(([arch, { app }]) => [arch, path.join(RELEASE, app)]));
 /** Add Site's page, as add-site-window.ts opens it, with the title it has once it's loaded. */
-const ADD_SITE = { url: "ember-app://pages/add-site.html", title: "Add a Site" };
+const ADD_SITE = { url: "ember-app://pages/add-site.html", title: "Add a Server" };
 /** How long the app may take to show Add Site: a first start waits on macOS checking the new app. */
 const START_TIME = 90_000;
 

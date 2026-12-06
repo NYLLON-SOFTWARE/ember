@@ -1,3 +1,5 @@
+import { timingSafeEqual } from "./runtime";
+
 // The secrets a person hands Ember from outside, each 32 random bytes as hex (`openssl rand -hex 32`):
 // EMBER_SETUP_TOKEN, which the deploy's setup link carries (setup.ts), and EMBER_RECOVERY_TOKEN, which
 // apps/worker/scripts/reset-password.ts sends (recovery.ts). Each arrives as a request's bearer token
@@ -24,5 +26,5 @@ const sha256 = (text: string) => crypto.subtle.digest("SHA-256", encoder.encode(
 /** Whether `given` is `token`, compared by SHA-256 so the comparison takes the same time whatever `given` is. */
 export async function isToken(given: string, token: string): Promise<boolean> {
   const [expected, actual] = await Promise.all([sha256(token), sha256(given)]);
-  return crypto.subtle.timingSafeEqual(expected, actual);
+  return timingSafeEqual(expected, actual);
 }

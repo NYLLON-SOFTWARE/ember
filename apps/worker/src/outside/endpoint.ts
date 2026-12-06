@@ -1,4 +1,4 @@
-import { DurableObject } from "cloudflare:workers";
+import { DurableObject } from "../runtime";
 import { createMcpHandler, McpServer } from "@modelcontextprotocol/server";
 import type { Env } from "../env";
 import { VERSION } from "../version";

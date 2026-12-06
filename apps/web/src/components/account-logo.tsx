@@ -1,7 +1,7 @@
 import { cn } from "@/lib/utils";
 
-/** Ember's stock app icon, which `/account/logo` serves while the workspace has no logo. */
-export const STOCK_LOGO = "/logos/app-icon.png";
+/** Ember's flame on transparent, shown in workspace settings while the workspace has no logo. */
+export const STOCK_LOGO = "/logos/stock-logo.png";
 
 /**
  * The workspace's logo at `src`, as "Account logo", square and rounded by half its font size, as

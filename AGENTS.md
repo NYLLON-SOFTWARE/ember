@@ -32,7 +32,8 @@ Slack-like chat on Cloudflare Workers and Durable Objects. See `docs/development
   its Mac app, signed and notarized, is published, to Ember's downloads (NYLLON LLC's R2 bucket), by
   the Desktop workflow when it's run to: never attach its builds to a release, nor publish a release
   of it on this repository's Releases page, which every copy reads as Ember's
-  (`docs/development.md#releasing`).
+  (`docs/development.md#releasing`). A run signs it only once a reviewer of the `desktop-signing`
+  environment approves the run, which is theirs alone to do: never approve one.
 - `pnpm perf` load-tests the Worker and the web app (`perf/README.md`). When a change touches
   broadcasts, presence, storage queries or the message timeline, run `pnpm perf --quick` before and
   after it and check the two with `pnpm perf compare`.

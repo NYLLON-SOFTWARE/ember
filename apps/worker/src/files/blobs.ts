@@ -245,6 +245,17 @@ export class Blobs {
     return { ...blob, parts };
   }
 
+  /** Records a direct-to-storage multipart upload id on `uploaderId`'s unfinished upload `id`. */
+  async setMultipartUpload(id: string, uploaderId: UserId, multipartUploadId: string): Promise<void> {
+    await this.db.run(
+      `UPDATE blobs SET multipart_upload_id = ? WHERE room_id = ? AND id = ? AND uploader_id = ? AND completed_at IS NULL AND deleted_at IS NULL`,
+      multipartUploadId,
+      this.roomId,
+      id,
+      uploaderId,
+    );
+  }
+
   /**
    * What records that R2 has all of file `id`, at `completedAt`, and that it's posted as message
    * `messageId`, for the batch that stores the message, with what its one part identified it as, for a

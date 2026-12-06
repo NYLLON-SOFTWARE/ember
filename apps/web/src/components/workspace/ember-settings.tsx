@@ -99,6 +99,9 @@ export function webSearchOn(webTools: WebTool[], models: readonly AssistantModel
 /** What the page says while the model called `name` searches the web for Search the web's test question. */
 export const searchingWith = (name: string) => `Asking ${name} something it has to search the web for…`;
 
+/** What the page says of Welcome new members. */
+export const WELCOMES_EXPLAINED = "When someone joins, @ember welcomes them in general, mentioning them so everyone can say hello.";
+
 /** What the page says of @ember's avatar while it's Ember's flame. */
 export const AVATAR_EXPLAINED = "Everyone sees it beside @ember's answers. Choose a picture of your own in place of Ember's flame.";
 
@@ -380,6 +383,11 @@ export function EmberSettings({ me, assistant, onSetUp, onStopped, onChanged, on
         onAdd={() => setAdding(true)}
       />
       <WebSearch assistant={assistant} turning={turningWeb} test={webTest} disabled={busy} onTurn={turnWebSearch} onSetUp={setUp} />
+      <Welcomes
+        on={assistant.welcomes}
+        disabled={busy}
+        onTurn={(welcomes) => saveShown(assistant, { ...assistant, welcomes }, () => changeAssistantSettings({ welcomes }))}
+      />
       <div className="flex flex-col gap-3 border-t pt-4">
         <div>
           <h3 className="text-sm font-semibold">Limits</h3>
@@ -670,6 +678,23 @@ function WebSearch({
       <p role="status" className={cn(NOTE, "mt-2 wrap-anywhere empty:mt-0", test !== null && test !== "searching" && ("found" in test ? "text-positive" : "refusal" in test && "text-negative"))}>
         {test === "searching" ? searchingWith(name) : test !== null && ("found" in test ? `It searched the web and said: ${test.found}` : "refusal" in test ? test.refusal : test.off)}
       </p>
+    </div>
+  );
+}
+
+/** Welcome new members: whether @ember welcomes each person who joins, `on`, and its switch, which saves at once. */
+function Welcomes({ on, disabled, onTurn }: { on: boolean; disabled: boolean; onTurn: (on: boolean) => void }) {
+  return (
+    <div className="flex items-center gap-x-[1ch] border-t pt-4">
+      <div className="min-w-0 flex-1">
+        <h3 id="welcomes-heading" className="text-sm font-semibold">
+          Welcome new members
+        </h3>
+        <p id="welcomes-description" className={NOTE}>
+          {WELCOMES_EXPLAINED}
+        </p>
+      </div>
+      <Switch checked={on} onCheckedChange={onTurn} disabled={disabled} aria-labelledby="welcomes-heading" aria-describedby="welcomes-description" />
     </div>
   );
 }

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useEffectEvent, useMemo, useRef } from "react";
+import { useCallback, useContext, useEffect, useEffectEvent, useMemo, useRef } from "react";
 import { HISTORY_PAGE_SIZE, MAX_CHECKED_MESSAGES, MESSAGE_TOO_LONG, type Message, type User } from "@ember/protocol";
 import { writtenBody } from "@ember/richtext/dom";
 import { handOver, leftUnsent, takeBack } from "@/lib/outbox";
@@ -7,6 +7,7 @@ import { initialThreadState, threadReducer } from "@/lib/thread-state";
 import { UPLOAD_FAILED, UploadError, uploadFile } from "@/lib/uploads";
 import { useLatestReducer } from "./use-latest-reducer";
 import { isTooLong, messageActionsOf, pendingMessage, previewAdderOf, TYPING_TTL_MS, type RoomFrames } from "./use-room";
+import { ThreadFollowBusContext } from "./use-thread-follows";
 
 /**
  * A thread's live state, the message `parentId` names in `roomId` and its replies, over the room's socket,
@@ -18,6 +19,7 @@ import { isTooLong, messageActionsOf, pendingMessage, previewAdderOf, TYPING_TTL
  */
 export function useThread(roomId: string, frames: RoomFrames, status: ConnectionStatus, offline: boolean, me: User, parentId: string, openedAt?: string) {
   const [state, dispatch, latest] = useLatestReducer(threadReducer, () => initialThreadState({ parentId, replyId: openedAt }));
+  const followBus = useContext(ThreadFollowBusContext);
   const { send } = frames;
   const closed = useRef(false);
   // As the room's timeline takes back what was left unsent there, the thread takes back its replies.
@@ -40,6 +42,16 @@ export function useThread(roomId: string, frames: RoomFrames, status: Connection
     dispatch({ type: "sent", clientMessageIds: queued.map((m) => m.clientMessageId) });
   });
 
+  const followVersion = useRef(0);
+  useEffect(() => {
+    return followBus.listen((change) => {
+      if (change.roomId === roomId && change.threadId === parentId) {
+        followVersion.current++;
+        dispatch({ type: "following", following: change.following });
+      }
+    });
+  }, [followBus, roomId, parentId]);
+
   useEffect(() => {
     closed.current = false;
     const kept = takeBackUnsent();
@@ -52,6 +64,11 @@ export function useThread(roomId: string, frames: RoomFrames, status: Connection
         checkUnconfirmed(frame.messages);
         sendQueued();
       }
+      // Replying re-follows immediately in Slack, so reflect our own stored replies in follow state too.
+      if (frame.type === "message.created" && frame.message.parentId === parentId && frame.message.creator.id === me.id && latest.current.following === false) {
+        dispatch({ type: "following", following: true });
+        followBus.hear({ roomId, threadId: parentId, following: true });
+      }
     });
     // Until the room lets the page in, its welcome opens the thread.
     open();
@@ -61,7 +78,7 @@ export function useThread(roomId: string, frames: RoomFrames, status: Connection
       send({ type: "thread.close", parentId });
       handOver(roomId, leftUnsent(latest.current.replies));
     };
-  }, [frames, send, parentId]);
+  }, [frames, send, parentId, roomId, me.id, followBus]);
 
   // The thread is open once the room has sent it, and away whenever the room is.
   useEffect(() => {
@@ -113,19 +130,24 @@ export function useThread(roomId: string, frames: RoomFrames, status: Connection
       for (const file of files) {
         if (closed.current) return;
         const clientMessageId = crypto.randomUUID();
+        const followGen = followVersion.current;
         const upload = { name: file.name, size: file.size, percent: 0 };
         dispatch({ type: "pending", message: { ...pendingReply(clientMessageId, "", file.name, [], alsoSend), upload } });
         try {
           const thread = { parentId, alsoSend };
           const message = await uploadFile(roomId, file, clientMessageId, (percent) => dispatch({ type: "upload-progress", clientMessageId, percent }), thread);
           dispatch({ type: "uploaded", message });
+          if (followVersion.current === followGen && latest.current.following === false) {
+            dispatch({ type: "following", following: true });
+            followBus.hear({ roomId, threadId: parentId, following: true });
+          }
         } catch (error) {
           dispatch({ type: "upload-failed", clientMessageId, error: error instanceof UploadError ? error.message : UPLOAD_FAILED });
           send({ type: "message.check", clientMessageIds: [clientMessageId] });
         }
       }
     },
-    [roomId, parentId, send, pendingReply],
+    [roomId, parentId, send, pendingReply, followBus, latest],
   );
 
   const loadOlder = useCallback(() => {
@@ -151,6 +173,7 @@ export function useThread(roomId: string, frames: RoomFrames, status: Connection
   const messageActions = useMemo(() => messageActionsOf(frames, warn), [frames, warn]);
   const dismissNotice = useCallback(() => dispatch({ type: "dismiss-notice" }), []);
   const givenBack = useCallback((clientMessageId: string, taken: boolean) => dispatch({ type: "given-back", clientMessageId, taken }), []);
+  const setFollowing = useCallback((following: boolean) => dispatch({ type: "following", following }), []);
 
-  return { state, postReply, postFiles, loadOlder, jump, messageActions, dismissNotice, givenBack };
+  return { state, postReply, postFiles, loadOlder, jump, messageActions, dismissNotice, givenBack, setFollowing };
 }

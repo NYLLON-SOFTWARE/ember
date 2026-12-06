@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from "react";
+import { paintBrowser } from "./theme";
 
 // Light / Dark / System, saved per browser and kept in step across tabs and with the device.
 
@@ -31,7 +32,7 @@ const listeners = new Set<() => void>();
 
 /**
  * Shows the page in a choice: the `dark` class the palette follows, the choice in `data-appearance`
- * with the matching `color-scheme`, and the theme color the browser draws around the page.
+ * with the matching `color-scheme`, and the color the browser draws around the page, the theme's in it.
  */
 export function applyAppearance(appearance: Appearance): void {
   const dark = appearance === "dark" || (appearance === "system" && media().matches);
@@ -39,8 +40,8 @@ export function applyAppearance(appearance: Appearance): void {
   html.classList.toggle("dark", dark);
   html.dataset.appearance = appearance;
   html.style.colorScheme = dark ? "dark" : "light";
-  // The page's background, in place of index.html's colors for the system's scheme.
-  for (const meta of document.querySelectorAll<HTMLMetaElement>('meta[name="theme-color"]')) meta.content = dark ? "#171717" : "#ffffff";
+  // In place of index.html's colors for the system's scheme.
+  paintBrowser();
   listeners.forEach((listener) => listener());
 }
 

@@ -5,11 +5,12 @@ import { cn } from "@/lib/utils";
 import { ShortcutTooltip } from "./shortcut-tooltip";
 
 /**
- * One of the top bar's buttons for going back through pages: a 32px square in muted ink, 44px for
- * fingers, which a pointer highlights, as its menu does while open, faint while it has nowhere to go.
+ * One of the top bar's buttons for going back through pages: a 26px square in muted ink, as Slack's,
+ * 44px for fingers, which a pointer highlights, as its menu does while open, faint while it has nowhere
+ * to go.
  */
 export const HISTORY_BUTTON =
-  "grid size-8 shrink-0 place-items-center rounded-lg text-muted-foreground hover:bg-hover hover:text-foreground disabled:pointer-events-none disabled:opacity-40 data-[state=open]:bg-hover data-[state=open]:text-foreground touch:size-11";
+  "grid size-[26px] shrink-0 place-items-center rounded-[4px] text-muted-foreground hover:bg-hover hover:text-foreground disabled:pointer-events-none disabled:opacity-40 data-[state=open]:bg-hover data-[state=open]:text-foreground touch:size-11";
 
 /**
  * Back and Forward, as Slack's top bar has them, each with the keys the browser takes for it in its

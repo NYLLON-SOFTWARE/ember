@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { huddlePath, HUDDLES_PATH, isAppPage, MAX_ID_LENGTH, pageAfterWelcome, signInReturnPathIn, threadPath, TRANSFER_PATH, transferLink, welcomePath, workspacePageOf, workspacePathIn } from "./index";
+import { huddlePath, HUDDLES_PATH, isAppPage, MAX_ID_LENGTH, pageAfterWelcome, signInReturnPathIn, threadPath, THREADS_PATH, TRANSFER_PATH, transferLink, welcomePath, workspacePageOf, workspacePathIn } from "./index";
 
 // This package is typed without a platform's library.
 declare const URL: object;
@@ -233,6 +233,15 @@ describe("Huddles page", () => {
     expect(workspacePageOf(HUDDLES_PATH)).toEqual({ page: "huddles" });
     expect(isAppPage("/huddles")).toBe(true);
     for (const path of ["/huddles/", "/huddles/new", "/huddle"]) expect(workspacePageOf(path), path).toBeNull();
+  });
+});
+
+describe("Threads page", () => {
+  it("shows the threads someone follows at `/threads`, and nothing under it", () => {
+    expect(workspacePageOf(THREADS_PATH)).toEqual({ page: "threads" });
+    expect(isAppPage("/threads")).toBe(true);
+    expect(workspacePathIn("/threads", "https://ember.example.com")).toBe("/threads");
+    for (const path of ["/threads/", "/threads/m-1", "/thread"]) expect(workspacePageOf(path), path).toBeNull();
   });
 });
 

@@ -16,6 +16,7 @@ import { useMounted } from "@/hooks/use-mounted";
 import { useReleaseCheck } from "@/hooks/use-release-check";
 import { ReportingContext, type OpenReport, type ReportTarget } from "@/hooks/use-reporting";
 import { useSidebar } from "@/hooks/use-sidebar";
+import { ThreadFollowBusContext } from "@/hooks/use-thread-follows";
 import { agentsToAsk, canAsk } from "@/lib/agents";
 import { answerHuddleInvitation, ApiError, changeBlock, dismissInvitation, isSignedOut, startDirect } from "@/lib/api";
 import { desktopApp } from "@/lib/desktop-app";
@@ -23,7 +24,7 @@ import { invitationsReducer, NO_INVITATIONS } from "@/lib/huddle-invitations";
 import { hasHuddles } from "@/lib/huddle-people";
 import { hearHuddle, hearSounds, leaveHuddle, muteHuddle, OPEN_HUDDLE, openHuddle, sendVideoAt, shareHuddleScreen, showHuddleCamera } from "@/lib/huddle-store";
 import { whenIdle } from "@/lib/idle";
-import { opensFind, opensShortcuts, togglesHuddle, togglesMute } from "@/lib/keyboard";
+import { opensFind, opensShortcuts, opensThreads, togglesHuddle, togglesMute } from "@/lib/keyboard";
 import { lastRoomVisited } from "@/lib/last-room";
 import { takeMemberfulFlash } from "@/lib/memberful";
 import { takeSsoFlash } from "@/lib/sso";
@@ -31,14 +32,16 @@ import { loadPage } from "@/lib/page";
 import { updateOf } from "@/lib/release-check";
 import { isQuietWelcome, markedUnread } from "@/lib/room-list";
 import { cn } from "@/lib/utils";
-import { afterNavigating, leave, messagePath, navigate, pageMark, roomPath, routeOf, useHash, useRoute, useVisit, type Route } from "@/hooks/use-route";
+import { afterNavigating, leave, messagePath, navigate, pageMark, roomPath, routeOf, THREADS_PATH, useHash, useRoute, useVisit, type Route } from "@/hooks/use-route";
 import { HuddlesContext, joinsNoHuddle, NO_HUDDLES, type Huddles } from "./huddle-button";
 import { readMessagePreviewsAs } from "./message-link-preview";
 import { MovedNotice } from "./moved-notice";
 import { KeyboardShortcutsDialog } from "./keyboard-shortcuts-dialog";
 import { NewDirectDialog, startedWithout } from "./new-direct-dialog";
 import { Notices } from "./notices";
+import { PageGrid } from "./page-grid";
 import { DrawerOpen, PageHeader } from "./page-header";
+import { PersonCardProvider } from "./person-card";
 import { Rail, type RailPage } from "./rail";
 import { RoomView, type RoomViewHandle } from "./room-view";
 import { OpenSearchContext, SearchBox, type SearchBoxOptions } from "./search-box";
@@ -86,6 +89,7 @@ const RARE_PAGES = new Set<Route["page"]>([
   "person",
   "search",
   "huddles",
+  "threads",
 ]);
 
 /**
@@ -98,10 +102,10 @@ export function loadPageAhead(pathname: string): Promise<unknown> {
 
 /**
  * What the rail marks on each page: the logo and Home at home, Home on a room's page, the pages that
- * go on to one and the Huddles page, Search on search, Admin or Workspace on every page of community
- * settings (a room's forms, the bot and agent pages and the Custom CSS page among them), your avatar on
- * your profile, and nothing on a DM's settings or your push subscriptions, whose addresses none of its
- * links have, nor on New direct message's, which goes on to the last room visited at once.
+ * go on to one and the Huddles and Threads pages, Search on search, Admin or Workspace on every page of
+ * community settings (a room's forms, the bot and agent pages and the Custom CSS page among them), your
+ * avatar on your profile, and nothing on a DM's settings or your push subscriptions, whose addresses none
+ * of its links have, nor on New direct message's, which goes on to the last room visited at once.
  */
 const RAIL_PAGES = {
   home: "home",
@@ -128,6 +132,7 @@ const RAIL_PAGES = {
   person: null,
   search: "search",
   huddles: "room",
+  threads: "room",
 } as const satisfies Record<Route["page"], RailPage>;
 
 /** Loads the page shown again, for the Worker to answer it with Campfire's 404 page, as it does for someone nobody is. */
@@ -296,7 +301,21 @@ export function Workspace({ me, workspaceName, onAccountChanged, onSignOut, onDe
   const directory = useDirectory();
   // The invitations into huddles that ring in this tab, as the workspace socket brings them and says they're answered.
   const [invitations, changeInvitations] = useReducer(invitationsReducer, NO_INVITATIONS);
-  const { list, answered, change: changeRooms, refresh, askForRoom, askForHuddleSounds, askForYou, active, huddleChanges, reportsHeard: heard } = useSidebar(me, onSessionChanged, directory, accountHeard, shownRoomGone, changeInvitations);
+  const {
+    list,
+    answered,
+    change: changeRooms,
+    refresh,
+    askForRoom,
+    askForHuddleSounds,
+    askForYou,
+    askForTheme,
+    active,
+    huddleChanges,
+    reportsHeard: heard,
+    threadsHeard,
+    threadFollows,
+  } = useSidebar(me, onSessionChanged, directory, accountHeard, shownRoomGone, changeInvitations);
   const [drawerOpen, setDrawerOpen] = useState(false);
   // New direct message, while it's open, with the link that opened it, which gets focus back, or null
   // when its address did.
@@ -690,6 +709,23 @@ export function Workspace({ me, workspaceName, onAccountChanged, onSignOut, onDe
       return false;
     }
   };
+  // Huddle on someone's card opens the preview of the huddle in the DM with them, which starts it or
+  // joins the one going on, starting the DM where they have none, as Slack's does, and listing it.
+  // Counting the huddles asked for lets the last one win over a slower answer to one before it.
+  const huddlesAskedFor = useRef(0);
+  const huddleWith = async (person: User) => {
+    const answered = askForRoom();
+    const mark = pageMark();
+    const asked = ++huddlesAskedFor.current;
+    try {
+      const room = await startDirect([person.id]);
+      answered({ type: "saved", room });
+      // A page the person has gone to meanwhile stays, as does the preview of a huddle asked for since.
+      if (mounted.current && pageMark() === mark && huddlesAskedFor.current === asked) setHuddlePreview(room.id);
+    } catch (error) {
+      failed(error);
+    }
+  };
   // Following a link in the drawer closes it: one to another page once that page shows, which unsaved
   // changes hold off while they're asked about, and one to the page shown at once. One the browser opens
   // somewhere else, such as in a new tab, leaves this page as it was, so the drawer stays open.
@@ -706,9 +742,12 @@ export function Workspace({ me, workspaceName, onAccountChanged, onSignOut, onDe
     if (event.defaultPrevented && (event.target as Element).closest("a[href]")) afterNavigating(() => setUnreadOnly(false));
   };
   const currentRoomId = room?.id ?? null;
+  const unreadThreads = list?.unreadThreads ?? 0;
+  const threadMentions = list?.threadMentions ?? 0;
+  const badgeUnreadThreads = list?.badgeUnreadThreads ?? 0;
   const activity = {
     on: unreadOnly,
-    unread: (rooms ?? NO_ROOMS).filter((r) => markedUnread(r, currentRoomId)).length,
+    unread: (rooms ?? NO_ROOMS).filter((r) => markedUnread(r, currentRoomId)).length + badgeUnreadThreads,
     onToggle: () => {
       // A page of community settings has no conversations to show, so Activity goes home to them, once
       // unsaved changes let it. Pressed in the drawer, it keeps the drawer open, as it is when
@@ -758,11 +797,19 @@ export function Workspace({ me, workspaceName, onAccountChanged, onSignOut, onDe
     event.preventDefault();
     setShortcutsOpen(true);
   });
+  // Cmd+Shift+T or Ctrl+Shift+T opens Threads, as Slack's does, unless pressed in a dialog.
+  const threadsPressed = useEffectEvent((event: KeyboardEvent) => {
+    if (event.defaultPrevented || !opensThreads(event)) return;
+    if (event.target instanceof Element && event.target.closest("dialog, [role=dialog]")) return;
+    event.preventDefault();
+    if (!event.repeat) navigate(THREADS_PATH);
+  });
   useEffect(() => {
     const listener = (event: KeyboardEvent) => {
       findPressed(event);
       huddleKeyPressed(event);
       shortcutsPressed(event);
+      threadsPressed(event);
     };
     window.addEventListener("keydown", listener);
     return () => window.removeEventListener("keydown", listener);
@@ -811,6 +858,9 @@ export function Workspace({ me, workspaceName, onAccountChanged, onSignOut, onDe
       sections={sections}
       huddles={huddlesOn ? liveHuddles : NO_HUDDLES}
       onHuddles={route.page === "huddles"}
+      unreadThreads={unreadThreads}
+      threadMentions={threadMentions}
+      onThreads={route.page === "threads"}
       currentRoomId={currentRoomId}
       unreadOnly={unreadOnly}
       agents={agents}
@@ -868,7 +918,7 @@ export function Workspace({ me, workspaceName, onAccountChanged, onSignOut, onDe
           />
         ));
       case "custom-styles":
-        return rarePage(({ CustomStylesPage }) => <CustomStylesPage askForAccount={askForAccount} onFailed={failed} />);
+        return rarePage(({ CustomStylesPage }) => <CustomStylesPage me={me} askForAccount={askForAccount} onFailed={failed} />);
       case "bots":
         return rarePage(({ BotsPage }) => <BotsPage onFailed={failed} />);
       case "new-bot":
@@ -900,6 +950,7 @@ export function Workspace({ me, workspaceName, onAccountChanged, onSignOut, onDe
             huddleSounds={huddlesOn && answered ? soundsHeard : null}
             askForHuddleSounds={askForHuddleSounds}
             askForPause={askForYou}
+            askForTheme={askForTheme}
             onSignOut={onSignOut}
             onDeleteAccount={onDeleteAccount}
             onFailed={failed}
@@ -911,6 +962,8 @@ export function Workspace({ me, workspaceName, onAccountChanged, onSignOut, onDe
         return rarePage(({ SearchPage }) => <SearchPage me={me} rooms={rooms ?? NO_ROOMS} back={back} onFailed={failed} />);
       case "huddles":
         return rarePage(({ HuddlesPage }) => <HuddlesPage me={me} rooms={rooms} changes={huddleChanges} onFailed={failed} />);
+      case "threads":
+        return rarePage(({ ThreadsPage }) => <ThreadsPage me={me} rooms={rooms} unreadThreads={unreadThreads} changes={threadsHeard} onFailed={failed} />);
       case "person":
         return rarePage(({ PersonPage }) => (
           <PersonPage
@@ -994,7 +1047,8 @@ export function Workspace({ me, workspaceName, onAccountChanged, onSignOut, onDe
   const layout = (
     <Sheet open={drawerOpen} onOpenChange={setDrawerOpen}>
       <DrawerOpen value={drawerOpen}>
-        <div className={cn("relative flex h-dvh flex-col overflow-clip bg-surface", settings && "[--spacing-sidebar:244px]")}>
+        {/* The frame a theme colors, under the top bar, the rail and the conversations, with the page set on it (themes.css). */}
+        <div data-frame className={cn("relative flex h-dvh flex-col overflow-clip bg-surface", settings && "[--spacing-sidebar:244px]")}>
           {/* Shown under the page's header, which the top bar is over where it shows. */}
           <SkipLink to={huddle?.open ? OPEN_HUDDLE : undefined} className="md:focus:top-[calc(var(--spacing-top-bar)+var(--spacing-header)+4px)]" />
           <TopBar
@@ -1008,18 +1062,18 @@ export function Workspace({ me, workspaceName, onAccountChanged, onSignOut, onDe
               if (ember) leave(() => startDirectWith(ember));
             }}
           />
-          <div
+          <PageGrid
             className={cn(
               "relative grid min-h-0 flex-1 grid-cols-[calc(var(--spacing-rail)+env(safe-area-inset-left))_var(--spacing-sidebar)_minmax(0,1fr)] grid-rows-[var(--spacing-header)_minmax(0,1fr)] overflow-clip max-md:grid-cols-[minmax(0,1fr)] max-md:grid-rows-[calc(56px+env(safe-area-inset-top))_minmax(0,1fr)]",
               settings && "max-md:grid-rows-[calc(56px+env(safe-area-inset-top))_auto_minmax(0,1fr)]",
               // A thread open beside its room, from 1180px wide, which takes 420px of the room's width.
-              "min-[1180px]:has-[[data-thread]]:grid-cols-[calc(var(--spacing-rail)+env(safe-area-inset-left))_var(--spacing-sidebar)_minmax(0,1fr)_420px]",
+              "min-[1180px]:data-with-thread:grid-cols-[calc(var(--spacing-rail)+env(safe-area-inset-left))_var(--spacing-sidebar)_minmax(0,1fr)_420px]",
             )}
           >
             <div className="contents max-md:hidden [&>*]:row-span-2" onClick={showAllForLink}>
               {rail}
               {!settings && (
-                <aside aria-label="Conversations" className="min-h-0 overflow-hidden border-r">
+                <aside aria-label="Conversations" data-on-frame className="min-h-0 overflow-hidden border-r">
                   {sidebar}
                 </aside>
               )}
@@ -1028,6 +1082,9 @@ export function Workspace({ me, workspaceName, onAccountChanged, onSignOut, onDe
             <SheetContent
               side="left"
               showCloseButton={false}
+              // A frame of its own, the rail and the conversations on it.
+              data-frame
+              data-on-frame
               // Opening it focuses its close button, or with the rail alone, its first link.
               onOpenAutoFocus={(event) => {
                 event.preventDefault();
@@ -1149,7 +1206,7 @@ export function Workspace({ me, workspaceName, onAccountChanged, onSignOut, onDe
             {huddle && !huddle.open && (
               <RarePage show={({ HuddleBar }) => <HuddleBar huddle={huddle} room={huddleRoom} meId={me.id} />} loading={null} onFailed={failed} />
             )}
-          </div>
+          </PageGrid>
         </div>
       </DrawerOpen>
     </Sheet>
@@ -1162,9 +1219,15 @@ export function Workspace({ me, workspaceName, onAccountChanged, onSignOut, onDe
             <SettingsLayout value={settings}>
               <OpenSearchContext value={openSearch}>
                 <HuddlesContext value={huddles}>
-                  <BlockingContext value={blocking}>
-                    <ReportingContext value={openReport}>{layout}</ReportingContext>
-                  </BlockingContext>
+                  <ThreadFollowBusContext value={threadFollows}>
+                    <BlockingContext value={blocking}>
+                      <ReportingContext value={openReport}>
+                        <PersonCardProvider me={me} rooms={rooms} onMessage={startDirectWith} onHuddle={huddleWith}>
+                          {layout}
+                        </PersonCardProvider>
+                      </ReportingContext>
+                    </BlockingContext>
+                  </ThreadFollowBusContext>
                 </HuddlesContext>
               </OpenSearchContext>
             </SettingsLayout>

@@ -2,7 +2,7 @@ import { bodyFromPlainText, prepareBody } from "@ember/richtext";
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
-import { openDb, statement } from "../src/db";
+import { openDb, sharedDb, statement, type Db, type DbDriver } from "../src/db";
 import type { Env } from "../src/env";
 import { MIGRATIONS, migrate, SEARCH_MIGRATIONS, type Scope } from "../src/migrations";
 import { searchStatement, type IndexSearch } from "../src/search-index";
@@ -11,7 +11,7 @@ import { apiWith, connect, freshRoom, objectSql, post, roomSql, roomStub, search
 
 /** The tables each kind of object keeps. A migration's new tables go under the scope it names. */
 const TABLES: Record<Exclude<Scope, "search">, string[]> = {
-  room: ["blobs", "boosts", "changed_huddles", "message_deletions", "messages", "revocations", "room_events", "scheduled_messages", "unindexed_messages", "waiting_calls"],
+  room: ["blobs", "boosts", "changed_huddles", "join_lines", "message_deletions", "messages", "revocations", "room_events", "scheduled_messages", "unindexed_messages", "waiting_calls"],
   workspace: [
     "accounts",
     "agent_tools",
@@ -37,6 +37,7 @@ const TABLES: Record<Exclude<Scope, "search">, string[]> = {
     "password_resets",
     "past_huddles",
     "pending_identities",
+    "pending_join_lines",
     "pending_picture_deletions",
     "pending_purges",
     "pending_readers",
@@ -50,6 +51,7 @@ const TABLES: Record<Exclude<Scope, "search">, string[]> = {
     "sections",
     "session_addresses",
     "sessions",
+    "thread_follows",
     "users",
     "webhooks",
   ],
@@ -494,5 +496,35 @@ describe("Durable Object SQLite or D1", () => {
     expect(empty).toEqual([]);
     expect(String(failure)).toMatch(/UNIQUE constraint failed: messages\.id/);
     expect(bodies).toEqual([{ body: "first" }]);
+  });
+
+  it("delegates openDb and sharedDb to DB_DRIVER when one is supplied, and keeps search on DO storage on D1 otherwise", async () => {
+    const opened: Scope[] = [];
+    const custom: Db = {
+      all: async () => [],
+      run: async () => {},
+      batch: async () => [],
+    };
+    const driver: DbDriver = {
+      open: (scope) => {
+        opened.push(scope);
+        return custom;
+      },
+      shared: () => custom,
+    };
+    const withDriver = { ...(env as unknown as Env), DB_DRIVER: driver };
+    expect(sharedDb(withDriver)).toBe(custom);
+    const unusedStorage = {} as DurableObjectStorage;
+    for (const scope of ["room", "workspace", "search"] as const) {
+      expect(openDb(withDriver, unusedStorage, scope)).toBe(custom);
+    }
+    expect(opened).toEqual(["room", "workspace", "search"]);
+
+    const room = await freshRoom("open-search");
+    const tables = await runInDurableObject(roomStub(room), async (_room, state: DurableObjectState) => {
+      const db = openDb(env as unknown as Env, state.storage, "search");
+      return db.all<{ name: string }>(MIGRATED_TABLES);
+    });
+    expect(tables).toEqual(SEARCH_TABLES.map((name) => ({ name })));
   });
 });

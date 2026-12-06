@@ -1,4 +1,5 @@
-import { DurableObject } from "cloudflare:workers";
+import { domainToUnicode } from "node:url";
+import { DurableObject, timingSafeEqual } from "./runtime";
 import {
   ASSISTANT_ID,
   ASSISTANT_NAME,
@@ -75,6 +76,7 @@ import {
   type RoomKind,
   type RoomLayout,
   type RoomSettings,
+  type RoomThreadFollows,
   type SavedRoomLayout,
   type Search,
   type Section,
@@ -85,6 +87,7 @@ import {
   type Sidebar,
   type SidebarRoom,
   type SpecialMention,
+  type ThemeName,
   type User,
   type UserId,
   type UserStatus,
@@ -138,13 +141,23 @@ import { PRIVATE_ROOM_NAME, type MentionRoom } from "@ember/richtext";
 import type { Gateway } from "./assistant/gateway";
 import { modelsFileUrlOf, type KeptModelsFile, type KeptWorkersAiModels } from "./assistant/offered";
 import { providerMovesOf } from "./assistant/model-tests";
+import { welcomeMarkup } from "./assistant/welcomes";
 import { eachAtMost, ROOMS_AT_ONCE } from "./at-once";
 import { directoryOf, TooSoon, tooSoonAfter, versionOf } from "./avatar-tokens";
 import { banProblem, type BanProblem } from "./bans";
 import { blockedWordsVersion, type BlockedWords } from "./blocked-words";
 import { botKeyOf, isBotToken, newBotToken, webhookTokenOf } from "./bots/keys";
 import { openDb, type Db } from "./db";
-import { alreadyAMemberEmail, emailDomainLinkEmail, invitationEmail, memberfulCodeEmail, memberfulConnectionCodeEmail, passwordResetCodeEmail, testEmail } from "./emails";
+import {
+  alreadyAMemberEmail,
+  emailDomainLinkEmail,
+  invitationEmail,
+  memberfulCodeEmail,
+  memberfulConnectionCodeEmail,
+  passwordResetCodeEmail,
+  testEmail,
+  type EmailBranding,
+} from "./emails";
 import { guestSignIn, type Env } from "./env";
 import { pictureObjects, type StoredPicture } from "./files/pictures";
 import type { RelayKey } from "./huddles/relay";
@@ -244,6 +257,9 @@ import {
   type StoredBotSettings,
   type StoredPushSubscription,
   type StoredSession,
+  type ThreadCursor,
+  type ThreadFollow,
+  type ThreadState,
   type Welcome,
 } from "./workspace-store";
 
@@ -345,6 +361,21 @@ const EMAIL_ASK_WINDOW_MS = 60 * 60 * 1000;
  * as one's.
  */
 const asStored = (emailAddress: string) => emailAddress.replace(/[A-Z]+/g, (letters) => letters.toLowerCase());
+/**
+ * A website, as `websiteOf` keeps one, as a browser's address bar shows it, so that Blocked words read the
+ * words in it as they were typed: its domain in its own letters rather than the ASCII form it's kept in,
+ * and what's escaped after it unescaped.
+ */
+function readableWebsiteOf(website: string): string {
+  const { origin, protocol, hostname, port } = new URL(website);
+  return `${protocol}//${domainToUnicode(hostname)}${port && `:${port}`}${unescaped(website.slice(origin.length))}`;
+}
+/**
+ * `text` with each run of escaped bytes read as UTF-8, any that aren't a character's becoming U+FFFD, as a
+ * browser shows them, so that a stray escape after a word can't hide it.
+ */
+const unescaped = (text: string) =>
+  text.replace(/(?:%[\da-f]{2})+/gi, (run) => new TextDecoder().decode(Uint8Array.from(run.slice(1).split("%"), (byte) => parseInt(byte, 16))));
 /** How long a link someone asks for to join with their address at the email domains works: an hour, as its email and page say. */
 const EMAIL_DOMAIN_LINK_MS = 60 * 60 * 1000;
 /** How long a code someone asks for to reset their password works, as its email and page say. */
@@ -441,6 +472,18 @@ function fromOf(account: Pick<JoinableAccount, "name" | "emailFrom">): Mailbox |
 }
 
 /**
+ * How an email from `account` is branded: its theme and its address, using its custom domain when set,
+ * else `origin` (the request's origin), else where a deploy put it, if known.
+ */
+function emailBrandingOf(account: Pick<JoinableAccount, "theme" | "customDomain" | "deployedAddress">, origin?: string): EmailBranding {
+  const trimmed = origin?.trim();
+  const address = account.customDomain
+    ? `${trimmed?.startsWith("http://") ? "http:" : "https:"}//${account.customDomain}`
+    : trimmed || (account.deployedAddress ? `https://${account.deployedAddress}` : undefined);
+  return { theme: account.theme, ...(address !== undefined && { origin: address }) };
+}
+
+/**
  * What `settings` changes of the account's two Memberful settings, `account` having them as they are,
  * both at once, or undefined when it changes neither: Members only turns Memberful on with it, and
  * turning Memberful off turns Members only off.
@@ -505,6 +548,7 @@ const accountOf = (
     restrictChannelMentions,
     restrictEveryoneMention,
     warnBeforeNotifying,
+    joinMessages,
     customDomain,
     joinLink,
     openSignUp,
@@ -518,6 +562,7 @@ const accountOf = (
     huddleCameras,
     huddleScreens,
     huddleVideo,
+    theme,
     updatedAt,
     storedLogo,
   }: JoinableAccount,
@@ -531,6 +576,7 @@ const accountOf = (
   restrictChannelMentions,
   restrictEveryoneMention,
   warnBeforeNotifying,
+  joinMessages,
   logo: storedLogo && accountLogoPath(updatedAt),
   customDomain,
   joinLink,
@@ -546,13 +592,14 @@ const accountOf = (
   huddleCameras,
   huddleScreens,
   huddleVideo,
+  theme,
 });
 
 /** The parts of the account that Ember AI's settings are made of. */
-type AssistantAccount = Pick<JoinableAccount, "assistant" | "assistantMost" | "assistantInstructions" | "assistantPromptTemplate">;
+type AssistantAccount = Pick<JoinableAccount, "assistant" | "assistantMost" | "assistantInstructions" | "assistantPromptTemplate" | "assistantWelcomes">;
 
 /** Ember AI as the AI assistant tab shows `account`'s to administrators, but for @ember's avatar, or null while it's off. */
-const assistantSettingsOf = ({ assistant, assistantMost, assistantInstructions, assistantPromptTemplate }: AssistantAccount): Omit<AssistantSettings, "avatarUrl" | "avatar"> | null =>
+const assistantSettingsOf = ({ assistant, assistantMost, assistantInstructions, assistantPromptTemplate, assistantWelcomes }: AssistantAccount): Omit<AssistantSettings, "avatarUrl" | "avatar"> | null =>
   assistant && {
     accountId: assistant.accountId,
     model: assistant.model,
@@ -561,6 +608,7 @@ const assistantSettingsOf = ({ assistant, assistantMost, assistantInstructions, 
     webTools: searchFormatOf(assistant.model, assistant.format) === null ? null : assistant.webTools,
     instructions: assistantInstructions,
     promptTemplate: assistantPromptTemplate,
+    welcomes: assistantWelcomes,
   };
 
 /**
@@ -994,7 +1042,7 @@ const encoder = new TextEncoder();
 /** Whether `code` is the join code, compared in constant time. Every code is as long as the next, so that much needn't be hidden. */
 function isCode(code: string, joinCode: string): boolean {
   const [given, expected] = [encoder.encode(code), encoder.encode(joinCode)];
-  return given.length === expected.length && crypto.subtle.timingSafeEqual(given, expected);
+  return timingSafeEqual(given, expected);
 }
 
 /** Sends `frame` on a workspace socket, unless it has closed since. */
@@ -1006,8 +1054,11 @@ function send(ws: WebSocket, frame: WorkspaceServerFrame): void {
   }
 }
 
-/** Who a session signs in, as the app keeps them. */
-const meOf = ({ user, administrator }: StoredSession): Me => ({ ...user, administrator });
+/** Who a session signs in, as the app keeps them, with the theme they chose, if they have. */
+const meOf = ({ user, administrator, theme }: StoredSession): Me => ({ ...user, administrator, ...(theme && { theme }) });
+
+/** Logs why @ember couldn't welcome someone who joined, which leaves their joining as it is. */
+const welcomeFailed = (error: unknown) => console.error("Could not have @ember welcome someone who joined", error);
 
 /** Whether someone or a bot named `name` takes @ember's name by being renamed `rename`, which they can't, unless it was theirs already (`isReservedName`). */
 const takesReservedName = (name: string, rename: string) => rename !== name && isReservedName(rename) && !isReservedName(name);
@@ -1640,7 +1691,7 @@ export class Workspace extends DurableObject<Env> {
    */
   async changeAccount(
     credentials: Credentials,
-    { name, tagline, settings, huddleVideo, customDomain, navigationIcons, emailFrom, emailDomains, blockedWords }: AccountChanges,
+    { name, tagline, settings, huddleVideo, theme, customDomain, navigationIcons, emailFrom, emailDomains, blockedWords }: AccountChanges,
     host: string,
   ): Promise<Account | AccountRefusal | "forbidden" | null> {
     return this.administerAccount(credentials, async (account) => {
@@ -1651,6 +1702,7 @@ export class Workspace extends DurableObject<Env> {
         restrictChannelMentions,
         restrictEveryoneMention,
         warnBeforeNotifying,
+        joinMessages,
         huddleCameras,
         huddleScreens,
         joinLink,
@@ -1670,9 +1722,11 @@ export class Workspace extends DurableObject<Env> {
         ...(restrictChannelMentions !== undefined && restrictChannelMentions !== account.restrictChannelMentions && { restrictChannelMentions }),
         ...(restrictEveryoneMention !== undefined && restrictEveryoneMention !== account.restrictEveryoneMention && { restrictEveryoneMention }),
         ...(warnBeforeNotifying !== undefined && warnBeforeNotifying !== account.warnBeforeNotifying && { warnBeforeNotifying }),
+        ...(joinMessages !== undefined && joinMessages !== account.joinMessages && { joinMessages }),
         ...(huddleCameras !== undefined && huddleCameras !== account.huddleCameras && { huddleCameras }),
         ...(huddleScreens !== undefined && huddleScreens !== account.huddleScreens && { huddleScreens }),
         ...(huddleVideo !== undefined && huddleVideo !== account.huddleVideo && { huddleVideo }),
+        ...(theme !== undefined && theme !== account.theme && { theme }),
         ...(moving && { customDomain }),
         ...(!sameDomains(otherAddresses, account.otherAddresses) && { otherAddresses }),
         ...(joinLink !== undefined && joinLink !== account.joinLink && { joinLink }),
@@ -1762,7 +1816,7 @@ export class Workspace extends DurableObject<Env> {
     });
   }
 
-  /** How Ember sends email, as Membership shows it, with the From address and Resend API key `account` has. */
+  /** How Ember sends email, as Admin's Email tab shows it, with the From address and Resend API key `account` has. */
   private async emailSettings(account: Pick<JoinableAccount, "emailFrom" | "resendApiKey">): Promise<EmailSettings> {
     const sender = await this.senderOf(account);
     const resendKey = sender?.provider !== "resend" ? null : sender.secret ? "secret" : "saved";
@@ -2261,6 +2315,61 @@ export class Workspace extends DurableObject<Env> {
   }
 
   /**
+   * One page of the threads the person `credentials` signs in follows in non-hidden rooms: unread first,
+   * then read, newest reply first within each, or null without a valid session.
+   */
+  async followedThreads(credentials: Credentials, cursor: ThreadCursor | null = null): Promise<{ threads: ThreadFollow[]; next: string | null } | null> {
+    const user = await this.authenticate(credentials);
+    return user && this.store.followedThreads(user.id, cursor);
+  }
+
+  /** Stored follow/unread state for `userId` on `threadId` in `roomId`, plus whether `roomId` is a 1:1 DM. */
+  async threadState(userId: UserId, roomId: RoomId, threadId: string): Promise<ThreadState> {
+    return this.store.threadState(userId, roomId, threadId);
+  }
+
+  /** Every explicit/auto follow and explicit unfollow in `roomId` for `credentials`, "not found" if not a member, or null if signed out. */
+  async roomThreadFollows(credentials: Credentials, roomId: RoomId): Promise<RoomThreadFollows | "not found" | null> {
+    const user = await this.authenticate(credentials);
+    if (!user) return null;
+    return (await this.store.roomThreadFollows(user.id, roomId)) ?? "not found";
+  }
+
+  /**
+   * Manually follows or unfollows `threadId` in `roomId` for `credentials`, broadcasting `thread.follow`
+   * and updated `threads.changed` counts to all of their tabs.
+   */
+  async setThreadFollow(credentials: Credentials, roomId: RoomId, threadId: string, following: boolean, repliedAt: string | null): Promise<boolean | "not found" | null> {
+    const user = await this.authenticate(credentials);
+    if (!user) return null;
+    const saved = await this.store.setThreadFollow(user.id, roomId, threadId, following, repliedAt);
+    if (!saved) return "not found";
+    this.tell([user.id], { type: "thread.follow", roomId, threadId, following });
+    this.tell([user.id], { type: "threads.changed", ...saved.counts });
+    return following;
+  }
+
+  /** Marks `threadId` in `roomId` read for `credentials` (optionally bounded by `replied_at <= upTo`). */
+  async markThreadRead(credentials: Credentials, roomId: RoomId, threadId: string, upTo?: string): Promise<"ok" | "not found" | null> {
+    const user = await this.authenticate(credentials);
+    if (!user) return null;
+    const marked = await this.store.markThreadRead(user.id, roomId, threadId, upTo);
+    if (!marked) return "not found";
+    if (marked.cleared) this.tell([user.id], { type: "threads.changed", ...marked.counts });
+    return "ok";
+  }
+
+  /** Marks all unread followed threads in non-hidden rooms read for `credentials`. Answers false without a session. */
+  async markAllThreadsRead(credentials: Credentials): Promise<boolean> {
+    const user = await this.authenticate(credentials);
+    if (!user) return false;
+    if (await this.store.markAllThreadsRead(user.id)) {
+      this.tell([user.id], { type: "threads.changed", unread: 0, mentions: 0, badgeUnread: 0 });
+    }
+    return true;
+  }
+
+  /**
    * Invites into room `roomId`'s huddle the people `userIds` names, as the room says `by`, who's in it,
    * does: each of them who's in the room, hears its @mentions of them or more and hasn't blocked `by` is
    * told on every tab they have open, where it rings. Nobody else is told, so nobody hears of a room they
@@ -2338,15 +2447,15 @@ export class Workspace extends DurableObject<Env> {
 
   /**
    * Changes the most each of @ember's dials goes to for anyone's questions, which of the models people
-   * can pick it answers everyone else with, what Ember adds to its instructions, and what it adds around
-   * them, by `changes`, as the administrator `credentials` signs in, answering Ember AI as the AI
-   * assistant tab then shows it: "off" while it's off, "not listed" for a model people can't pick,
-   * "forbidden" for anyone else, and null without a valid session. Choosing another model turns Search
-   * the web off, as Set up Ember AI choosing one does (`webToolsKept`).
+   * can pick it answers everyone else with, what Ember adds to its instructions, what it adds around them,
+   * and whether it welcomes the people who join, by `changes`, as the administrator `credentials` signs
+   * in, answering Ember AI as the AI assistant tab then shows it: "off" while it's off, "not listed" for a
+   * model people can't pick, "forbidden" for anyone else, and null without a valid session. Choosing
+   * another model turns Search the web off, as Set up Ember AI choosing one does (`webToolsKept`).
    */
   async changeAssistantSettings(
     credentials: Credentials,
-    { model, instructions, promptTemplate, ...levels }: AssistantChanges,
+    { model, instructions, promptTemplate, welcomes, ...levels }: AssistantChanges,
   ): Promise<{ assistant: AssistantSettings } | "off" | "not listed" | "forbidden" | null> {
     return this.administerAccount(credentials, async (account) => {
       if (!account.assistant) return "off";
@@ -2354,7 +2463,7 @@ export class Workspace extends DurableObject<Env> {
       if (chosen === undefined) return "not listed";
       const asked = chosen && { accountId: account.assistant.accountId, model: chosen.id, format: chosen.format };
       const assistant = asked ? { ...account.assistant, ...asked, ...webToolsKept(account.assistant, asked, new Date().toISOString()) } : account.assistant;
-      return this.storeAssistant(account, assistant, { ...account.assistantMost, ...levels }, instructions, promptTemplate);
+      return this.storeAssistant(account, assistant, { ...account.assistantMost, ...levels }, instructions, promptTemplate, welcomes);
     });
   }
 
@@ -2432,8 +2541,8 @@ export class Workspace extends DurableObject<Env> {
 
   /**
    * Stores Ember AI as `assistant` has it, while it's on, the most of each dial as `most`, what Ember adds
-   * to @ember's instructions as `instructions`, and what it adds around them as `promptTemplate`,
-   * answering Ember AI as the AI assistant tab then shows it.
+   * to @ember's instructions as `instructions`, what it adds around them as `promptTemplate`, and whether
+   * @ember welcomes the people who join as `welcomes`, answering Ember AI as the AI assistant tab then shows it.
    */
   private async storeAssistant(
     account: JoinableAccount,
@@ -2441,9 +2550,11 @@ export class Workspace extends DurableObject<Env> {
     most = account.assistantMost,
     instructions = account.assistantInstructions,
     promptTemplate = account.assistantPromptTemplate,
+    welcomes = account.assistantWelcomes,
   ): Promise<{ assistant: AssistantSettings }> {
-    const changed = await this.storeAccount({ ...account, assistant, assistantMost: most, assistantInstructions: instructions, assistantPromptTemplate: promptTemplate }, () =>
-      this.store.changeAssistant(assistant, most, instructions, promptTemplate),
+    const changed = await this.storeAccount(
+      { ...account, assistant, assistantMost: most, assistantInstructions: instructions, assistantPromptTemplate: promptTemplate, assistantWelcomes: welcomes },
+      () => this.store.changeAssistant(assistant, most, instructions, promptTemplate, welcomes),
     );
     return { assistant: (await this.assistantSettings(changed))! };
   }
@@ -2578,9 +2689,9 @@ export class Workspace extends DurableObject<Env> {
 
   /**
    * Sends the person `credentials` signs in a test email, at their email address, from the workspace's
-   * From address, as Membership's Send me a test email does, answering the address it went to, or why it
-   * wasn't sent, as `TestEmail` has it: "forbidden" unless they're an administrator, or null without a
-   * valid session. `origin` is Ember's address, which the email names.
+   * From address, as Admin's Email tab's Send me a test email does, answering the address it went to, or
+   * why it wasn't sent, as `TestEmail` has it: "forbidden" unless they're an administrator, or null
+   * without a valid session. `origin` is Ember's address, which the email names.
    */
   async sendTestEmail(credentials: Credentials, origin: string): Promise<TestEmail | "forbidden" | null> {
     const user = await this.authenticate(credentials);
@@ -2592,7 +2703,7 @@ export class Workspace extends DurableObject<Env> {
     const from = fromOf(account);
     if (!from) return { status: 422, refusal: NO_EMAIL_FROM };
     if (!person?.emailAddress) return { status: 422, refusal: NO_EMAIL_ADDRESS };
-    const refusal = await sendEmail(sender, from, testEmail(person.emailAddress, account.name, origin));
+    const refusal = await sendEmail(sender, from, testEmail(person.emailAddress, account.name, origin, emailBrandingOf(account, origin)));
     return refusal === null ? { to: person.emailAddress } : { status: 502, refusal };
   }
 
@@ -2669,7 +2780,8 @@ export class Workspace extends DurableObject<Env> {
   ): Promise<Array<{ invitation: EmailInvitation; link: string | null }>> {
     const sending = await this.emailSender(account);
     const links = invitations.map(({ link }) => `${origin}${invitationLink(link.token)}`);
-    const emails = invitations.map(({ emailAddress }, index) => invitationEmail(emailAddress, account.name, inviter.name, links[index]!));
+    const branding = emailBrandingOf(account, origin);
+    const emails = invitations.map(({ emailAddress }, index) => invitationEmail(emailAddress, account.name, inviter.name, links[index]!, branding));
     const refusals = sending ? await sendEmails(sending.sender, sending.from, emails) : null;
     if (refusals) await this.store.recordDeliveries(invitations.map(({ link }, index) => ({ tokenDigest: link.digest, refusal: refusals[index] ?? null })), new Date().toISOString());
     return invitations.map(({ id, emailAddress, createdAt, expiresAt }, index) => {
@@ -2778,6 +2890,7 @@ export class Workspace extends DurableObject<Env> {
       administrator: true,
       guest: false,
       lastActiveAt: Date.now(),
+      theme: null,
     };
     const account = { id: sortableId(), name: ACCOUNT_NAME, joinCode: newJoinCode() };
     // Ids sort in the order they're made, which makes general the older of two rooms made at once.
@@ -2805,6 +2918,7 @@ export class Workspace extends DurableObject<Env> {
       assistantMost: TOP_LEVELS,
       assistantInstructions: "",
       assistantPromptTemplate: null,
+      assistantWelcomes: true,
       huddles: null,
       sso: null,
       outsideAi: false,
@@ -2931,12 +3045,12 @@ export class Workspace extends DurableObject<Env> {
         await this.store.uncountEmailRequest(emailAddress, countedSince);
         return "enough";
       }
-      return { name: current.name, member: (await this.store.takenEmailAddresses([emailAddress])).size > 0, countedSince };
+      return { name: current.name, branding: emailBrandingOf(current, origin), member: (await this.store.takenEmailAddresses([emailAddress])).size > 0, countedSince };
     });
     if (asked === "off" || asked === "enough") return;
     const email = asked.member
-      ? alreadyAMemberEmail(emailAddress, asked.name, `${origin}/session/new?${new URLSearchParams({ email_address: emailAddress })}`)
-      : emailDomainLinkEmail(emailAddress, asked.name, `${origin}${emailSignUpLink(link.token)}`);
+      ? alreadyAMemberEmail(emailAddress, asked.name, `${origin}/session/new?${new URLSearchParams({ email_address: emailAddress })}`, asked.branding)
+      : emailDomainLinkEmail(emailAddress, asked.name, `${origin}${emailSignUpLink(link.token)}`, asked.branding);
     if ((await sendEmail(sending.sender, sending.from, email)) !== null) return this.store.uncountEmailRequest(emailAddress, asked.countedSince);
     if (asked.member) return;
     // Saved one at a time, as people join, so that someone who joined as it was sent gets no link to join with again.
@@ -2985,25 +3099,30 @@ export class Workspace extends DurableObject<Env> {
   }
 
   /**
-   * Adds `person` as a member, in every open room, with the session their cookie's token opens, and tells
-   * everyone's workspace sockets, as joining does, answering who they are, "agent's name" for a name
-   * that's an agent's, which nobody can take (`takesAgentsName`), "blocked words" for one with a word
-   * Blocked words keeps out, or null if someone already has their email address.
+   * Adds `person` as a member, in every open room, where their join lines are queued, with the session
+   * their cookie's token opens, and tells everyone's workspace sockets, as joining does, answering who
+   * they are, "agent's name" for a name that's an agent's, which nobody can take (`takesAgentsName`),
+   * "blocked words" for one with a word Blocked words keeps out, or null if someone already has their
+   * email address.
    */
   private async addMember(person: Omit<NewPerson, "id">, tokenDigest: string, client: Client): Promise<Me | NameRefusal | null> {
     if (await this.takesAgentsName(null, person.name)) return "agent's name";
     if (await this.hasBlockedWord(person.name)) return "blocked words";
-    const session: StoredSession = { id: sortableId(), user: { id: sortableId(), name: person.name }, administrator: false, guest: false, lastActiveAt: Date.now() };
+    const session: StoredSession = { id: sortableId(), user: { id: sortableId(), name: person.name }, administrator: false, guest: false, lastActiveAt: Date.now(), theme: null };
+    const now = new Date(session.lastActiveAt).toISOString();
     let welcomed: DirectRoom[];
     try {
-      welcomed = await this.store.createMember({ ...person, id: session.user.id }, await this.welcomes(), session.id, tokenDigest, client, new Date(session.lastActiveAt).toISOString());
+      welcomed = await this.store.createMember({ ...person, id: session.user.id }, await this.welcomes(), session.id, tokenDigest, client, now, await this.joinLinesEverywhere());
     } catch (error) {
       if (await this.store.hasEmailAddress(person.emailAddress)) return null;
       throw error;
     }
+    // For the join lines it queued.
+    await this.wakeAt(session.lastActiveAt);
     this.sessions.remember(tokenDigest, session);
     await this.publishPerson(session.user.id);
     this.tellWelcomed(session.user.id, welcomed);
+    await this.welcomeInFirstRoom(session.user);
     return meOf(session);
   }
 
@@ -3018,6 +3137,35 @@ export class Workspace extends DurableObject<Env> {
   /** Tells everyone a DM `welcomed` welcomes `newcomerId` to of their DM with them, which their sidebars show at once. */
   private tellWelcomed(newcomerId: UserId, welcomed: DirectRoom[]): void {
     for (const room of welcomed) this.tell(room.members.flatMap(({ id }) => (id === newcomerId ? [] : [id])), { type: "room.saved", room });
+  }
+
+  /**
+   * Has @ember welcome `newcomer`, who has just joined, in the workspace's first room, mentioning them, as
+   * Slack says in #general who has joined: while Ember AI is on and Welcome new members is, and the room
+   * is open to everyone, with @ember in it (`WELCOME_ROOM`). Whether it does is settled as they join, but
+   * the welcome is posted in the background, so that joining never waits on the room, and whatever goes
+   * wrong with it is only logged.
+   */
+  private async welcomeInFirstRoom(newcomer: User): Promise<void> {
+    try {
+      // Before anything is read, as `roomAccess` takes it.
+      const authorizedAt = Date.now();
+      const account = await this.joinableAccount();
+      if (!account?.assistant || !account.assistantWelcomes) return;
+      const roomId = await this.store.welcomeRoom();
+      if (roomId === null) return;
+      const access = { bot: { id: ASSISTANT_ID, name: ASSISTANT_NAME }, authorizedAt };
+      const joinedAt = await this.store.pendingJoinLine(roomId, newcomer.id);
+      const joined = joinedAt === null ? null : { user: newcomer, joinedAt };
+      const posting = this.env.CHAT_ROOM.getByName(roomId).postWelcome(roomId, access, welcomeMarkup(newcomer.id, account.name), joined);
+      this.ctx.waitUntil(
+        posting.then((refused) => {
+          if (refused !== null) console.warn("@ember's welcome to someone who joined wasn't posted:", refused);
+        }, welcomeFailed),
+      );
+    } catch (error) {
+      welcomeFailed(error);
+    }
   }
 
   /**
@@ -3126,7 +3274,7 @@ export class Workspace extends DurableObject<Env> {
       if (account && signsInElsewhereOnly(account)) return onlyWayOf(account);
       if (await this.takesAgentsName(null, name)) return "agent's name";
       if (await this.hasBlockedWord(name)) return "blocked words";
-      const session: StoredSession = { id: sortableId(), user: { id: sortableId(), name }, administrator: false, guest: true, lastActiveAt: Date.now() };
+      const session: StoredSession = { id: sortableId(), user: { id: sortableId(), name }, administrator: false, guest: true, lastActiveAt: Date.now(), theme: null };
       await this.store.createGuest(session.user, session.id, tokenDigest, client, new Date(session.lastActiveAt).toISOString());
       this.sessions.remember(tokenDigest, session);
       await this.publishPerson(session.user.id);
@@ -3200,7 +3348,7 @@ export class Workspace extends DurableObject<Env> {
       const free = (name: string) => unlikeAgents(name) && !blocks(name);
       // "Member" is Ember's word, not theirs, so blocking it can't leave them nameless.
       const name = member.names.find(free) ?? namelessMember(unlikeAgents);
-      const session: StoredSession = { id: sortableId(), user: { id: sortableId(), name }, administrator: false, guest: false, lastActiveAt: Date.now() };
+      const session: StoredSession = { id: sortableId(), user: { id: sortableId(), name }, administrator: false, guest: false, lastActiveAt: Date.now(), theme: null };
       // An address the provider didn't verify is kept with the account there, but isn't theirs here, where
       // it would sign them in to a password reset, and keep its owner from joining with it. Someone here
       // with it still signs in with their password, as with one it verified.
@@ -3210,16 +3358,20 @@ export class Workspace extends DurableObject<Env> {
       let welcomed: DirectRoom[];
       try {
         const now = new Date(session.lastActiveAt).toISOString();
-        welcomed = await this.store.createLinkedMember(person, linkedAccountOf(issuer, member), via, readAt, await this.welcomes(), session.id, tokenDigest, client, now, kept);
+        const welcomes = await this.welcomes();
+        welcomed = await this.store.createLinkedMember(person, linkedAccountOf(issuer, member), via, readAt, welcomes, session.id, tokenDigest, client, now, kept, await this.joinLinesEverywhere());
       } catch (error) {
         if (member.emailAddress !== null && (await this.store.hasEmailAddress(member.emailAddress))) return "taken";
         throw error;
       }
+      // For the join lines it queued.
+      await this.wakeAt(session.lastActiveAt);
       this.linkedSites.add(issuer);
       await this.keepChecking(via, kept);
       this.sessions.remember(tokenDigest, session);
       await this.publishPerson(session.user.id);
       this.tellWelcomed(session.user.id, welcomed);
+      await this.welcomeInFirstRoom(session.user);
       return "joined";
     });
   }
@@ -3663,15 +3815,16 @@ export class Workspace extends DurableObject<Env> {
    * looking for them changes what's stored either way (`passwordToReset`), and the code is emailed
    * afterwards, one at a time with the others asked for (`emailResetCode`).
    */
-  async askForPasswordReset(ip: string, emailAddress: string, code: NewResetCode, limited: boolean): Promise<PasswordResetAsk> {
+  async askForPasswordReset(ip: string, emailAddress: string, code: NewResetCode, limited: boolean, origin?: string): Promise<PasswordResetAsk> {
     const account = await this.joinableAccount();
     const sending = account && (await this.emailSender(account));
     if (!account || !sending) return "unsendable";
     if (limited && !this.passwordResetAsks.attempt(ip)) return "limited";
     const person = await this.store.passwordToReset(emailAddress);
     if (person) {
+      const branding = emailBrandingOf(account, origin);
       const emailing = this.lastResetCode
-        .then(() => this.emailResetCode(person, emailAddress, code, account.name, sending))
+        .then(() => this.emailResetCode(person, emailAddress, code, account.name, branding, sending))
         .catch((error: unknown) => console.error("Could not email a code to reset a password", error));
       this.lastResetCode = emailing;
       this.ctx.waitUntil(emailing);
@@ -3691,13 +3844,14 @@ export class Workspace extends DurableObject<Env> {
     emailAddress: string,
     code: NewResetCode,
     workspace: string,
+    branding: EmailBranding,
     sending: { sender: Sender; from: Mailbox },
   ): Promise<void> {
     const now = Date.now();
     const { count, countedSince } = await this.store.countEmailRequest(emailAddress, new Date(now).toISOString(), new Date(now - EMAIL_ASK_WINDOW_MS).toISOString());
     // The count is of the emails sent, or being sent, so that one the provider refuses frees a place.
     if (count > EMAILS_PER_ADDRESS) return this.store.uncountEmailRequest(emailAddress, countedSince);
-    if ((await sendEmail(sending.sender, sending.from, passwordResetCodeEmail(emailAddress, workspace, code.code))) !== null) {
+    if ((await sendEmail(sending.sender, sending.from, passwordResetCodeEmail(emailAddress, workspace, code.code, branding))) !== null) {
       return this.store.uncountEmailRequest(emailAddress, countedSince);
     }
     const { userId, passwordDigest } = person;
@@ -3748,13 +3902,13 @@ export class Workspace extends DurableObject<Env> {
    * whether or not it has a member with the address, so that neither the answer nor how soon it comes
    * says who's a member: only the email does, which only the address's owner reads (`emailMemberfulCode`).
    */
-  async askForMemberfulCode(ip: string, emailAddress: string, code: NewResetCode, api: MemberfulApi | null, limited: boolean): Promise<MemberfulCodeAsk> {
+  async askForMemberfulCode(ip: string, emailAddress: string, code: NewResetCode, api: MemberfulApi | null, limited: boolean, origin?: string): Promise<MemberfulCodeAsk> {
     const account = await this.joinableAccount();
     const sending = account && (await this.emailSender(account));
     if (!account || !sending) return "unsendable";
     if (api === null || !(await this.offersMemberfulSignIn(api.site))) return "off";
     if (limited && !this.memberfulCodeAsks.attempt(ip)) return "limited";
-    const email = memberfulCodeEmail(emailAddress, account.name, code.code);
+    const email = memberfulCodeEmail(emailAddress, account.name, code.code, emailBrandingOf(account, origin));
     const keep = (kept: SavedMemberfulCode) => this.store.saveMemberfulCode(kept);
     this.emailInTurn(emailAddress, () => this.emailMemberfulCode(emailAddress, email, code.digest, api, sending, keep), "Could not email a code to sign in with Memberful");
     return "asked";
@@ -3822,13 +3976,20 @@ export class Workspace extends DurableObject<Env> {
    * sign-in page does while Ember lacks Turnstile's keys, since no check of the sort guards the profile. It
    * answers "asked" before Memberful is asked anything, as the sign-in page's ask does (`emailMemberfulCode`).
    */
-  async askForMemberfulConnectionCode(connecting: Connecting, ip: string, emailAddress: string, code: NewResetCode, api: MemberfulApi): Promise<MemberfulConnectionCodeAsk> {
+  async askForMemberfulConnectionCode(
+    connecting: Connecting,
+    ip: string,
+    emailAddress: string,
+    code: NewResetCode,
+    api: MemberfulApi,
+    origin?: string,
+  ): Promise<MemberfulConnectionCodeAsk> {
     const account = await this.joinableAccount();
     const sending = account && (await this.emailSender(account));
     if (!account || !sending) return "unsendable";
     if (!rulesOf(account, "memberful").only) return "unneeded";
     if (!this.memberfulCodeAsks.attempt(ip)) return "limited";
-    const email = memberfulConnectionCodeEmail(emailAddress, account.name, code.code);
+    const email = memberfulConnectionCodeEmail(emailAddress, account.name, code.code, emailBrandingOf(account, origin));
     // Kept for them only while their password is the one that checked out, as a connection started on Memberful's page is.
     const keep = (kept: SavedMemberfulCode) => this.store.saveMemberfulConnectionCode({ ...kept, ...connecting });
     this.emailInTurn(emailAddress, () => this.emailMemberfulCode(emailAddress, email, code.digest, api, sending, keep), "Could not email a code to connect Memberful");
@@ -3896,10 +4057,8 @@ export class Workspace extends DurableObject<Env> {
   async sidebar(credentials: Credentials): Promise<Sidebar | null> {
     const user = await this.authenticate(credentials);
     if (!user) return null;
-    const [{ rooms, favorites, sharedOrder, sections, huddles, blocks, huddleSounds, invitationRoomId, openReports }, account] = await Promise.all([
-      this.store.roomsFor(user.id),
-      this.joinableAccount(),
-    ]);
+    const [{ rooms, favorites, sharedOrder, sections, huddles, blocks, huddleSounds, invitationRoomId, openReports, unreadThreads, threadMentions, badgeUnreadThreads }, account] =
+      await Promise.all([this.store.roomsFor(user.id), this.joinableAccount()]);
     const invited = invitationRoomId !== null && rooms.some((room) => room.id === invitationRoomId);
     const invitation = account && invited ? { roomId: invitationRoomId, joinCode: account.joinCode } : null;
     return {
@@ -3912,7 +4071,29 @@ export class Workspace extends DurableObject<Env> {
       blocks,
       ...(!hearsAllHuddleSounds(huddleSounds) && { huddleSounds }),
       ...(openReports !== null && { openReports }),
+      ...(unreadThreads > 0 && { unreadThreads }),
+      ...(threadMentions > 0 && { threadMentions }),
+      ...(badgeUnreadThreads > 0 && { badgeUnreadThreads }),
     };
+  }
+
+  /**
+   * Keeps `theme` as the one the person `credentials` signs in chose on their profile, or null for the
+   * workspace's, answering it, or undefined without a valid session. Every tab of theirs hears which,
+   * wherever they're signed in, and their sessions are read again, so their next welcome says it too.
+   * It's one change at a time, so that the last a tab hears of is the last kept.
+   */
+  async setTheme(credentials: Credentials, theme: ThemeName | null): Promise<ThemeName | null | undefined> {
+    const user = await this.authenticate(credentials);
+    if (!user) return undefined;
+    return this.oneAtATime(async () => {
+      const chosen = await this.sessions.change(
+        (session) => session.user.id === user.id,
+        () => this.store.setTheme(user.id, theme),
+      );
+      if (chosen !== undefined) this.tell([user.id], { type: "theme.changed", theme: chosen });
+      return chosen;
+    });
   }
 
   /**
@@ -4111,6 +4292,7 @@ export class Workspace extends DurableObject<Env> {
     if (typeof saved === "string") return saved;
     this.tell([user.id], { type: "room.involvement", roomId, involvement: saved.involvement });
     if (saved.favorites) this.starsChanged(user.id, saved.favorites);
+    await this.tellUnreadThreads(roomId, [user.id]);
     return saved.involvement;
   }
 
@@ -4170,11 +4352,12 @@ export class Workspace extends DurableObject<Env> {
 
   /**
    * Reports whoever has id `userId` as the person `credentials` signs in, for `report`'s reason, as Report
-   * on their page does, for their name, picture or bio: "not found" unless somebody active they're told of
-   * has it, as a person's page offers Report only for someone active, who hasn't deleted their account by
-   * the time it's kept, "yourself" for their own, or null without a valid session. The report keeps their
-   * name and bio as they are now, and every active administrator but them hears of it (`keepReport`).
-   * Reporting someone again while a report of theirs of them is open changes nothing.
+   * on their page does, for their name, picture, bio or website: "not found" unless somebody active
+   * they're told of has it, as a person's page offers Report only for someone active, who hasn't deleted
+   * their account by the time it's kept, "yourself" for their own, or null without a valid session. The
+   * report keeps their name, bio and website as they are now, and every active administrator but them
+   * hears of it (`keepReport`). Reporting someone again while a report of theirs of them is open changes
+   * nothing.
    */
   async reportPerson(credentials: Credentials, userId: UserId, report: NewReport): Promise<"reported" | "not found" | "yourself" | null> {
     const user = await this.authenticate(credentials);
@@ -4182,7 +4365,8 @@ export class Workspace extends DurableObject<Env> {
     if (userId === user.id) return "yourself";
     const [person] = (await this.isListedTo(userId, user.id)) ? await this.store.directoryEntries([userId]) : [];
     if (person?.status !== "active") return "not found";
-    const subject: ReportSubject = { kind: "person", person: { id: person.id, name: person.name, bio: person.bio } };
+    const { id, name, bio, website } = person;
+    const subject: ReportSubject = { kind: "person", person: { id, name, bio, ...(website !== null && { website }) } };
     const kept = await this.keepReport(user, { ...report, id: sortableId(), reporterId: user.id, subjectId: person.id, subject, createdAt: new Date().toISOString() }, person.name);
     return kept ? "reported" : "not found";
   }
@@ -4279,10 +4463,25 @@ export class Workspace extends DurableObject<Env> {
   }
 
   /** Tells every tab of `userId`'s what `change` leaves: their level in the DM it hid or showed again, then whom they've blocked. */
-  private blocksChanged(userId: UserId, change: ChangedBlocks): ChangedBlocks {
-    if (change.direct) this.tell([userId], { type: "room.involvement", roomId: change.direct.roomId, involvement: change.direct.involvement });
+  private async blocksChanged(userId: UserId, change: ChangedBlocks): Promise<ChangedBlocks> {
+    if (change.direct) {
+      this.tell([userId], { type: "room.involvement", roomId: change.direct.roomId, involvement: change.direct.involvement });
+      await this.tellUnreadThreads(change.direct.roomId, [userId]);
+    }
     this.tell([userId], { type: "blocks.changed", blocks: change.blocks });
     return change;
+  }
+
+  /**
+   * Tells every tab of each of `userIds` who has a thread unread in room `roomId`, as `followerIds` says
+   * when given, their updated unread thread counts, as hiding/muting the room, showing/unmuting it,
+   * leaving it, membership changes or its deletion changes whether those threads count.
+   */
+  private async tellUnreadThreads(roomId: RoomId, userIds: UserId[], followerIds?: UserId[]): Promise<void> {
+    if (userIds.length === 0) return;
+    const following = new Set(followerIds ?? (await this.store.unreadThreadFollowers(roomId)));
+    const recounted = await this.store.unreadThreadsOf(userIds.filter((userId) => following.has(userId)));
+    for (const [userId, counts] of recounted) this.tell([userId], { type: "threads.changed", ...counts });
   }
 
   /** Whether somebody has id `userId` whom `askerId` is told of: anyone but an AI agent only administrators' direct messages reach, unless they're one. */
@@ -4556,10 +4755,10 @@ export class Workspace extends DurableObject<Env> {
    * their sessions end, and their sockets close for good: here at once, and in every room they're in
    * through the outbox. Everyone's workspace sockets hear of it.
    */
-  private async deactivate({ id, name, username, bio, role, agent, keptFor }: DirectoryEntry): Promise<DirectoryUser> {
+  private async deactivate({ id, name, username, bio, website, role, agent, keptFor }: DirectoryEntry): Promise<DirectoryUser> {
     const now = Date.now();
     const removedAt = new Date(now).toISOString();
-    const removed = await this.directoryUser({ id, name, username, bio, role, status: "deactivated", updatedAt: removedAt, agent, keptFor, pausedUntil: null });
+    const removed = await this.directoryUser({ id, name, username, bio, website, role, status: "deactivated", updatedAt: removedAt, agent, keptFor, pausedUntil: null });
     // As when resetting a password, until the database says it queued nothing.
     let queued = true;
     try {
@@ -4640,7 +4839,19 @@ export class Workspace extends DurableObject<Env> {
         }
         if (person.accounts.length > 0) await this.forgetUnlinked();
         for (const { userId, blocks } of deletion.blockers) this.tell([userId], { type: "blocks.changed", blocks });
-        const deleted = { id: person.id, name: DELETED_PERSON_NAME, username: null, bio: null, role: "member", status: "deactivated", updatedAt: deletedAt, agent: false, keptFor: null, pausedUntil: null } as const;
+        const deleted = {
+          id: person.id,
+          name: DELETED_PERSON_NAME,
+          username: null,
+          bio: null,
+          website: null,
+          role: "member",
+          status: "deactivated",
+          updatedAt: deletedAt,
+          agent: false,
+          keptFor: null,
+          pausedUntil: null,
+        } as const;
         this.broadcast({ type: "user.updated", user: await this.directoryUser(deleted) });
         // As many reports are open as before, but a Reports list loads them again on hearing so.
         if (deletion.reportsCleared) this.tellOpenReports(await this.reports.openByAdministrator());
@@ -5747,8 +5958,8 @@ export class Workspace extends DurableObject<Env> {
    * Someone as the people directory lists them, with their avatar's address, and nothing else known of
    * them, such as their email address, whatever `person` brings.
    */
-  private async directoryUser({ id, name, username, bio, role, status, updatedAt, agent, keptFor, pausedUntil }: DirectoryEntry): Promise<DirectoryUser> {
-    return (await directoryOf([{ id, name, username, bio, role, status, updatedAt, agent, keptFor, pausedUntil }], this.env.SESSION_SECRET))[0]!;
+  private async directoryUser({ id, name, username, bio, website, role, status, updatedAt, agent, keptFor, pausedUntil }: DirectoryEntry): Promise<DirectoryUser> {
+    return (await directoryOf([{ id, name, username, bio, website, role, status, updatedAt, agent, keptFor, pausedUntil }], this.env.SESSION_SECRET))[0]!;
   }
 
   /** The profile of the person `credentials` signs in, or null without a valid session. */
@@ -5761,7 +5972,7 @@ export class Workspace extends DurableObject<Env> {
 
   /** `person`'s profile, as their own profile page shows it to their `session`. */
   private async yourProfile(person: OwnProfileEntry, session: StoredSession): Promise<YourProfile> {
-    const { name, username, emailAddress, bio, avatar, password, membershipNeeded } = person;
+    const { name, username, emailAddress, bio, website, avatar, password, membershipNeeded } = person;
     const [{ avatarUrl }, account] = await Promise.all([this.directoryUser(person), this.joinableAccount()]);
     const membersOnly = account?.memberfulSignIn ?? false;
     // As the sign-in page's code is offered (`Bootstrap.memberfulCodes`): while Ember can send email, and the Worker has the API key.
@@ -5770,7 +5981,7 @@ export class Workspace extends DurableObject<Env> {
     const [apps, outsideAi] = await Promise.all([this.yourApps(person.id, session.guest, account), this.yourOutsideAi(person.id, session.guest, account)]);
     return {
       transfer: { userId: person.id, sessionId: session.id, shownAt: Date.now() },
-      profile: { name, username, emailAddress, bio, avatarUrl, avatar: avatar !== null, password, membershipNeeded, assistant: yourAssistantOf(account, person.picks), apps, outsideAi },
+      profile: { name, username, emailAddress, bio, website, avatarUrl, avatar: avatar !== null, password, membershipNeeded, assistant: yourAssistantOf(account, person.picks), apps, outsideAi },
       elsewhere,
     };
   }
@@ -5809,22 +6020,21 @@ export class Workspace extends DurableObject<Env> {
    * and they have a password whose digest isn't `checked`, the one the Worker checked their current
    * password against (`profileCheck`), "memberful" or "sso" for a first password while Memberful signs
    * them in at `memberfulSite`, or single sign-on does, as `profileCheck` answers too, or null without a
-   * valid session. A blank email address or bio is
-   * saved as none, so any number of people can be without one. It writes only what differs. A new
-   * password ends their other sessions: their sockets close and are told to reconnect, here at once and
-   * in every room they're in through the outbox, and their push subscriptions are forgotten but this
-   * browser's, at `pushEndpoint`, and a password that replaces one they had unlinks the accounts
-   * elsewhere they connected with it. Any new password ends the sign-in links this session showed until
-   * now, too. Everyone's workspace sockets hear of a new name, username or bio, which the people
-   * directory lists. A new name can't be @ember's ("name reserved"), or an agent's ("agent's name"),
-   * unless it was theirs before, and a blank username is saved as none, while one that's someone
-   * else's, whatever their status, or @ember's or an agent's name, is "username taken". A new name,
-   * username or bio with a word Blocked words keeps out is "blocked words", though one kept from before
-   * the word was blocked can stay.
+   * valid session. A blank email address, bio or website is saved as none, so any number of people can
+   * be without one. It writes only what differs. A new password ends their other sessions: their
+   * sockets close and are told to reconnect, here at once and in every room they're in through the
+   * outbox, and their push subscriptions are forgotten but this browser's, at `pushEndpoint`, and a
+   * password that replaces one they had unlinks the accounts elsewhere they connected with it. Any new
+   * password ends the sign-in links this session showed until now, too. Everyone's workspace sockets
+   * hear of a new name, username, bio or website, which the people directory lists. A new name can't be
+   * @ember's ("name reserved"), or an agent's ("agent's name"), unless it was theirs before, and a blank
+   * username is saved as none, while one that's someone else's, whatever their status, or @ember's or an
+   * agent's name, is "username taken". A new name, username, bio or website with a word Blocked words
+   * keeps out is "blocked words", though one kept from before the word was blocked can stay.
    */
   async changeProfile(
     credentials: Credentials,
-    changes: Pick<ProfileChanges, "name" | "username" | "emailAddress" | "bio">,
+    changes: Pick<ProfileChanges, "name" | "username" | "emailAddress" | "bio" | "website">,
     passwordDigest: string | null,
     checked: string | null,
     pushEndpoint: string | null,
@@ -5843,12 +6053,17 @@ export class Workspace extends DurableObject<Env> {
         username: changes.username === undefined ? person.username : changes.username || null,
         emailAddress: changes.emailAddress === undefined ? person.emailAddress : changes.emailAddress || null,
         bio: changes.bio === undefined ? person.bio : changes.bio || null,
+        website: changes.website === undefined ? person.website : changes.website || null,
       };
-      const listed = profile.name !== person.name || profile.username !== person.username || profile.bio !== person.bio;
+      const listed = (["name", "username", "bio", "website"] as const).some((field) => profile[field] !== person[field]);
       if (!listed && profile.emailAddress === person.emailAddress && passwordDigest === null) return this.yourProfile(person, session);
       if (takesReservedName(person.name, profile.name)) return "name reserved";
       if (await this.takesAgentsName(person.name, profile.name)) return "agent's name";
-      if (await this.hasBlockedWord(...(["name", "username", "bio"] as const).filter((field) => profile[field] !== person[field]).map((field) => profile[field]))) return "blocked words";
+      const newFields = (["name", "username", "bio", "website"] as const).filter((field) => profile[field] !== person[field]);
+      const newTexts = newFields.flatMap((field) => (field === "website" && profile.website !== null ? [profile.website, readableWebsiteOf(profile.website)] : [profile[field]]));
+      if (await this.hasBlockedWord(...newTexts)) {
+        return "blocked words";
+      }
       if (profile.username !== person.username && profile.username !== null && (await this.usernameTaken(profile.username, user.id))) return "username taken";
       // Read again here, since a reset ahead of this in line, or another change, can have replaced the password checked.
       if (person.password && changesSignIn(person, changes.emailAddress, passwordDigest !== null) && (await this.store.signInOf(user.id))?.passwordDigest !== checked) {
@@ -5999,11 +6214,12 @@ export class Workspace extends DurableObject<Env> {
       let queued = changes.kind === "closed";
       let saved: SavedRoomChange;
       try {
-        saved = await this.store.changeRoom(roomId, { ...changes, listener: picked }, moved, CloseCode.Reconnect, now, new Date(now).toISOString());
+        saved = await this.store.changeRoom(roomId, { ...changes, listener: picked }, moved, CloseCode.Reconnect, now, new Date(now).toISOString(), await this.joinLinesEverywhere());
         queued = saved.removedIds.length > 0 || saved.madePrivate;
       } finally {
         if (queued) await this.revocationsQueued(now);
-        // The database may have queued telling the search index who can read it, though its answer was lost.
+        // The database may have queued telling the search index who can read it, and the join lines of
+        // whoever a private room's settings put in, though its answer was lost.
         if (changes.kind) await this.wakeAt(now);
       }
       // Who's in it now says whether the agent picked for its conversation can be in it.
@@ -6036,10 +6252,12 @@ export class Workspace extends DurableObject<Env> {
       let queued = change.removedIds.length > 0;
       let saved: SavedRoomChange;
       try {
-        saved = await this.store.changeMembers(roomId, change, CloseCode.Reconnect, now, new Date(now).toISOString());
+        saved = await this.store.changeMembers(roomId, change, CloseCode.Reconnect, now, new Date(now).toISOString(), await this.joinLinesEverywhere());
         queued = saved.removedIds.length > 0;
       } finally {
         if (queued) await this.revocationsQueued(now);
+        // The database may have queued the join lines of whoever it puts in, though its answer was lost.
+        if (change.addedIds.length > 0) await this.wakeAt(now);
       }
       const { listener: _, ...room } = found.room;
       const shared: SharedRoom = { ...room, ...listenedBy(saved.listener) };
@@ -6067,6 +6285,8 @@ export class Workspace extends DurableObject<Env> {
     if (huddle) this.tell(saved.addedIds, { type: "room.huddle", roomId, huddle });
     // The shared order their sidebars have leaves out the rooms they weren't in, so they load it again.
     if (saved.ranked) this.tell(saved.addedIds, { type: "rooms.reordered" });
+    // Threads they followed there before count again, or stop counting.
+    await this.tellUnreadThreads(roomId, [...saved.removedIds, ...saved.addedIds]);
   }
 
   /**
@@ -6093,6 +6313,7 @@ export class Workspace extends DurableObject<Env> {
         await this.revocationsQueued(now);
       }
       this.tell([user.id], { type: "room.gone", roomId });
+      await this.tellUnreadThreads(roomId, [user.id]);
       return "left";
     });
   }
@@ -6137,6 +6358,8 @@ export class Workspace extends DurableObject<Env> {
       if (!found) return "not found";
       if (found.kind !== "direct" && !found.canAdminister) return "forbidden";
       const now = Date.now();
+      // Asked first, as deleting the room cascades its thread_follows rows.
+      const followerIds = await this.store.unreadThreadFollowers(roomId);
       let memberIds: UserId[];
       try {
         memberIds = await this.store.deleteRoom(roomId, CloseCode.NotFound, now, new Date(now).toISOString());
@@ -6145,6 +6368,7 @@ export class Workspace extends DurableObject<Env> {
         await this.revocationsQueued(now);
       }
       this.tell(memberIds, { type: "room.gone", roomId });
+      await this.tellUnreadThreads(roomId, memberIds, followerIds);
       return "deleted";
     });
   }
@@ -6170,8 +6394,11 @@ export class Workspace extends DurableObject<Env> {
     // @here notifies those who are active, as presence has them now, which pushes and counts its mentions.
     const activeIds = events.some((event) => event.message?.notifies === "here") ? [...this.presence.active()] : [];
     const applied = await this.store.applyRoomEvents(roomId, events, viewerIds, pushing, guestSignIn(this.env), activeIds, this.notifyingIds());
-    const { marks, active, pushes, notifications, webhooks, asks } = applied;
+    const { marks, active, pushes, notifications, webhooks, asks, threads } = applied;
     for (const [userId, mark] of marks) this.tell([userId], mark === null ? { type: "room.read", roomId } : { type: "room.unread", roomId, ...mark });
+    for (const { threadId, userIds } of threads.followed) this.tell(userIds, { type: "thread.follow", roomId, threadId, following: true });
+    for (const [userId, counts] of threads.counts) this.tell([userId], { type: "threads.changed", ...counts });
+    if (threads.nudged.length > 0) this.tell(threads.nudged, { type: "threads.changed" });
     if (active) this.tell(active.userIds, { type: "room.active", roomId, at: active.at });
     this.notify(notifications);
     return { pushes, webhooks, asks, blockedWords };
@@ -6554,8 +6781,9 @@ export class Workspace extends DurableObject<Env> {
     const revocations = await this.deliverRevocations((now) => this.store.dueRevocations(now, DELIVERIES_PER_RUN));
     const purges = await this.deliverPurges(DELIVERIES_PER_RUN - revocations);
     const reindexes = await this.deliverReindexes(DELIVERIES_PER_RUN - revocations - purges);
+    const joinLines = await this.deliverJoinLines(DELIVERIES_PER_RUN - revocations - purges - reindexes);
     await this.deliverReaders();
-    await this.deletePictures(DELIVERIES_PER_RUN - revocations - purges - reindexes);
+    await this.deletePictures(DELIVERIES_PER_RUN - revocations - purges - reindexes - joinLines);
     await this.checkMemberships();
     await this.checkSsoAccounts();
     await this.scheduleDelivery();
@@ -6840,6 +7068,42 @@ export class Workspace extends DurableObject<Env> {
     });
     await this.store.settleReindexes(delivered, failed, Date.now());
     return due.length;
+  }
+
+  /**
+   * Sends rooms the join lines due, up to `limit` of them, each room its own in one call, which writes
+   * those it doesn't have yet. A room's lines are read again as its turn comes, since whoever joined may
+   * have left it, or stopped being active, while other rooms were sent theirs, and those it's no longer to
+   * show are forgotten unsent. A room that can't be reached has them sent again later, as a revocation is.
+   * Answers how many it read.
+   */
+  private async deliverJoinLines(limit: number): Promise<number> {
+    if (limit <= 0) return 0;
+    const due = await this.store.dueJoinLines(Date.now(), limit);
+    if (due.length === 0) return 0;
+    const delivered: number[] = [];
+    const failed: number[] = [];
+    await eachAtMost([...Map.groupBy(due, (line) => line.roomId)], ROOMS_AT_ONCE, async ([roomId, lines]) => {
+      const ids = lines.map((line) => line.id);
+      try {
+        const standing = await this.store.standingJoinLines(roomId, lines);
+        if (standing.length > 0) await this.env.CHAT_ROOM.getByName(roomId).postJoinLines(roomId, standing.map(({ user, joinedAt }) => ({ user, joinedAt })));
+        delivered.push(...ids);
+      } catch (error) {
+        console.error(`Could not post join lines in room ${roomId}; trying again later`, error);
+        failed.push(...ids);
+      }
+    });
+    await this.store.settleJoinLines(delivered, failed, Date.now());
+    return due.length;
+  }
+
+  /**
+   * Whether every room shows who joins it, as Show a message when people join rooms says, or only private
+   * rooms and small ones (`SHOWS_JOIN_LINE`).
+   */
+  private async joinLinesEverywhere(): Promise<boolean> {
+    return (await this.joinableAccount())?.joinMessages ?? true;
   }
 
   /**

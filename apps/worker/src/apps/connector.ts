@@ -1,4 +1,4 @@
-import { DurableObject } from "cloudflare:workers";
+import { DurableObject } from "../runtime";
 import type { StoredOAuthClientInformation } from "@modelcontextprotocol/client";
 import type { AppRefused } from "@ember/protocol/apps";
 import type { Env } from "../env";

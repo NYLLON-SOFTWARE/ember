@@ -6,6 +6,7 @@ import { UNFINISHED_UPLOAD_KEPT_MS, type ChatRoom } from "../src/chat-room";
 import type { Env } from "../src/env";
 import { DELETE_FILES_OF, DELETE_UNFINISHED, DELETED_FILES, FORGET_FILES, objectKey, OLDEST_UNFINISHED, previewKey } from "../src/files/blobs";
 import { UPLOAD_PART_SIZE } from "../src/files/uploads";
+import type { FileStore } from "../src/runtime";
 import { api, apiWith, connect, createRoom, freshDeploy, freshRoom, post, recordedImage, roomSql, roomStub, sendPart, signIn, startUpload, upload, type FileMessage, type Session } from "./support";
 
 // Files leaving R2 with their messages.
@@ -75,20 +76,20 @@ const storedFileOf = async ({ attachment }: FileMessage) => [await stored(object
  */
 const overtakenBy = (room: RoomId, session: Session) =>
   ({
-    put: async (...args: Parameters<R2Bucket["put"]>) => {
+    put: async (...args: Parameters<FileStore["put"]>) => {
       await deleteRoom(room, session);
       await vi.waitFor(async () => expect(await blobsIn(room)).toEqual([]), { timeout: 5_000 });
       return files.put(...args);
     },
     delete: (keys: string | string[]) => files.delete(keys),
-  }) as unknown as R2Bucket;
+  }) as unknown as FileStore;
 
 /** Has `room`'s object find R2 failing to delete anything, until what this answers is called. */
 async function breakDeletes(room: RoomId): Promise<() => Promise<void>> {
   const failing = {
     delete: () => Promise.reject(new Error("R2 is unreachable")),
     resumeMultipartUpload: (key: string, uploadId: string) => files.resumeMultipartUpload(key, uploadId),
-  } as unknown as R2Bucket;
+  } as unknown as FileStore;
   let original: Env | undefined;
   await runInDurableObject(roomStub(room), (instance: ChatRoom) => {
     const object = instance as unknown as { env: Env };

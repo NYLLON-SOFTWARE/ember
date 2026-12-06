@@ -46,7 +46,9 @@ themselves or turn off in a room. Link a room with #: anyone who isn't in a priv
 and "private room" in place of its name. Quote a message, react with any emoji or a few words of your
 own, and edit or delete what you wrote. Paste a link to a message and anyone who can open its room sees
 it quoted under the link: who wrote it, the room, when and what it says. You see who's here and who's
-typing, as it happens.
+typing, as it happens. Rest the pointer on someone's name or picture, or tap it on a phone, for a
+Slack-inspired card that says who they are and links their website, with buttons to message them or
+start a huddle.
 
 ![Ember's Launch room under its top bar: the sidebar in sections, a deploy bot's card, reactions, and a thread open beside the room](docs/screenshots/hero.png)
 
@@ -119,7 +121,8 @@ it reads the conversation and answers right there, with links, lists, code, pict
 teammate would. It searches the web too, when you let it, listing the pages its answer came from, and
 Claude, GPT and Grok read back through the room and its threads, and search for who said what, but
 only in the conversation they're asked in. Administrators set how long it may think and write, and
-each person picks their own levels on their profile.
+each person picks their own levels on their profile. When someone joins, @ember welcomes them in
+general, mentioning them so everyone can say hello, until an administrator turns that off.
 
 Administrators can add agents of their own too, each with its instructions, model and rooms, such as
 one that sums up long threads or drafts replies in Support, and people mention or DM them just the
@@ -147,12 +150,12 @@ a key away. Search finds Japanese, Chinese and Korean words inside a sentence, t
 
 ### Keep it safe
 
-Anyone can **Report** a message, or someone's name, picture or bio, and administrators find it in
-Membership, beside **Delete message**, **Remove** and **Ban**. A ban signs someone out, deletes their
-messages and blocks their IP addresses. **Block** someone, and their messages fold away for you.
+Anyone can **Report** a message, or someone's name, picture, bio or website, and administrators find
+it in Membership, beside **Delete message**, **Remove** and **Ban**. A ban signs someone out, deletes
+their messages and blocks their IP addresses. **Block** someone, and their messages fold away for you.
 **Blocked words** keeps the words and phrases an administrator lists out of messages, reactions, the
-names of files and rooms, and people's names, usernames and bios. And **Delete my account**, on
-everyone's profile, deletes their account with their messages, files and reactions.
+names of files and rooms, and people's names, usernames, bios and websites. And **Delete my
+account**, on everyone's profile, deletes their account with their messages, files and reactions.
 
 ### On your phone
 

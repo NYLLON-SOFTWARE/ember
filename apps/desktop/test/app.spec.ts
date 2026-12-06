@@ -11,22 +11,22 @@ import { expect, test } from "./fixtures.ts";
 test("asks for a site on its first start, says why it can't add one, and opens an Ember site in a window of its own", async ({ app }) => {
   const [fernwood, blog] = [await fakeEmber("Fernwood"), await fakeElsewhere()];
   const addSite = await app.electron.firstWindow();
-  await expect(addSite).toHaveTitle("Add a Site");
+  await expect(addSite).toHaveTitle("Add a Server");
   // The field takes the focus as the page is first drawn, which, as the app first starts on a busy
   // machine, can come seconds after the page has its title.
   await addSite.evaluate(() => new Promise((drawn) => requestAnimationFrame(drawn)));
-  await expect(addSite.getByLabel("Site address")).toBeFocused();
+  await expect(addSite.getByLabel("Server address")).toBeFocused();
 
   const problem = addSite.getByRole("alert");
-  await addSite.getByRole("button", { name: "Add site" }).click();
+  await addSite.getByRole("button", { name: "Add server" }).click();
   await expect(problem).toHaveText("Type the address you open Ember at, such as chat.example.com.");
-  await addSite.getByLabel("Site address").fill("127.0.0.1:9");
-  await addSite.getByRole("button", { name: "Add site" }).click();
+  await addSite.getByLabel("Server address").fill("127.0.0.1:9");
+  await addSite.getByRole("button", { name: "Add server" }).click();
   await expect(problem).toHaveText("Couldn't reach 127.0.0.1:9. Check the address, and that you're online.");
-  await addSite.getByLabel("Site address").fill(blog.origin);
-  await addSite.getByRole("button", { name: "Add site" }).click();
-  await expect(problem).toHaveText(`${new URL(blog.origin).host} isn't an Ember site. Check the address you open Ember at in your browser.`);
-  await expect(addSite.getByLabel("Site address")).toHaveAttribute("aria-invalid", "true");
+  await addSite.getByLabel("Server address").fill(blog.origin);
+  await addSite.getByRole("button", { name: "Add server" }).click();
+  await expect(problem).toHaveText(`${new URL(blog.origin).host} isn't an Ember server. Check the address you open Ember at in your browser.`);
+  await expect(addSite.getByLabel("Server address")).toHaveAttribute("aria-invalid", "true");
 
   // Typed without its scheme, as the address bar shows it, from a page of the site.
   const page = await app.add(addSite, `${new URL(fernwood.origin).host}/rooms/1`);
@@ -36,11 +36,11 @@ test("asks for a site on its first start, says why it can't add one, and opens a
   expect(addSite.isClosed()).toBe(true);
   expect(app.sites()).toMatchObject([{ address: fernwood.origin, name: "Fernwood" }]);
 
-  const sitesMenu = await app.electron.evaluate(({ Menu }) => Menu.getApplicationMenu()?.items.find((item) => item.label === "Sites")?.submenu?.items.map(({ label, accelerator, checked }) => ({ label, accelerator, checked })));
+  const sitesMenu = await app.electron.evaluate(({ Menu }) => Menu.getApplicationMenu()?.items.find((item) => item.label === "Servers")?.submenu?.items.map(({ label, accelerator, checked }) => ({ label, accelerator, checked })));
   expect(sitesMenu).toEqual([
     { label: "Fernwood", accelerator: "CmdOrCtrl+1", checked: true },
     { label: "", accelerator: null, checked: false },
-    { label: "Add Site…", accelerator: null, checked: false },
+    { label: "Add Server…", accelerator: null, checked: false },
     { label: "Remove Fernwood…", accelerator: null, checked: false },
   ]);
 });
@@ -59,10 +59,10 @@ test("stops reading a site's answer once it can't be Ember's, however much more 
   const addSite = await app.electron.firstWindow();
   for (const status of [500, 200]) {
     const endless = await fakeEndless(status);
-    await addSite.getByLabel("Site address").fill(endless.origin);
-    await addSite.getByRole("button", { name: "Add site" }).click();
+    await addSite.getByLabel("Server address").fill(endless.origin);
+    await addSite.getByRole("button", { name: "Add server" }).click();
     // Long before the app would stop waiting for the site.
-    await expect(addSite.getByRole("alert")).toHaveText(`${new URL(endless.origin).host} isn't an Ember site. Check the address you open Ember at in your browser.`);
+    await expect(addSite.getByRole("alert")).toHaveText(`${new URL(endless.origin).host} isn't an Ember server. Check the address you open Ember at in your browser.`);
     await expect.poll(() => endless.answering).toBe(0);
   }
 });
@@ -70,7 +70,7 @@ test("stops reading a site's answer once it can't be Ember's, however much more 
 test("keeps each site's sign-in apart, and opens the windows that were open as it quit, where they were", async ({ app }) => {
   const [fernwood, birchwood] = [await fakeEmber("Fernwood"), await fakeEmber("Birchwood")];
   const atFernwood = await app.add(await app.electron.firstWindow(), fernwood.origin);
-  await app.clickMenu("Sites", "Add Site…");
+  await app.clickMenu("Servers", "Add Server…");
   const atBirchwood = await app.add(await app.electron.waitForEvent("window"), birchwood.origin);
 
   await atFernwood.goto(`${fernwood.origin}/sign-in`);
@@ -283,7 +283,7 @@ test("saves a file the site offers where the person says, from the Downloads fol
 test("asks before leaving a page that has changes it hasn't saved, as its window closes or the app quits", async ({ app }) => {
   const [fernwood, birchwood] = [await fakeEmber("Fernwood"), await fakeEmber("Birchwood")];
   const page = await app.add(await app.electron.firstWindow(), fernwood.origin);
-  await app.clickMenu("Sites", "Add Site…");
+  await app.clickMenu("Servers", "Add Server…");
   const atBirchwood = await app.add(await app.electron.waitForEvent("window"), birchwood.origin);
   const [opened] = await Promise.all([app.electron.waitForEvent("window"), page.evaluate(() => window.open("/rooms/3"))]);
   await opened.waitForLoadState("domcontentloaded");
@@ -316,7 +316,7 @@ test("asks before leaving a page that has changes it hasn't saved, as its window
 test("opens again a window the app's quit reaches only after someone stays, as a Mac's quit can", async ({ app }) => {
   const [fernwood, birchwood] = [await fakeEmber("Fernwood"), await fakeEmber("Birchwood")];
   const page = await app.add(await app.electron.firstWindow(), fernwood.origin);
-  await app.clickMenu("Sites", "Add Site…");
+  await app.clickMenu("Servers", "Add Server…");
   const atBirchwood = await app.add(await app.electron.waitForEvent("window"), birchwood.origin);
   await page.evaluate(() => addEventListener("beforeunload", (event) => event.preventDefault()));
   await page.getByRole("heading").click();
@@ -396,6 +396,46 @@ test("follows a site to the address its server sends its pages on to once it's m
   expect(await app.openedOutside()).toEqual([]);
 });
 
+test("names the site along the bottom of its signed-out pages, with a button to sign into a different server", async ({ app }) => {
+  const [fernwood, birchwood] = [await fakeEmber("Fernwood"), await fakeEmber("Birchwood")];
+  const page = await app.add(await app.electron.firstWindow(), fernwood.origin);
+  const bar = page.getByRole("region", { name: "Ember server" });
+  await expect(page.getByRole("heading")).toHaveText("Signed out at Fernwood");
+  await expect(bar).toBeHidden();
+
+  // As Ember moves someone signed out to its sign-in, within the page, and on its other pages for them.
+  await page.evaluate(() => history.replaceState(null, "", "/session/new"));
+  await expect(bar).toContainText(`Signing in to ${new URL(fernwood.origin).host}`);
+  for (const path of ["/passwords/new", "/join/x7Kp2"]) {
+    await page.goto(`${fernwood.origin}${path}`);
+    await expect(bar).toBeVisible();
+  }
+
+  // A page taller than the window scrolls its end, Ember's version, clear of the bar.
+  await page.evaluate(() => {
+    document.querySelector("h1")!.style.height = "2000px";
+    scrollTo(0, document.scrollingElement!.scrollHeight);
+  });
+  const [version, barBox] = [await page.getByText("Ember version").boundingBox(), await bar.boundingBox()];
+  expect(version!.y + version!.height).toBeLessThanOrEqual(barBox!.y);
+
+  // Clicked by the page's own scripts, it does nothing.
+  await page.evaluate(() => document.querySelector("ember-server-bar")?.shadowRoot?.querySelector("button")?.click());
+  await page.waitForTimeout(500);
+  expect(await app.titles("running")).toEqual(["general · Fernwood"]);
+
+  // Clicked by someone, it shows Add Site, which opens the other server's window.
+  const [addSite] = await Promise.all([app.electron.waitForEvent("window"), bar.getByRole("button", { name: "Sign into a different server" }).click()]);
+  await expect(addSite).toHaveTitle("Add a Server");
+  const atBirchwood = await app.add(addSite, birchwood.origin);
+  await expect(atBirchwood.getByRole("heading")).toHaveText("Signed out at Birchwood");
+
+  // Gone as the page moves on, as Ember's does as someone signs in, and its room with it.
+  await page.evaluate(() => history.pushState(null, "", "/rooms/1"));
+  await expect(bar).toBeHidden();
+  await expect(page.getByRole("main")).toHaveCSS("padding-bottom", "0px");
+});
+
 test("removes a site, forgetting its sign-in, and asks for another once there's none", async ({ app }) => {
   const fernwood = await fakeEmber("Fernwood");
   const page = await app.add(await app.electron.firstWindow(), fernwood.origin);
@@ -403,8 +443,8 @@ test("removes a site, forgetting its sign-in, and asks for another once there's 
   await expect(page.getByRole("heading")).toHaveText("Signed in at Fernwood");
 
   await app.answer("Remove");
-  const [addSite] = await Promise.all([app.electron.waitForEvent("window"), app.clickMenu("Sites", "Remove Fernwood…")]);
-  await expect(addSite).toHaveTitle("Add a Site");
+  const [addSite] = await Promise.all([app.electron.waitForEvent("window"), app.clickMenu("Servers", "Remove Fernwood…")]);
+  await expect(addSite).toHaveTitle("Add a Server");
   expect(page.isClosed()).toBe(true);
   expect(app.sites()).toEqual([]);
 
@@ -415,7 +455,7 @@ test("removes a site, forgetting its sign-in, and asks for another once there's 
 test("shows a site again as it starts where a window the site's pages opened was open as it quit, and starts the rest out of sight", async ({ app }) => {
   const [fernwood, birchwood] = [await fakeEmber("Fernwood"), await fakeEmber("Birchwood")];
   let atFernwood = await app.add(await app.electron.firstWindow(), fernwood.origin);
-  await app.clickMenu("Sites", "Add Site…");
+  await app.clickMenu("Servers", "Add Server…");
   await app.add(await app.electron.waitForEvent("window"), birchwood.origin);
   const openRoom = async () => {
     const [opened] = await Promise.all([app.electron.waitForEvent("window"), atFernwood.evaluate(() => window.open("/rooms/3"))]);
@@ -445,7 +485,7 @@ test("shows a site again as it starts where a window the site's pages opened was
 test("counts the windows a site's pages opened as the site's, and shows another site's in their place as it's removed", async ({ app }) => {
   const [fernwood, birchwood] = [await fakeEmber("Fernwood"), await fakeEmber("Birchwood")];
   const page = await app.add(await app.electron.firstWindow(), fernwood.origin);
-  await app.clickMenu("Sites", "Add Site…");
+  await app.clickMenu("Servers", "Add Server…");
   const atBirchwood = await app.add(await app.electron.waitForEvent("window"), birchwood.origin);
   await app.close("general · Birchwood");
   await page.goto(`${fernwood.origin}/sign-in`);
@@ -460,7 +500,7 @@ test("counts the windows a site's pages opened as the site's, and shows another 
     app.electron.evaluate(({ BrowserWindow, Menu }) => ({
       inFront: BrowserWindow.getFocusedWindow()?.webContents.getURL(),
       items: Menu.getApplicationMenu()
-        ?.items.find((item) => item.label === "Sites")
+        ?.items.find((item) => item.label === "Servers")
         ?.submenu?.items.filter((item) => item.type !== "separator")
         .map(({ label, checked, enabled }) => ({ label, checked, enabled })),
     }));
@@ -469,7 +509,7 @@ test("counts the windows a site's pages opened as the site's, and shows another 
     items: [
       { label: "Fernwood", checked: true, enabled: true },
       { label: "Birchwood", checked: false, enabled: true },
-      { label: "Add Site…", checked: false, enabled: true },
+      { label: "Add Server…", checked: false, enabled: true },
       { label: "Remove Fernwood…", checked: false, enabled: true },
     ],
   });
@@ -477,14 +517,14 @@ test("counts the windows a site's pages opened as the site's, and shows another 
   // Its windows were the only ones showing, so Birchwood's shows as they close, rather than the app
   // being left out of sight.
   await app.answer("Remove");
-  await app.clickMenu("Sites", "Remove Fernwood…");
+  await app.clickMenu("Servers", "Remove Fernwood…");
   await expect.poll(() => app.titles("running")).toEqual(["general · Birchwood"]);
   expect(await app.titles("showing")).toEqual(["general · Birchwood"]);
   await expect(atBirchwood.getByRole("heading")).toHaveText("Signed out at Birchwood");
   await expect.poll(() => [page.isClosed(), opened.isClosed()]).toEqual([true, true]);
   expect(app.sites()).toMatchObject([{ name: "Birchwood" }]);
 
-  await app.clickMenu("Sites", "Add Site…");
+  await app.clickMenu("Servers", "Add Server…");
   const again = await app.add(await app.electron.waitForEvent("window"), fernwood.origin);
   await expect(again.getByRole("heading")).toHaveText("Signed out at Fernwood");
 });

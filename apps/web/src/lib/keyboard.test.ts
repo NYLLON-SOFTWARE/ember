@@ -10,11 +10,13 @@ import {
   muteShortcut,
   opensFind,
   opensShortcuts,
+  opensThreads,
   SHORTCUTS,
   pressedAlone,
   savesEdit,
   sendsMessage,
   snippetShortcut,
+  threadsShortcut,
   togglesHuddle,
   togglesMute,
   uploadShortcut,
@@ -387,5 +389,27 @@ describe("SHORTCUTS", () => {
     const huddles = SHORTCUTS.find(({ group }) => group === "Huddles")!.rows;
     expect(huddles.map((row) => row.keys(true))).toEqual([huddleShortcut(true).keys, muteShortcut(true).keys]);
     expect(huddles.map((row) => row.keys(false))).toEqual([huddleShortcut(false).keys, muteShortcut(false).keys]);
+  });
+});
+
+describe("opensThreads", () => {
+  it("takes Cmd+Shift+T on Apple devices and Ctrl+Shift+T elsewhere", () => {
+    on("MacIntel");
+    expect(opensThreads(press("T", { code: "KeyT", metaKey: true, shiftKey: true }))).toBe(true);
+    expect(opensThreads(press("T", { code: "KeyT", ctrlKey: true, shiftKey: true }))).toBe(false);
+    expect(opensThreads(press("t", { code: "KeyT", metaKey: true }))).toBe(false);
+
+    on("Win32");
+    expect(opensThreads(press("T", { code: "KeyT", ctrlKey: true, shiftKey: true }))).toBe(true);
+    expect(opensThreads(press("T", { code: "KeyT", metaKey: true, shiftKey: true }))).toBe(false);
+    expect(opensThreads(press("T", { code: "KeyT", ctrlKey: true, shiftKey: true, altKey: true }))).toBe(false);
+    expect(opensThreads(press("T", { code: "KeyT", ctrlKey: true, shiftKey: true, isComposing: true }))).toBe(false);
+  });
+
+  it("describes its keys for tooltips and SHORTCUTS", () => {
+    expect(threadsShortcut(true)).toEqual({ keys: ["⌘", "⇧", "T"], aria: "Meta+Shift+T" });
+    expect(threadsShortcut(false)).toEqual({ keys: ["Ctrl", "Shift", "T"], aria: "Control+Shift+T" });
+    const navigate = SHORTCUTS.find(({ group }) => group === "Navigate")!.rows;
+    expect(navigate.find(({ action }) => action === "Open Threads")!.keys(true)).toEqual(["⌘", "⇧", "T"]);
   });
 });

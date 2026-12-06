@@ -9,7 +9,9 @@ import {
   MAX_FILE_NAME_LENGTH,
   MAX_FILE_SIZE,
   MAX_ID_LENGTH,
+  parseCompleteUpload,
   parseNewUpload,
+  uploadCompletePath,
   uploadPartPath,
   uploadPreviewPath,
   uploadsPath,
@@ -162,5 +164,37 @@ describe("Image, video and file previews", () => {
       "image/gif",
       "image/webp",
     ]);
+  });
+});
+
+describe("Direct uploads", () => {
+  it("builds the completion path beside parts and preview", () => {
+    expect(uploadCompletePath("lobby" as RoomId, "1ykrknnn9r4youv0f71wrntkzilx")).toBe("/api/rooms/lobby/uploads/1ykrknnn9r4youv0f71wrntkzilx/complete");
+  });
+
+  it("parses empty bodies, plain objects, and valid multipart receipts", () => {
+    expect(parseCompleteUpload(null)).toEqual({});
+    expect(parseCompleteUpload(undefined)).toEqual({});
+    expect(parseCompleteUpload({})).toEqual({});
+    expect(parseCompleteUpload({ parts: [{ partNumber: 1, etag: '"abc"' }, { partNumber: 2, etag: '"def"' }] })).toEqual({
+      parts: [
+        { partNumber: 1, etag: '"abc"' },
+        { partNumber: 2, etag: '"def"' },
+      ],
+    });
+  });
+
+  it.each([
+    ["a non-object", "bad", "Expected a JSON object"],
+    ["a list", [], "Expected a JSON object"],
+    ["an empty parts list", { parts: [] }, "Uploaded parts must be a non-empty list"],
+    ["a non-array parts field", { parts: "bad" }, "Uploaded parts must be a non-empty list"],
+    ["a non-object part entry", { parts: [null] }, "Each uploaded part needs a partNumber and etag"],
+    ["a zero partNumber", { parts: [{ partNumber: 0, etag: "a" }] }, "A part's number must be a positive integer"],
+    ["a fractional partNumber", { parts: [{ partNumber: 1.5, etag: "a" }] }, "A part's number must be a positive integer"],
+    ["an empty etag", { parts: [{ partNumber: 1, etag: "" }] }, "A part's etag must be non-empty text"],
+    ["a missing etag", { parts: [{ partNumber: 1 }] }, "A part's etag must be non-empty text"],
+  ])("refuses %s", (_, body, error) => {
+    expect(parseCompleteUpload(body)).toBe(error);
   });
 });

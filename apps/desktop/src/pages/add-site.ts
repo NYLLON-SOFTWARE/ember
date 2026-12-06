@@ -30,7 +30,7 @@ form.addEventListener("submit", async (event) => {
 
 function checking(busy: boolean): void {
   button.disabled = busy;
-  button.textContent = busy ? "Checking…" : "Add site";
+  button.textContent = busy ? "Checking…" : "Add server";
   field.readOnly = busy;
 }
 
@@ -42,7 +42,7 @@ function messageOf(problem: AddSiteProblem, typed: string): string {
     case "unreachable":
       return `Couldn't reach ${host}. Check the address, and that you're online.`;
     case "not-ember":
-      return `${host} isn't an Ember site. Check the address you open Ember at in your browser.`;
+      return `${host} isn't an Ember server. Check the address you open Ember at in your browser.`;
   }
 }
 

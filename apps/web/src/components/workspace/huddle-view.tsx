@@ -326,6 +326,7 @@ export function HuddleView({ huddle, room, me, onFailed }: Props) {
       id={OPEN_HUDDLE}
       tabIndex={-1}
       aria-label={name}
+      data-page="huddle"
       // Every row the layout has, which on a phone is one more on a page of community settings.
       className="absolute inset-0 z-20 col-start-3 col-end-[-1] row-start-1 row-end-[-1] flex min-h-0 min-w-0 flex-col bg-surface pr-[env(safe-area-inset-right)] outline-none max-md:col-start-1 max-md:pl-[env(safe-area-inset-left)]"
     >
@@ -334,7 +335,7 @@ export function HuddleView({ huddle, room, me, onFailed }: Props) {
           <NavArrowDown className="size-[22px]" />
         </button>
         <Headset className="size-5 shrink-0 text-positive max-md:hidden" />
-        <h2 className="truncate text-[17px] leading-[1.4] font-[650] max-md:text-base">{name}</h2>
+        <h2 className="truncate text-[18px] leading-[1.4] font-extrabold max-md:text-base">{name}</h2>
         <span aria-live="polite" className="shrink-0 text-sm text-muted-foreground">
           {waitingToJoin(huddle) ?? (count === 1 ? "1 person" : `${count} people`)}
         </span>

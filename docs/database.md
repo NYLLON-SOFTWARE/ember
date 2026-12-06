@@ -29,10 +29,10 @@ schema is in `apps/worker/search-migrations/`, which only the index applies, lis
 `SEARCH_MIGRATIONS`.
 
 So far rooms keep `messages`, `boosts`, `revocations`, `room_events`, `unindexed_messages`,
-`message_deletions`, `blobs`, `waiting_calls` and `scheduled_messages`, the Workspace keeps `accounts`, `users`, `sessions`, `session_addresses`, `identities`,
+`message_deletions`, `blobs`, `waiting_calls`, `scheduled_messages` and `join_lines`, the Workspace keeps `accounts`, `users`, `sessions`, `session_addresses`, `identities`,
 `pending_identities`, `membership_checks`, `membership_catch_ups`, `push_subscriptions`, `webhooks`,
 `bans`, `email_links`, `email_link_requests`, `password_resets`, `memberful_codes`, `memberful_connection_codes`, `searches`, `recent_searches`, `rooms`, `sections`,
-`memberships`, `favorites`, `blocks`, `reports`, `pending_revocations`, `pending_purges`, `pending_reindexes`, `pending_readers`,
+`memberships`, `favorites`, `blocks`, `reports`, `pending_revocations`, `pending_purges`, `pending_reindexes`, `pending_readers`, `pending_join_lines`,
 `deleted_rooms`, `apps`, `app_sign_ins`, `own_app_sign_ins`, `agent_tools`, `outside_clients`, `outside_connections` and `outside_spent_tokens`, and the search index keeps `search_messages`, `search_mentions`, `search_rooms`, `search_keys`, `search_readers`, `search_rekeys` and the
 FTS5 table `search_index`. A room's id also
 names its Durable Object, and the Worker asks the Workspace whether someone is a member before it
@@ -83,10 +83,10 @@ Objects, D1 or speed call for something else.
   through (`huddles`, the app's secret sealed) and those of the Memberful site whose members sign in
   (`memberful_keys`, its custom app's secret and API key and its webhook's secret sealed together).
   The words and phrases Blocked words keeps out are one more (`blocked_words`), saved without
-  touching `updated_at`, since no page shows them: the Workspace checks names, bios and rooms' names
-  against them, and each room keeps them in memory to check its messages and files' names against,
-  asking again once a message it saves comes back from the Workspace with another version of them, or
-  once they're a minute old.
+  touching `updated_at`, since no page shows them: the Workspace checks names, bios, websites and
+  rooms' names against them, and each room keeps them in memory to check its messages and files'
+  names against, asking again once a message it saves comes back from the Workspace with another
+  version of them, or once they're a minute old.
 - **Unread marks are a column of the membership.** `memberships.unread_at` is when a room was marked
   unread for someone, null while it isn't, and one `UPDATE` marks every member a message should. We
   skip Campfire's `connections` and `connected_at` columns: each room's object knows from its
@@ -318,6 +318,11 @@ Objects, D1 or speed call for something else.
   after every character a username can have). The @ prompt finds the active people whose names
   contain what's typed, or whose usernames start with it, in the scan it makes anyway, since no
   index serves the middle of a name.
+- **A website is a column of the person.** `users.website` (workspace migration 0096) keeps the
+  address someone gives on their profile, or null while they have none, which the people directory
+  lists, so that their card and page link it. The Worker keeps only an http or https address at a
+  domain, not an IP address, with https:// before one typed without, and the domain of a look-alike
+  in the ASCII form browsers give it.
 - **Sessions are kept in memory.** Campfire looks up each request's session in its database. Ours
   live in the Workspace, which every request and socket upgrade calls, and on D1 the lookup would
   add a round trip to each. So the Workspace keeps the 10,000 sessions used most recently
@@ -392,10 +397,10 @@ Objects, D1 or speed call for something else.
   already on its way, queues a purge in every room they could have written in, as a ban does, takes
   them out of every shared room, forgets their stars, recent searches, push subscriptions, sign-ins
   and connected apps, queues deleting their photo, and empties their row: named "Deleted person",
-  with no email address, password, bio or photo, deactivated, and `users.deleted_at` (workspace
-  migration 0068) saying why, which no ban or lifted ban can change. The row stays, since what's
-  left in rooms keeps their id, such as a thread's first message, kept for its replies. Their purge
-  deletes all their messages, 100 at a time, then their boosts on others' messages, through
+  with no email address, password, bio, website or photo, deactivated, and `users.deleted_at`
+  (workspace migration 0068) saying why, which no ban or lifted ban can change. The row stays, since
+  what's left in rooms keeps their id, such as a thread's first message, kept for its replies. Their
+  purge deletes all their messages, 100 at a time, then their boosts on others' messages, through
   `index_boosts_on_room_id_and_booster_id` (room migration 0069), then renames them on what's left
   in one `UPDATE` through the index by creator.
 - **Granting rooms is one statement.** Campfire's `grant_to` binds the ids of everyone a room takes
@@ -574,6 +579,14 @@ Objects, D1 or speed call for something else.
   switch names, keeps the rest, and returns all three, which the Workspace tells that person's
   tabs, one change at a time, so that the last a tab hears of is the last kept. Deleting an account
   puts all three back to 1, with the rest of the person's picks.
+- **Someone's theme is a column of the person, and the workspace's is a setting.** `users.theme`
+  (workspace migration 0093) is the theme they chose on their profile, or null while they see the
+  workspace's, which `accounts.settings` keeps as `ember_theme` once an administrator chooses it. Until
+  then it reads as Ember's, in a workspace set up before themes too, so nothing needs migrating. The
+  statement that reads a session reads the theme with the person's name and role, so
+  it costs no statement more, and one `UPDATE ... RETURNING` saves a choice, which the Workspace tells
+  that person's tabs, one change at a time. A theme Ember no longer has reads as none. Deleting an
+  account clears it.
 - **A pause of someone's notifications is a column of the person.** `users.notifications_paused_until`
   (workspace migration 0086) is when their pause ends, as an ISO 8601 time in UTC, which the browser
   works out, since Ember keeps nobody's time zone, or null while they've paused none. The queries
@@ -596,6 +609,26 @@ Objects, D1 or speed call for something else.
   so its timeline opens with their having joined. The batch that adds them adds the DMs and puts both
   people in each from one JSON list read with `json_each`, so it binds the same few values however
   many people there are, though it writes a room and two memberships, and their indexes, for each.
+- **Someone's join lines are queued in the batch that puts them in a room.** As Slack says who joins a
+  channel, a room shows a line as someone joins it, which is a row of `messages` in their name with
+  `messages.joined` set (room migration 0094), as a huddle's message is a row with `huddle`. The
+  statement that puts someone in rooms, as they join the workspace or a private room's settings add
+  them, is followed in its batch by one that queues a `pending_join_lines` row (workspace migration
+  0095) for each room it put them in that's to show it, read from the memberships it just wrote,
+  which have the batch's time, so it binds the same few values however many rooms there are. Show a
+  message when people join rooms off leaves out open rooms of more than 20 people, which a subquery
+  counts no further than the 21st membership. The Workspace's alarm sends each room its own, as it
+  sends revocations, reading each room's lines again through the memberships' primary key as that
+  room's turn comes, and drops any whose person has left the room or stopped being active since. Each
+  outbox row's id is `AUTOINCREMENT`, as a `pending_purges` row's is, since the alarm settles the rows
+  it sent by id once their rooms answer, and deleting a room deletes its rows meanwhile. The room
+  records each line it writes in `join_lines` (room migration 0094), by whom and when they joined,
+  its primary key, in the line's batch, and keeps the record once the line is deleted, so a line sent
+  again, as one is when the room's answer was lost, is written once, and a deleted one isn't written
+  again. Deleting the room forgets its record, and deleting an account the record of that person's
+  lines. A line takes the room's next `change_seq`, so a tab that connects again catches up on it,
+  but it has no `room_events` row and isn't logged for the search index: it marks no room unread,
+  reaches no push or webhook, and isn't found by a search.
 - **A DM's place is the time of its latest message, which the Workspace writes as it applies it.**
   The Workspace keeps when a DM's latest message came in `rooms.last_message_at` (workspace
   migration 0017), set by the statement that records the events a room sent (`applied_seq`, below)
