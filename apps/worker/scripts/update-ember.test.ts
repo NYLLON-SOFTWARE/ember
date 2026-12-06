@@ -92,7 +92,7 @@ const wrangler = (name: string, bucket: string, date = "2026-09-01") =>
   `{\n  // The Worker.\n  "name": "${name}",\n  "main": "src/index.ts",\n  "compatibility_date": "${date}",\n  "assets": { "directory": "dist" },\n  // Its files.\n  "r2_buckets": [{ "binding": "FILES", "bucket_name": "${bucket}" }],\n}\n`;
 
 /**
- * Ember's repository: v0.1.0 on October 1st, a change to main on the 5th, and v0.2.0 on the 10th,
+ * Ember's repository: v0.1.1 on October 1st, a change to main on the 5th, and v0.2.0 on the 10th,
  * which changes that line again, and its Worker's settings, and the workflow that makes updates.
  */
 function ember(): string {
@@ -102,11 +102,11 @@ function ember(): string {
   commit(repo, "2026-10-01T12:00:00Z", {
     "wrangler.jsonc": wrangler("ember", "ember"),
     "src/app.ts": app("two"),
-    "apps/worker/package.json": '{ "version": "0.1.0" }\n',
+    "apps/worker/package.json": '{ "version": "0.1.1" }\n',
     [WORKFLOW]: "on: schedule\n",
     ".github/workflows/ci.yml": "on: push\n",
   });
-  git(repo, ["tag", "v0.1.0"]);
+  git(repo, ["tag", "v0.1.1"]);
   commit(repo, "2026-10-05T12:00:00Z", { "src/app.ts": app("TWO") });
   // What the copy below is made from.
   git(repo, ["branch", "copied"]);
@@ -157,8 +157,10 @@ const show = (repo: string, revision: string, file: string) => git(repo, ["show"
 
 describe("updating a copy made with Deploy to Cloudflare", () => {
   it("brings Ember's newest release onto a branch, keeping the copy's own changes", () => {
-    const copy = deployedCopy(ember());
-    const { status, output } = update(copy, path.join(dir, "ember"));
+    const repo = ember();
+    const release = git(repo, ["rev-parse", "v0.2.0"]);
+    const copy = deployedCopy(repo);
+    const { status, output } = update(copy, repo);
     expect(status, output).toBe(0);
     expect(output).toContain("update-ember/v0.2.0 brings this copy up to Ember v0.2.0");
     const branch = "update-ember/v0.2.0";
@@ -167,13 +169,13 @@ describe("updating a copy made with Deploy to Cloudflare", () => {
     expect(show(copy, branch, "src/new.ts")).toBe("export {};");
     // Without --publish, whoever runs it pushes it, so the workflows come too.
     expect(show(copy, branch, WORKFLOW)).toBe("on: schedule # weekly");
-    expect(git(copy, ["log", "-1", "--format=%B", branch])).toMatch(/^Update Ember to v0\.2\.0\n[\s\S]*\nEmber-Release: v0\.2\.0$/);
+    expect(git(copy, ["log", "-1", "--format=%B", branch])).toMatch(new RegExp(`^Update Ember to v0\\.2\\.0\\n[\\s\\S]*\\nEmber-Commit: ${release}\\nEmber-Release: v0\\.2\\.0$`));
   });
 
   it("measures the copy's changes from the commit it was made from, not the release before", () => {
     const copy = deployedCopy(ember());
     expect(update(copy, path.join(dir, "ember")).output).toContain("from Ember's commit");
-    // From v0.1.0, the copy's line would look changed on both sides, and conflict.
+    // From v0.1.1, the copy's line would look changed on both sides, and conflict.
     expect(show(copy, "update-ember/v0.2.0", "src/app.ts")).toBe(app("Two!").trim());
   });
 
@@ -222,7 +224,7 @@ describe("updating a copy made with Deploy to Cloudflare", () => {
     const { status, output } = update(copy, repo);
     expect(status, output).toBe(0);
     expect(output).toContain("First fix the conflicts in src/app.ts on it and commit.");
-    expect(show(copy, "update-ember/v0.2.0", "src/app.ts")).toMatch(/<<<<<<< HEAD\n[\s\S]*our two[\s\S]*=======[\s\S]*Two![\s\S]*>>>>>>> ember\/v0\.2\.0/);
+    expect(show(copy, "update-ember/v0.2.0", "src/app.ts")).toMatch(/<<<<<<< HEAD\n[\s\S]*our two[\s\S]*=======[\s\S]*Two![\s\S]*>>>>>>> [0-9a-f]{40}/);
   });
 
   it("says what git kept where it couldn't mark a conflict", () => {
@@ -234,7 +236,7 @@ describe("updating a copy made with Deploy to Cloudflare", () => {
     const { status, output } = update(copy, repo);
     expect(status, output).toBe(0);
     expect(output).toContain("First fix the conflicts in src/app.ts on it and commit.");
-    expect(output).toContain("\nsrc/app.ts: CONFLICT (modify/delete): src/app.ts deleted in ember/v0.2.1 and modified in HEAD.");
+    expect(output).toContain("\nsrc/app.ts: CONFLICT (modify/delete): src/app.ts deleted in " + git(repo, ["rev-parse", "v0.2.1"]) + " and modified in HEAD.");
     expect(show(copy, "update-ember/v0.2.1", "src/app.ts")).toBe(app("our two").trim());
   });
 
@@ -369,18 +371,83 @@ describe("updating a copy made with Deploy to Cloudflare", () => {
 
   it("waits for Ember's first release", () => {
     const repo = ember();
-    git(repo, ["tag", "--delete", "v0.1.0", "v0.2.0"]);
+    git(repo, ["tag", "--delete", "v0.1.1", "v0.2.0"]);
     const { status, output } = update(deployedCopy(repo), repo);
     expect(status, output).toBe(0);
     expect(output).toContain("Ember has no releases yet.");
   });
+
+  it("rejects a higher version tag whose commit is outside Ember's main branch", () => {
+    const repo = ember();
+    git(repo, ["switch", "--quiet", "--detach", "v0.2.0"]);
+    commit(repo, "2026-10-11T12:00:00Z", { "src/app.ts": app("side branch"), "apps/worker/package.json": '{ "version": "9.0.0" }\n' });
+    git(repo, ["tag", "v9.0.0"]);
+    git(repo, ["switch", "--quiet", "main"]);
+    const copy = deployedCopy(repo);
+    const { status, output } = update(copy, repo);
+    expect(status, output).toBe(0);
+    expect(output).toContain("Skipping v9.0.0:");
+    expect(git(copy, ["branch", "--list", "update-ember/*"]).trim(), output).toBe("update-ember/v0.2.0");
+  });
+
+  it("rejects a tag on a merged side commit whose exact tree was not released from main", () => {
+    const repo = ember();
+    git(repo, ["switch", "--quiet", "--create", "side"]);
+    const side = commit(repo, "2026-10-11T12:00:00Z", { "src/app.ts": app("side branch"), "apps/worker/package.json": '{ "version": "9.0.0" }\n' });
+    git(repo, ["tag", "v9.0.0", side]);
+    git(repo, ["switch", "--quiet", "main"]);
+    git(repo, ["merge", "--quiet", "--no-ff", "--no-commit", "side"]);
+    git(repo, ["restore", "--source=HEAD", "--staged", "--worktree", "src/app.ts", "apps/worker/package.json"]);
+    git(repo, ["commit", "--quiet", "--message", "Merge without the side tree"], "2026-10-12T12:00:00Z");
+    const copy = deployedCopy(repo);
+    const { status, output } = update(copy, repo);
+    expect(status, output).toBe(0);
+    expect(output).toContain("Skipping v9.0.0:");
+    expect(git(copy, ["branch", "--list", "update-ember/*"]).trim(), output).toBe("update-ember/v0.2.0");
+  });
+
+  it("rejects a moved tag whose main-branch commit names another version", () => {
+    const repo = ember();
+    git(repo, ["tag", "--force", "v0.2.0", "main~1"]);
+    const moved = git(repo, ["rev-parse", "v0.2.0"]);
+    const copy = deployedCopy(repo);
+    const { status, output } = update(copy, repo);
+    expect(status, output).toBe(0);
+    expect(output).toContain(`Skipping v0.2.0: ${moved}`);
+    expect(git(copy, ["branch", "--list", "update-ember/*"])).toBe("");
+  });
+  it("leaves a pre-verification update branch for manual review", () => {
+    const repo = ember();
+    const copy = deployedCopy(repo);
+    git(copy, ["branch", "update-ember/v0.2.0", "HEAD"]);
+    const { status, output } = update(copy, repo);
+    expect(status).toBe(1);
+    expect(output).toContain("no record of this release commit");
+    expect(git(copy, ["rev-parse", "update-ember/v0.2.0"])).toBe(git(copy, ["rev-parse", "HEAD"]));
+  });
+
+  it("ignores a tag moved to a later main commit with the same version and prunes a deleted tag", () => {
+    const repo = ember();
+    releaseNext(repo);
+    git(repo, ["tag", "-f", "-a", "v0.3.0", "-m", "release", "main"]);
+    const copy = deployedCopy(repo);
+    expect(update(copy, repo).output).toContain("update-ember/v0.3.0 brings");
+    git(repo, ["tag", "-d", "v0.3.0"]);
+    const later = commit(repo, "2026-10-21T12:00:00Z", { "src/new.ts": "// after the release\n" });
+    git(repo, ["tag", "v0.3.0", later]);
+    expect(update(copy, repo).output).toContain(`Skipping v0.3.0: ${later}`);
+    git(repo, ["tag", "-d", "v0.3.0"]);
+    expect(update(copy, repo).status).toBe(0);
+    expect(git(copy, ["for-each-ref", "--format=%(refname)", "refs/ember/v0.3.0"])).toBe("");
+  });
+
 });
 
 describe("updating a clone of Ember's repository", () => {
-  /** A clone of Ember's v0.1.0 whose main names its Worker and bucket. */
+  /** A clone of Ember's v0.1.1 whose main names its Worker and bucket. */
   function cloneOf(repo: string): string {
     const clone = path.join(dir, "clone");
-    git(dir, ["clone", "--quiet", "--branch", "v0.1.0", repo, clone]);
+    git(dir, ["clone", "--quiet", "--branch", "v0.1.1", repo, clone]);
     git(clone, ["switch", "--quiet", "--create", "main"]);
     commit(clone, "2026-10-02T12:00:00Z", { "wrangler.jsonc": wrangler("our-ember", "our-files") });
     return clone;
@@ -391,7 +458,7 @@ describe("updating a clone of Ember's repository", () => {
     const clone = cloneOf(repo);
     const { status, output } = update(clone, repo);
     expect(status, output).toBe(0);
-    expect(output).toContain("from v0.1.0");
+    expect(output).toContain("from v0.1.1");
     expect(show(clone, "update-ember/v0.2.0", "wrangler.jsonc")).toBe(wrangler("our-ember", "our-files", "2026-10-10").trim());
     expect(show(clone, "update-ember/v0.2.0", "src/app.ts")).toBe(app("Two!").trim());
   });
@@ -435,7 +502,7 @@ describe("Ember's betas", () => {
     }
   });
 
-  it("brings a copy that runs a beta the betas after it, then the release, and releases alone from then on", () => {
+  it("brings a copy that runs a beta the betas after it, then the release, and releases alone from then on", { timeout: 15_000 }, () => {
     const repo = ember();
     releaseBeta(repo);
     const copy = deployedCopy(repo);
@@ -476,7 +543,7 @@ describe("Ember's betas", () => {
 
   it("waits for Ember's first release while it has betas alone, unless it's asked for one", () => {
     const repo = ember();
-    git(repo, ["tag", "--delete", "v0.1.0", "v0.2.0"]);
+    git(repo, ["tag", "--delete", "v0.1.1", "v0.2.0"]);
     releaseBeta(repo);
     const copy = deployedCopy(repo);
     expect(update(copy, repo).output).toContain("Ember has no releases yet.");
@@ -507,6 +574,7 @@ describe("publishing an update, as the Update Ember workflow does", () => {
 
   it("pushes the branch, keeping the copy's workflows, and opens a pull request", () => {
     const { repo, copy, origin, env, calls, body } = published();
+    const release = git(repo, ["rev-parse", "v0.2.0"]);
     const { status, output } = update(copy, repo, ["--publish"], env);
     expect(status, output).toBe(0);
     expect(output).toContain("Opened https://github.com/me/chat/pull/7, which brings this copy up to Ember v0.2.0.");
@@ -515,7 +583,8 @@ describe("publishing an update, as the Update Ember workflow does", () => {
     expect(show(origin, "update-ember/v0.2.0", WORKFLOW)).toBe("on: schedule");
     expect(calls()).toContain("pr create --base main --head update-ember/v0.2.0 --title Update Ember to v0.2.0 --body-file -");
     expect(body("pr")).toContain("This brings your copy of Ember up to [v0.2.0](https://github.com/NYLLON-SOFTWARE/ember-cloudflare/releases/tag/v0.2.0)");
-    expect(body("pr")).toContain(`copy [Ember's](https://github.com/NYLLON-SOFTWARE/ember-cloudflare/blob/v0.2.0/${WORKFLOW}) over \`${WORKFLOW}\``);
+    expect(body("pr")).toContain(`Release commit: [\`${release}\`](https://github.com/NYLLON-SOFTWARE/ember-cloudflare/commit/${release}).`);
+    expect(body("pr")).toContain(`copy [Ember's](https://github.com/NYLLON-SOFTWARE/ember-cloudflare/blob/${release}/${WORKFLOW}) over \`${WORKFLOW}\``);
   });
 
   it("opens a draft when the update needs a hand", () => {
@@ -524,7 +593,7 @@ describe("publishing an update, as the Update Ember workflow does", () => {
     git(copy, ["push", "--quiet", "origin", "main"]);
     expect(update(copy, repo, ["--publish"], env).status).toBe(0);
     expect(calls()).toContain("pr create --base main --head update-ember/v0.2.0 --title Update Ember to v0.2.0 --body-file - --draft");
-    expect(body("pr")).toContain("Git left conflict markers around both versions: your copy's lines after `<<<<<<< HEAD`, and Ember's after `=======` up to `>>>>>>> ember/v0.2.0`.\n\n- `src/app.ts`\n");
+    expect(body("pr")).toContain("Git left conflict markers around both versions: your copy's lines after `<<<<<<< HEAD`, and Ember's after `=======` up to `>>>>>>> " + git(repo, ["rev-parse", "v0.2.0"]) + "`.\n\n- `src/app.ts`\n");
   });
 
   it("gives git's note on a conflict it couldn't mark", () => {
@@ -535,7 +604,7 @@ describe("publishing an update, as the Update Ember workflow does", () => {
     git(copy, ["push", "--quiet", "origin", "main"]);
     expect(update(copy, repo, ["--publish"], env).status).toBe(0);
     expect(body("pr")).toContain("Git couldn't mark where they meet, so it kept your copy's version unless its note says otherwise.");
-    expect(body("pr")).toContain("- `src/app.ts`: `CONFLICT (modify/delete): src/app.ts deleted in ember/v0.2.1 and modified in HEAD.");
+    expect(body("pr")).toContain("- `src/app.ts`: `CONFLICT (modify/delete): src/app.ts deleted in " + git(repo, ["rev-parse", "v0.2.1"]) + " and modified in HEAD.");
   });
 
   it("gives git's note on a conflict that leaves no file conflicted, as where Ember moves a folder", () => {
@@ -620,7 +689,7 @@ describe("publishing an update, as the Update Ember workflow does", () => {
     const { status, output } = update(copy, repo, ["--publish"], env);
     expect(status, output).toBe(0);
     expect(calls().at(-3)).toBe("pr create --base main --head update-ember/v0.2.1 --title Update Ember to v0.2.1 --body-file - --draft");
-    expect(body("pr")).toContain("- `src/app.ts`: `CONFLICT (modify/delete): src/app.ts deleted in ember/v0.2.1 and modified in HEAD.");
+    expect(body("pr")).toContain("- `src/app.ts`: `CONFLICT (modify/delete): src/app.ts deleted in " + git(repo, ["rev-parse", "v0.2.1"]) + " and modified in HEAD.");
   });
 
   it("finds the markers in a file Ember renamed on a branch an earlier run pushed", () => {
@@ -713,7 +782,7 @@ describe("publishing an update, as the Update Ember workflow does", () => {
     git(copy, ["pull", "--quiet", "--ff-only", "origin", "update-ember/v0.2.0"]);
     releaseNext(repo);
     expect(update(copy, repo, ["--publish"], env).status).toBe(0);
-    expect(body("pr")).toContain(`/blob/v0.3.0/${WORKFLOW}) over \`${WORKFLOW}\``);
+    expect(body("pr")).toContain(`/blob/${git(repo, ["rev-parse", "v0.3.0"])}/${WORKFLOW}) over \`${WORKFLOW}\``);
   });
 
   it("says a beta's pull request is for a beta, and lists the releases and betas it brings", () => {

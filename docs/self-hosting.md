@@ -131,10 +131,19 @@ file**, then **Create new file**, with what
 [Ember's](https://github.com/NYLLON-SOFTWARE/ember-cloudflare/blob/main/.github/workflows/update-ember.yml)
 has.
 
+For an existing copy upgrading to release verification, first copy `update-ember.ts` and `jsonc.ts`
+from `apps/worker/scripts/` on the official repository's reviewed `main` commit into the same directory in your copy. If the copy has
+a beta workflow, replace `.github/workflows/update-ember-beta.yml` with the template at
+`apps/worker/scripts/update-ember-beta.yml` from that same commit. Review any update branches already
+open before merging them. Compare the recorded commit to the official release commit. Recreate\nolder branches that have no source commit after saving any local conflict resolutions.
+
 The workflow looks for a newer release every Monday, or when you run it from the Actions tab (Update
 Ember, then Run workflow), and opens a pull request, "Update Ember to v1.2.3", that links to what's
-new. It brings releases alone, never a beta unless you ask for one, as [Betas](#betas) says. Merging
-it deploys the update, as every push to `main` does, and that's all: each room's and the
+new. It brings releases alone, never a beta unless you ask for one, as [Betas](#betas) says. Before
+using a release tag, the updater checks its exact commit against the first-parent history of Ember's
+`main` and the commit that introduced the matching Worker version. It skips tags that fail this check. The pull
+request names that full commit so it can be reviewed independently of the tag. Merging it deploys
+the update, as every push to `main` does, and that's all: each room's and the
 workspace's tables bring themselves up to date the first time they open. A page left open goes on
 running the Ember it loaded, so within a minute of the deploy while it's shown, or as it's shown
 again, it says **Ember has been updated**, with **Reload** to load the update. Closing the pull request
@@ -215,13 +224,13 @@ To try a beta:
   workflow on GitHub, where **Run workflow** runs it, or, while the copy hasn't the workflow,
   **Add GitHub action to try betas** opens GitHub's editor with Ember's filled in,
   `apps/worker/scripts/update-ember-beta.yml`, for you to commit. It runs the update script from
-  Ember's newest release or beta rather than the copy's own, so it works however old the copy is.
+  Ember's canonical `main` branch, so it works however old the copy is.
   Update Ember's **Take Ember's newest beta** box, in the workflow Ember has had since 0.5 beta 1,
-  does the same with the copy's own script. Elsewhere, as on GitLab, run the beta's script in a
-  clone of the copy, and push the branch it makes:
+  does the same with the copy's own script. Elsewhere, as on GitLab, run Ember's current update
+  script in a clone of the copy, and push the branch it makes:
 
   ```sh
-  git fetch https://github.com/NYLLON-SOFTWARE/ember-cloudflare.git refs/tags/v0.5.0-beta.1
+  git fetch https://github.com/NYLLON-SOFTWARE/ember-cloudflare.git refs/heads/main
   mkdir ../ember-beta && git archive FETCH_HEAD apps/worker/scripts | tar -x -C ../ember-beta
   node ../ember-beta/apps/worker/scripts/update-ember.ts --beta   # makes update-ember/v0.5.0-beta.1
   git push -u origin update-ember/v0.5.0-beta.1                   # then merge it into main

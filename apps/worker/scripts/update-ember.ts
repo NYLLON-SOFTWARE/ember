@@ -30,10 +30,12 @@ const EMBER = "https://github.com/NYLLON-SOFTWARE/ember-cloudflare";
 const EMBER_REPOSITORY = process.env.EMBER_REPOSITORY || `${EMBER}.git`;
 /**
  * Where Ember's main branch and release tags are fetched to, apart from the copy's own: a release is
- * refs/ember/v1.2.3, which git also knows as ember/v1.2.3, as conflict markers name it.
+ * refs/ember/v1.2.3. After validation all tree operations use the immutable commit ID.
  */
 const EMBER_REFS = "refs/ember/";
 const EMBER_MAIN = `${EMBER_REFS}main`;
+// The first public release predates the version-bump release workflow.
+const FIRST_RELEASE = "e1b92510564d71a0ecdbcbb302b18c1fef5b9ef6";
 /** A release's tag, such as v1.2.3, or a beta's of it, such as v1.2.3-beta.4, which comes before the release. */
 const RELEASE_TAG = /^v(\d+)\.(\d+)\.(\d+)(?:-beta\.(\d+))?$/;
 /**
@@ -154,19 +156,31 @@ function requireGit(): void {
 }
 
 function fetchEmber(): void {
-  git(["fetch", "--quiet", "--no-tags", "--force", EMBER_REPOSITORY, `+refs/heads/main:${EMBER_MAIN}`, `+refs/tags/v*:${EMBER_REFS}v*`]);
+  git(["fetch", "--quiet", "--no-tags", "--atomic", "--prune", EMBER_REPOSITORY, `+refs/heads/main:${EMBER_MAIN}`, `+refs/tags/v*:${EMBER_REFS}v*`]);
 }
 
-/** Ember's releases and betas, oldest first: its tags named for a version. */
+/**
+ * Ember's releases and betas, oldest first: its tags named for a version, each pointing to the
+ * commit on Ember's main branch whose package names that version. A tag alone isn't release
+ * authority: someone able to make or move one must not be able to give copies code absent from main.
+ */
 function releases(): Release[] {
   const listing = git(["for-each-ref", "--format=%(refname:lstrip=2) %(objectname) %(*objectname)", EMBER_REFS]);
+  const main = new Set(git(["rev-list", "--first-parent", EMBER_MAIN]).split("\n"));
   return listing
     .split("\n")
     .flatMap((line) => {
       // A lightweight tag's object is its commit; an annotated tag's commit is the one it points at.
       const [tag = "", object = "", tagged] = line.split(" ");
       const version = versionOf(tag);
-      return version ? [{ tag, commit: tagged || object, version }] : [];
+      if (!version) return [];
+      const commit = tagged || object;
+      const verified = main.has(commit) && tagAt(commit) === tag && (tag === "v0.1.0" ? commit === FIRST_RELEASE : tagAt(`${commit}^1`) !== tag);
+      if (!verified) {
+        console.warn(`Skipping ${tag}: ${commit} is not its versioned release commit on Ember's main.`);
+        return [];
+      }
+      return [{ tag, commit, version }];
     })
     .sort((a, b) => compareVersions(a.version, b.version));
 }
@@ -247,12 +261,9 @@ function nameOf(commit: string, all: Release[]): string {
   return all.find((release) => release.commit === commit)?.tag ?? `Ember's commit ${git(["rev-parse", "--short", commit])}`;
 }
 
-/** How git names a release fetched to refs/ember/. */
-const refOf = (release: Release) => `ember/${release.tag}`;
-
 /** Ember's changes from `base` to `release`, merged into the copy's as a tree, and where they conflict. */
 function merge(base: string, release: Release): { tree: string; conflicts: Conflict[] } {
-  const result = run("git", ["merge-tree", "--write-tree", "-z", "--name-only", `--merge-base=${base}`, "HEAD", refOf(release)]);
+  const result = run("git", ["merge-tree", "--write-tree", "-z", "--name-only", `--merge-base=${base}`, "HEAD", release.commit]);
   // It answers 1 for a merge with conflicts, whose tree holds the markers, and more for one it couldn't make.
   if (result.status > 1) throw new Error(`git merge-tree failed: ${result.stderr.trim()}`);
   // The tree, the files with conflicts, then after an empty field git's messages: each the number of
@@ -407,7 +418,7 @@ function workflowsLeft(base: string, release: Release): Update["workflows"] {
  */
 function commitOf(tree: string, release: Release, base: Update["base"], conflicts: Conflict[]): string {
   const noted = conflicts.filter((conflict) => conflict.note).map((conflict) => `Ember-Conflict: ${JSON.stringify(conflict)}\n`);
-  const message = `Update Ember to ${release.tag}\n\nBrings this copy up to Ember ${release.tag} from ${base.name}: ${EMBER}/compare/${base.commit}...${release.tag}\n\nEmber-Release: ${release.tag}\n${noted.join("")}`;
+  const message = `Update Ember to ${release.tag}\n\nBrings this copy up to Ember ${release.tag} from ${base.name}: ${EMBER}/compare/${base.commit}...${release.commit}\n\nEmber-Commit: ${release.commit}\nEmber-Release: ${release.tag}\n${noted.join("")}`;
   return git(["commit-tree", tree, "-p", "HEAD", "-F", "-"], message);
 }
 
@@ -417,7 +428,7 @@ const releaseLink = (release: Release) => `[${release.tag}](${EMBER}/releases/ta
 
 /** How to settle the update's conflicts: those git marked in their files, and those it has a note on. */
 function conflictsHelp(update: Update): string {
-  const markers = `conflict markers around both versions: your copy's lines after \`<<<<<<< HEAD\`, and Ember's after \`=======\` up to \`>>>>>>> ${refOf(update.release)}\``;
+  const markers = `conflict markers around both versions: your copy's lines after \`<<<<<<< HEAD\`, and Ember's after \`=======\` up to \`>>>>>>> ${update.release.commit}\``;
   const kept = "it kept your copy's version unless its note says otherwise";
   const marked = update.conflicts.some((conflict) => !conflict.note);
   const noted = update.conflicts.some((conflict) => conflict.note);
@@ -429,8 +440,9 @@ function conflictsHelp(update: Update): string {
 function details(update: Update): string[] {
   const { release, base } = update;
   const lines = [
-    `What's new: ${update.releases.map(releaseLink).join(", ")}, and [every change](${EMBER}/compare/${base.commit}...${release.tag}). ` +
+    `What's new: ${update.releases.map(releaseLink).join(", ")}, and [every change](${EMBER}/compare/${base.commit}...${release.commit}). ` +
       "Whatever your copy changed stays as it is, such as your Worker's and bucket's names, and Ember's tables bring themselves up to date as each opens after the deploy.",
+    `Release commit: [\`${release.commit}\`](${EMBER}/commit/${release.commit}).`,
   ];
   if (isBeta(release.version)) {
     lines.push(
@@ -451,7 +463,7 @@ function details(update: Update): string[] {
     lines.push(
       "",
       "GitHub doesn't let a workflow change workflows, so this leaves your copy's as they are. Ember's others run only in its own repository, " +
-        `but the one that makes these updates has a new version: copy [Ember's](${EMBER}/blob/${release.tag}/${UPDATE_WORKFLOW}) over \`${UPDATE_WORKFLOW}\` to have it.`,
+        `but the one that makes these updates has a new version: copy [Ember's](${EMBER}/blob/${release.commit}/${UPDATE_WORKFLOW}) over \`${UPDATE_WORKFLOW}\` to have it.`,
     );
   } else if (update.workflows.changed) {
     lines.push("", "GitHub doesn't let a workflow change workflows, so this leaves out Ember's changes to its own, which run only in Ember's repository.");
@@ -541,10 +553,17 @@ function report(message: string): void {
   if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${message}\n`);
 }
 
+/** An update branch can have later conflict resolutions. Its original update must name this source. */
+function requireRecordedRelease(branch: string, revision: string, release: Release): void {
+  const sources = git(["log", "--format=%(trailers:key=Ember-Commit,valueonly)", `HEAD..${revision}`]).split("\n");
+  if (!sources.includes(release.commit)) throw new Error(`${branch} has no record of this release commit. Review the existing branch before recreating the update.`);
+}
+
 /** Leaves the update on its branch, for whoever ran this to push, unless an earlier run left it there. */
 function makeBranch(update: Update): void {
   const branch = branchOf(update.release);
   if (gitSays(["show-ref", "--verify", "--quiet", `refs/heads/${branch}`])) {
+    requireRecordedRelease(branch, `refs/heads/${branch}`, update.release);
     // It may hold what whoever ran this fixed and committed there since.
     return report(`${branch} is made already: push it and merge it to update, or delete it (git branch -D ${branch}) and run this again to have it made anew.`);
   }
@@ -567,8 +586,9 @@ function makeBranch(update: Update): void {
  */
 function conflictsOn(branch: string, release: Release): Conflict[] {
   git(["fetch", "--quiet", "--no-tags", "origin", `refs/heads/${branch}`]);
+  requireRecordedRelease(branch, "FETCH_HEAD", release);
   // In a file one side renamed, each side's name has its path after it.
-  const marker = `^>>>>>>> ${refOf(release).replaceAll(".", "\\.")}(:.*)?$`;
+  const marker = `^>>>>>>> ${release.commit}(:.*)?$`;
   const found = run("git", ["grep", "-l", "-z", "-E", "-e", marker, "FETCH_HEAD", "--"]);
   // It answers 1 when it finds none, and more when it couldn't look.
   if (found.status > 1) throw new Error(`git grep failed: ${found.stderr.trim()}`);
@@ -607,7 +627,7 @@ function publish(update: Update): void {
   const offer = offerOf(update.release);
   if (offer?.state === "OPEN") {
     closeStale(update.release, offer.url);
-    return report(`${offer.url} offers this copy Ember ${update.release.tag} already.`);
+    return report(`${offer.url} offers this copy Ember ${update.release.tag} already. Check the existing offer against release commit ${update.release.commit} before merging.`);
   }
   // Closed, or merged and since reverted: either way, its release is turned down.
   if (offer) return report(`${offer.url} offered this copy Ember ${update.release.tag} and is ${offer.state.toLowerCase()} now, so this waits for Ember's next release.`);

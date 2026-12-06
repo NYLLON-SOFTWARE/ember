@@ -2,10 +2,8 @@ name: Update Ember to its newest beta
 
 # Brings this copy of Ember up to Ember's newest beta, from github.com/NYLLON-SOFTWARE/ember-cloudflare,
 # whenever it's run from the Actions tab: it opens a pull request with the beta, and merging that deploys
-# it (docs/self-hosting.md#betas). It runs the update script from Ember's newest release or beta rather
-# than the copy's own, which can't see betas in copies from before them. Update Ember goes on bringing
-# releases alone until the copy runs a beta, then brings the betas after it, then the release, and after
-# that releases alone again.
+# it (docs/self-hosting.md#betas). Its updater comes directly from Ember's main branch. The updater
+# selects the newest verified release or beta for the copy.
 on:
   workflow_dispatch:
 
@@ -23,7 +21,7 @@ concurrency:
 jobs:
   update:
     # Ember's own repository is where the betas come from, so it has nothing to update.
-    if: github.repository != 'NYLLON-SOFTWARE/ember-cloudflare'
+    if: github.repository != 'NYLLON-SOFTWARE/ember-cloudflare' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -39,10 +37,12 @@ jobs:
       - name: Fetch Ember's newest update script
         run: |
           ember=https://github.com/NYLLON-SOFTWARE/ember-cloudflare.git
-          # Ember's newest tag, a release's or a beta's, with each beta sorted before its release.
-          tag=$(git -c versionsort.suffix=- ls-remote --tags --refs --sort=-version:refname "$ember" 'v*' | head -n 1 | sed 's|.*refs/tags/||')
-          git -c advice.detachedHead=false clone --quiet --depth 1 --branch "$tag" --filter=blob:none --sparse "$ember" "$RUNNER_TEMP/ember"
-          git -C "$RUNNER_TEMP/ember" sparse-checkout set apps/worker/scripts
+          checkout="$RUNNER_TEMP/ember"
+          git init --quiet "$checkout"
+          git -C "$checkout" remote add origin "$ember"
+          git -C "$checkout" fetch --quiet --no-tags --depth=1 origin refs/heads/main
+          git -C "$checkout" sparse-checkout set apps/worker/scripts
+          git -C "$checkout" checkout --quiet --detach FETCH_HEAD
       - name: Update
         env:
           GH_TOKEN: ${{ github.token }}
