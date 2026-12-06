@@ -1,4 +1,4 @@
-import { createElement, useContext, type ComponentProps, type ReactNode } from "react";
+import { createElement, useContext, useState, type ComponentProps, type ReactNode } from "react";
 import { isAppPage, type RoomId, type User, type UserId } from "@ember/protocol";
 import { displayBody, PRIVATE_ROOM_NAME, type DisplayElement, type DisplayNode, type DisplayPreview } from "@ember/richtext/dom";
 import { Lock } from "@/components/icons/iconoir";
@@ -132,49 +132,67 @@ function RoomMention({ roomId, inLink }: { roomId: RoomId; inLink: boolean }) {
 }
 
 /**
- * A link preview, as Campfire's _opengraph_embed.html.erb lays one out and its embeds.css styles it: a card
- * with the page's title in semibold, linking to it, and its description, cut at six lines, then its image,
- * 16:9 under the text, or beside it at 100ch wide and up where that leaves the text 24ch, which a card in a
- * thread beside the room doesn't. An X avatar is small and round, beside the text at any width. Unlike
- * Campfire's, the image links to the page too, and loads as it nears the screen, as a room can hold a lot
- * of them, and without a referrer (`RemoteImage`).
- * In a link, the title and image don't link, as a link can't hold another.
+ * A link preview, laid out as Slack lays out a link's: a card 716px wide where there's room and 108px tall,
+ * of the page's title in bold on one line, its description on two, and its site's icon and name, with its
+ * image at the end, cropped to a square as tall as the card. Without a description it's 82px tall. Under
+ * 475px wide, as in a thread beside the room or on a phone, the title takes two lines and the description
+ * none. Where the title links to the page, the whole card does, for a pointer only, as the title is the
+ * link to it a keyboard or screen reader reaches, and the card's edge darkens under the pointer; a link in
+ * the description still goes where it leads. Its pictures load as they near the screen, as a room can hold
+ * a lot of them, and without a referrer (`RemoteImage`).
+ * In a link, nothing in it links, as a link can't hold another.
  */
 function LinkPreview({ preview, mentions, inLink }: { preview: DisplayPreview; mentions: User[]; inLink: boolean }) {
   const linked = preview.href !== undefined && !inLink;
   const title = preview.title.map((node) => nodeOf(node, mentions, undefined, inLink || linked));
+  const described = preview.description.length > 0;
+  const page = preview.href === undefined ? undefined : pageOf(preview.href);
   return (
     <div
       className={cn(
-        "mt-4 mb-2 flex gap-x-[1ch] gap-y-4 overflow-clip rounded-[0.5em] border bg-background px-[1.5ch] py-4 min-[100ch]:items-start",
-        preview.avatar ? "flex-row" : "flex-col min-[100ch]:flex-row min-[100ch]:flex-wrap",
+        "@container relative mt-1 mb-1.5 flex w-[716px] max-w-full overflow-clip rounded-[12px] border bg-background whitespace-normal",
+        described ? "h-[108px]" : "h-[82px]",
+        linked && "transition-[border-color,box-shadow] duration-75 hover:border-message-muted/45 hover:shadow-xs",
       )}
     >
-      {/* Beside the image, it takes what the image leaves but no more than its text needs, so a short one
-          keeps the image beside it. */}
-      <div className="line-clamp-6 whitespace-normal min-[100ch]:max-w-max min-[100ch]:grow min-[100ch]:basis-[24ch]">
-        <div className="font-semibold">{linked ? createElement(MessageLink, { href: preview.href }, ...title) : title}</div>
-        <div className="text-foreground">{preview.description.map((node) => nodeOf(node, mentions, undefined, inLink))}</div>
+      <div className={cn("flex min-w-0 grow flex-col justify-center p-3", preview.image !== undefined && "border-e")}>
+        <div className="mb-1 truncate text-[15px] leading-[1.25] font-bold text-message-ink @max-[475px]:line-clamp-2 @max-[475px]:whitespace-normal">
+          {linked
+            ? createElement(MessageLink, { href: preview.href, className: "text-message-ink no-underline filter-none after:absolute after:inset-0" }, ...title)
+            : title}
+        </div>
+        {described && (
+          <div className="line-clamp-2 text-[13px] leading-[1.25] text-message-ink/80 @max-[475px]:hidden [&_a]:relative">
+            {preview.description.map((node) => nodeOf(node, mentions, undefined, inLink))}
+          </div>
+        )}
+        {page !== undefined && <SiteName key={page.origin} page={page} className={cn(described && "pt-1")} />}
       </div>
-      {preview.image !== undefined && <PreviewImage image={preview.image} href={linked ? preview.href : undefined} avatar={preview.avatar} />}
+      {preview.image !== undefined && <RemoteImage src={preview.image} alt="" className={cn("shrink-0 object-cover", described ? "size-[106px]" : "size-20")} />}
     </div>
   );
 }
 
 /**
- * A link preview's image, linking to the page as its title does, where the title links: for a pointer only,
- * as the title is the link to it a keyboard or screen reader reaches, and without the brightening a link's
- * text gets under a pointer.
+ * The site a link preview's `page` is on, as Slack names it under the text: its icon, the /favicon.ico of the
+ * page's origin, which goes where a site has none, and its host's name, without a leading www. In the dark the
+ * icon sits on white, as most are drawn for a browser's light tabs, where Slack shows a site's touch icon,
+ * which has its own ground.
  */
-function PreviewImage({ image, href, avatar }: { image: string; href?: string; avatar: boolean }) {
-  const className = cn("flex max-w-full shrink-0 overflow-clip", avatar ? "aspect-square size-[2lh] rounded-full" : "aspect-video min-[100ch]:w-[15dvw]");
-  const shown = <RemoteImage src={image} alt="" className="h-auto w-full rounded-none object-contain object-right-top max-[100ch]:object-left-top" />;
-  if (href === undefined) return <div className={className}>{shown}</div>;
+function SiteName({ page, className }: { page: URL; className?: string }) {
+  const [iconShown, setIconShown] = useState(true);
   return (
-    <MessageLink href={href} tabIndex={-1} aria-hidden className={cn(className, "filter-none")}>
-      {shown}
-    </MessageLink>
+    <div className={cn("flex min-w-0 items-center text-[13px] leading-[1.25] text-message-muted", className)}>
+      {iconShown && <RemoteImage src={new URL("/favicon.ico", page).href} alt="" onError={() => setIconShown(false)} className="me-2 size-4 shrink-0 rounded-[4px] dark:bg-white" />}
+      <span className="truncate">{page.hostname.replace(/^www\./, "")}</span>
+    </div>
   );
+}
+
+/** The address of a link preview's page, where it names a site. */
+function pageOf(href: string): URL | undefined {
+  const url = urlOf(href);
+  return url?.hostname ? url : undefined;
 }
 
 /** A list item that holds only a list, as Lexxy nests one list in another, which shows no marker of its own. */
