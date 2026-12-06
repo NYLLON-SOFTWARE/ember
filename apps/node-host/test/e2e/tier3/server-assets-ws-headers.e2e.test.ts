@@ -117,6 +117,7 @@ describe("Tier 3 Pairwise 4: NodeServer + AssetFetcher + run_worker_first + Live
     const server = await tracker.startServer({
       persistent: true,
       withStaticAssets: true,
+      trustProxy: "loopback",
       env: {
         CLIENT_IP_HEADER: "X-Custom-Client-IP",
       },

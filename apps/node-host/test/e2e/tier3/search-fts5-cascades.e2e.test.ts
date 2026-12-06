@@ -190,7 +190,7 @@ describe("Tier 3 Pairwise 3: SearchIndex FTS5 + ChatRoom CRUD + 4 ON DELETE CASC
   });
 
   it("T3-3.2: all 4 ON DELETE CASCADE tables (boosts, memberships, past_huddles, session_addresses), room delete + SearchIndex.forget, and search.db isolation", async () => {
-    const server = await tracker.startServer({ persistent: true });
+    const server = await tracker.startServer({ persistent: true, trustProxy: "loopback" });
     const ada = await setupWorkspace(server, {
       headers: { "CF-Connecting-IP": "198.51.100.10" },
     });

@@ -1515,4 +1515,255 @@ describe("createNodeHost", () => {
       }
     }
   });
+
+  it("persists Durable Object KV values and alarms across cold restart and automatically restores future and overdue alarms", async () => {
+    const dir = await createTempDir("ember-do-state-persist-");
+    const dbUrl = pathToFileURL(path.join(dir, "main.db")).href;
+    const searchUrl = pathToFileURL(path.join(dir, "search.db")).href;
+
+    let alarmObservations: Array<{
+      id: string;
+      fires: number;
+      sawPayload: boolean;
+      hadDeletedKey: boolean;
+      hadUndefinedKey: boolean;
+      undefinedVal: unknown;
+    }> = [];
+
+    class ScheduledDo extends DurableObject {
+      override async fetch(request: Request): Promise<Response> {
+        const url = new URL(request.url);
+        if (url.pathname === "/seed") {
+          const delayMs = Number(url.searchParams.get("delayMs") ?? "300");
+          const bytes = new Uint8Array([1, 2, 3, 255]);
+          const when = new Date("2026-07-04T12:34:56.789Z");
+          await this.ctx.storage.put({
+            str: "hello-persist",
+            num: 42,
+            big: 9007199254740993n,
+            date: when,
+            bytes,
+            map: new Map([["k", "v"]]),
+            set: new Set(["a", "b"]),
+            nested: { ok: true, items: [1, 2] },
+            undef: undefined,
+            ephemeral: "remove-me",
+            fires: 0,
+          });
+          await this.ctx.storage.delete("ephemeral");
+          await this.ctx.storage.setAlarm(Date.now() + delayMs);
+          return new Response("seeded");
+        }
+        if (url.pathname === "/schedule-only") {
+          const delayMs = Number(url.searchParams.get("delayMs") ?? "120");
+          await this.ctx.storage.setAlarm(Date.now() + delayMs);
+          return new Response("scheduled");
+        }
+        if (url.pathname === "/delete-all") {
+          await this.ctx.storage.deleteAll();
+          return new Response("deleted-all");
+        }
+        if (url.pathname === "/inspect") {
+          const fires = (await this.ctx.storage.get<number>("fires")) ?? 0;
+          const alarm = await this.ctx.storage.getAlarm();
+          const str = await this.ctx.storage.get<string>("str");
+          return Response.json({ fires, alarm, str: str ?? null });
+        }
+        return new Response("not found", { status: 404 });
+      }
+
+      override async alarm(): Promise<void> {
+        const fires = ((await this.ctx.storage.get<number>("fires")) ?? 0) + 1;
+        await this.ctx.storage.put("fires", fires);
+
+        const str = await this.ctx.storage.get<string>("str");
+        const num = await this.ctx.storage.get<number>("num");
+        const big = await this.ctx.storage.get<bigint>("big");
+        const date = await this.ctx.storage.get<Date>("date");
+        const bytes = await this.ctx.storage.get<Uint8Array>("bytes");
+        const map = await this.ctx.storage.get<Map<string, string>>("map");
+        const set = await this.ctx.storage.get<Set<string>>("set");
+        const nested = await this.ctx.storage.get<{ ok: boolean; items: number[] }>("nested");
+        const all = await this.ctx.storage.list();
+
+        const sawPayload =
+          str === "hello-persist" &&
+          num === 42 &&
+          big === 9007199254740993n &&
+          date instanceof Date &&
+          date.toISOString() === "2026-07-04T12:34:56.789Z" &&
+          bytes instanceof Uint8Array &&
+          bytes.length === 4 &&
+          bytes[0] === 1 &&
+          bytes[3] === 255 &&
+          map instanceof Map &&
+          map.get("k") === "v" &&
+          set instanceof Set &&
+          set.has("a") &&
+          set.has("b") &&
+          nested?.ok === true &&
+          nested.items.length === 2;
+
+        alarmObservations.push({
+          id: this.ctx.id.toString(),
+          fires,
+          sawPayload,
+          hadDeletedKey: all.has("ephemeral"),
+          hadUndefinedKey: all.has("undef"),
+          undefinedVal: all.get("undef"),
+        });
+      }
+    }
+
+    class IdleDo extends DurableObject {}
+
+    const miniMod: WorkerModule = {
+      default: {
+        async fetch(request, env) {
+          const roomEnv = env as NodeHostEnv;
+          const url = new URL(request.url);
+          const name = url.searchParams.get("name") ?? "room-alpha";
+          const stub = roomEnv.CHAT_ROOM.getByName(name);
+          return stub.fetch(request);
+        },
+      },
+      ChatRoom: ScheduledDo,
+      Workspace: IdleDo,
+      SearchIndex: IdleDo,
+      PasswordHasher: IdleDo,
+      Unfurler: IdleDo,
+      AppConnector: IdleDo,
+      OutsideAi: IdleDo,
+    };
+
+    const openHost = () =>
+      createNodeHost({
+        workerModule: miniMod,
+        databaseUrl: dbUrl,
+        searchDatabaseUrl: searchUrl,
+        syncSearchSqlBridge: false,
+        autoMigrate: false,
+      });
+
+    // 1. Seed KV + future alarm (450ms ahead), then dispose BEFORE the alarm fires.
+    const host1 = await trackHost(await openHost());
+    const seedRes = await host1.fetch("http://127.0.0.1/seed?name=room-alpha&delayMs=450");
+    expect(seedRes.status).toBe(200);
+    expect(alarmObservations).toEqual([]);
+    expect(await host1.listDurableObjectIds(host1.env.CHAT_ROOM)).toHaveLength(1);
+
+    activeHosts.delete(host1);
+    await host1.dispose();
+
+    // Verify zero WAL/SHM sidecars linger on main.db or main.db.do-state.db after dispose().
+    const filesAfterDispose = await readdir(dir);
+    expect(filesAfterDispose).toContain("main.db.do-state.db");
+    expect(filesAfterDispose.filter((f) => f.endsWith("-wal") || f.endsWith("-shm"))).toEqual([]);
+
+    // 2. Cold restart BEFORE the alarm is due; listDurableObjectIds immediately reflects persisted DO,
+    // and the restored alarm fires automatically without any manual request or runDurableObjectAlarm().
+    const host2 = await trackHost(await openHost());
+    const restoredIds = await host2.listDurableObjectIds(host2.env.CHAT_ROOM);
+    expect(restoredIds).toHaveLength(1);
+    expect(restoredIds[0]?.toString()).toBe(host2.env.CHAT_ROOM.idFromName("room-alpha").toString());
+
+    await pollUntil(async () => (alarmObservations.length >= 1 ? alarmObservations[0] : false), 5_000, 25);
+    expect(alarmObservations[0]).toMatchObject({
+      fires: 1,
+      sawPayload: true,
+      hadDeletedKey: false,
+      hadUndefinedKey: true,
+      undefinedVal: undefined,
+    });
+
+    const afterFire1 = (await (
+      await host2.fetch("http://127.0.0.1/inspect?name=room-alpha")
+    ).json()) as { fires: number; alarm: number | null; str: string | null };
+    expect(afterFire1).toEqual({ fires: 1, alarm: null, str: "hello-persist" });
+
+    // 3. Schedule a second alarm (120ms ahead), dispose immediately, wait past its due time while
+    // NO host is running, and confirm host3 fires the overdue alarm automatically right after startup.
+    const sched2 = await host2.fetch("http://127.0.0.1/schedule-only?name=room-alpha&delayMs=120");
+    expect(sched2.status).toBe(200);
+    activeHosts.delete(host2);
+    await host2.dispose();
+
+    await sleep(220);
+    expect(alarmObservations).toHaveLength(1);
+
+    const host3 = await trackHost(await openHost());
+    await pollUntil(async () => (alarmObservations.length >= 2 ? alarmObservations[1] : false), 5_000, 25);
+    expect(alarmObservations[1]).toMatchObject({ fires: 2, sawPayload: true });
+
+    // 4. deleteAll() removes persisted KV & alarm across restarts, and host.reset() clears persisted state.
+    const delRes = await host3.fetch("http://127.0.0.1/delete-all?name=room-alpha");
+    expect(delRes.status).toBe(200);
+    await host3.fetch("http://127.0.0.1/seed?name=room-beta&delayMs=60000");
+    await host3.reset();
+
+    activeHosts.delete(host3);
+    await host3.dispose();
+
+    const host4 = await trackHost(await openHost());
+    expect(await host4.listDurableObjectIds(host4.env.CHAT_ROOM)).toEqual([]);
+    const afterReset = (await (
+      await host4.fetch("http://127.0.0.1/inspect?name=room-beta")
+    ).json()) as { fires: number; alarm: number | null; str: string | null };
+    expect(afterReset).toEqual({ fires: 0, alarm: null, str: null });
+    activeHosts.delete(host4);
+    await host4.dispose();
+
+    // 5. Explicit nested doStatePath creates missing parent directories, and doStatePath: null disables disk persistence.
+    const customStatePath = path.join(dir, "nested", "custom-do.db");
+    const hostCustom = await trackHost(
+      await createNodeHost({
+        workerModule: miniMod,
+        databaseUrl: ":memory:",
+        searchDatabaseUrl: ":memory:",
+        syncSearchSqlBridge: false,
+        autoMigrate: false,
+        doStatePath: customStatePath,
+      }),
+    );
+    await hostCustom.fetch("http://127.0.0.1/seed?name=custom-room&delayMs=60000");
+    activeHosts.delete(hostCustom);
+    await hostCustom.dispose();
+
+    const hostCustomReloaded = await trackHost(
+      await createNodeHost({
+        workerModule: miniMod,
+        databaseUrl: ":memory:",
+        searchDatabaseUrl: ":memory:",
+        syncSearchSqlBridge: false,
+        autoMigrate: false,
+        doStatePath: customStatePath,
+      }),
+    );
+    const customInspect = (await (
+      await hostCustomReloaded.fetch("http://127.0.0.1/inspect?name=custom-room")
+    ).json()) as { fires: number; alarm: number | null; str: string | null };
+    expect(customInspect.str).toBe("hello-persist");
+    expect(customInspect.alarm).not.toBeNull();
+    activeHosts.delete(hostCustomReloaded);
+    await hostCustomReloaded.dispose();
+
+    const hostDisabled = await trackHost(
+      await createNodeHost({
+        workerModule: miniMod,
+        databaseUrl: dbUrl,
+        searchDatabaseUrl: searchUrl,
+        syncSearchSqlBridge: false,
+        autoMigrate: false,
+        doStatePath: null,
+      }),
+    );
+    await hostDisabled.fetch("http://127.0.0.1/seed?name=volatile-room&delayMs=60000");
+    activeHosts.delete(hostDisabled);
+    await hostDisabled.dispose();
+
+    const hostCheckDisabled = await trackHost(await openHost());
+    expect(await hostCheckDisabled.listDurableObjectIds(hostCheckDisabled.env.CHAT_ROOM)).toEqual(
+      [],
+    );
+  });
 });

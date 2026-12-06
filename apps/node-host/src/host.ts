@@ -11,12 +11,18 @@ import {
   isInMemoryLibsqlUrl,
 } from "./db-driver.ts";
 import {
+  createSqliteDoStateStore,
+  type DurableObjectStateStore,
+} from "./do-state-store.ts";
+import {
   NodeDurableObjectNamespace,
   evictDurableObject,
   listDurableObjectIds,
+  restoreNamespacePersistedState,
   runDurableObjectAlarm,
   runInDurableObject,
   setNamespaceExecutionWrapper,
+  setNamespaceStateStore,
 } from "./durable-object.ts";
 import { createDiskFileStore, createMemoryFileStore } from "./file-store.ts";
 import {
@@ -332,6 +338,39 @@ async function clearEmailSender(email: unknown): Promise<void> {
   }
 }
 
+function resolveDoStatePath(
+  options: NodeHostOptions,
+  effectiveDatabaseUrl: string,
+): string | undefined {
+  if (options.doStatePath === null) {
+    return undefined;
+  }
+  if (options.doStatePath !== undefined) {
+    if (typeof options.doStatePath !== "string" || options.doStatePath.trim().length === 0) {
+      throw new TypeError(
+        "Invalid doStatePath: expected a non-empty file path string, ':memory:', or null.",
+      );
+    }
+    const trimmed = options.doStatePath.trim();
+    if (trimmed === ":memory:") {
+      return ":memory:";
+    }
+    if (trimmed.toLowerCase().startsWith("file:")) {
+      if (isInMemoryLibsqlUrl(trimmed)) {
+        return ":memory:";
+      }
+      const extracted = extractLocalFilePath(trimmed);
+      if (extracted === undefined) {
+        throw new TypeError(`Invalid doStatePath ${JSON.stringify(options.doStatePath)}.`);
+      }
+      return extracted;
+    }
+    return path.resolve(trimmed);
+  }
+  const mainDbFilePath = extractLocalFilePath(effectiveDatabaseUrl);
+  return mainDbFilePath !== undefined ? `${mainDbFilePath}.do-state.db` : undefined;
+}
+
 // ---------------------------------------------------------------------------
 // createNodeHost
 // ---------------------------------------------------------------------------
@@ -341,6 +380,7 @@ export async function createNodeHost(options: NodeHostOptions = {}): Promise<Nod
   let releaseWaitUntil: (() => void) | null = null;
   let ownedTempDir: string | undefined;
   let dbHandle: LibsqlDbDriverHandle | undefined;
+  let doStateStore: DurableObjectStateStore | undefined;
   let namespaces: readonly NodeDurableObjectNamespace[] = [];
 
   try {
@@ -354,6 +394,7 @@ export async function createNodeHost(options: NodeHostOptions = {}): Promise<Nod
 
     // 2. Resolve databaseUrl, searchDatabaseUrl, and optional syncSearchSqlBridge temp dir.
     const effectiveDatabaseUrl = options.databaseUrl ?? ":memory:";
+    const resolvedDoStatePath = resolveDoStatePath(options, effectiveDatabaseUrl);
     const syncSearchSqlBridge = options.syncSearchSqlBridge;
 
     let effectiveSearchUrl: string;
@@ -375,7 +416,7 @@ export async function createNodeHost(options: NodeHostOptions = {}): Promise<Nod
       effectiveSearchUrl = options.searchDatabaseUrl ?? ":memory:";
     }
 
-    // 3. Resolve migrations and initialize LibSQL DbDriver.
+    // 3. Resolve migrations and initialize LibSQL DbDriver (plus optional DO state store).
     const autoMigrate = options.autoMigrate ?? true;
     let migrations = options.migrations;
     let searchMigrations = options.searchMigrations;
@@ -402,6 +443,10 @@ export async function createNodeHost(options: NodeHostOptions = {}): Promise<Nod
         ephemeralSearchSyncOff: ownedTempDir !== undefined,
       },
     );
+
+    if (resolvedDoStatePath !== undefined) {
+      doStateStore = createSqliteDoStateStore(resolvedDoStatePath);
+    }
 
     const searchBridgePath = syncSearchSqlBridge === false ? undefined : dbHandle.searchFilePath;
 
@@ -515,6 +560,9 @@ export async function createNodeHost(options: NodeHostOptions = {}): Promise<Nod
     ];
     for (const ns of namespaces) {
       setNamespaceExecutionWrapper(ns, runInHostContext);
+      if (doStateStore !== undefined) {
+        setNamespaceStateStore(ns, doStateStore);
+      }
     }
 
     // 6. Build Env with defaults -> options.vars -> explicit typed options precedence.
@@ -750,11 +798,18 @@ export async function createNodeHost(options: NodeHostOptions = {}): Promise<Nod
             await activeReset.catch(() => {});
           }
 
-          // Step C: Close LibSQL DB handles SECOND (detaches WAL & removes -wal/-shm).
+          // Step C: Close LibSQL DB handles & DO state store SECOND (detaches WAL & removes -wal/-shm).
           try {
             await activeDbHandle.close();
           } catch (error) {
             errors.push(error);
+          }
+          if (doStateStore !== undefined) {
+            try {
+              doStateStore.close();
+            } catch (error) {
+              errors.push(error);
+            }
           }
 
           // Step D: Delete owned temp dir THIRD (never caller-supplied directories).
@@ -785,6 +840,13 @@ export async function createNodeHost(options: NodeHostOptions = {}): Promise<Nod
       return disposePromise;
     }
 
+    // Hydrate persisted DO KV/alarms and arm timers for pending alarms before returning.
+    if (doStateStore !== undefined) {
+      for (const ns of activeNamespaces) {
+        restoreNamespacePersistedState(ns);
+      }
+    }
+
     globalsHandle.commit();
 
     return {
@@ -804,6 +866,13 @@ export async function createNodeHost(options: NodeHostOptions = {}): Promise<Nod
       const evicts = namespaces.map((ns) => ns.evictAll({ webSockets: "close" }));
       const disposes = namespaces.map((ns) => ns.disposeAll());
       await Promise.allSettled([...evicts, ...disposes]);
+    }
+    if (doStateStore !== undefined) {
+      try {
+        doStateStore.close();
+      } catch {
+        // Ignore secondary close error on rollback.
+      }
     }
     if (dbHandle !== undefined) {
       await dbHandle.close().catch(() => {});
