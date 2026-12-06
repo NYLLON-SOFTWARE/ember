@@ -86,6 +86,7 @@ import {
   type PushSubscriptionSave,
   type PushSubscriptions,
   type ReleaseCheck,
+  type ResendDomains,
   type ResentInvitation,
   type Room,
   type RoomChanges,
@@ -661,6 +662,23 @@ export async function saveResendApiKey(apiKey: string): Promise<EmailSettings> {
 /** Takes away the Resend API key Ember was given, answering how it sends email then. Fails with a 403 ApiError for anyone but an administrator. */
 export async function forgetResendApiKey(): Promise<EmailSettings> {
   return request<EmailSettings>("/api/account/resend_api_key", { method: "DELETE" });
+}
+
+/**
+ * The sending domains in the Resend account Ember's API key belongs to, or `{ domains: [], restricted: true }`
+ * for a Sending-only key. Fails with a 422 ApiError when Ember has no Resend API key or Resend rejects it,
+ * a 502 when Resend didn't answer, and a 403 for anyone but an administrator.
+ */
+export async function fetchResendDomains(): Promise<ResendDomains> {
+  return request<ResendDomains>("/api/account/resend_domains");
+}
+
+/**
+ * The sending domains in the Resend account `apiKey` belongs to, before saving it, or `{ domains: [], restricted: true }`
+ * for a Sending-only key. Fails as `fetchResendDomains` does.
+ */
+export async function checkResendDomains(apiKey: string): Promise<ResendDomains> {
+  return request<ResendDomains>("/api/account/resend_domains", { method: "POST", body: JSON.stringify({ apiKey }) });
 }
 
 /**

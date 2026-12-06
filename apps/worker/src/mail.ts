@@ -1,4 +1,4 @@
-import { mailboxText, type Mailbox } from "@ember/protocol";
+import { mailboxText, type Mailbox, type ResendDomain, type ResendDomains } from "@ember/protocol";
 import type { Env } from "./env";
 import { isLoopback } from "./loopback";
 import type { EmailSender } from "./runtime";
@@ -17,6 +17,10 @@ const RESEND_API = "https://api.resend.com";
 const SEND_TIMEOUT_MS = 10_000;
 /** How much of what Resend says about an email it refused is passed on. */
 const MAX_REFUSAL_LENGTH = 300;
+/** How many domains Resend returns in one page of `GET /domains`. */
+const RESEND_DOMAINS_LIMIT = 100;
+/** How many pages of Resend domains Ember reads, keeping checks bounded on large accounts. */
+const MAX_RESEND_DOMAIN_PAGES = 5;
 
 /** An email Ember sends: to one address, with its subject, and its body as plain text and as HTML. */
 export interface Email {
@@ -81,9 +85,8 @@ export interface KeyRefusal {
 
 /**
  * Asks Resend whether it takes `apiKey`, as Admin's Email tab gives Ember one, answering null if it
- * does, or else why not. A key with full access lists the account's domains, and one that can only send,
- * as Resend suggests, is refused that as restricted (https://resend.com/docs/api-reference/errors),
- * which says Resend knows it.
+ * does, or else why not. Ember needs a Full access key so it can list the account's domains and verify
+ * sending domains (https://resend.com/docs/api-reference/errors).
  */
 export async function checkResendApiKey(env: Env, apiKey: string): Promise<KeyRefusal | null> {
   try {
@@ -94,16 +97,91 @@ export async function checkResendApiKey(env: Env, apiKey: string): Promise<KeyRe
     });
     if (answer.ok) return null;
     const { name } = refusalOf(await answer.json().catch(() => null));
-    if (answer.status === 401 && name === "restricted_api_key") return null;
     console.error("Resend didn't take an API key:", answer.status, name ?? "unreadable answer");
-    if (answer.status === 429) return { status: 502, refusal: "Resend is taking too many requests at once. Try again in a moment." };
-    if (answer.status < 400 || answer.status >= 500) return { status: 502, refusal: "Resend isn't answering as it should. Try again later." };
-    if (name === "suspended_api_key" || name === "restricted_api_key") return { status: 422, refusal: "Resend says this API key isn't active. Make another under API Keys in Resend." };
-    return { status: 422, refusal: "Resend doesn't take this API key. Copy it again from API Keys in Resend, or make another." };
+    if (answer.status === 401 && name === "restricted_api_key") {
+      return {
+        status: 422,
+        refusal: "This Resend API key only has Sending access. Create a key with Full access under API Keys in Resend so Ember can verify your sending domains.",
+      };
+    }
+    return resendKeyRefusal(answer.status, name);
   } catch (error) {
     console.error("Checking an API key with Resend failed:", error instanceof Error ? error.name : "unknown error");
     return { status: 502, refusal: "Resend didn't answer. Try again later." };
   }
+}
+
+/**
+ * Lists the sending domains in the Resend account `apiKey` belongs to, following cursor pagination up to
+ * `MAX_RESEND_DOMAIN_PAGES` pages. Verified domains come first, then alphabetically by lowercase name,
+ * deduplicated (preferring `"verified"`). A Sending-only key (`401 restricted_api_key`) answers
+ * `{ domains: [], restricted: true }` so the UI can warn the administrator to switch to Full access.
+ */
+export async function listResendDomains(env: Env, apiKey: string): Promise<ResendDomains | KeyRefusal> {
+  const api = resendApiOf(env);
+  const byName = new Map<string, string>();
+  let after: string | null = null;
+  try {
+    for (let page = 0; page < MAX_RESEND_DOMAIN_PAGES; page++) {
+      const query = after === null ? `limit=${RESEND_DOMAINS_LIMIT}` : `limit=${RESEND_DOMAINS_LIMIT}&after=${encodeURIComponent(after)}`;
+      const answer = await fetch(`${api}/domains?${query}`, {
+        headers: { Authorization: `Bearer ${apiKey}` },
+        redirect: "manual",
+        signal: AbortSignal.timeout(SEND_TIMEOUT_MS),
+      });
+      if (!answer.ok) {
+        const { name } = refusalOf(await answer.json().catch(() => null));
+        if (answer.status === 401 && name === "restricted_api_key") return { domains: [], restricted: true };
+        console.error("Resend didn't list domains:", answer.status, name ?? "unreadable answer");
+        return resendKeyRefusal(answer.status, name);
+      }
+      const parsed = domainsPageOf(await answer.json().catch(() => null));
+      if (!parsed) {
+        console.error("Resend didn't list domains:", answer.status, "unreadable answer");
+        return { status: 502, refusal: "Resend isn't answering as it should. Try again later." };
+      }
+      for (const { name, status } of parsed.domains) {
+        if (!byName.has(name) || status === "verified") byName.set(name, status);
+      }
+      if (!parsed.hasMore || parsed.lastId === null || parsed.lastId === after) break;
+      after = parsed.lastId;
+    }
+    const domains: ResendDomain[] = [...byName.entries()]
+      .map(([name, status]) => ({ name, status }))
+      .sort((a, b) => Number(b.status === "verified") - Number(a.status === "verified") || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+    return { domains, restricted: false };
+  } catch (error) {
+    console.error("Listing domains with Resend failed:", error instanceof Error ? error.name : "unknown error");
+    return { status: 502, refusal: "Resend didn't answer. Try again later." };
+  }
+}
+
+/** One page of Resend's `GET /domains` list, normalized, or null if the body isn't a list. */
+function domainsPageOf(body: unknown): { domains: ResendDomain[]; hasMore: boolean; lastId: string | null } | null {
+  if (typeof body !== "object" || body === null) return null;
+  const { data, has_more } = body as { data?: unknown; has_more?: unknown };
+  if (!Array.isArray(data)) return null;
+  const domains: ResendDomain[] = [];
+  let lastId: string | null = null;
+  for (const item of data) {
+    if (typeof item !== "object" || item === null) continue;
+    const { id, name, status } = item as { id?: unknown; name?: unknown; status?: unknown };
+    if (typeof id === "string" && id.trim() !== "") lastId = id;
+    if (typeof name !== "string" || typeof status !== "string") continue;
+    const normalized = name.trim().toLowerCase();
+    if (normalized !== "") domains.push({ name: normalized, status });
+  }
+  return { domains, hasMore: has_more === true, lastId };
+}
+
+/** Why Resend refused an API key check or domain list request with `status` and error `name`. */
+function resendKeyRefusal(status: number, name: string | null): KeyRefusal {
+  if (status === 429) return { status: 502, refusal: "Resend is taking too many requests at once. Try again in a moment." };
+  if (status < 400 || status >= 500) return { status: 502, refusal: "Resend isn't answering as it should. Try again later." };
+  if (name === "suspended_api_key" || name === "restricted_api_key") {
+    return { status: 422, refusal: "Resend says this API key isn't active. Make another under API Keys in Resend." };
+  }
+  return { status: 422, refusal: "Resend doesn't take this API key. Copy it again from API Keys in Resend, or make another." };
 }
 
 /** Where Resend's API is: the browser tests' stand-in, which `RESEND_API_URL` names at a loopback address, or Resend's own. */

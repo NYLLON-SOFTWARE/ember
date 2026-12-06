@@ -44,11 +44,16 @@ test.describe("Sending email", () => {
     const key = email.getByRole("textbox", { name: "API key" });
     const from = email.getByRole("textbox", { name: "From" });
     await key.fill("re_not_one_resend_has");
-    await from.fill("Acme, Inc. <chat@acme.example>");
-    await email.getByRole("button", { name: "Save changes" }).click();
     await expect(email.getByRole("alert")).toHaveText("Resend doesn't take this API key. Copy it again from API Keys in Resend, or make another.");
+    await expect(from).toBeDisabled();
 
     await key.fill(RESEND_KEY);
+    await expect(from).toBeEnabled();
+    await expect(email.getByRole("combobox", { name: "Verified Resend domain" })).toHaveValue("acme.example");
+    await from.fill("chat");
+    await email.getByRole("button", { name: "+ Use a custom sender name" }).click();
+    const senderName = email.getByRole("textbox", { name: "Custom sender name" });
+    await senderName.fill("Acme, Inc.");
     await email.getByRole("button", { name: "Save changes" }).click();
     await expect(email).toContainText('Ember sends email from "Acme, Inc." <chat@acme.example> with Resend.');
 
@@ -69,7 +74,8 @@ test.describe("Sending email", () => {
     expect(resend.sent.at(-1)!.html).toContain(`>${baseURL}</a>`);
 
     // Changing From directly keeps the saved Resend API key without re-entering it.
-    await from.fill("Acme Support <support@acme.example>");
+    await from.fill("support");
+    await senderName.fill("Acme Support");
     await email.getByRole("button", { name: "Save changes" }).click();
     await expect(email).toContainText("Ember sends email from Acme Support <support@acme.example> with Resend.");
 
@@ -91,10 +97,10 @@ test.describe("Sending email", () => {
     const email = await openEmail(page);
     // Ember has a key, so Resend is chosen already and needs no other.
     await expect(email.getByRole("radio", { name: "Resend" })).toBeChecked();
-    await expect(email.getByRole("textbox", { name: "API key" })).toHaveAccessibleDescription(
-      "Ember has a Resend API key already. Paste another to send with it instead.",
-    );
-    await email.getByRole("textbox", { name: "From" }).fill("Acme");
+    await expect(email.getByRole("img", { name: "Active Resend API key saved" })).toBeVisible();
+    const from = email.getByRole("textbox", { name: "From" });
+    await expect(from).toBeEnabled();
+    await from.fill("bad local");
     await email.getByRole("button", { name: "Save changes" }).click();
     await expect(email.getByRole("alert")).toHaveText(EMAIL_FROM_REFUSED);
     await expect(email).toContainText("Ember can't send email yet");

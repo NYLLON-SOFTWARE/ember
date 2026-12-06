@@ -66,7 +66,9 @@ test.describe("Join with an email domain", () => {
     const emailPanel = page.getByRole("region", { name: "Email", exact: true });
     await emailPanel.getByRole("radio", { name: "Resend" }).check();
     await emailPanel.getByRole("textbox", { name: "API key" }).fill(RESEND_KEY);
-    await emailPanel.getByRole("textbox", { name: "From" }).fill(FROM);
+    const from = emailPanel.getByRole("textbox", { name: "From" });
+    await expect(from).toBeEnabled();
+    await from.fill("chat");
     await emailPanel.getByRole("button", { name: "Save changes" }).click();
     await expect(emailPanel).toContainText(`Ember sends email from ${FROM} with Resend.`);
 

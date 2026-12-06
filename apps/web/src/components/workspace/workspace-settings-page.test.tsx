@@ -241,6 +241,9 @@ function serve(settings: WorkspaceSettings, { saved, regenerated, roleChanged, r
       case "DELETE /api/account/resend_api_key":
         email = { ...email, provider: email.cloudflare ? "cloudflare" : null, resendKey: null };
         return Response.json(email);
+      case "GET /api/account/resend_domains":
+      case "POST /api/account/resend_domains":
+        return Response.json({ domains: [{ name: "example.com", status: "verified" }], restricted: false });
       case "POST /api/account/sending_domain_checks":
         return Response.json({ onboarded: true });
       case "POST /api/account/test_email":
@@ -2054,7 +2057,10 @@ describe("Join with an email domain", () => {
     const emailPanel = screen.getByRole("region", { name: "Email" });
     await user.click(within(emailPanel).getByRole("radio", { name: "Resend" }));
     await user.type(within(emailPanel).getByRole("textbox", { name: "API key" }), "re_123");
-    await user.type(within(emailPanel).getByRole("textbox", { name: "From" }), "Ember <ember@example.com>");
+    await waitFor(() => expect(within(emailPanel).getByRole("textbox", { name: "From" })).toBeEnabled());
+    await user.type(within(emailPanel).getByRole("textbox", { name: "From" }), "ember");
+    await user.click(within(emailPanel).getByRole("button", { name: "+ Use a custom sender name" }));
+    await user.type(within(emailPanel).getByRole("textbox", { name: "Custom sender name" }), "Ember");
     await user.click(within(emailPanel).getByRole("button", { name: "Save changes" }));
     await screen.findByText(CHANGES_SAVED);
     expect(emailPanel).toHaveTextContent("Ember sends email from Ember <ember@example.com> with Resend.");
@@ -2214,7 +2220,10 @@ describe("Sending email", () => {
 
     await user.click(within(email).getByRole("radio", { name: "Resend" }));
     await user.type(within(email).getByRole("textbox", { name: "API key" }), "re_123");
-    await user.type(within(email).getByRole("textbox", { name: "From" }), "Ember <ember@example.com>");
+    await waitFor(() => expect(within(email).getByRole("textbox", { name: "From" })).toBeEnabled());
+    await user.type(within(email).getByRole("textbox", { name: "From" }), "ember");
+    await user.click(within(email).getByRole("button", { name: "+ Use a custom sender name" }));
+    await user.type(within(email).getByRole("textbox", { name: "Custom sender name" }), "Ember");
     await user.click(within(email).getByRole("button", { name: "Save changes" }));
     expect(await screen.findByText(CHANGES_SAVED)).toBeInTheDocument();
     expect(saved()).toEqual([{ emailFrom: "Ember <ember@example.com>" }]);
@@ -2224,7 +2233,7 @@ describe("Sending email", () => {
     // Changing From directly works without re-entering the saved Resend API key.
     const from = within(email).getByRole("textbox", { name: "From" });
     await user.clear(from);
-    await user.type(from, "Ember <chat@example.com>");
+    await user.type(from, "chat");
     await user.click(within(email).getByRole("button", { name: "Save changes" }));
     await waitFor(() => expect(saved()).toEqual([{ emailFrom: "Ember <ember@example.com>" }, { emailFrom: "Ember <chat@example.com>" }]));
     expect(email).toHaveTextContent("Ember sends email from Ember <chat@example.com> with Resend.");
@@ -2725,7 +2734,8 @@ describe("Invite people by email", () => {
     await user.click(within(invite).getByRole("link", { name: "Set up email" }));
     expect(location.hash).toBe("#email-settings");
     const emailPanel = screen.getByRole("region", { name: "Email" });
-    await user.type(within(emailPanel).getByRole("textbox", { name: "From" }), "Ember <ember@example.com>");
+    await waitFor(() => expect(within(emailPanel).getByRole("textbox", { name: "From" })).toBeEnabled());
+    await user.type(within(emailPanel).getByRole("textbox", { name: "From" }), "ember");
     await user.click(within(emailPanel).getByRole("button", { name: "Save changes" }));
     await screen.findByText(CHANGES_SAVED);
 

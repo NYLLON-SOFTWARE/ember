@@ -1805,6 +1805,20 @@ export class Workspace extends DurableObject<Env> {
     });
   }
 
+  /**
+   * The active Resend API key Ember sends with (the deployment's `RESEND_API_KEY`, or the opened key an
+   * administrator gave it), or null while Ember has none, for an administrator's domain check: "forbidden"
+   * unless they're an administrator, or null without a valid session. Kept inside the Worker, never sent to a browser.
+   */
+  async resendApiKeyForAdmin(credentials: Credentials): Promise<{ apiKey: string | null } | "forbidden" | null> {
+    const user = await this.authenticate(credentials);
+    if (!user) return null;
+    const [account, administrator] = await Promise.all([this.joinableAccount(), this.store.isAdministrator(user.id)]);
+    if (!administrator || !account) return "forbidden";
+    const sender = await this.senderOf(account);
+    return { apiKey: sender?.provider === "resend" ? sender.apiKey : null };
+  }
+
   /** How Ember sends email, as Admin's Email tab shows it, with the From address and Resend API key `account` has. */
   private async emailSettings(account: Pick<JoinableAccount, "emailFrom" | "resendApiKey">): Promise<EmailSettings> {
     const sender = await this.senderOf(account);

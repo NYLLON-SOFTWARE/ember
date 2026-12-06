@@ -5,11 +5,13 @@ import {
   changeAvatar,
   changeBlock,
   changeRoom,
+  checkResendDomains,
   createRoom,
   createSection,
   deleteSection,
   fetchMe,
   fetchNewRoomForm,
+  fetchResendDomains,
   fetchRoomSettings,
   fetchSidebar,
   forgetStoredSession,
@@ -296,5 +298,19 @@ describe("Room settings page", () => {
     fetch.mockResolvedValueOnce(Response.json({ room: { ...café, name: "Coffee" } }));
     expect(await changeRoom("café", { name: "Coffee" })).toEqual({ ...café, name: "Coffee" });
     expect(fetch).toHaveBeenLastCalledWith("/api/rooms/caf%C3%A9", expect.objectContaining({ method: "PATCH", body: JSON.stringify({ name: "Coffee" }) }));
+  });
+});
+
+describe("Resend sending domains", () => {
+  it("fetches domains for the saved Resend API key and checks domains for a typed key", async () => {
+    const listed = { domains: [{ name: "example.com", status: "verified" }], restricted: false };
+    const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(Response.json(listed));
+    expect(await fetchResendDomains()).toEqual(listed);
+    expect(fetch).toHaveBeenLastCalledWith("/api/account/resend_domains", expect.anything());
+
+    const restricted = { domains: [], restricted: true };
+    fetch.mockResolvedValueOnce(Response.json(restricted));
+    expect(await checkResendDomains("re_123")).toEqual(restricted);
+    expect(fetch).toHaveBeenLastCalledWith("/api/account/resend_domains", expect.objectContaining({ method: "POST", body: JSON.stringify({ apiKey: "re_123" }) }));
   });
 });

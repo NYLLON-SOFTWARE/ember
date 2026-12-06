@@ -80,17 +80,32 @@ function fakeResend(answer: (url: string) => Response | Promise<Response> = () =
   return requests;
 }
 
-/** What Resend answers when a key that can only send asks to list its domains, which says Resend knows the key. */
+/** What Resend answers when a key that can only send asks to list its domains. */
 const sendingOnly = () => Response.json({ statusCode: 401, name: "restricted_api_key", message: "This API key is restricted to only send emails" }, { status: 401 });
 
-/** Stands in for Resend's API as a key that can only send has it: refused the domains, but sending. */
-const fakeSendingKey = () => fakeResend((url) => (url.endsWith("/domains") ? sendingOnly() : Response.json({ id: crypto.randomUUID() })));
+/** A Resend `GET /domains` list answer with `domains` (defaulting to `example.com` verified) and optional `hasMore`. */
+const domainsList = (domains: Array<{ id?: string; name: string; status: string }> = [{ id: "dom_1", name: "example.com", status: "verified" }], hasMore = false) =>
+  Response.json({
+    object: "list",
+    has_more: hasMore,
+    data: domains.map((domain, index) => ({ id: domain.id ?? `dom_${index + 1}`, name: domain.name, status: domain.status })),
+  });
+
+/** Stands in for Resend's API with a Full access key: lists `domains` on `/domains` and accepts emails on `/emails`. */
+const fakeFullAccessKey = (domains?: Array<{ id?: string; name: string; status: string }>) =>
+  fakeResend((url) => (new URL(url).pathname === "/domains" ? domainsList(domains) : Response.json({ id: crypto.randomUUID() })));
 
 /** Gives Ember the Resend API key `apiKey` as `session`, as Admin's Email tab does. */
 const giveResendKey = (session: Session | null, apiKey: unknown) => api("/api/account/resend_api_key", { method: "PUT", headers: as(session), body: JSON.stringify({ apiKey }) });
 
 /** Takes Ember's Resend API key away as `session`, as Admin's Email tab does when Cloudflare Email Service is chosen. */
 const forgetResendKey = (session: Session | null) => api("/api/account/resend_api_key", { method: "DELETE", headers: as(session) });
+
+/** Lists the sending domains of Ember's active Resend API key as `session`. */
+const fetchResendDomains = (session: Session | null) => api("/api/account/resend_domains", { headers: as(session) });
+
+/** Lists the sending domains of the Resend API key `apiKey` as `session` before saving it. */
+const postResendDomains = (session: Session | null, apiKey: unknown) => api("/api/account/resend_domains", { method: "POST", headers: as(session), body: JSON.stringify({ apiKey }) });
 
 /** How a workspace sends email from `from` with the Resend API key an administrator gave it. */
 const withSavedKey = (from: string | null): EmailSettings => ({ provider: "resend", resendKey: "saved", cloudflare: true, from });
@@ -397,12 +412,11 @@ describe("Sending email", () => {
   it("keeps a Resend API key an administrator gives once Resend takes it, sealed, and sends with it", async () => {
     const administrator = await setUp();
     await saveFrom(administrator, "chat@example.com");
-    const requests = fakeSendingKey();
+    const requests = fakeFullAccessKey();
     const response = await giveResendKey(administrator, ` ${RESEND_KEY} `);
     expect(response.status, await response.clone().text()).toBe(200);
     expect(response.headers.get("Cache-Control")).toBe("no-store");
     expect(await response.json()).toEqual(withSavedKey("chat@example.com"));
-    // Asked of Resend as a list of the account's domains, which a key that can only send is refused.
     expect(requests).toHaveLength(1);
     expect(requests[0]).toMatchObject({ url: "https://api.resend.com/domains", method: "GET", redirect: "manual", body: null });
     expect(requests[0]!.headers.get("Authorization")).toBe(`Bearer ${RESEND_KEY}`);
@@ -437,6 +451,20 @@ describe("Sending email", () => {
     expect(await response.json()).toEqual(withSavedKey(null));
   });
 
+  it("refuses a Resend API key that only has Sending access", async () => {
+    const administrator = await setUp();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const requests = fakeResend(sendingOnly);
+    await expectRefused(
+      await giveResendKey(administrator, RESEND_KEY),
+      422,
+      "This Resend API key only has Sending access. Create a key with Full access under API Keys in Resend so Ember can verify your sending domains.",
+    );
+    expect(requests).toHaveLength(1);
+    expect(await storedSettings()).not.toHaveProperty("resend_api_key");
+    expect((await emailSettings(administrator)).resendKey).toBeNull();
+  });
+
   it("says why a Resend API key isn't taken, and keeps none, logging Resend's error but never the key", async () => {
     const administrator = await setUp();
     const logged = vi.spyOn(console, "error").mockImplementation(() => {});
@@ -448,6 +476,7 @@ describe("Sending email", () => {
     const NOT_TAKEN = "Resend doesn't take this API key. Copy it again from API Keys in Resend, or make another.";
     const NOT_ACTIVE = "Resend says this API key isn't active. Make another under API Keys in Resend.";
     const refusals: Array<[() => Response | Promise<Response>, number, string]> = [
+      [sendingOnly, 422, "This Resend API key only has Sending access. Create a key with Full access under API Keys in Resend so Ember can verify your sending domains."],
       [() => Response.json({ name: "validation_error", message: "API key is invalid" }, { status: 400 }), 422, NOT_TAKEN],
       [() => Response.json({ name: "validation_error", message: "API key is invalid" }, { status: 401 }), 422, NOT_TAKEN],
       [() => Response.json({ name: "restricted_api_key", message: "API key is not active" }, { status: 403 }), 422, NOT_ACTIVE],
@@ -473,7 +502,7 @@ describe("Sending email", () => {
   it("lets only administrators give or take away a Resend API key, asking Resend nothing for anyone else", async () => {
     await setUp();
     const grace = await signIn("Grace");
-    const requests = fakeSendingKey();
+    const requests = fakeFullAccessKey();
     expect((await giveResendKey(grace, RESEND_KEY)).status).toBe(403);
     expect((await giveResendKey(null, RESEND_KEY)).status).toBe(401);
     expect((await giveResendKey(grace, "not a key")).status).toBe(403);
@@ -486,7 +515,7 @@ describe("Sending email", () => {
   it("sends with the deployment's RESEND_API_KEY rather than the key given, while it has one", async () => {
     const administrator = await setUp();
     await saveFrom(administrator, "chat@example.com");
-    const requests = fakeSendingKey();
+    const requests = fakeFullAccessKey();
     expect((await giveResendKey(administrator, "re_given_key")).status).toBe(200);
     await withWorkspaceEnv({ RESEND_API_KEY: RESEND_KEY }, async () => {
       expect(await emailSettings(administrator)).toEqual({ provider: "resend", resendKey: "secret", cloudflare: true, from: "chat@example.com" });
@@ -499,7 +528,7 @@ describe("Sending email", () => {
   it("forgets the Resend API key, which leaves Cloudflare Email Service to send", async () => {
     const administrator = await setUp();
     await saveFrom(administrator, "chat@example.com");
-    const requests = fakeSendingKey();
+    const requests = fakeFullAccessKey();
     expect((await giveResendKey(administrator, RESEND_KEY)).status).toBe(200);
     const response = await forgetResendKey(administrator);
     expect(response.status).toBe(200);
@@ -517,7 +546,7 @@ describe("Sending email", () => {
   it("uses no Resend API key sealed under another SESSION_SECRET, which it logs", async () => {
     const administrator = await setUp();
     await saveFrom(administrator, "chat@example.com");
-    fakeSendingKey();
+    fakeFullAccessKey();
     expect((await giveResendKey(administrator, RESEND_KEY)).status).toBe(200);
     const logged = vi.spyOn(console, "error").mockImplementation(() => {});
     await withWorkspaceEnv({ SESSION_SECRET: "another secret, after the key was sealed" }, async () => {
@@ -526,6 +555,259 @@ describe("Sending email", () => {
     });
     expect(logged).toHaveBeenCalledWith("The Resend API key Ember was given doesn't open under SESSION_SECRET, so it isn't used.");
     expect(await emailSettings(administrator)).toEqual(withSavedKey("chat@example.com"));
+  });
+
+  it("lists verified and pending Resend domains for the active key, normalized, sorted, deduplicated, and paginated", async () => {
+    const administrator = await setUp();
+    const requests = fakeResend((url) => {
+      const { pathname, searchParams } = new URL(url);
+      if (pathname !== "/domains") return Response.json({ id: crypto.randomUUID() });
+      const after = searchParams.get("after");
+      if (!after) {
+        return domainsList(
+          [
+            { id: "dom_1", name: " Pending.Example ", status: "pending" },
+            { id: "dom_2", name: "Zeta.Example", status: "verified" },
+            { id: "dom_3", name: "dup.example", status: "pending" },
+            { id: "dom_4", name: "dup2.example", status: "verified" },
+          ],
+          true,
+        );
+      }
+      if (after === "dom_4") {
+        return domainsList(
+          [
+            { id: "dom_5", name: "ALPHA.EXAMPLE", status: "verified" },
+            { id: "dom_6", name: "DUP.EXAMPLE", status: "verified" },
+            { id: "dom_7", name: "dup2.example", status: "not_started" },
+            { id: "dom_8", name: "aardvark.example", status: "not_started" },
+          ],
+          false,
+        );
+      }
+      return domainsList([]);
+    });
+
+    expect((await giveResendKey(administrator, "re_saved_key")).status).toBe(200);
+    requests.length = 0;
+
+    const response = await fetchResendDomains(administrator);
+    expect(response.status).toBe(200);
+    expect(response.headers.get("Cache-Control")).toBe("no-store");
+    expect(await response.json()).toEqual({
+      restricted: false,
+      domains: [
+        { name: "alpha.example", status: "verified" },
+        { name: "dup.example", status: "verified" },
+        { name: "dup2.example", status: "verified" },
+        { name: "zeta.example", status: "verified" },
+        { name: "aardvark.example", status: "not_started" },
+        { name: "pending.example", status: "pending" },
+      ],
+    });
+    expect(requests.map(({ url, method, redirect }) => ({ url, method, redirect }))).toEqual([
+      { url: "https://api.resend.com/domains?limit=100", method: "GET", redirect: "manual" },
+      { url: "https://api.resend.com/domains?limit=100&after=dom_4", method: "GET", redirect: "manual" },
+    ]);
+    expect(requests[0]!.headers.get("Authorization")).toBe("Bearer re_saved_key");
+
+    // RESEND_API_KEY secret takes precedence over the saved key.
+    requests.length = 0;
+    await withWorkspaceEnv({ RESEND_API_KEY: ` ${RESEND_KEY} ` }, async () => {
+      const withSecret = await fetchResendDomains(administrator);
+      expect(withSecret.status).toBe(200);
+    });
+    expect(requests[0]!.headers.get("Authorization")).toBe(`Bearer ${RESEND_KEY}`);
+  });
+
+  it("caps Resend domain pagination at 5 pages", async () => {
+    const administrator = await setUp();
+    let page = 0;
+    const requests = fakeResend(() => {
+      page += 1;
+      return domainsList([{ id: `dom_${page}`, name: `d${page}.example`, status: "verified" }], true);
+    });
+    await withWorkspaceEnv({ RESEND_API_KEY: RESEND_KEY }, async () => {
+      const response = await fetchResendDomains(administrator);
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({
+        restricted: false,
+        domains: [1, 2, 3, 4, 5].map((n) => ({ name: `d${n}.example`, status: "verified" })),
+      });
+    });
+    expect(requests).toHaveLength(5);
+  });
+
+  it("handles restricted keys, missing keys, permissions, and Resend errors on GET /api/account/resend_domains", async () => {
+    const administrator = await setUp();
+    const grace = await signIn("Grace");
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    // Unauthenticated, non-admin, and no key configured never call Resend.
+    const unasked = fakeResend();
+    expect((await fetchResendDomains(null)).status).toBe(401);
+    expect((await fetchResendDomains(grace)).status).toBe(403);
+    await expectRefused(await fetchResendDomains(administrator), 422, "No Resend API key is configured.");
+    expect(unasked).toEqual([]);
+    vi.mocked(fetch).mockRestore();
+
+    // Legacy Sending-only key (e.g. in RESEND_API_KEY) returns { domains: [], restricted: true }.
+    fakeResend(sendingOnly);
+    await withWorkspaceEnv({ RESEND_API_KEY: RESEND_KEY }, async () => {
+      const restricted = await fetchResendDomains(administrator);
+      expect(restricted.status).toBe(200);
+      expect(restricted.headers.get("Cache-Control")).toBe("no-store");
+      expect(await restricted.json()).toEqual({ domains: [], restricted: true });
+    });
+    vi.mocked(fetch).mockRestore();
+
+    // Resend errors map to 422 (key invalid/inactive) or 502 (rate limit/5xx/redirect/network/unreadable).
+    const refusals: Array<[() => Response | Promise<Response>, number]> = [
+      [() => Response.json({ name: "validation_error", message: "API key is invalid" }, { status: 401 }), 422],
+      [() => Response.json({ name: "suspended_api_key", message: "Suspended" }, { status: 403 }), 422],
+      [() => Response.json({ name: "restricted_api_key", message: "Inactive" }, { status: 403 }), 422],
+      [() => Response.json({ name: "rate_limit_exceeded", message: "Too many" }, { status: 429 }), 502],
+      [() => new Response("Bad gateway", { status: 502 }), 502],
+      [() => new Response(null, { status: 307, headers: { Location: "https://elsewhere.example/domains" } }), 502],
+      [() => Response.json({ unexpected: true }), 502],
+      [() => Promise.reject(new TypeError("Network connection lost")), 502],
+    ];
+    for (const [answer, status] of refusals) {
+      fakeResend(answer);
+      await withWorkspaceEnv({ RESEND_API_KEY: RESEND_KEY }, async () => {
+        expect((await fetchResendDomains(administrator)).status).toBe(status);
+      });
+      vi.mocked(fetch).mockRestore();
+    }
+    expect(JSON.stringify(logged.mock.calls)).not.toContain(RESEND_KEY);
+  });
+
+  it("checks a pasted Resend API key's domains on POST /api/account/resend_domains without saving it", async () => {
+    const administrator = await setUp();
+    const grace = await signIn("Grace");
+    vi.spyOn(console, "error").mockImplementation(() => {});
+
+    const requests = fakeFullAccessKey([
+      { name: "pending.example", status: "pending" },
+      { name: "verified.example", status: "verified" },
+    ]);
+    expect((await postResendDomains(null, RESEND_KEY)).status).toBe(401);
+    expect((await postResendDomains(grace, RESEND_KEY)).status).toBe(403);
+    expect((await postResendDomains(grace, "not a key")).status).toBe(403);
+    for (const apiKey of ["sk_live_123", "re_", "re_123 456", 42, null]) {
+      await expectRefused(await postResendDomains(administrator, apiKey), 422, RESEND_API_KEY_REFUSED);
+    }
+    expect(requests).toEqual([]);
+
+    const ok = await postResendDomains(administrator, ` ${RESEND_KEY} `);
+    expect(ok.status).toBe(200);
+    expect(ok.headers.get("Cache-Control")).toBe("no-store");
+    expect(await ok.json()).toEqual({
+      restricted: false,
+      domains: [
+        { name: "verified.example", status: "verified" },
+        { name: "pending.example", status: "pending" },
+      ],
+    });
+    expect(requests).toHaveLength(1);
+    expect(requests[0]!.url).toBe("https://api.resend.com/domains?limit=100");
+    expect(requests[0]!.headers.get("Authorization")).toBe(`Bearer ${RESEND_KEY}`);
+    expect(await storedSettings()).not.toHaveProperty("resend_api_key");
+    vi.mocked(fetch).mockRestore();
+
+    // Restricted Sending-only key returns { domains: [], restricted: true }.
+    fakeResend(sendingOnly);
+    const restricted = await postResendDomains(administrator, RESEND_KEY);
+    expect(restricted.status).toBe(200);
+    expect(await restricted.json()).toEqual({ domains: [], restricted: true });
+    vi.mocked(fetch).mockRestore();
+
+    // Invalid key returns 422 and upstream error returns 502.
+    fakeResend(() => Response.json({ name: "validation_error", message: "Invalid" }, { status: 401 }));
+    expect((await postResendDomains(administrator, RESEND_KEY)).status).toBe(422);
+    vi.mocked(fetch).mockRestore();
+
+    fakeResend(() => new Response("Unavailable", { status: 503 }));
+    expect((await postResendDomains(administrator, RESEND_KEY)).status).toBe(502);
+  });
+
+  it("enforces verified Resend domains on PATCH /api/account when Resend is active", async () => {
+    const administrator = await setUp();
+    const grace = await signIn("Grace");
+    vi.spyOn(console, "error").mockImplementation(() => {});
+
+    // Save a Full access Resend key with example.com verified and pending.example pending.
+    const requests = fakeFullAccessKey([
+      { name: "example.com", status: "verified" },
+      { name: "pending.example", status: "pending" },
+    ]);
+    expect((await giveResendKey(administrator, RESEND_KEY)).status).toBe(200);
+    requests.length = 0;
+
+    // Non-admins and unauthenticated callers hear 403/401 without calling Resend.
+    expect((await giveFrom(null, "chat@other.example")).status).toBe(401);
+    expect((await giveFrom(grace, "chat@other.example")).status).toBe(403);
+    expect(requests).toEqual([]);
+
+    // Unverified and pending domains are refused with 422 and nothing is saved.
+    const unverified = await api("/api/account", {
+      method: "PATCH",
+      headers: as(administrator),
+      body: JSON.stringify({ emailFrom: "Ember <chat@pending.example>", tagline: "Should not save" }),
+    });
+    await expectRefused(unverified, 422, "pending.example isn't verified in Resend. Verify it under Domains in Resend, or choose a verified domain.");
+    expect(await storedFrom()).toBeUndefined();
+    expect(((await (await api("/api/account", { headers: as(administrator) })).json()) as WorkspaceSettings).account.tagline).toBe("");
+
+    await expectRefused(
+      await giveFrom(administrator, "chat@unknown.example"),
+      422,
+      "unknown.example isn't verified in Resend. Verify it under Domains in Resend, or choose a verified domain.",
+    );
+    expect(await storedFrom()).toBeUndefined();
+
+    // Verified domain (case-insensitive) succeeds.
+    const ok = await giveFrom(administrator, "Ember <chat@EXAMPLE.COM>");
+    expect(ok.status).toBe(200);
+    expect(await storedFrom()).toBe("Ember <chat@EXAMPLE.COM>");
+
+    // Updating other fields without emailFrom does not call Resend.
+    requests.length = 0;
+    const otherField = await api("/api/account", { method: "PATCH", headers: as(administrator), body: JSON.stringify({ tagline: "Still works" }) });
+    expect(otherField.status).toBe(200);
+    expect(requests).toEqual([]);
+
+    // Clearing emailFrom (null or blank) does not call Resend.
+    expect((await giveFrom(administrator, null)).status).toBe(200);
+    expect(await storedFrom()).toBeNull();
+    expect((await giveFrom(administrator, "   ")).status).toBe(200);
+    expect(requests).toEqual([]);
+    vi.mocked(fetch).mockRestore();
+
+    // With a Sending-only RESEND_API_KEY secret, PATCH /api/account refuses emailFrom with 422.
+    fakeResend(sendingOnly);
+    await withWorkspaceEnv({ RESEND_API_KEY: "re_secret_sending_only" }, async () => {
+      await expectRefused(
+        await giveFrom(administrator, "chat@example.com"),
+        422,
+        "This Resend API key only has Sending access. Switch it to Full access under API Keys in Resend, or paste a Full access key, so Ember can verify your sending domain.",
+      );
+    });
+    expect(await storedFrom()).toBeNull();
+    vi.mocked(fetch).mockRestore();
+
+    // Upstream Resend outage refuses emailFrom with 502 and does not save.
+    fakeResend(() => new Response("Bad gateway", { status: 502 }));
+    await expectRefused(await giveFrom(administrator, "chat@example.com"), 502, "Resend isn't answering as it should. Try again later.");
+    expect(await storedFrom()).toBeNull();
+    vi.mocked(fetch).mockRestore();
+
+    // Forgetting the Resend key returns to Cloudflare Email Service, which does not call Resend.
+    expect((await forgetResendKey(administrator)).status).toBe(200);
+    const cloudflareRequests = fakeResend();
+    expect((await giveFrom(administrator, "chat@any-domain.example")).status).toBe(200);
+    expect(await storedFrom()).toBe("chat@any-domain.example");
+    expect(cloudflareRequests).toEqual([]);
   });
 
   it("says a domain is onboarded to Cloudflare Email Sending once its DNS has the bounce MX and DKIM key Onboard Domain adds", async () => {
@@ -591,7 +873,7 @@ describe("Sending email", () => {
   it("says a key Resend no longer takes is the one given to Ember, which an administrator can replace", async () => {
     const administrator = await setUp();
     await saveFrom(administrator, "chat@example.com");
-    fakeSendingKey();
+    fakeFullAccessKey();
     expect((await giveResendKey(administrator, RESEND_KEY)).status).toBe(200);
     vi.mocked(fetch).mockRestore();
     vi.spyOn(console, "error").mockImplementation(() => {});

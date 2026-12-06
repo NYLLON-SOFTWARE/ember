@@ -194,6 +194,8 @@
   --animate-reaction: reaction 4s ease-out both;
   /* and its emoji grows as it does, over the name under it, which doesn't. */
   --animate-reaction-emoji: reaction-emoji 4s ease-out both;
+  /* The agent onboarding button gives a brief pop when its prompt is copied. */
+  --animate-onboard-pop: onboard-pop 260ms cubic-bezier(0.22, 1, 0.36, 1);
 
   @keyframes shake {
     0% {
@@ -298,6 +300,18 @@
       transform: scale(1.4);
     }
   }
+
+  @keyframes onboard-pop {
+    0% {
+      transform: scale(0.975);
+    }
+    55% {
+      transform: scale(1.015);
+    }
+    100% {
+      transform: scale(1);
+    }
+  }
 }
 
 /*
@@ -358,6 +372,56 @@
   }
   100% {
     mask-position: 0% 0%, 50% 0%, 100% 0%;
+  }
+}
+
+/* The orbiting arc around the robot icon and the gentle text shimmer while waiting for the admin to paste to their agent. */
+@utility agent-orbit {
+  transform-origin: 14px 14px;
+  animation: agent-orbit 2.4s linear infinite;
+
+  @media (prefers-reduced-motion: reduce) {
+    animation: none;
+  }
+}
+
+@keyframes agent-orbit {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@utility paste-shimmer {
+  background-image: linear-gradient(
+    90deg,
+    var(--muted-foreground) 0%,
+    var(--muted-foreground) 34%,
+    var(--foreground) 50%,
+    var(--muted-foreground) 66%,
+    var(--muted-foreground) 100%
+  );
+  background-size: 220% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: paste-shimmer 2.5s ease-in-out infinite;
+
+  @media (prefers-reduced-motion: reduce) {
+    animation: none;
+    background-image: none;
+    color: var(--foreground);
+  }
+}
+
+@keyframes paste-shimmer {
+  0% {
+    background-position: 120% 0;
+  }
+  100% {
+    background-position: -120% 0;
   }
 }
 
