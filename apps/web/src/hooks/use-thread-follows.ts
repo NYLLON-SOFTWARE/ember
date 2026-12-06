@@ -107,7 +107,7 @@ export function isFollowingThread(
 /** Follow state and toggle for top-level messages inside a room or thread panel. */
 export interface ThreadFollowActions {
   isFollowing: (message: Message) => boolean;
-  /** Whether `isFollowing` knows the state of `message`'s thread rather than guessing it, until `ensureLoaded` has loaded it. Always, if left out. */
+  /** Whether `isFollowing` can say of `message`'s thread, once `ensureLoaded` has loaded what settles it, or guesses as that didn't come. Always, if left out. */
   isKnown?: (message: Message) => boolean;
   setFollowing: (threadId: string, following: boolean) => Promise<void>;
   /** Loads explicit follow overrides for the room on demand, and `message`'s thread's state if they can't settle it, so initial room paint does no extra request. */
@@ -132,7 +132,10 @@ function stateOf(data: RoomThreadFollows | null | undefined): RoomThreadFollowSt
  * menu interaction (`ensureLoaded`) rather than competing with initial room LCP. Once loaded, reconnects
  * (`connections` advancing) refresh it automatically, and `thread.follow` frames keep it live. A thread
  * with replies that no follow names, and whose message doesn't show you among them, it asks Ember about,
- * as Ember follows it for you if you wrote a reply its message's faces leave out, or one mentions you.
+ * as Ember follows it for you if you wrote a reply its message's faces leave out, or one mentions you,
+ * each time `ensureLoaded` is called for it, as an edit that mentions you in a reply, or no longer does,
+ * changes that with no follow saying so. Should the room's follows, or Ember's answer, not come, a thread
+ * goes by what its message shows until `ensureLoaded` asks again.
  */
 export function useRoomThreadFollows(room: Room, meId: UserId, connections: number, onFailed: (error: unknown) => void): ThreadFollowActions {
   const bus = useContext(ThreadFollowBusContext);
@@ -147,8 +150,12 @@ export function useRoomThreadFollows(room: Room, meId: UserId, connections: numb
   // Changes heard while a fetch is in flight are replayed on top of its answer so newer toggles aren't undone.
   const pendingRef = useRef<ThreadFollowChange[] | null>(null);
   const loadedRef = useRef(false);
-  // What Ember answered of threads no follow names, by their message's id, and which it's been asked about.
-  const askedRef = useRef(new Map<string, boolean | null>());
+  // What Ember last answered of threads no follow names, by their message's id, or "failed" when no answer
+  // came, which leaves the thread to the guess until it's asked again; and which it's being asked about now.
+  const answersRef = useRef(new Map<string, boolean | "failed">());
+  const askingRef = useRef(new Set<string>());
+  // Whether the room's follows didn't come, which leaves its threads to the guess until they're asked again.
+  const loadFailedRef = useRef(false);
 
   const notify = useCallback(() => {
     for (const listener of listenersRef.current) listener();
@@ -158,6 +165,10 @@ export function useRoomThreadFollows(room: Room, meId: UserId, connections: numb
     const id = ++fetchIdRef.current;
     const queued: ThreadFollowChange[] = [];
     pendingRef.current = queued;
+    if (loadFailedRef.current) {
+      loadFailedRef.current = false;
+      notify();
+    }
     fetchRoomThreadFollows(room.id).then(
       (data) => {
         if (fetchIdRef.current !== id) return;
@@ -170,6 +181,8 @@ export function useRoomThreadFollows(room: Room, meId: UserId, connections: numb
         if (fetchIdRef.current !== id) return;
         pendingRef.current = null;
         requestedRef.current = false;
+        loadFailedRef.current = true;
+        notify();
         if (isSignedOut(error)) onFailedRef.current(error);
       },
     );
@@ -180,7 +193,9 @@ export function useRoomThreadFollows(room: Room, meId: UserId, connections: numb
     stateRef.current = NO_THREAD_FOLLOWS;
     requestedRef.current = false;
     loadedRef.current = false;
-    askedRef.current = new Map();
+    loadFailedRef.current = false;
+    answersRef.current = new Map();
+    askingRef.current = new Set();
     pendingRef.current = null;
     fetchIdRef.current++;
     notify();
@@ -216,15 +231,20 @@ export function useRoomThreadFollows(room: Room, meId: UserId, connections: numb
 
   const ask = useCallback(
     (threadId: string) => {
-      const asked = askedRef.current;
-      asked.set(threadId, null);
+      const answers = answersRef.current;
+      const asking = askingRef.current;
+      asking.add(threadId);
+      notify();
       fetchThreadFollow(room.id, threadId).then(
         (following) => {
-          asked.set(threadId, following);
+          asking.delete(threadId);
+          answers.set(threadId, following);
           notify();
         },
         (error: unknown) => {
-          asked.delete(threadId);
+          asking.delete(threadId);
+          if (typeof answers.get(threadId) !== "boolean") answers.set(threadId, "failed");
+          notify();
           if (isSignedOut(error)) onFailedRef.current(error);
         },
       );
@@ -238,7 +258,7 @@ export function useRoomThreadFollows(room: Room, meId: UserId, connections: numb
         requestedRef.current = true;
         load();
       }
-      if (!askedRef.current.has(message.id) && unsettled(message)) ask(message.id);
+      if (!askingRef.current.has(message.id) && unsettled(message)) ask(message.id);
     },
     [load, unsettled, ask],
   );
@@ -249,7 +269,7 @@ export function useRoomThreadFollows(room: Room, meId: UserId, connections: numb
   }, []);
 
   const isFollowing = useCallback(
-    (message: Message) => (unsettled(message) ? askedRef.current.get(message.id) === true : isFollowingThread(message, meId, roomRef.current, stateRef.current)),
+    (message: Message) => (unsettled(message) ? answersRef.current.get(message.id) === true : isFollowingThread(message, meId, roomRef.current, stateRef.current)),
     [meId, unsettled],
   );
 
@@ -257,7 +277,10 @@ export function useRoomThreadFollows(room: Room, meId: UserId, connections: numb
     (message: Message) => {
       const { following, unfollowed } = stateRef.current;
       if (following.has(message.id) || unfollowed.has(message.id)) return true;
-      return loadedRef.current && (!unsettled(message) || typeof askedRef.current.get(message.id) === "boolean");
+      // An answer stands while it's asked again, but the guess a failure left only until then.
+      const answer = answersRef.current.get(message.id);
+      const answered = typeof answer === "boolean" || (answer === "failed" && !askingRef.current.has(message.id));
+      return (loadedRef.current || loadFailedRef.current) && (!unsettled(message) || answered);
     },
     [unsettled],
   );

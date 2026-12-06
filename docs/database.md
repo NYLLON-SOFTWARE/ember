@@ -901,7 +901,10 @@ Objects, D1 or speed call for something else.
   through a partial index on `(parent_id, id)`, which holds only replies, and so is the summary under
   a message with replies, read with the message: how many there are, when the newest came, and the
   `THREAD_FACES` people who wrote the newest, so nothing has to keep it up to date as replies come and
-  go. A message deleted while its thread has replies stays, emptied, with `deleted` set, until its
+  go. When a thread's replies change, the room logs when its newest reply came, for the Workspace to
+  trim its follows to, as the latest `created_at`, since replies sent at once can take their ids in
+  another order than their times, through a partial index on `(parent_id, created_at)` (room migration
+  0099). A message deleted while its thread has replies stays, emptied, with `deleted` set, until its
   last reply goes too. `room_events.in_room` is 0 for a reply sent only to its thread, which marks
   the room unread for nobody and isn't its latest activity, and an upload's row in `blobs` keeps the
   thread it goes to in `parent_id`, and in `also_sent` whether it goes to the room too.

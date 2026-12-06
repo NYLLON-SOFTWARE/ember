@@ -143,23 +143,39 @@ interface ShowOptions {
   blocked?: string[];
 }
 
-function showPage(initial: ShowOptions = {}) {
+/** What shows the Threads page, which a page loaded again loads afresh. */
+const PAGE_MODULES = { ThreadsPage, ThreadFollowBusContext, threadFollowBus, PeopleContext, BlockingContext, Sheet };
+
+/** What a page loaded again shows the Threads page with, keeping nothing but what this browser stored. */
+async function reloadedModules(): Promise<typeof PAGE_MODULES> {
+  vi.resetModules();
+  const [threadsPage, follows, directory, blocking, sheet] = await Promise.all([
+    import("./threads-page"),
+    import("@/hooks/use-thread-follows"),
+    import("@/hooks/use-directory"),
+    import("@/hooks/use-blocking"),
+    import("@/components/ui/sheet"),
+  ]);
+  return { ...threadsPage, ...follows, ...directory, ...blocking, ...sheet };
+}
+
+function showPage(initial: ShowOptions = {}, modules = PAGE_MODULES) {
   const onFailed = vi.fn();
-  const bus = threadFollowBus();
+  const bus = modules.threadFollowBus();
   const directory = new Map([ada, grace, linus].map((user) => [user.id, listed(user)]));
   let current: Required<ShowOptions> = { rooms: [general, design, hiddenRoom, withGrace], unreadThreads: 0, changes: 0, blocked: [], ...initial };
 
   function Page({ rooms, unreadThreads, changes, blocked }: Required<ShowOptions>) {
     return (
-      <PeopleContext value={directory}>
-        <ThreadFollowBusContext value={bus}>
-          <BlockingContext value={{ blocked: new Set(blocked), setBlocked: async () => true }}>
-            <Sheet>
-              <ThreadsPage me={ada} rooms={rooms} unreadThreads={unreadThreads} changes={changes} onFailed={onFailed} />
-            </Sheet>
-          </BlockingContext>
-        </ThreadFollowBusContext>
-      </PeopleContext>
+      <modules.PeopleContext value={directory}>
+        <modules.ThreadFollowBusContext value={bus}>
+          <modules.BlockingContext value={{ blocked: new Set(blocked), setBlocked: async () => true }}>
+            <modules.Sheet>
+              <modules.ThreadsPage me={ada} rooms={rooms} unreadThreads={unreadThreads} changes={changes} onFailed={onFailed} />
+            </modules.Sheet>
+          </modules.BlockingContext>
+        </modules.ThreadFollowBusContext>
+      </modules.PeopleContext>
     );
   }
 
@@ -680,6 +696,40 @@ describe("ThreadsPage", () => {
     await user.type(box, "On it{Enter}");
     await waitFor(() => expect(sent).toHaveLength(3));
     expect(sent[2]).not.toBe(sent[0]);
+  });
+
+  it("sends an unanswered inline reply's draft with the client id it went with after the page is loaded again", async () => {
+    const sent: ThreadReplyBody[] = [];
+    serve({
+      "GET /api/threads": () => Response.json({ threads: [readThread], next: null } satisfies FollowedThreads),
+      "POST /api/rooms/design/threads/m2/replies": async (_path, init) => {
+        const reply = JSON.parse(String(init?.body)) as ThreadReplyBody;
+        sent.push(reply);
+        if (sent.length === 1) throw new TypeError("Failed to fetch");
+        const created = msg("r-1", "Reply", { roomId: "design", clientMessageId: reply.clientMessageId, body: reply.body, parentId: "m2", alsoSent: true, createdAt: "2026-11-17T10:10:00.000Z" });
+        return Response.json({ message: created, parent: readThread.parent } satisfies ThreadReplyCreated, { status: 201 });
+      },
+    });
+
+    const first = showPage();
+    const card = await screen.findByRole("listitem");
+    await first.user.click(within(card).getByRole("button", { name: /Reply…/ }));
+    const written = await within(card).findByRole("textbox", { name: "Write a reply" });
+    await first.user.click(within(card).getByRole("checkbox", { name: "Also send to #Design" }));
+    await first.user.type(written, "On it{Enter}");
+    await waitFor(() => expect(within(card).getByRole("alert")).toHaveTextContent("Couldn't reach Ember."));
+    first.unmount();
+
+    // Loaded again, the page has only what this browser kept: the draft, but not that it went to the room too.
+    const { user } = showPage({}, await reloadedModules());
+    const reloaded = await screen.findByRole("listitem");
+    await user.click(within(reloaded).getByRole("button", { name: /Reply…/ }));
+    const box = await within(reloaded).findByRole("textbox", { name: "Write a reply" });
+    expect(box).toHaveValue("On it");
+    await user.type(box, "{Enter}");
+    await waitFor(() => expect(box).toHaveValue(""));
+    expect(sent.map(({ clientMessageId }) => clientMessageId)).toEqual([sent[0]!.clientMessageId, sent[0]!.clientMessageId]);
+    expect(localStorage.length).toBe(0);
   });
 
   it("keeps a newer reply unread when a refresh brings it before the card's own reply is answered", async () => {

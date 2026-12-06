@@ -166,8 +166,85 @@ describe("useRoomThreadFollows", () => {
     // No replies, no follow: nothing more to ask.
     expect(result.current.isKnown!(quiet)).toBe(true);
     expect(result.current.isFollowing(quiet)).toBe(false);
-    act(() => result.current.ensureLoaded!(old));
+    act(() => result.current.ensureLoaded!(quiet));
     expect(asked).toEqual(["m-old"]);
+  });
+
+  it("asks Ember again each time, as an edit that mentions you in a reply changes its answer with no follow saying so", async () => {
+    const bus = threadFollowBus();
+    const wrapper = ({ children }: { children: ReactNode }) => <ThreadFollowBusContext value={bus}>{children}</ThreadFollowBusContext>;
+    let mentioned = false;
+    let asks = 0;
+    let answer!: (response: Response) => void;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const request = `${init?.method ?? "GET"} ${String(input)}`;
+      if (request === "GET /api/rooms/general/thread-follows") return Response.json({ following: [], unfollowed: [] } satisfies RoomThreadFollows);
+      if (request === "GET /api/rooms/general/threads/m-busy/follow") {
+        asks++;
+        if (!mentioned) return Response.json({ following: false });
+        return new Promise<Response>((resolve) => (answer = resolve));
+      }
+      throw new Error(`Unexpected ${request}`);
+    });
+    const { result } = renderHook(() => useRoomThreadFollows(general, ada.id, 1, vi.fn()), { wrapper });
+
+    const busy = message({ id: "m-busy", thread: { count: 9, latestAt: "2026-11-17T10:05:00.000Z", people: [grace, linus, { id: "u4", name: "Max" }, { id: "u5", name: "Sam" }] } });
+    act(() => result.current.ensureLoaded!(busy));
+    await waitFor(() => expect(result.current.isKnown!(busy)).toBe(true));
+    expect(result.current.isFollowing(busy)).toBe(false);
+
+    // Grace edits her reply to mention Ada, which follows the thread for Ada with no follow of hers saying so.
+    mentioned = true;
+    act(() => result.current.ensureLoaded!(busy));
+    // Asked again, once while it's asked, the menu goes by the last answer until the next comes.
+    act(() => result.current.ensureLoaded!(busy));
+    await waitFor(() => expect(asks).toBe(2));
+    expect(result.current.isKnown!(busy)).toBe(true);
+    expect(result.current.isFollowing(busy)).toBe(false);
+    await act(async () => answer(Response.json({ following: true })));
+    await waitFor(() => expect(result.current.isFollowing(busy)).toBe(true));
+  });
+
+  it("goes by what a message shows when the room's follows or Ember's answer don't come, until it's asked again", async () => {
+    const bus = threadFollowBus();
+    const wrapper = ({ children }: { children: ReactNode }) => <ThreadFollowBusContext value={bus}>{children}</ThreadFollowBusContext>;
+    const requests: Array<{ path: string; answer: (response: Response) => void }> = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation((input) => new Promise<Response>((answer) => requests.push({ path: String(input), answer })));
+    const busy = () => Response.json({ error: "Server busy" }, { status: 503 });
+    const { result } = renderHook(() => useRoomThreadFollows(general, ada.id, 1, vi.fn()), { wrapper });
+    const changed = vi.fn();
+    result.current.subscribe!(changed);
+
+    // Ada started this thread, but unfollowed it; and she replied in this one, before the faces its message shows.
+    const muted = message({ id: "m-muted", creator: ada });
+    const old = message({ id: "m-old", thread: { count: 6, latestAt: "2026-11-17T10:05:00.000Z", people: [grace, linus, { id: "u4", name: "Max" }, { id: "u5", name: "Sam" }] } });
+    act(() => result.current.ensureLoaded!(muted));
+    act(() => result.current.ensureLoaded!(old));
+    expect(requests.map(({ path }) => path)).toEqual(["/api/rooms/general/thread-follows", "/api/rooms/general/threads/m-old/follow"]);
+    await act(async () => requests.forEach(({ answer }) => answer(busy())));
+
+    // Neither came, so each toggle goes by what its message shows rather than staying held.
+    await waitFor(() => expect(result.current.isKnown!(muted) && result.current.isKnown!(old)).toBe(true));
+    expect(changed).toHaveBeenCalled();
+    expect(result.current.isFollowing(muted)).toBe(true);
+    expect(result.current.isFollowing(old)).toBe(false);
+
+    // Opened again, the menu asks again, and its toggle waits for the answers.
+    changed.mockClear();
+    act(() => result.current.ensureLoaded!(muted));
+    act(() => result.current.ensureLoaded!(old));
+    expect(requests).toHaveLength(4);
+    expect(result.current.isKnown!(muted)).toBe(false);
+    expect(result.current.isKnown!(old)).toBe(false);
+    expect(changed).toHaveBeenCalled();
+    await act(async () => {
+      requests[2]!.answer(Response.json({ following: [], unfollowed: ["m-muted"] } satisfies RoomThreadFollows));
+      requests[3]!.answer(Response.json({ following: true }));
+    });
+    await waitFor(() => expect(result.current.isFollowing(old)).toBe(true));
+    expect(result.current.isKnown!(old)).toBe(true);
+    expect(result.current.isKnown!(muted)).toBe(true);
+    expect(result.current.isFollowing(muted)).toBe(false);
   });
 
   it("keeps a change heard while a toggle was saved, which is newer than the toggle's answer", async () => {

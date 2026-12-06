@@ -1143,11 +1143,14 @@ describe("EXPLAIN QUERY PLAN — zero full-table SCAN and zero TEMP B-TREE on bo
       ["logThreadsChanged", repliesDeleted.query, repliesDeleted.params as Array<string | number>],
     ];
 
+    // What logs a change to a thread reads when its newest reply came from one entry, not from every reply.
+    const byReplyTime = new Set(["LOG_PARENT_THREAD_CHANGED", "logThreadChanged", "logThreadsChanged"]);
     for (const [name, sql, params] of roomPlans) {
       const steps = await explainSteps(roomSql(room, `EXPLAIN QUERY PLAN ${sql}`, ...params));
       const plan = steps.join("; ");
       expect(tableScans(steps), `${name} had a table SCAN: ${plan}`).toEqual([]);
       expect(plan, `${name} used a TEMP B-TREE: ${plan}`).not.toMatch(TEMP_BTREE);
+      if (byReplyTime.has(name)) expect(plan, `${name} read every reply: ${plan}`).toContain("USING COVERING INDEX index_messages_on_parent_id_and_created_at");
     }
   });
 });
