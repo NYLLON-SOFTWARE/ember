@@ -3,7 +3,7 @@ import { realpathSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createNodeServer } from "./server.ts";
-import type { NodeHostOptions, NodeServer, StorageBackend } from "./types.ts";
+import type { NodeDurableObjectNamespace, NodeHostOptions, NodeServer, StorageBackend } from "./types.ts";
 
 const WORKER_STRING_VARS = [
   "CLIENT_IP_HEADER",
@@ -124,13 +124,22 @@ export function parseCliOptions(env: NodeJS.ProcessEnv = process.env): CliConfig
   };
 }
 
-async function printSetupInstructions(server: NodeServer, setupToken: string | undefined): Promise<void> {
-  const response = await server.host.fetch("http://localhost/api/bootstrap");
-  if (!response.ok) {
-    throw new Error("Could not read Ember's setup status.");
-  }
-  const { setup } = (await response.json()) as { setup: string };
-  if (setup !== "pending") {
+/** What the CLI asks the Worker's Workspace: the workspace's account, which is null until setup creates it. */
+interface WorkspaceAccount {
+  account(): Promise<object | null>;
+}
+
+/**
+ * Whether Ember is still to be set up, as its Workspace (which the Worker names "workspace") says.
+ * `/api/bootstrap` would say so too, but it saves the host it's asked at as where Ember is deployed.
+ */
+async function isSetupPending(server: NodeServer): Promise<boolean> {
+  const workspaces = server.host.env.WORKSPACE as NodeDurableObjectNamespace<WorkspaceAccount>;
+  return (await workspaces.getByName("workspace").account()) === null;
+}
+
+export async function printSetupInstructions(server: NodeServer, setupToken: string | undefined): Promise<void> {
+  if (!(await isSetupPending(server))) {
     return;
   }
 

@@ -4,9 +4,9 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { WebSocket as WsClient } from "ws";
-import { parseCliOptions } from "./cli.ts";
+import { parseCliOptions, printSetupInstructions } from "./cli.ts";
 import {
   DurableObject,
   WebSocketPair,
@@ -1791,6 +1791,50 @@ describe("cli", () => {
     expect(() => parseCliOptions({ PORT: "not-a-port" })).toThrow(/Invalid PORT/i);
     expect(() => parseCliOptions({ PORT: "70000" })).toThrow(/Invalid PORT/i);
     expect(() => parseCliOptions({ STORAGE_BACKEND: "postgres" })).toThrow(/STORAGE_BACKEND/i);
+  });
+
+  it("prints a setup link that sets Ember up once, and nothing after, leaving where Ember is deployed as it was", async () => {
+    const token = "0123456789abcdef".repeat(4);
+    const server = trackServer(
+      await createNodeServer({ port: 0, hostOptions: { vars: { EMBER_SETUP_TOKEN: token } } }),
+    );
+    const printed = async (): Promise<string> => {
+      const chunks: string[] = [];
+      const write = vi.spyOn(process.stdout, "write").mockImplementation((chunk) => {
+        chunks.push(String(chunk));
+        return true;
+      });
+      try {
+        await printSetupInstructions(server, token);
+      } finally {
+        write.mockRestore();
+      }
+      return chunks.join("");
+    };
+
+    const link = new URL(/Set up Ember at (\S+)/.exec(await printed())?.[1] ?? "");
+    expect(link.hash).toBe(`#token=${token}`);
+    const setUp = (): Promise<Response> =>
+      fetch(new URL("/api/first_run", link), {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Sec-Fetch-Site": "same-origin",
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ name: "Ada Lovelace", emailAddress: "ada@example.com", password: "12345678" }),
+      });
+    const created = await setUp();
+    expect(created.status).toBe(201);
+    expect((await setUp()).status).toBe(409);
+
+    // A page at the server's own address tells Ember it's deployed there, which printing again, as a
+    // restart does, leaves as it is: `/api/bootstrap` would have saved "localhost" in its place.
+    await (await fetch(`${server.url}/api/bootstrap`)).json();
+    expect(await printed()).toBe("");
+    const cookie = created.headers.getSetCookie()[0]?.split(";")[0] ?? "";
+    const settings = await fetch(`${server.url}/api/account`, { headers: { Cookie: cookie } });
+    expect(await settings.json()).toMatchObject({ addresses: { deployed: new URL(server.url).host } });
   });
 
   it("spawns cli.ts subprocess, serves /up.json, and exits 0 cleanly on SIGTERM", async () => {
