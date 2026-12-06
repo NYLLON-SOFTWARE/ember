@@ -15,22 +15,40 @@
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="mobile-web-app-capable" content="yes" />
     <link rel="manifest" href="/webmanifest.json" />
+    <!-- Ember's icon: the SVG draws it light or dark as the system is, in browsers that follow that, and
+         the PNG is for those that can't read an SVG icon. -->
     <link rel="icon" type="image/png" sizes="48x48" href="/logos/app-icon-48.png" />
-    <link rel="apple-touch-icon" href="/logos/app-icon.png" />
+    <link rel="icon" type="image/svg+xml" href="/logos/app-icon.svg" />
+    <link rel="apple-touch-icon" href="/logos/apple-touch-icon.png" />
+    <!-- Lato's regular, bold and black Latin letters, which every page of the app shows (src/index.css),
+         fetched with the page rather than once the app first draws its text, which would show in another
+         font until they came. -->
+    <link rel="preload" href="/src/fonts/lato/lato-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href="/src/fonts/lato/lato-latin-700-normal.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href="/src/fonts/lato/lato-latin-900-normal.woff2" as="font" type="font/woff2" crossorigin />
     <title>Ember</title>
     <script>
-      // Apply the saved appearance before first paint, and color the browser around the page to match.
-      // src/lib/appearance.ts does the same for each change from then on.
+      // Apply the saved appearance before first paint, and the theme this browser last showed, until the
+      // page knows whose to show, and color the browser around the page to match. src/lib/appearance.ts
+      // and src/lib/theme.ts do the same for each change from then on.
       (function () {
-        var saved;
+        var saved, theme;
         try { saved = localStorage.getItem("ember:appearance"); } catch (e) {}
+        try { theme = JSON.parse(localStorage.getItem("ember:theme")); } catch (e) {}
         var mode = saved === "light" || saved === "dark" ? saved : "system";
         var dark = mode === "dark" || (mode === "system" && matchMedia("(prefers-color-scheme: dark)").matches);
         var html = document.documentElement;
         html.classList.toggle("dark", dark);
         html.setAttribute("data-appearance", mode);
         html.style.colorScheme = dark ? "dark" : "light";
-        document.querySelectorAll('meta[name="theme-color"]').forEach(function (meta) { meta.content = dark ? "#171717" : "#ffffff"; });
+        // THEME_NAMES, but Basic, which has none.
+        var themes = ["ember", "lagoon", "lilac", "moss", "aurora", "graphite", "deep-sea", "dusk", "neon", "sand"];
+        var colors = ["#ffffff", "#171717"];
+        if (theme && themes.indexOf(theme.theme) >= 0 && Array.isArray(theme.colors) && theme.colors.length === 2) {
+          html.setAttribute("data-theme", theme.theme);
+          colors = theme.colors;
+        }
+        document.querySelectorAll('meta[name="theme-color"]').forEach(function (meta) { meta.content = dark ? colors[1] : colors[0]; });
       })();
     </script>
   </head>

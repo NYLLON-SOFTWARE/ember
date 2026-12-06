@@ -1,0 +1,68 @@
+# How `pnpm package` packages the app for the system it runs on, into release/. A Mac's is signed with a
+# Developer ID and notarized by Apple where it's given them, as the Desktop workflow gives main's NYLLON
+# LLC's (README.md#signing-the-mac-app); pull requests' are signed ad hoc. Windows' isn't signed yet.
+
+appId: com.nyllon.ember
+productName: Ember
+copyright: Copyright © 2026 NYLLON LLC
+artifactName: ${productName}-${version}-${os}-${arch}.${ext}
+directories:
+  output: release
+  buildResources: build
+# Nothing is published from here, so no package carries the feed an updater reads, nor updates itself:
+# the Desktop workflow gives main's signed Mac app Ember's downloads to update from as it packages it,
+# and publishes it there itself (README.md#publishing-the-mac-app). Left unset, electron-builder would
+# guess at GitHub releases whenever a GitHub token is about.
+publish: null
+files:
+  - dist/**
+  - package.json
+# Ember's icon, from build/: icon.png for Windows and Linux, in its light look, and on a Mac the Icon
+# Composer icon, icon.icon, which macOS 26 draws light, dark or tinted as the system is, and Xcode 26's
+# actool compiles, with an .icns of its light look for older macOS.
+icon: icon.png
+
+# What would let the packaged app run as plain Node, or be inspected, is off, and it checks its own
+# files as it starts.
+electronFuses:
+  runAsNode: false
+  # Sign-ins are encrypted with a key the system keeps, as Chrome's are, except in a Mac build that
+  # isn't signed (.github/workflows/desktop.yml), since macOS would ask for the keychain's password
+  # as each new one starts. Turning this on keeps what was saved without it; turning it off loses
+  # what was saved with it.
+  enableCookieEncryption: true
+  enableNodeOptionsEnvironmentVariable: false
+  enableNodeCliInspectArguments: false
+  enableEmbeddedAsarIntegrityValidation: true
+  onlyLoadAppFromAsar: true
+  grantFileProtocolExtraPrivileges: false
+
+mac:
+  category: public.app-category.social-networking
+  icon: icon.icon
+  target:
+    - target: dmg
+      arch: [arm64, x64]
+    - target: zip
+      arch: [arm64, x64]
+  hardenedRuntime: true
+  entitlements: build/entitlements.mac.plist
+  entitlementsInherit: build/entitlements.mac.plist
+  extendInfo:
+    NSCameraUsageDescription: Ember shows your camera in huddles when you turn it on.
+    NSMicrophoneUsageDescription: Ember lets people hear you in huddles.
+
+win:
+  target:
+    - target: nsis
+      arch: [x64, arm64]
+
+linux:
+  target: [AppImage, deb]
+  # Named again, since electron-builder takes a Mac's icon for Linux's where Linux names none.
+  icon: icon.png
+  # The window's class names the app's .desktop file, so desktops show its windows as Ember's.
+  syncDesktopName: true
+  category: Network
+  maintainer: NYLLON LLC
+  synopsis: Ember's desktop app

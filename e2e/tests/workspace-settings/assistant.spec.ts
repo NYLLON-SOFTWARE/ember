@@ -1,22 +1,23 @@
+import type { Me, WorkspaceSettings } from "@ember/protocol";
 import { DEFAULT_LEVELS, TOP_LEVELS } from "@ember/protocol/assistant";
 import type { APIRequestContext, Locator, Page } from "@playwright/test";
-import { administratorSession, cookieHeader, drawnPicture, editorField, expect, SAME_ORIGIN, shownPicture, signInAsAdministrator, test, useOwnAddress, variantType } from "../../fixtures";
+import { administratorSession, cookieHeader, drawnPicture, editorField, expect, newAddress, SAME_ORIGIN, shownPicture, signInAsAdministrator, test, useOwnAddress, variantType } from "../../fixtures";
 import { AI_GATEWAY_ACCOUNT } from "../../projects/workspace-settings";
 import { ANTHROPIC_PATH, FOUND, GEMMA, HELLO, NEWER, RECALL_QUESTION, RECALLED, SOURCE, startFakeGateway, type FakeGateway } from "./fake-gateway";
 
 // The AI assistant tab's Ember AI card and Set up Ember AI, @ember's page, with Add a model, and @ember
 // answering, on the second test server, which asks models through the AI Gateway this spec fakes. Each test leaves the workspace as a new one is: Ember AI off, its dials
 // where they start, with no model picked, nothing added to @ember's instructions, Ember's own around
-// them, and @ember's avatar Ember's flame.
+// them, Welcome new members on, and @ember's avatar Ember's flame.
 
 let gateway: FakeGateway;
 test.beforeAll(async () => void (gateway = await startFakeGateway()));
 test.afterAll(() => gateway.close());
 test.afterEach(async ({ request }) => {
   const headers = await asAdministrator(request);
-  // Ember keeps the dials, @ember's instructions, what Ember adds around them and the model someone picked
-  // while Ember AI is off, so they go back first, the most and the instructions only while it's on.
-  const unlimited = await request.patch("/api/account/assistant", { data: { ...TOP_LEVELS, instructions: "", promptTemplate: null }, headers });
+  // Ember keeps the dials, @ember's instructions, what Ember adds around them, Welcome new members and the
+  // model someone picked while Ember AI is off, so they go back first, all but the last only while it's on.
+  const unlimited = await request.patch("/api/account/assistant", { data: { ...TOP_LEVELS, instructions: "", promptTemplate: null, welcomes: true }, headers });
   expect([200, 409], await unlimited.text()).toContain(unlimited.status());
   const unpicked = await request.patch("/api/users/me/assistant", { data: { ...DEFAULT_LEVELS, model: null }, headers });
   expect(unpicked.status(), await unpicked.text()).toBe(200);
@@ -397,6 +398,19 @@ test.describe("Ember AI", () => {
     expect(gateway.asked.at(-1)!.body.system).toMatch(/^You are Ember, the scribe of [^\n]+\.\n\nYou're asked in the room "general"\. Answer "Ada Lovelace" in at most [\d,]+ words\.$/);
   });
 
+  test("the administrator turns off Welcome new members on @ember's page, which saves at once", async ({ page, request }) => {
+    await setUpAssistant(request);
+    const ember = await openEmber(page);
+    const welcomes = ember.getByRole("switch", { name: "Welcome new members" });
+    await expect(welcomes).toBeChecked();
+    await expect(welcomes).toHaveAccessibleDescription("When someone joins, @ember welcomes them in general, mentioning them so everyone can say hello.");
+    await welcomes.click();
+    await expect(welcomes).not.toBeChecked();
+    await expect(welcomes).toBeEnabled();
+    await page.reload();
+    await expect(ember.getByRole("switch", { name: "Welcome new members" })).not.toBeChecked();
+  });
+
   test("the administrator turns Ember AI off, once they're sure", async ({ page, request }) => {
     await setUpAssistant(request);
     const card = await openAssistant(page);
@@ -417,6 +431,31 @@ test.describe("Ember AI", () => {
 });
 
 test.describe("@ember", () => {
+  test("someone joins with the join link, and @ember welcomes them in general, mentioning them, which links to their profile", async ({ page, request, browser, baseURL }) => {
+    await setUpAssistant(request);
+    const { joinCode } = (await (await request.get("/api/account", { headers: await asAdministrator(request) })).json()) as WorkspaceSettings;
+    const name = `Grace ${crypto.randomUUID().slice(0, 8)}`;
+    const context = await browser.newContext({ baseURL, ignoreHTTPSErrors: true });
+    const joined = await context.request.post(`/api/join/${joinCode}`, {
+      data: { name, emailAddress: `${crypto.randomUUID()}@example.com`, password: "compiler error" },
+      headers: { "CF-Connecting-IP": newAddress(), ...SAME_ORIGIN },
+    });
+    expect(joined.status(), await joined.text()).toBe(201);
+    const { user } = (await joined.json()) as { user: Me };
+    await context.close();
+
+    await useOwnAddress(page);
+    await page.goto("/");
+    await signInAsAdministrator(page);
+    await page.getByRole("complementary", { name: "Conversations" }).getByRole("link", { name: "general" }).click();
+    const welcome = page.getByRole("article").filter({ hasText: `Please welcome ${name},` });
+    await expect(welcome).toContainText(new RegExp(`Please welcome ${name}, who just joined .+! 👋`));
+    // The mention shows their avatar, which links to their profile.
+    await welcome.locator(`a[href="/users/${user.id}"]`).click();
+    await expect(page).toHaveURL(new RegExp(`/users/${user.id}$`));
+    await expect(page.getByRole("main")).toContainText(name);
+  });
+
   test("someone asks @ember from the top bar's end, while Ember AI is on, which opens their DM with it", async ({ page, request }) => {
     await useOwnAddress(page);
     await page.goto("/");
@@ -530,9 +569,9 @@ test.describe("@ember", () => {
     await expect(answer).toContainText(`Ada Lovelace: The offsite is in ${word}`);
     await expect(answer).not.toContainText("I'll look.");
     await expect(answer.getByRole("heading", { level: 3 })).toHaveText(/^Ember Agent/);
-    // Its model was asked twice: with the tool, and again with its call and what the search found.
+    // Its model was asked twice: with the room's tools, and again with its call of the search and what it found.
     const [called, answered] = gateway.asked.slice(-2).map(({ body }) => body as { tools: Array<{ name: string }>; messages: Array<{ role: string; content: unknown }> });
-    expect(called!.tools.map(({ name }) => name)).toEqual(["search_messages"]);
+    expect(called!.tools.map(({ name }) => name)).toEqual(["search_messages", "read_room", "read_thread"]);
     expect(answered!.messages.slice(called!.messages.length)).toEqual([
       { role: "assistant", content: [{ type: "text", text: "I'll look." }, { type: "tool_use", id: "toolu_e2e", name: "search_messages", input: { words: word } }] },
       { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_e2e", content: expect.stringContaining(`Ada Lovelace: The offsite is in ${word}`) }] },

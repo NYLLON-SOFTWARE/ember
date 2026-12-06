@@ -1,18 +1,22 @@
-import { useEffect, useEffectEvent, useMemo, useRef, type ReactNode } from "react";
+import { useCallback, useContext, useEffect, useEffectEvent, useMemo, useRef, type ReactNode } from "react";
 import type { Me, Message, Room } from "@ember/protocol";
-import { ArrowLeft, ChatBubbleEmpty, Xmark } from "@/components/icons/iconoir";
+import { ArrowLeft, Bell, BellOff, ChatBubbleEmpty, MoreHoriz, Xmark } from "@/components/icons/iconoir";
 import { RoomIcon } from "@/components/icons/room-icon";
 import { PageLink } from "@/components/page-link";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { useGivingBack } from "@/hooks/use-giving-back";
 import { useMessageEditors } from "@/hooks/use-message-editors";
 import type { RoomFrames } from "@/hooks/use-room";
 import { roomPath, useVisit } from "@/hooks/use-route";
 import { useThread } from "@/hooks/use-thread";
+import { saveThreadFollow, ThreadFollowBusContext, ThreadFollowContext, threadFollowLabel, type ThreadFollowActions } from "@/hooks/use-thread-follows";
 import { isPending, type ConnectionStatus } from "@/lib/room-state";
+import type { CommandRunner, SlashCommand } from "@/lib/slash-commands";
 import { cn } from "@/lib/utils";
-import { Composer, RoomDeleted, type ComposerHandle } from "./composer";
+import { Composer, RoomDeleted, type ComposerHandle, type ComposerScheduling } from "./composer";
 import { MessageItem, repliesLabel, type MessageActions, type MessageEditors, type ThreadPlace } from "./message-item";
 import { MessageList } from "./message-list";
+import { useInPageGrid } from "./page-grid";
 import { RoomNotice } from "./room-notice";
 
 const ignore = () => {};
@@ -36,16 +40,27 @@ interface Props {
   /** What the room has to say while the thread covers it, as why it refused something done in the thread. */
   roomNotice: string | null;
   onDismissRoomNotice: () => void;
+  /** The commands / lists, which run as the room's composer runs them. */
+  commands?: readonly SlashCommand[];
+  onCommand?: CommandRunner;
+  /** Schedule for later, as the room's composer has it, whose line over the thread's composer counts what's scheduled in the thread. */
+  scheduling?: ComposerScheduling;
+  /** Reports an error when toggling thread notifications fails. */
+  onFailed?: (error: unknown) => void;
 }
 
 /**
- * A message's thread, beside its room as Slack's is: a header with the room, and Close thread, then the
- * message and its replies, and a composer to reply with. From 1180px wide it's a column of its own at
- * the room's right, below that it covers the room, and on phones the whole page, with Back in its header
- * in Close thread's place.
+ * A message's thread, beside its room as Slack's is: a header with the room, Thread options, and Close
+ * thread, then the message and its replies, and a composer to reply with. From 1180px wide it's a column
+ * of its own at the room's right, below that it covers the room, and on phones the whole page, with Back
+ * in its header in Close thread's place.
  */
-export function ThreadPanel({ room, name, me, parentId, replyId, frames, status, offline, deleted, roomNotice, onDismissRoomNotice }: Props) {
+export function ThreadPanel({ room, name, me, parentId, replyId, frames, status, offline, deleted, roomNotice, onDismissRoomNotice, commands, onCommand, scheduling, onFailed }: Props) {
   const thread = useThread(room.id, frames, status, offline, me, parentId, replyId);
+  const followBus = useContext(ThreadFollowBusContext);
+  const roomFollows = useContext(ThreadFollowContext);
+  // From 1180px wide the page's grid gives it a column of its own.
+  useInPageGrid("thread");
 
   // Following a reply's permalink in the thread goes to it, or the thread's own link to its end, as a
   // room's permalinks do.
@@ -57,6 +72,37 @@ export function ThreadPanel({ room, name, me, parentId, replyId, frames, status,
     visited.current = { replyId, visit };
     goTo(replyId ?? null);
   }, [replyId, visit]);
+
+  const { parent } = thread.state;
+  const following = thread.state.following ?? (parent && roomFollows ? roomFollows.isFollowing(parent) : undefined);
+
+  const toggleFollow = useCallback(
+    async (next: boolean) => {
+      try {
+        const saved = await saveThreadFollow(followBus, room.id, parentId, next);
+        if (saved === null) return;
+        thread.setFollowing(saved);
+        followBus.hear({ roomId: room.id, threadId: parentId, following: saved });
+      } catch (error) {
+        onFailed?.(error);
+      }
+    },
+    [room.id, parentId, thread, followBus, onFailed],
+  );
+
+  const panelFollows = useMemo<ThreadFollowActions | null>(
+    () =>
+      following === undefined
+        ? null
+        : {
+            isFollowing: () => following,
+            setFollowing: (_id, next) => toggleFollow(next),
+          },
+    [following, toggleFollow],
+  );
+
+  // Tombstoned parents can still be unfollowed from the header menu while followed, but can't be newly followed.
+  const canToggleFollow = parent !== null && parent !== undefined && !deleted && following !== undefined && (!parent.deleted || following);
 
   const back = roomPath(room.id);
 
@@ -75,7 +121,7 @@ export function ThreadPanel({ room, name, me, parentId, replyId, frames, status,
           <ArrowLeft className="size-[22px]" />
         </PageLink>
         <div className="flex min-w-0 items-center gap-2.5 max-md:flex-col max-md:items-start max-md:gap-0">
-          <h2 className="shrink-0 text-[17px] leading-[1.4] font-[650] max-md:text-base max-md:leading-5">Thread</h2>
+          <h2 className="shrink-0 text-[18px] leading-[1.4] font-extrabold max-md:text-base max-md:leading-5">Thread</h2>
           {/* The room's name links to it, but on phones, as the line under Thread, too near the thread for a fingertip, it doesn't: Back does. */}
           <PageLink
             href={back}
@@ -87,16 +133,54 @@ export function ThreadPanel({ room, name, me, parentId, replyId, frames, status,
             <RoomLabel room={room} name={name} />
           </span>
         </div>
-        <PageLink
-          href={back}
-          title="Close thread"
-          aria-label="Close thread"
-          className="ml-auto grid size-9 shrink-0 place-items-center rounded-[10px] text-foreground hover:bg-hover touch:size-11 max-md:hidden"
-        >
-          <Xmark className="size-5" />
-        </PageLink>
+        <div className="ml-auto flex shrink-0 items-center gap-0.5">
+          {canToggleFollow && (
+            <DropdownMenu>
+              <DropdownMenuTrigger
+                aria-label="Thread options"
+                className="grid size-9 shrink-0 cursor-pointer place-items-center rounded-[10px] text-foreground hover:bg-hover aria-expanded:bg-hover touch:size-11"
+              >
+                <MoreHoriz className="size-5" />
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="min-w-0 rounded-[11px] bg-background p-1 shadow-[0_8px_24px_var(--color-menu-shadow)]">
+                <DropdownMenuItem
+                  onSelect={() => void toggleFollow(!following)}
+                  className="min-h-8 cursor-pointer gap-2.5 rounded-[6px] px-2 text-sm whitespace-nowrap text-message-ink focus:bg-hover touch:min-h-11"
+                >
+                  {following ? <BellOff className="size-4 shrink-0" /> : <Bell className="size-4 shrink-0" />}
+                  {threadFollowLabel(following)}
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          )}
+          <PageLink
+            href={back}
+            title="Close thread"
+            aria-label="Close thread"
+            className="grid size-9 shrink-0 place-items-center rounded-[10px] text-foreground hover:bg-hover touch:size-11 max-md:hidden"
+          >
+            <Xmark className="size-5" />
+          </PageLink>
+        </div>
       </header>
-      <ThreadReplies room={room} name={name} me={me} thread={thread} offline={offline} deleted={deleted} roomNotice={roomNotice} onDismissRoomNotice={onDismissRoomNotice} />
+      {/* What a theme sets as the card on phones, under the header on its frame. */}
+      <div data-thread-body className="flex min-h-0 min-w-0 flex-1 flex-col">
+        <ThreadFollowContext value={panelFollows}>
+          <ThreadReplies
+            room={room}
+            name={name}
+            me={me}
+            thread={thread}
+            offline={offline}
+            deleted={deleted}
+            roomNotice={roomNotice}
+            onDismissRoomNotice={onDismissRoomNotice}
+            commands={commands}
+            onCommand={onCommand}
+            scheduling={scheduling}
+          />
+        </ThreadFollowContext>
+      </div>
     </aside>
   );
 }
@@ -120,14 +204,19 @@ interface RepliesProps {
   autoFocus?: boolean;
   /** Whether the people the composer's @ lists show above the text with a mouse too, as where the panel ends over something that would cut the list off. */
   mentionsAbove?: boolean;
+  /** The commands / lists, which run as the room's composer runs them. Without them, as in a huddle's thread, a / is just a /. */
+  commands?: readonly SlashCommand[];
+  onCommand?: CommandRunner;
+  /** Schedule for later, as the room's composer has it. Without it, as in a huddle's thread, replies go as they're sent. */
+  scheduling?: ComposerScheduling;
 }
 
 /**
  * A thread under its panel's header, wherever the panel is: what the room has to say, the thread's
  * message over its replies, and a composer to reply with, while the room has the message.
  */
-export function ThreadReplies({ room, name, me, thread, offline, deleted, roomNotice, onDismissRoomNotice, intro, autoFocus, mentionsAbove }: RepliesProps) {
-  const { parentId, parent, replies } = thread.state;
+export function ThreadReplies({ room, name, me, thread, offline, deleted, roomNotice, onDismissRoomNotice, intro, autoFocus, mentionsAbove, commands, onCommand, scheduling }: RepliesProps) {
+  const { parentId, parent, replies, unreadAt, unreadMessageId } = thread.state;
   // Replying tells nobody you're typing, so only @ember shows as typing here, as it answers in the thread.
   const typing = useMemo(() => Object.values(replies.typing), [replies.typing]);
   const direct = room.kind === "direct";
@@ -164,6 +253,8 @@ export function ThreadReplies({ room, name, me, thread, offline, deleted, roomNo
           return true;
         }}
         onDropFiles={(files) => composer.current?.addFiles(files)}
+        newSince={unreadAt}
+        newMessageId={unreadMessageId}
         thread={{ header: intro ?? <ThreadParent parent={parent} me={me} editing={editing} actions={actions} editors={editors} place={place} />, place }}
       />
       {deleted ? (
@@ -185,6 +276,9 @@ export function ThreadReplies({ room, name, me, thread, offline, deleted, roomNo
             onEditLastMessage={editLastReply}
             autoFocus={autoFocus}
             mentionsAbove={mentionsAbove}
+            commands={commands}
+            onCommand={onCommand}
+            scheduling={scheduling}
           />
         )
       )}

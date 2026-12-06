@@ -29,6 +29,14 @@ export function opensShortcuts(event: KeyboardEvent): boolean {
 }
 
 /**
+ * Cmd+Shift+T on a Mac, iPad or iPhone, or Ctrl+Shift+T elsewhere, which opens Threads, as Slack's does.
+ */
+export function opensThreads(event: KeyboardEvent): boolean {
+  if (event.code !== "KeyT" && event.key.toLowerCase() !== "t") return false;
+  return event.shiftKey && !event.altKey && !event.isComposing && commandHeld(event);
+}
+
+/**
  * Cmd+Option+Shift+H on a Mac, iPad or iPhone, or Ctrl+Alt+Shift+H elsewhere, which starts or joins the
  * huddle of the room shown, or leaves the one the tab is in. Slack's app takes the keys without Option or
  * Alt, which browsers keep for their home page or their history. Option changes the letter a Mac's key
@@ -88,6 +96,10 @@ export interface Shortcut {
   keys: string[];
   aria: string;
 }
+
+/** The keys `opensThreads` takes on this keyboard. */
+export const threadsShortcut = (apple = appleKeyboard()): Shortcut =>
+  apple ? { keys: ["⌘", "⇧", "T"], aria: "Meta+Shift+T" } : { keys: ["Ctrl", "Shift", "T"], aria: "Control+Shift+T" };
 
 /** The keys `uploadsFiles` takes on this keyboard. */
 export const uploadShortcut = (apple = appleKeyboard()): Shortcut => (apple ? { keys: ["⌘", "O"], aria: "Meta+O" } : { keys: ["Ctrl", "O"], aria: "Control+O" });
@@ -210,6 +222,11 @@ const shortcutOf = ({ key, shift: shifted, option: optioned }: FormattingKeys, a
   aria: [apple ? "Meta" : "Control", ...(optioned ? ["Alt"] : []), ...(shifted ? ["Shift"] : []), key].join("+"),
 });
 
+/** Whether a key pressed in a message's text is Cmd or Ctrl+B, I or U, which the editor takes itself. */
+export function editorsOwnShortcut(event: KeyboardEvent): boolean {
+  return [...EDITORS_OWN].some((action) => FORMATTING_KEYS[action]!.some((combination) => pressedKeys(event, combination)));
+}
+
 /** The keys of a formatting button that has them, on this keyboard, as its tooltip shows them. */
 export function formattingKeys(action: FormattingKey, apple = appleKeyboard()): Shortcut | undefined {
   const keys = FORMATTING_KEYS[action]?.[0];
@@ -229,6 +246,7 @@ export const SHORTCUTS: { group: string; rows: ShortcutRow[] }[] = [
       { action: "Search", keys: (apple) => [command(apple), "F"] },
       { action: "Open the room above or below", keys: (apple) => [option(apple), "↑ ↓"] },
       { action: "Open the unread room above or below", keys: (apple) => [option(apple), shift(apple), "↑ ↓"] },
+      { action: "Open Threads", keys: (apple) => threadsShortcut(apple).keys },
       { action: "Move a starred room up or down", keys: (apple) => [option(apple), "↑ ↓"] },
       { action: "Show keyboard shortcuts", keys: (apple) => [command(apple), "/"] },
     ],

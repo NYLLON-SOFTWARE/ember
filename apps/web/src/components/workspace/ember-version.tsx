@@ -4,6 +4,7 @@ import { TRYING_BETAS, UPDATING_EMBER, type CopyOnGitHub, type ReleaseCheck } fr
 import BETA_WORKFLOW from "../../../../worker/scripts/update-ember-beta.yml?raw";
 // Ember's Update Ember workflow, as the deploy offers it to a copy without one (apps/worker/scripts/deploy.ts).
 import UPDATE_WORKFLOW from "../../../../worker/scripts/update-ember.yml?raw";
+import { useHost } from "@/hooks/use-host";
 import { useMounted } from "@/hooks/use-mounted";
 import { isSignedOut } from "@/lib/api";
 import { lastReplyLabel } from "@/lib/messages";
@@ -18,11 +19,12 @@ import { BUTTON } from "./email-settings";
 // (docs/self-hosting.md#updating), and the docs say how anything else updates. Where the deploy told the
 // Worker which copy on GitHub this is, the card links straight to running its workflow, as the project's
 // owner asked (2026-11-05), or to adding it. A beta says it's one, ahead of the newest release, until its
-// release is out, and is told of the beta after it as of an update (docs/self-hosting.md#betas). A release
-// with nothing newer to update to is offered the newest beta to try, while one is out ahead of it, which it
-// takes only when asked: a box of its own under the card links to running the copy's beta workflow, Update
+// release is out, and is told of the beta after it as of an update (docs/self-hosting.md#betas). Any other
+// Ember the newest beta is newer than is offered it to try, while it's out ahead of the newest release, which
+// it takes only when asked: a box of its own under the card links to running the copy's beta workflow, Update
 // Ember to its newest beta, or to adding it, as the project's owner chose (2026-11-10), and the rail's Admin
 // has no dot for it. The box is a little red, as he asked the same day, so the beta reads as experimental.
+// It shows beside a release to update to, as he asked (2026-11-24), so that a new beta isn't missed.
 // Check for updates, which he asked for (2026-11-11), has the Worker ask GitHub again, as opening Admin
 // does, and under it the card says when GitHub last named the newest release. He moved the card from the
 // end of General to its top (2026-11-17), so that it isn't missed.
@@ -32,6 +34,9 @@ const NOTE = "text-[0.8em] text-muted-foreground max-md:text-[12px]";
 /** How a copy made with Deploy to Cloudflare updates, which the card says while a newer release is out. */
 export const HOW_COPIES_UPDATE =
   "A copy made with Deploy to Cloudflare gets a pull request for each release from its Update Ember workflow, every Monday or when it's run from the repository's Actions tab, once the workflow is added to the copy, as How to update says. Merging it updates Ember.";
+/** Generic equivalent when running outside Cloudflare Workers without repository metadata. */
+const HOW_COPIES_UPDATE_GENERIC =
+  "A copy on GitHub gets a pull request for each release from its Update Ember workflow, every Monday or when it's run from the repository's Actions tab, once the workflow is added to the copy, as How to update says. Merging it updates Ember.";
 /** Where the workflow's update goes instead of a pull request, as update-ember.ts files it. */
 const UNLESS_IT_CANT =
   "Where GitHub doesn't yet let it open pull requests, as in a new repository, it opens an issue instead, with a link that opens the pull request for you to merge.";
@@ -42,6 +47,9 @@ export const HOW_TO_ADD_THE_WORKFLOW = `This copy has no Update Ember workflow y
 /** How a copy made with Deploy to Cloudflare tries a beta, which the card says while one's out to try. */
 export const HOW_COPIES_TRY_BETAS =
   "A copy made with Deploy to Cloudflare takes a beta only when asked, from its beta workflow, Update Ember to its newest beta, once that's added to the copy, as How to try a beta says. Once the beta's release is out, Update Ember brings that, and releases alone after it.";
+/** Generic equivalent when running outside Cloudflare Workers without repository metadata. */
+const HOW_COPIES_TRY_BETAS_GENERIC =
+  "A copy on GitHub takes a beta only when asked, from its beta workflow, Update Ember to its newest beta, once that's added to the copy, as How to try a beta says. Once the beta's release is out, Update Ember brings that, and releases alone after it.";
 /** And how this copy tries one, where the Worker knows it has the beta workflow, or that it hasn't. */
 export const HOW_THIS_COPY_TRIES_BETAS = `This copy takes a beta only when asked. To try this one, open the beta workflow on GitHub, choose Run workflow, and merge the pull request it opens. Update Ember then brings the betas after it, then its release, and releases alone after that. ${UNLESS_IT_CANT}`;
 export const HOW_TO_ADD_THE_BETA_WORKFLOW = `This copy takes a beta only when asked, from its beta workflow, Update Ember to its newest beta, which it hasn't yet. Add it on GitHub, where it's filled in for you to commit, then run it from the repository's Actions tab and merge the pull request it opens. ${UNLESS_IT_CANT}`;
@@ -68,15 +76,15 @@ export const addWorkflowLinkOf = (copy: CopyOnGitHub) => newFileLinkOf(copy, WOR
 export const addBetaWorkflowLinkOf = (copy: CopyOnGitHub) => newFileLinkOf(copy, BETA_WORKFLOW_FILE, BETA_WORKFLOW);
 
 /** What the card says of updating `copy`, with its link: to running the copy's workflow, or adding it, or for a copy the Worker doesn't know, to the docs. */
-function updating(copy: CopyOnGitHub | null): { says: string; link: string; href: string } {
-  if (!copy) return { says: HOW_COPIES_UPDATE, link: "How to update", href: UPDATING_EMBER };
+function updating(copy: CopyOnGitHub | null, customHost: boolean): { says: string; link: string; href: string } {
+  if (!copy) return { says: customHost ? HOW_COPIES_UPDATE_GENERIC : HOW_COPIES_UPDATE, link: "How to update", href: UPDATING_EMBER };
   if (copy.workflow) return { says: HOW_THIS_COPY_UPDATES, link: "Open GitHub action to update", href: workflowPageOf(copy) };
   return { says: HOW_TO_ADD_THE_WORKFLOW, link: "Add GitHub action to update", href: addWorkflowLinkOf(copy) };
 }
 
 /** And of trying a beta on `copy`: running its beta workflow, or adding it, or for a copy the Worker doesn't know, the docs. */
-function trying(copy: CopyOnGitHub | null): { says: string; link: string; href: string } {
-  if (!copy) return { says: HOW_COPIES_TRY_BETAS, link: "How to try a beta", href: TRYING_BETAS };
+function trying(copy: CopyOnGitHub | null, customHost: boolean): { says: string; link: string; href: string } {
+  if (!copy) return { says: customHost ? HOW_COPIES_TRY_BETAS_GENERIC : HOW_COPIES_TRY_BETAS, link: "How to try a beta", href: TRYING_BETAS };
   if (copy.betaWorkflow) return { says: HOW_THIS_COPY_TRIES_BETAS, link: "Open GitHub action to try it", href: betaWorkflowPageOf(copy) };
   return { says: HOW_TO_ADD_THE_BETA_WORKFLOW, link: "Add GitHub action to try betas", href: addBetaWorkflowLinkOf(copy) };
 }
@@ -103,10 +111,11 @@ interface Props {
 
 /** The release this Ember is, and whether a newer one is out, or a beta to try, once the Worker has said, as it does only for administrators. */
 export function EmberVersion({ check, onCheckForUpdates, onFailed }: Props) {
+  const customHost = useHost() !== undefined;
   if (!check) return null;
   const { release, copy } = check;
   const newer = updateOf(check);
-  const update = updating(copy);
+  const update = updating(copy, customHost);
   const beta = betaToTryOf(check);
   return (
     <>
@@ -131,7 +140,7 @@ export function EmberVersion({ check, onCheckForUpdates, onFailed }: Props) {
           )}
         </CheckForUpdates>
       </section>
-      {beta && <BetaToTry beta={beta} copy={copy} />}
+      {beta && <BetaToTry beta={beta} copy={copy} customHost={customHost} />}
     </>
   );
 }
@@ -177,8 +186,8 @@ function CheckForUpdates({ checkedAt, onCheck, onFailed, children }: { checkedAt
 }
 
 /** The box under the card that offers `beta` to try, a little red, as a beta is experimental, with how `copy` tries it. */
-function BetaToTry({ beta, copy }: { beta: NamedRelease; copy: CopyOnGitHub | null }) {
-  const tryBeta = trying(copy);
+function BetaToTry({ beta, copy, customHost }: { beta: NamedRelease; copy: CopyOnGitHub | null; customHost: boolean }) {
+  const tryBeta = trying(copy, customHost);
   return (
     <section aria-labelledby="ember-beta-heading" className="flex flex-col gap-3 rounded-[10px] border border-beta-border bg-beta-background px-[2ch] py-4 text-start max-md:px-3">
       <div>

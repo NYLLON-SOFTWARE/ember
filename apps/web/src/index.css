@@ -108,6 +108,17 @@
   --scrollbar: #c1c1c1;
   /* What a search matched, marked in its results: a pale yellow, as Slack marks them. */
   --search-match: #fbe7a1;
+  /* A reaction you've added: the link blue at 10% over the canvas, as Slack fills yours, and at 22% in dark mode. */
+  --reacted: color-mix(in srgb, var(--link) 10%, var(--background));
+  /*
+   * What a theme (themes.css) colors apart from the rest, each as Basic has it: an unread count's pill and
+   * Send, in ink, and the search field, on the canvas.
+   */
+  --badge: var(--foreground);
+  --badge-foreground: var(--background);
+  --send: var(--foreground);
+  --send-foreground: var(--background);
+  --field: var(--background);
   color-scheme: light;
 }
 
@@ -157,6 +168,7 @@
   --code-inserted: oklch(90.72% 0.112 146.34);
   --code-deleted: oklch(92.23% 0.03967766015913856 27.493308249746637);
   --search-match: #6b5313;
+  --reacted: color-mix(in srgb, var(--link) 22%, var(--background));
   color-scheme: dark;
 }
 
@@ -404,12 +416,12 @@
 
 /*
  * The sidebar's width, which `narrow:` takes from 280px to 230px, where the drawer keeps 280px, and the
- * top bar's height, which `touch:` takes from 44px to 52px, for buttons as big as fingers, and which is
- * nothing where `no-top-bar:` leaves the bar out.
+ * top bar's height, 40px as Slack's is, which `touch:` takes to 52px, for buttons as big as fingers, and
+ * which is nothing where `no-top-bar:` leaves the bar out.
  */
 :root {
   --sidebar-width: 280px;
-  --top-bar-height: 44px;
+  --top-bar-height: 40px;
   @variant narrow {
     --sidebar-width: 230px;
   }
@@ -421,8 +433,98 @@
   }
 }
 
+/*
+ * Lato, the typeface Slack sets its text in, which Ember's is set in too: Lato 1.104 as Google Fonts serves
+ * it, from @fontsource/lato 5.2.5's files, under the SIL Open Font License (fonts/lato/OFL.txt). Its Latin
+ * letters, and its Latin Extended ones, which a page loads only for a letter it shows, in regular, bold and
+ * black, with italics: CSS sets a weight Lato hasn't in the nearest it has, medium in regular, semibold in
+ * bold and extrabold in black. What Lato hasn't, such as Greek, Cyrillic, Chinese or emoji, comes from the
+ * system's fonts after it in `--font-sans`. index.html preloads the Latin faces every page shows, so the
+ * app's text doesn't show in another font first.
+ */
+@font-face {
+  font-family: "Lato";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url("./fonts/lato/lato-latin-400-normal.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: "Lato";
+  font-style: italic;
+  font-weight: 400;
+  font-display: swap;
+  src: url("./fonts/lato/lato-latin-400-italic.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: "Lato";
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src: url("./fonts/lato/lato-latin-700-normal.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: "Lato";
+  font-style: italic;
+  font-weight: 700;
+  font-display: swap;
+  src: url("./fonts/lato/lato-latin-700-italic.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: "Lato";
+  font-style: normal;
+  font-weight: 900;
+  font-display: swap;
+  src: url("./fonts/lato/lato-latin-900-normal.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: "Lato";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url("./fonts/lato/lato-latin-ext-400-normal.woff2") format("woff2");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+@font-face {
+  font-family: "Lato";
+  font-style: italic;
+  font-weight: 400;
+  font-display: swap;
+  src: url("./fonts/lato/lato-latin-ext-400-italic.woff2") format("woff2");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+@font-face {
+  font-family: "Lato";
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src: url("./fonts/lato/lato-latin-ext-700-normal.woff2") format("woff2");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+@font-face {
+  font-family: "Lato";
+  font-style: italic;
+  font-weight: 700;
+  font-display: swap;
+  src: url("./fonts/lato/lato-latin-ext-700-italic.woff2") format("woff2");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+@font-face {
+  font-family: "Lato";
+  font-style: normal;
+  font-weight: 900;
+  font-display: swap;
+  src: url("./fonts/lato/lato-latin-ext-900-normal.woff2") format("woff2");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+
 @theme inline {
-  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif, "Apple Color Emoji", "Segoe UI Emoji";
+  --font-sans: "Lato", -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif, "Apple Color Emoji", "Segoe UI Emoji";
   --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   --radius-sm: calc(var(--radius) - 4px);
   --radius-md: calc(var(--radius) - 2px);
@@ -478,9 +580,15 @@
   --color-drag-shadow: var(--drag-shadow);
   --color-tooltip-shadow: var(--tooltip-shadow);
   --color-search-match: var(--search-match);
-  /* Workspace geometry: 44px top bar (52px `touch:`, none `no-top-bar:`), 80px rail, 280px sidebar (230px `narrow:`), 60px header. */
+  --color-reacted: var(--reacted);
+  --color-badge: var(--badge);
+  --color-badge-foreground: var(--badge-foreground);
+  --color-send: var(--send);
+  --color-send-foreground: var(--send-foreground);
+  --color-field: var(--field);
+  /* Workspace geometry, after Slack's: 40px top bar (52px `touch:`, none `no-top-bar:`), 70px rail, 280px sidebar (230px `narrow:`), 60px header. */
   --spacing-top-bar: var(--top-bar-height);
-  --spacing-rail: 80px;
+  --spacing-rail: 70px;
   --spacing-sidebar: var(--sidebar-width);
   --spacing-header: 60px;
 }

@@ -2,19 +2,20 @@ import { useRef, useState, type FormEvent } from "react";
 import { domainsInWords, EMAILS_PER_ADDRESS, EMAIL_LINKS_PER_NETWORK, emailDomainOf, FREE_EMAIL_DOMAINS, MAX_EMAIL_DOMAINS, NO_EMAIL_DOMAINS } from "@ember/protocol";
 import { FIELD_INPUT, Field } from "@/components/field";
 import { Xmark } from "@/components/icons/iconoir";
+import { PageLink } from "@/components/page-link";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { cn } from "@/lib/utils";
 import { ShareableLink } from "./invite-link";
 import { EMAIL_SIGN_UP_LINK, emailSignUpUrl } from "./join-link";
+import { workspaceSectionPath } from "./settings-navigation";
 import { SetUpTurnstile } from "./turnstile-settings";
 
 // The Email domain card in Membership's ways to join: an administrator lists the domains whose email
 // addresses can join, and people with one ask for a link at /join/email, which Ember emails them. Laid
 // out as the other ways to join are, with its domains while it's on. It can't be on without one, so
-// turning it on before there are any opens the list, and saving them turns it on. Nor can it be on
-// before Ember can send email, so turning it on before then says so and opens Set up email, as the
-// project's owner asked (2026-10-26), and goes on once Ember can.
+// turning it on before there are any opens the list, and saving them turns it on. Nor can it be turned on
+// before Ember can send email, so until then its switch stays off and it links to Email in Admin.
 
 const NOTE = "text-[0.8em] text-muted-foreground max-md:text-[12px]";
 const BUTTON = "inline-flex min-h-11 items-center justify-center rounded-[9px] border bg-background px-3.5 py-2.5 font-medium disabled:opacity-50";
@@ -41,8 +42,6 @@ interface Props {
   onCheckedChange: (on: boolean) => void;
   /** Saves `domains` in place of those it has, turning it on with them if `turnOn`, then calls `settled` with whether it did. */
   saveDomains: (domains: string[], turnOn: boolean, settled: (saved: boolean) => void) => void;
-  /** Opens Set up email, calling `then`, if given, once it closes with Ember able to send email. */
-  onSetUpEmail: (then?: () => void) => void;
   /** Opens Set up Turnstile, whose check lifts the limit on a network. */
   onSetUpTurnstile: () => void;
   /** Why the switch can't be moved while another way to join overrides it, said in place of what it does, or null. */
@@ -52,11 +51,12 @@ interface Props {
 /**
  * Email domain, for administrators: its switch, then while it's on, its domains, to add to and remove
  * from, then save, the link to its page, and how often Ember emails a link. Until Ember can send email
- * it says so, and turning it on sets that up first.
+ * it says so and links to Email settings.
  */
-export function EmailDomainSettings({ domains, emails, turnstile, checked, onCheckedChange, saveDomains, onSetUpEmail, onSetUpTurnstile, setAside }: Props) {
+export function EmailDomainSettings({ domains, emails, turnstile, checked, onCheckedChange, saveDomains, onSetUpTurnstile, setAside }: Props) {
   // Turned on before it had a domain, which saving the first turns it on with.
   const [adding, setAdding] = useState(false);
+  if (!emails && adding) setAdding(false);
   // The domains as changed, or null while they're as kept.
   const [draft, setDraft] = useState<string[] | null>(null);
   const [typed, setTyped] = useState("");
@@ -64,12 +64,12 @@ export function EmailDomainSettings({ domains, emails, turnstile, checked, onChe
   const [saving, setSaving] = useState(false);
   const field = useRef<HTMLInputElement>(null);
   const listed = draft ?? domains;
-  const on = checked || adding;
+  const on = checked || (emails && adding);
   const free = listed.filter((domain) => FREE_EMAIL_DOMAINS.includes(domain));
 
   const turnOn = () => (domains.length === 0 ? setAdding(true) : onCheckedChange(true));
   const switchTo = (on: boolean) => {
-    if (on) return emails ? turnOn() : onSetUpEmail(turnOn);
+    if (on) return emails ? turnOn() : undefined;
     setAdding(false);
     if (!adding) onCheckedChange(false);
   };
@@ -117,22 +117,22 @@ export function EmailDomainSettings({ domains, emails, turnstile, checked, onChe
                 ? "People with an email address at your domains join with a link Ember emails them."
                 : checked
                   ? "It's on, but Ember can't send email, so nobody gets a link to join with until email is set up."
-                  : "People with an email address at your domains join with a link Ember emails them. Ember can't send email yet, so turning this on sets that up first.")}
+                  : "People with an email address at your domains join with a link Ember emails them. Set up email first to turn this on.")}
           </p>
         </div>
         <Switch
           checked={on}
           onCheckedChange={switchTo}
-          disabled={setAside !== null || saving}
+          disabled={setAside !== null || saving || (!emails && !checked)}
           aria-labelledby="email-domain-heading"
           aria-describedby="email-domain-description"
         />
       </div>
-      {checked && !emails && setAside === null && (
+      {!emails && setAside === null && (
         <div>
-          <button type="button" onClick={() => onSetUpEmail()} className={BUTTON}>
+          <PageLink href={workspaceSectionPath("email-settings")} className={BUTTON}>
             Set up email
-          </button>
+          </PageLink>
         </div>
       )}
       {on && setAside === null && (

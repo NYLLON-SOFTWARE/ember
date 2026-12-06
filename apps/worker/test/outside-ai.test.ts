@@ -19,7 +19,7 @@ import { toBase64url } from "../src/encoding";
 import { MAX_SHOWN_LENGTH, MESSAGES_FOUND, SENDING_TOO_FAST, TOO_MUCH_MARKDOWN } from "../src/outside/tools";
 import { SearchIndex } from "../src/search-index";
 import { MAX_OUTSIDE_CLIENTS, OUTSIDE_SENDS_PER_MINUTE } from "../src/workspace";
-import { api, connect, cookieOf, createRoom, direct, freshDeploy, origin, post, roomSql, settle, shown, signIn, upload, workspaceSql, type Session, type Socket } from "./support";
+import { api, connect, cookieOf, createRoom, direct, freshDeploy, holding, origin, post, roomSql, settle, shown, signIn, upload, workspaceSql, type Session, type Socket } from "./support";
 
 // Outside AI: an AI app connects to Ember over the Model Context Protocol, at `/mcp`, and signs in
 // with OAuth, where Ember is the authorization server. The tests are the app: they find out how to sign
@@ -57,11 +57,13 @@ async function joinAsGrace(): Promise<Session> {
 
 const turn = (session: Session | null, on: unknown) => api("/api/account/outside_ai", { method: "PUT", headers: as(session), body: JSON.stringify({ on }) });
 
-/** Sets Ember up with outside AI on, and Grace in it. */
+/** Sets Ember up with outside AI on, and Grace in it, once the rooms show she joined, before anything's written there. */
 async function setUpOn(): Promise<{ administrator: Session; member: Session }> {
   const administrator = await setUp();
   expect((await turn(administrator, true)).status).toBe(200);
-  return { administrator, member: await joinAsGrace() };
+  const member = await joinAsGrace();
+  await vi.waitFor(async () => expect(await workspaceSql("SELECT count(*) AS n FROM pending_join_lines")).toEqual([{ n: 0 }]), { timeout: 5_000 });
+  return { administrator, member };
 }
 
 const form = (fields: Record<string, string>) => ({ method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: new URLSearchParams(fields).toString() });
@@ -173,28 +175,6 @@ async function refusal(token: string, name: string, given: Record<string, unknow
 }
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-
-/** Waits until `done` says so, looking every few milliseconds. */
-async function until(done: () => boolean): Promise<void> {
-  while (!done()) await sleep(5);
-}
-
-/**
- * Holds each call of `method` of `prototype`'s objects as it begins, until the test lets them `go` on,
- * with what waits until as many `calls` have `reached` it. The calls are made in a Durable Object's own
- * context, and neither it nor the test goes on from the other's promises without taking its context, so
- * each waits by looking.
- */
-function holding<T extends object>(prototype: T, method: keyof T & string): { reached: (calls?: number) => Promise<void>; go: () => void } {
-  let [arrived, gone] = [0, false];
-  const held = prototype[method] as (...args: unknown[]) => unknown;
-  vi.spyOn(prototype as Record<string, (...args: unknown[]) => unknown>, method).mockImplementation(async function (this: T, ...args: unknown[]) {
-    arrived++;
-    await until(() => gone);
-    return held.apply(this, args);
-  });
-  return { reached: (calls = 1) => until(() => arrived >= calls), go: () => void (gone = true) };
-}
 
 /** What a tool tells an app of a room it doesn't reach, its person's or not. */
 const NO_ROOM = "No room this connection reaches has that id. list_rooms lists the rooms it reaches.";
@@ -704,7 +684,9 @@ describe("What a connected AI app reads", () => {
     expect(newest.older).toBe(written[2]!.id);
 
     const older = await found<typeof newest>(token, "read_room", { room_id: general, before: newest.older });
-    expect(older.messages.map(({ text }) => text)).toEqual(["Message 1", "Message 2"]);
+    expect(older.messages.map(({ text }) => text)).toEqual(["joined the room", "Message 1", "Message 2"]);
+    // Grace's join line, which says only that she joined.
+    expect(older.messages[0]).toEqual({ id: expect.any(String), at: expect.any(String), from: "Grace Hopper", text: "joined the room", joined: true });
     expect(older.older).toBeNull();
 
     const thread = await found<{ message: unknown; replies: unknown[] }>(token, "read_thread", { room_id: general, message_id: last.id });
@@ -916,12 +898,15 @@ describe("What a connected AI app sends", () => {
     expect(await refusal(token, "send_message", { room_id: general, text: "w".repeat(MAX_MARKDOWN_LENGTH + 1) })).toBe(TOO_MUCH_MARKDOWN);
     // Within the Markdown limit, yet reading as more markup than a message holds: one long address, named over and over.
     expect(await refusal(token, "send_message", { room_id: general, text: `[r]: https://example.com/${"a".repeat(2_000)}\n\n${"[x][r] ".repeat(60)}` })).toBe(MESSAGE_TOO_LONG);
+    // Or a table whose rows each write a cell of the header's 1,500.
+    const table = [`|${"h|".repeat(1_500)}`, `|${"-|".repeat(1_500)}`, ...Array<string>(2_990).fill("a")].join("\n");
+    expect(await refusal(token, "send_message", { room_id: general, text: table })).toBe(MESSAGE_TOO_LONG);
     expect(await refusal(token, "send_message", { room_id: secret.id, text: "Hello" })).toBe(NO_ROOM);
     expect(await refusal(token, "send_message", { room_id: general, text: "Hello", thread_id: "no-such-message" })).toBe("That message no longer exists");
     // A reply has no thread of its own.
     expect(await refusal(token, "send_message", { room_id: general, text: "Hello", thread_id: yes.id })).toBe("That message no longer exists");
     expect(await refusal(token, "send_message", { room_id: general, text: "Hello", thread_id: 7 })).toMatch(/^Input validation error/);
-    expect((await found<{ messages: unknown[] }>(token, "read_room", { room_id: general })).messages).toHaveLength(1);
+    expect((await found<{ messages: Array<{ text: string }> }>(token, "read_room", { room_id: general })).messages.map(({ text }) => text)).toEqual(["joined the room", "Shall we ship?"]);
     ada.close();
   });
 
@@ -946,8 +931,9 @@ describe("Where a connected AI app reaches", () => {
     return message;
   }
 
-  /** The plain text of what room `room` has, oldest first. */
-  const textsIn = async (room: RoomId) => ((await roomSql(room, "SELECT plain_text FROM messages WHERE room_id = ? ORDER BY created_at", room)) as Array<{ plain_text: string }>).map(({ plain_text }) => plain_text);
+  /** The plain text of what was written in room `room`, oldest first, which its join lines aren't. */
+  const textsIn = async (room: RoomId) =>
+    ((await roomSql(room, "SELECT plain_text FROM messages WHERE room_id = ? AND joined = 0 ORDER BY created_at", room)) as Array<{ plain_text: string }>).map(({ plain_text }) => plain_text);
 
   /**
    * Ada and Grace, with outside AI on: the general room, their DM, Leads, a private room of theirs, and

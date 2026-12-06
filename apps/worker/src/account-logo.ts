@@ -5,6 +5,7 @@ import { etagOf, isFresh } from "./etag";
 import { logoOf, newLogoKey, storePicture, variantKey, type PictureRefusal, type StoredPicture } from "./files/pictures";
 import { hasBody } from "./files/serving";
 import { urlOf } from "./request-url";
+import type { FileStore } from "./runtime";
 import { workspace } from "./workspace";
 
 // The workspace's logo, as Campfire's Accounts::LogosController serves it: a PNG anyone may fetch, so it
@@ -67,7 +68,7 @@ async function stockIcon(request: Request, env: Env, small: boolean): Promise<Re
  * it, or why it's refused (`logoOf`). Giving the workspace the logo takes the reservation, and R2 deletes
  * it once the reservation runs out if nothing has, however the request ends.
  */
-export async function storeLogo(env: Env, files: R2Bucket, form: FormData): Promise<StoredPicture | PictureRefusal> {
+export async function storeLogo(env: Env, files: FileStore, form: FormData): Promise<StoredPicture | PictureRefusal> {
   const upload = await logoOf(form);
   if ("error" in upload) return upload;
   const key = newLogoKey();

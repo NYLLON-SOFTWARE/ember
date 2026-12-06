@@ -2,7 +2,7 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { withNavigationIcons, type Account, type AccountChanges, type CustomStyles } from "@ember/protocol";
+import { withNavigationIcons, type Account, type AccountChanges, type CustomStyles, type Me, type UserId } from "@ember/protocol";
 import { FlashProvider } from "@/components/flash";
 import { Sheet } from "@/components/ui/sheet";
 import { AccountContext } from "@/hooks/use-account";
@@ -10,7 +10,8 @@ import { CustomStylesPage } from "./custom-styles-page";
 import { CHANGES_SAVED } from "./settings-page";
 
 const CSS = ".mb-app { --mb-ink: rebeccapurple; }";
-const styled: Account = { name: "Analytical Engines", tagline: "", hideTranslationButtons: true, customStyles: CSS, restrictRoomCreation: false, restrictChannelMentions: false, restrictEveryoneMention: false, warnBeforeNotifying: true, logo: null, customDomain: null, joinLink: true, openSignUp: false, memberfulJoin: false, memberfulSignIn: false, ssoJoin: false, ssoSignIn: false, emailDomainSignUp: false, emailDomains: [], navigationIcons: {}, huddles: false, huddleCameras: true, huddleScreens: true, huddleVideo: "hd" };
+const ada: Me = { id: "u1" as UserId, name: "Ada Lovelace", administrator: true };
+const styled: Account = { name: "Analytical Engines", tagline: "", hideTranslationButtons: true, customStyles: CSS, restrictRoomCreation: false, restrictChannelMentions: false, restrictEveryoneMention: false, warnBeforeNotifying: true, joinMessages: true, logo: null, customDomain: null, joinLink: true, openSignUp: false, memberfulJoin: false, memberfulSignIn: false, ssoJoin: false, ssoSignIn: false, emailDomainSignUp: false, emailDomains: [], navigationIcons: {}, huddles: false, huddleCameras: true, huddleScreens: true, huddleVideo: "hd", theme: "ember" };
 
 /** The icon pickers' catalog: a few icons, with Coffee suggested for a break room. */
 const CATALOG = {
@@ -75,7 +76,7 @@ function Page({ account: loaded, answered, onFailed }: { account: Account; answe
     <AccountContext value={account}>
       <FlashProvider workspace>
         <Sheet>
-          <CustomStylesPage askForAccount={askForAccount} onFailed={onFailed} />
+          <CustomStylesPage me={ada} askForAccount={askForAccount} onFailed={onFailed} />
         </Sheet>
       </FlashProvider>
     </AccountContext>

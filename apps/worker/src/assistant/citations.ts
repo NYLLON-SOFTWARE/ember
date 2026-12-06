@@ -1,5 +1,7 @@
 import { Marked, type Token, type Tokens } from "marked";
+import { MARKDOWN_LIMITS } from "../bots/markdown";
 import { payloadOf } from "../bots/slack";
+import { CARD_FENCES, isCardsBlock } from "./card-fences";
 import type { Source } from "./gateway";
 
 // How a model that searches the web with Ember's own tool, as Grok and Workers AI's models do, says which
@@ -38,7 +40,7 @@ const ADDRESS_ENDS = /^(?:$|[\s<>()[\]{}"'`|]|[.,:;?!*_]+(?:$|[\s<>)\]}"'`|]))/;
 const ADDRESS_KEY = /(?:url|link|icon)$/i;
 
 /** The Markdown an answer is written in, as Ember reads it for its cards (answers.ts). */
-const markdown = new Marked({ gfm: true });
+const markdown = new Marked({ gfm: true }, MARKDOWN_LIMITS, CARD_FENCES);
 
 /** A page an answer cites, and where in the answer it first does. */
 interface Citation {
@@ -105,7 +107,7 @@ export function citedIn(text: string, pages: readonly Source[]): { text: string;
  * what's kept can't be found.
  */
 function blockWithoutCitations(block: Token, offset: number, reading: Reading): Uncited {
-  if (block.type === "code" && isCards(block as Tokens.Code)) return payloadWithoutCitations(block as Tokens.Code, offset, reading);
+  if (isCardsBlock(block)) return payloadWithoutCitations(block, offset, reading);
   if (isKept(block)) return { text: block.raw, citations: [] };
   const kept = keptLinesIn(block);
   if (kept === null) return { text: block.raw, citations: [] };
@@ -121,9 +123,6 @@ function blockWithoutCitations(block: Token, offset: number, reading: Reading): 
   }
   return uncited;
 }
-
-/** Whether `code` is a ```slack block, whose payload shows as cards, as answers.ts reads its language. */
-const isCards = (code: Tokens.Code) => (code.lang ?? "").trim().split(/\s/)[0]?.toLowerCase() === "slack";
 
 /** Whether `token` is kept as it's written, as code and a reference's definition, title and all, are. */
 const isKept = (token: Token) => token.type === "code" || token.type === "def";

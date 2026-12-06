@@ -1,6 +1,7 @@
 import {
   AVATAR_PATH,
   LOGO_PATH,
+  MEMBERFUL_CONNECTION_CODES_PATH,
   MEMBERFUL_CONNECTIONS_PATH,
   roomSocketQuery,
   searchQuery,
@@ -36,6 +37,7 @@ import {
   type EmailLinkSignUp,
   type EmailSettings,
   type Favorites,
+  type FollowedThreads,
   type HuddleRelaySetup,
   type HuddleSoundChanges,
   type HuddleSounds,
@@ -50,9 +52,14 @@ import {
   type LinkPreview,
   type LinkSignIn,
   type Me,
+  type MemberfulCodeRequest,
+  type MemberfulCodeSignedIn,
+  type MemberfulCodeSignIn,
   type MemberfulConnection,
+  type MemberfulConnectionCodeRequest,
   type MemberfulConnectionStart,
   type MemberfulDisconnection,
+  type MembersChange,
   type NewAssistantModel,
   type OfferedModels,
   type NewDirect,
@@ -86,6 +93,7 @@ import {
   type RoomLayout,
   type RoomSettings,
   type RoomSocketParams,
+  type RoomThreadFollows,
   type SavedPushSubscription,
   type SavedRoomLayout,
   type Search,
@@ -100,6 +108,13 @@ import {
   type SignOut,
   type SignUp,
   type StartedDirect,
+  type ThemeChoice,
+  type ThemeName,
+  type ThreadFollowBody,
+  type ThreadReadBody,
+  type ThreadRepliesPage,
+  type ThreadReplyBody,
+  type ThreadReplyCreated,
   type TurnstileKeysChange,
   type TurnstileSettings,
   type UserId,
@@ -320,6 +335,26 @@ export async function resetPasswordWithCode(reset: PasswordResetWithCode): Promi
 }
 
 /**
+ * Asks Ember to email a code to sign in with to `asked.emailAddress`, once the Memberful site finds a
+ * member with it, with the token of Turnstile's check while the page shows one. It answers the same
+ * whether or not anyone there has the address. A check that didn't pass fails with an ApiError for the
+ * `turnstile` field, one while Ember can't send email with a 503, and one while it doesn't offer it with
+ * a 403.
+ */
+export async function askForMemberfulCode(asked: MemberfulCodeRequest): Promise<void> {
+  await request<unknown>("/api/memberful_codes", { method: "POST", body: JSON.stringify(asked) });
+}
+
+/**
+ * Signs this browser in as the Memberful member who has `given.emailAddress`, with the code Ember emailed
+ * them: who they are, or, for someone new, that they joined. A code that doesn't work fails with an
+ * ApiError for the `code` field, and a refusal with a 403 that says why.
+ */
+export async function signInWithMemberfulCode(given: MemberfulCodeSignIn): Promise<MemberfulCodeSignedIn> {
+  return request<MemberfulCodeSignedIn>("/api/memberful_codes", { method: "PUT", body: JSON.stringify(given) });
+}
+
+/**
  * Signs in with an email address and password: who signed in, or, for a member whose password checks out
  * while Memberful is members only, or single sign-on the only way in, until they've connected their
  * account there, where to connect it, at either while both are, which signs them in and opens the page `credentials.returnTo` names.
@@ -412,6 +447,26 @@ export async function fetchProfile(): Promise<ProfileAnswer> {
 export async function connectMemberful(currentPassword?: string): Promise<MemberfulConnection> {
   const start: MemberfulConnectionStart = currentPassword === undefined ? {} : { currentPassword };
   return request<MemberfulConnection>(MEMBERFUL_CONNECTIONS_PATH, { method: "POST", body: JSON.stringify(start) });
+}
+
+/**
+ * Asks Ember to email a code to `asked.emailAddress`, the address your Memberful account has, to connect
+ * that account to yours with, with your password while you have one, once the Memberful site finds a
+ * member with it, answering the same whether or not it does. Fails with a 422 ApiError without your
+ * password, or with one that isn't yours, a 429 once your network has asked for too many, and a 503 while
+ * Ember can't send email.
+ */
+export async function askForMemberfulConnectionCode(asked: MemberfulConnectionCodeRequest): Promise<void> {
+  await request<unknown>(MEMBERFUL_CONNECTION_CODES_PATH, { method: "POST", body: JSON.stringify(asked) });
+}
+
+/**
+ * Connects your account to the Memberful account that has `given.emailAddress`, with the code Ember
+ * emailed it for you, keeping you signed in, and answers your profile then. A code that doesn't work fails
+ * with a 422 ApiError, and a refusal with a 403 that says why.
+ */
+export async function connectMemberfulWithCode(given: MemberfulCodeSignIn): Promise<ProfileAnswer> {
+  return request<ProfileAnswer>(MEMBERFUL_CONNECTION_CODES_PATH, { method: "PUT", body: JSON.stringify(given) });
 }
 
 /**
@@ -953,6 +1008,14 @@ export async function changeHuddleSounds(changes: HuddleSoundChanges): Promise<H
 }
 
 /**
+ * Chooses the theme this person sees, wherever they're signed in, or with null, the workspace's,
+ * answering the one they chose.
+ */
+export async function chooseTheme(theme: ThemeName | null): Promise<ThemeName | null> {
+  return (await request<ThemeChoice>("/api/users/me/theme", { method: "PUT", body: JSON.stringify({ theme }) })).theme;
+}
+
+/**
  * Pauses this person's notifications until `until`, an ISO time, or resumes them with null, wherever
  * they're signed in, answering them as the people directory lists them then.
  */
@@ -1026,7 +1089,7 @@ export async function reportMessage(roomId: RoomId, messageId: string, report: N
   await request(`/api/rooms/${encodeURIComponent(roomId)}/messages/${encodeURIComponent(messageId)}/report`, { method: "POST", body: JSON.stringify(report) });
 }
 
-/** Reports someone to the workspace's administrators, for their name, picture or bio, as Report on their page does. */
+/** Reports someone to the workspace's administrators, for their name, picture, bio or website, as Report on their page does. */
 export async function reportPerson(userId: UserId, report: NewReport): Promise<void> {
   await request(`/api/users/${encodeURIComponent(userId)}/report`, { method: "POST", body: JSON.stringify(report) });
 }
@@ -1081,6 +1144,65 @@ export async function fetchHuddles(): Promise<PastHuddle[]> {
   return (await request<PastHuddles>("/api/huddles")).huddles;
 }
 
+/**
+ * A page of the threads this person follows in rooms they haven't hidden, unread pinned first, then
+ * newest reply first, with `next` for loading more.
+ */
+export async function fetchThreads(cursor?: string): Promise<FollowedThreads> {
+  const query = cursor ? `?cursor=${encodeURIComponent(cursor)}` : "";
+  return request<FollowedThreads>(`/api/threads${query}`);
+}
+
+/** Marks every unread followed thread read for this person. */
+export async function markAllThreadsRead(): Promise<void> {
+  await request("/api/threads/read", { method: "POST" });
+}
+
+/** Which threads in room `roomId` this person explicitly follows or has explicitly unfollowed. */
+export async function fetchRoomThreadFollows(roomId: RoomId): Promise<RoomThreadFollows> {
+  return request<RoomThreadFollows>(`/api/rooms/${encodeURIComponent(roomId)}/thread-follows`);
+}
+
+/** Whether this person follows `threadId` in room `roomId`, as Ember has it whether or not a follow of theirs names it. */
+export async function fetchThreadFollow(roomId: RoomId, threadId: string): Promise<boolean> {
+  return (await request<ThreadFollowBody>(`/api/rooms/${encodeURIComponent(roomId)}/threads/${encodeURIComponent(threadId)}/follow`)).following;
+}
+
+/** Follows or unfollows `threadId` in room `roomId`, answering the saved follow state. */
+export async function setThreadFollow(roomId: RoomId, threadId: string, following: boolean): Promise<boolean> {
+  return (
+    await request<ThreadFollowBody>(`/api/rooms/${encodeURIComponent(roomId)}/threads/${encodeURIComponent(threadId)}/follow`, {
+      method: "PUT",
+      body: JSON.stringify({ following } satisfies ThreadFollowBody),
+    })
+  ).following;
+}
+
+/** Marks `threadId` in room `roomId` read, up to `upTo` when given so a reply arriving mid-request isn't cleared. */
+export async function markThreadRead(roomId: RoomId, threadId: string, upTo?: string): Promise<void> {
+  await request(`/api/rooms/${encodeURIComponent(roomId)}/threads/${encodeURIComponent(threadId)}/read`, {
+    method: "POST",
+    ...(upTo !== undefined && { body: JSON.stringify({ upTo } satisfies ThreadReadBody) }),
+  });
+}
+
+/** Posts a reply to `threadId` in room `roomId` over HTTP, answering the stored reply and its updated parent. */
+export async function postThreadReply(roomId: RoomId, threadId: string, reply: ThreadReplyBody): Promise<ThreadReplyCreated> {
+  return request<ThreadReplyCreated>(`/api/rooms/${encodeURIComponent(roomId)}/threads/${encodeURIComponent(threadId)}/replies`, {
+    method: "POST",
+    body: JSON.stringify(reply),
+  });
+}
+
+/** Older replies in `threadId` of room `roomId`, before `before` when given, up to `limit`. */
+export async function fetchThreadReplies(roomId: RoomId, threadId: string, before?: string, limit?: number): Promise<ThreadRepliesPage> {
+  const params = new URLSearchParams();
+  if (before !== undefined) params.set("before", before);
+  if (limit !== undefined) params.set("limit", String(limit));
+  const query = params.size > 0 ? `?${params}` : "";
+  return request<ThreadRepliesPage>(`/api/rooms/${encodeURIComponent(roomId)}/threads/${encodeURIComponent(threadId)}/replies${query}`);
+}
+
 /** A copy of the people directory, and the ETag the server sent it with. */
 export interface DirectoryCopy {
   directory: Directory;
@@ -1125,6 +1247,11 @@ export async function fetchNotified(roomId: RoomId): Promise<NotifiedCounts> {
 /** Changes a room, answering it as it is then. */
 export async function changeRoom(roomId: RoomId, changes: RoomChanges): Promise<SharedRoom> {
   return (await request<{ room: SharedRoom }>(`/api/rooms/${encodeURIComponent(roomId)}`, { method: "PATCH", body: JSON.stringify(changes) })).room;
+}
+
+/** Puts people in a private room, and takes people out of it, leaving everyone else as they are, answering the room. */
+export async function changeMembers(roomId: RoomId, change: MembersChange): Promise<SharedRoom> {
+  return (await request<{ room: SharedRoom }>(`/api/rooms/${encodeURIComponent(roomId)}/members`, { method: "PATCH", body: JSON.stringify(change) })).room;
 }
 
 /**
@@ -1185,6 +1312,9 @@ export async function deleteRoom(roomId: RoomId): Promise<void> {
   await request(`/api/rooms/${encodeURIComponent(roomId)}`, { method: "DELETE" });
 }
 
+/** What's asked before `leaveRoom`, by Leave on a room's settings page, and by /leave. */
+export const CONFIRM_LEAVE = "Are you sure you want to leave this room? Only someone in it who can change it can add you back.";
+
 /** Takes this person out of a private room they can't change, as Leave on its settings page does. */
 export async function leaveRoom(roomId: RoomId): Promise<void> {
   await request(`/api/rooms/${encodeURIComponent(roomId)}/membership`, { method: "DELETE" });
@@ -1220,10 +1350,13 @@ export async function clearSearches(): Promise<void> {
 /**
  * Where a room's @ prompt asks for the people it offers, and with `specialMentions` the special mentions
  * too, @here, @channel and, in an open room, @everyone, which only a room's own composer offers: Lexxy
- * adds what's typed after the @ as `filter`, and the answer is its prompt items.
+ * adds what's typed after the @ as `filter`, and the answer is its prompt items. Without a room, it
+ * offers everyone, and no special mentions.
  */
-export const mentionPromptSrc = (roomId: RoomId, specialMentions = false) =>
-  `/api/autocompletable/users?room_id=${encodeURIComponent(roomId)}${specialMentions ? "&special_mentions=1" : ""}`;
+export const mentionPromptSrc = (roomId: RoomId | null, specialMentions = false) =>
+  roomId === null
+    ? "/api/autocompletable/users"
+    : `/api/autocompletable/users?room_id=${encodeURIComponent(roomId)}${specialMentions ? "&special_mentions=1" : ""}`;
 
 /** The address of a socket at `path` on this page's host, over wss on https pages. */
 export function socketUrl(path: string): string {

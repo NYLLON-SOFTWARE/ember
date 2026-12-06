@@ -11,12 +11,34 @@ import type { WebTool } from "./assistant.ts";
 /** Where @ember's and the agents' settings are, which what they're told of what an administrator could do names. */
 export const AI_SETTINGS = "AI assistant in community settings";
 
-/** Where someone asks: the community's name, the room's, or null for a direct message, and whether it's in a thread. */
+/**
+ * Where someone asks: the community's name, the room's, or null for a direct message, whether it's in a
+ * thread, and whether nobody asked, the answerer being in the room's conversation, reading what's new there.
+ */
 export interface AskedIn {
   community: string;
   roomName: string | null;
   inThread: boolean;
+  listening?: true;
 }
+
+/** What an answerer in a room's conversation writes, alone, to say nothing there. */
+export const QUIET = "[quiet]";
+
+/**
+ * Whether `answer`, an answerer's in a room's conversation that nobody asked, says nothing there: it's
+ * empty, or it has `QUIET` in it, as a model may write why it's quiet too.
+ */
+export const isQuiet = (answer: string) => answer.trim() === "" || answer.toLowerCase().includes(QUIET);
+
+/**
+ * What an answerer in the conversation `where` is told last when it reads what's new there and nobody
+ * asked it anything: to join in as a teammate would, when it can help, in at most about `words` words, and
+ * otherwise to write `QUIET`, which the room doesn't post. It's after the template, which an
+ * administrator may have changed, so that it's always told, and told last.
+ */
+const listeningPrompt = (where: string, words: string) =>
+  `Nobody asked you anything this time. You're part of the conversation in ${where}: you read every message people write there, and join in as a teammate would. Reply when someone talks to you, by name or not, asks something you can help with, or when you have something useful to add to what's being said, answering the latest messages you haven't answered, as briefly as a teammate would in a chat, and in at most about ${words} words. When people are talking among themselves and a reply from you wouldn't help, don't interrupt: write ${QUIET} and nothing else. Never repeat what you or anyone else has said already.`;
 
 /** What an answerer is told before its instructions, and after them, each as its template has it, with the space around them. */
 export interface Prompt {
@@ -81,7 +103,7 @@ const CARD_EXAMPLE = String.raw`{"attachments": [{"color": "warning", "blocks": 
  * tokens.
  */
 export const CARDS_PROMPT = [
-  `You can show cards under your answer, the way Slack shows an app's message. Write a Slack message's payload as JSON in a code block that starts with ${FENCE}slack, and Ember shows its blocks and attachments as cards in place of the block. The cards show under all your words, wherever you write the block, so write your words first and end your answer with it.`,
+  `You can show cards under your answer, the way Slack shows an app's message. Write a Slack message's payload as JSON in a code block that starts with ${FENCE}slack, and Ember shows its blocks and attachments as cards in place of the block. The cards show under all your words, wherever you write the block, so write your words first and end your answer with it. Write nothing after the block's closing ${FENCE}, not even a citation: cite a card's sources in a line of context in it.`,
   `Answer with a card whenever someone asks for one, and when they should take something in at a glance: where something stands, a report or a summary of the facts, options to compare, a checklist, a schedule, a ranking, or links to open next. Otherwise leave it out of a conversational reply, an explanation, or an answer of a sentence or two. Write your words outside the block, as a payload's "text" doesn't show. With a card, keep them to a sentence or two on what it means or what it leaves out, and never repeat what it shows. Put in a card only what you know from the conversation or your sources, and never make up a link. Asked for a card when you couldn't find all it should show, still make it: show what you did find, and say in it what you couldn't.`,
   `A payload is {"blocks": [...]}, which shows as one card, or, for a status, {"attachments": [{"color": "good", "blocks": [...]}]}, which shows each attachment as a card with a bar down its left side in its color: "good" (green) when it's done or healthy, "warning" (amber) when it's at risk, "danger" (red) when it's failing or blocked. Use attachments only for a status like that, and blocks for anything else. Blocks show top to bottom:\n${CARD_BLOCKS}`,
   `In mrkdwn, Slack's markup and not Markdown, write *bold* with one asterisk, _italics_, ~strikethrough~, \`code\`, <https://example.com|a link> and emoji by name, such as :white_check_mark:. It has no headings or lists, so start a list's lines with "• ". Menus, date pickers, inputs, checkboxes and buttons without a url don't show, as only a Slack app could answer them. Write people's names rather than Slack's mentions, which show only as text and notify nobody. A card's pictures show only at addresses a person in the conversation wrote. Write JSON that parses, with double quotes, "\\n" for a line break inside a string, and no trailing commas or comments: a block that doesn't parse, or shows nothing, stays as code.`,
@@ -150,13 +172,14 @@ export const ownTemplateFor = (answererId: UserId | null) => (answererId === ASS
  * as its instructions say, where @ember answers as a helpful teammate would, and then as administrators
  * added. A placeholder Ember doesn't fill in stays as it's written, as it does in a template without the
  * instructions, which goes before them. The room's name and the asker's are told as names (`quoted`),
- * whatever template they fill in.
+ * whatever template they fill in. An answerer in a room's conversation that nobody asked is told after
+ * all that when to join in (`listeningPrompt`).
  */
 export function promptAround(
   answererId: UserId | null,
   name: string,
   askerName: string,
-  { community, roomName, inThread }: AskedIn,
+  { community, roomName, inThread, listening }: AskedIn,
   words: number,
   web: string,
   now: Date,
@@ -176,7 +199,8 @@ export function promptAround(
   // In one pass, so that what fills a placeholder, such as a name in braces, is never filled in itself.
   const filled = (text: string) => text.replace(PLACEHOLDER, (written, placeholder: string) => (Object.hasOwn(values, placeholder) ? values[placeholder as keyof typeof values] : written));
   const [before = "", ...after] = (template ?? ownTemplateFor(answererId)).split(INSTRUCTIONS);
-  return { before: filled(before), after: filled(after.join(placeholderOf("instructions"))) };
+  const told = filled(after.join(placeholderOf("instructions")));
+  return { before: filled(before), after: listening ? `${told}\n\n${listeningPrompt(values.where, values.words)}` : told };
 }
 
 /**

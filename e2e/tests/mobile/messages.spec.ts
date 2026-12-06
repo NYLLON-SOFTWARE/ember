@@ -37,9 +37,9 @@ test("message actions open with a tap and fit the phone", async ({ page, room, p
   await screenIsFine({ denseTargets: [REACTION_PILLS] });
 });
 
-test("Add a boost, New boost's form and Delete this boost fit the phone", async ({ page, room, participant, screenIsFine }) => {
+test("Add a boost and New boost's form fit the phone, and a tap joins or takes back a reaction", async ({ page, room, participant, screenIsFine }) => {
   const ada = await participant("Ada");
-  await ada.say("React to this in your own words");
+  const said = await ada.say("React to this in your own words");
   await openRoom(page, room);
 
   const message = page.getByRole("article").filter({ hasText: "React to this" });
@@ -61,13 +61,26 @@ test("Add a boost, New boost's form and Delete this boost fit the phone", async 
   await message.getByRole("button", { name: "Add reaction" }).tap();
   const mine = reactions.getByRole("button", { name: "Lovely!" });
   await expect(mine).toBeVisible();
-
   await mine.tap();
-  const remove = reactions.getByRole("button", { name: "Delete this boost" });
-  await expect(remove).toBeFocused();
-  await screenIsFine({ denseTargets: [REACTION_PILLS] });
-  await remove.tap();
   await expect(mine).toHaveCount(0);
+
+  // Holding someone else's reaction names who added it, as Slack's apps do, and adds nothing. The name stays
+  // as the finger lifts, which a phone takes for the finger leaving the reaction.
+  await ada.boost(said.id, "🔥");
+  const theirs = reactions.getByRole("button", { name: /^🔥, 1 reaction: Ada/ });
+  const finger = { pointerType: "touch", pointerId: 7, isPrimary: true };
+  await theirs.dispatchEvent("pointerdown", finger);
+  const who = page.getByRole("tooltip").filter({ hasText: "reacted with" });
+  await expect(who).toContainText("Ada reacted with 🔥");
+  for (const lift of ["pointerup", "pointerout", "pointerleave"]) await theirs.dispatchEvent(lift, finger);
+  await expect(theirs).toHaveAttribute("data-state", /open/);
+  await expect(theirs).toHaveAttribute("aria-pressed", "false");
+
+  // And a tap adds it for you.
+  await theirs.tap();
+  await expect(reactions.getByRole("button", { name: "🔥, 2 reactions", pressed: true })).toBeVisible();
+  await expect(who).toHaveCount(0);
+  await screenIsFine({ denseTargets: [REACTION_PILLS] });
 });
 
 test("tapping Message options again closes the actions", async ({ page, room, participant }) => {

@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import type { Me, Room, User, UserId } from "@ember/protocol";
 import type { HuddlePerson } from "@ember/protocol/huddles";
-import { Collapse, Headset, MicrophoneMute, NavArrowDown } from "@/components/icons/iconoir";
+import { Collapse, Headset, MicrophoneMute, NavArrowDown, WifiWarning } from "@/components/icons/iconoir";
 import { useHuddleVideo } from "@/hooks/use-account";
 import { useNameOf } from "@/hooks/use-directory";
 import { useIsSpeaking } from "@/hooks/use-huddle";
@@ -16,7 +16,23 @@ import { HuddlePicture } from "./huddle-picture";
 import { HuddleReactions } from "./huddle-reactions";
 import { RisingReactions } from "./huddle-rising";
 import { HuddleThread } from "./huddle-thread";
-import { CameraTool, InviteTool, LeaveButton, MicrophoneTool, MoreTool, RaiseHandTool, ReactTool, ScreenTool, SwitchCameraTool, ThreadTool, useHuddleName, waitingToJoin } from "./huddle-tools";
+import {
+  CameraTool,
+  InviteTool,
+  isUnstable,
+  LeaveButton,
+  MicrophoneTool,
+  MoreTool,
+  RaiseHandTool,
+  ReactTool,
+  ScreenTool,
+  SwitchCameraTool,
+  ThreadTool,
+  UNSTABLE,
+  UnstableMark,
+  useHuddleName,
+  waitingToJoin,
+} from "./huddle-tools";
 import { UserAvatar } from "./user-avatar";
 
 interface Space {
@@ -100,6 +116,7 @@ function Tile({ person, name, you, picture, className }: TileProps) {
         <UserAvatar user={person.user} square className="row-start-2 aspect-square h-auto w-[min(40cqw,96px,calc(100cqh-50px))] rounded-[16%]" />
       )}
       <span className={CAPTION}>
+        {person.unstable && <WifiWarning aria-label="Unstable connection" className="size-3.5 shrink-0 text-caution" />}
         {person.muted && <MicrophoneMute aria-label="Muted" className="size-3.5 shrink-0 text-muted-foreground" />}
         <span className="truncate">
           {name}
@@ -309,6 +326,7 @@ export function HuddleView({ huddle, room, me, onFailed }: Props) {
       id={OPEN_HUDDLE}
       tabIndex={-1}
       aria-label={name}
+      data-page="huddle"
       // Every row the layout has, which on a phone is one more on a page of community settings.
       className="absolute inset-0 z-20 col-start-3 col-end-[-1] row-start-1 row-end-[-1] flex min-h-0 min-w-0 flex-col bg-surface pr-[env(safe-area-inset-right)] outline-none max-md:col-start-1 max-md:pl-[env(safe-area-inset-left)]"
     >
@@ -317,9 +335,19 @@ export function HuddleView({ huddle, room, me, onFailed }: Props) {
           <NavArrowDown className="size-[22px]" />
         </button>
         <Headset className="size-5 shrink-0 text-positive max-md:hidden" />
-        <h2 className="truncate text-[17px] leading-[1.4] font-[650] max-md:text-base">{name}</h2>
+        <h2 className="truncate text-[18px] leading-[1.4] font-extrabold max-md:text-base">{name}</h2>
         <span aria-live="polite" className="shrink-0 text-sm text-muted-foreground">
           {waitingToJoin(huddle) ?? (count === 1 ? "1 person" : `${count} people`)}
+        </span>
+        {/* In a word on a phone, whose header has no room for more beside the huddle's name. */}
+        <span aria-live="polite" className="min-w-0 truncate text-sm">
+          {isUnstable(huddle) && (
+            <>
+              <UnstableMark />
+              <span className="max-md:hidden">{UNSTABLE}</span>
+              <span className="md:hidden">Unstable</span>
+            </>
+          )}
         </span>
         <button
           type="button"

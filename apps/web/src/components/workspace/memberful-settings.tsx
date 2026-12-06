@@ -1,9 +1,12 @@
-import type { WorkspaceSettings } from "@ember/protocol";
+import type { HostInfo, WorkspaceSettings } from "@ember/protocol";
+import { PageLink } from "@/components/page-link";
 import { Switch } from "@/components/ui/switch";
+import { hostDashboardUrl, useHost } from "@/hooks/use-host";
 import { cn } from "@/lib/utils";
 import { WORKERS_DASHBOARD } from "./custom-domain-settings";
 import { BUTTON } from "./email-settings";
 import { MemberfulLink, memberfulNewWebhook, useMemberfulAddresses } from "./memberful-setup";
+import { workspaceSectionPath } from "./settings-navigation";
 
 // The Memberful card in Membership's ways to join: an administrator lets the members of a Memberful site
 // join and sign in with their accounts there, with the keys of a custom app there that Set up Memberful
@@ -11,8 +14,9 @@ import { MemberfulLink, memberfulNewWebhook, useMemberfulAddresses } from "./mem
 // line and its switch, as the project's owner asked (2026-10-26): turning it on before Ember has the keys
 // opens Set up Memberful, which turns it on once they're kept, and once it's on, it has Members only,
 // which keeps everyone else out, where Memberful sends members back to and its webhook, and Change keys,
-// which opens Set up Memberful again. Laid out as the other ways to join are, with Members only's switch
-// inside it.
+// which opens Set up Memberful again, beside a link to Email settings while members could sign in with a
+// code once Ember can send email, as Email domain's card has it. Laid out as the other ways to join are,
+// with Members only's switch inside it.
 
 const NOTE = "text-[0.8em] text-muted-foreground max-md:text-[12px]";
 
@@ -41,13 +45,20 @@ interface Props {
   beside?: string | null;
   /** What's said in place of what it does while SSO only closes it, or null. */
   closed?: string | null;
+  /**
+   * Whether members sign in on Ember's own sign-in page with a code it emails them: "emailed" while Ember
+   * can send email, "unsendable" until it can, or null when the card can't tell, as while the deployment's
+   * secrets may lack the custom app's API key, which finds a member by email address.
+   */
+  codes?: "emailed" | "unsendable" | null;
 }
 
 /**
  * Memberful, for administrators: its switch, and while it's on, Members only's, where Memberful sends
  * people back to, and Change keys, or the steps to hear Memberful's webhooks while the deployment's
- * secrets lack what they take. Turned on before Ember has the keys, it opens Set up Memberful instead,
- * and while it's on without them, it says nobody can sign in with Memberful until it's set up again.
+ * secrets lack what they take, and a link to Email settings while its codes wait for it. Turned on before
+ * Ember has the keys, it opens Set up Memberful instead, and while it's on without them, it says nobody
+ * can sign in with Memberful until it's set up again.
  */
 export function MemberfulSettings({
   site,
@@ -63,7 +74,9 @@ export function MemberfulSettings({
   setAside = null,
   beside = null,
   closed = null,
+  codes = null,
 }: Props) {
+  const host = useHost();
   const { redirectUrl, webhookUrl } = useMemberfulAddresses();
   // Without the keys, which the server would refuse it for, turning it on sets it up first.
   const switchTo = (on: boolean) => (on && site === null ? onSetUp(() => onCheckedChange(true)) : onCheckedChange(on));
@@ -89,6 +102,8 @@ export function MemberfulSettings({
             ) : (
               <>
                 Members of <strong className="wrap-anywhere">{site}</strong> join and sign in with their Memberful account.
+                {codes === "emailed" && " They sign in on Ember's own sign-in page with a code it emails them, or on Memberful's."}
+                {codes === "unsendable" && " Once Ember can send email, they can sign in on its own sign-in page with a code it emails them."}
                 {/* Beside SSO only, turning it off turns Members only off too, which closes it. */}
                 {beside === null
                   ? " Turned off, it lets nobody new join, but those who did keep signing in with it."
@@ -127,10 +142,12 @@ export function MemberfulSettings({
         </div>
       )}
       {!shown ? null : site === null ? (
-        <SetUpButton onSetUp={onSetUp} label="Set up Memberful" />
+        <div>
+          <SetUpButton onSetUp={onSetUp} label="Set up Memberful" />
+        </div>
       ) : (
         <>
-          {keys === "secret" && !webhooks && <WebhookSteps site={site} webhookUrl={webhookUrl} />}
+          {keys === "secret" && !webhooks && <WebhookSteps site={site} webhookUrl={webhookUrl} host={host} />}
           <p className={NOTE}>
             {webhooks ? (
               <>
@@ -143,9 +160,21 @@ export function MemberfulSettings({
                 address changes, change it there too.
               </>
             )}
-            {keys === "secret" && " The site and its keys are this Worker's secrets, MEMBERFUL_URL and the rest."}
+            {keys === "secret" &&
+              (host?.secretsLocation
+                ? " The site and its keys are set in this deployment's environment variables, MEMBERFUL_URL and the rest."
+                : " The site and its keys are this Worker's secrets, MEMBERFUL_URL and the rest.")}
           </p>
-          {keys === "saved" && <SetUpButton onSetUp={onSetUp} label="Change keys" />}
+          {(keys === "saved" || codes === "unsendable") && (
+            <div className="flex flex-wrap gap-3">
+              {keys === "saved" && <SetUpButton onSetUp={onSetUp} label="Change keys" />}
+              {codes === "unsendable" && (
+                <PageLink href={workspaceSectionPath("email-settings")} className={BUTTON}>
+                  Set up email
+                </PageLink>
+              )}
+            </div>
+          )}
         </>
       )}
     </section>
@@ -155,11 +184,9 @@ export function MemberfulSettings({
 /** A button that opens Set up Memberful. */
 function SetUpButton({ onSetUp, label }: { onSetUp: () => void; label: string }) {
   return (
-    <div>
-      <button type="button" onClick={() => onSetUp()} className={BUTTON}>
-        {label}
-      </button>
-    </div>
+    <button type="button" onClick={() => onSetUp()} className={BUTTON}>
+      {label}
+    </button>
   );
 }
 
@@ -169,7 +196,8 @@ function SetUpButton({ onSetUp, label }: { onSetUp: () => void; label: string })
  * says, then two more secrets, its own, to check it came from Memberful, and the custom app's API key, to
  * check what it says.
  */
-function WebhookSteps({ site, webhookUrl }: { site: string | null; webhookUrl: string }) {
+function WebhookSteps({ site, webhookUrl, host }: { site: string | null; webhookUrl: string; host?: HostInfo }) {
+  const dashboard = hostDashboardUrl(host);
   return (
     <>
       <p>A member whose membership lapses can't sign in again, but stays signed in where they are until Ember hears Memberful's webhooks.</p>
@@ -183,11 +211,28 @@ function WebhookSteps({ site, webhookUrl }: { site: string | null; webhookUrl: s
           event under <em>Member</em>, <em>Order</em>, <em>Subscription</em>, and <em>Plan</em>. <em>Download</em> isn't needed.
         </li>
         <li>
-          Give this Worker two more secrets: the webhook's secret key as <code>MEMBERFUL_WEBHOOK_SECRET</code>, and the custom app's API Key as{" "}
-          <code>MEMBERFUL_API_KEY</code>.{" "}
-          <a href={WORKERS_DASHBOARD} target="_blank" rel="noopener" className="underline">
-            Open the Cloudflare dashboard
-          </a>
+          {host?.secretsLocation ? (
+            <>
+              Set two more environment variables {host.secretsLocation}: the webhook's secret key as <code>MEMBERFUL_WEBHOOK_SECRET</code>, and the custom
+              app's API Key as <code>MEMBERFUL_API_KEY</code>.
+              {dashboard && (
+                <>
+                  {" "}
+                  <a href={dashboard} target="_blank" rel="noopener" className="underline">
+                    {host.name ? `Open ${host.name}` : "Open dashboard"}
+                  </a>
+                </>
+              )}
+            </>
+          ) : (
+            <>
+              Give this Worker two more secrets: the webhook's secret key as <code>MEMBERFUL_WEBHOOK_SECRET</code>, and the custom app's API Key as{" "}
+              <code>MEMBERFUL_API_KEY</code>.{" "}
+              <a href={WORKERS_DASHBOARD} target="_blank" rel="noopener" className="underline">
+                Open the Cloudflare dashboard
+              </a>
+            </>
+          )}
         </li>
       </ol>
     </>

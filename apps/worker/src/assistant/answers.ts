@@ -4,11 +4,12 @@ import { AI_SETTINGS, promptAround, webPromptFor, withInstructions, type AskedIn
 import { linkedUrls, OPENGRAPH_EMBED_CONTENT_TYPE, prepareBody, previewContent } from "@ember/richtext";
 import { decodeHTMLStrict } from "entities/decode";
 import { Marked } from "marked";
-import { markdownHtml } from "../bots/markdown";
+import { MARKDOWN_LIMITS, markdownHtml } from "../bots/markdown";
 import { anchor, escapeText, linkHref } from "../bots/mrkdwn";
 import { payloadOf, slackMessage } from "../bots/slack";
 import { keptCards } from "../cards";
 import { isOnHost } from "../unfurl";
+import { CARD_FENCES, endsMidLine, isCardsBlock } from "./card-fences";
 import { MAX_SOURCES, type Question, type RefusalReason, type Source, type Turn } from "./gateway";
 
 // What @ember and the AI agents ask their models when someone asks them something, and what they answer
@@ -26,6 +27,12 @@ export const ROOM_MESSAGES_READ = 20;
 
 /** How many of a thread's latest replies it reads when it's asked in one, the question among them, after the thread's first message. */
 export const THREAD_REPLIES_READ = 50;
+
+/**
+ * How many of the room's messages before a thread's first message it reads when it's asked in the
+ * thread, for what led to it, such as the question that message answers when it's an answer.
+ */
+export const ROOM_MESSAGES_READ_BEFORE_THREAD = 10;
 
 /** How long @ember waits for its model at the least, which most answers take a fraction of. */
 const LEAST_WAIT_MS = 120_000;
@@ -53,9 +60,21 @@ export interface Answerer {
   promptTemplate: string | null;
 }
 
-/** What's read of a message in a conversation: who wrote it, its plain text, whether it shares a file, and whether it was deleted. */
-export type ReadMessage = Pick<Message, "creator" | "plainText" | "attachment" | "deleted">;
+/** What's read of a message in a conversation: who wrote it, its plain text, whether it shares a file, and whether it was deleted or is a join line. */
+export type ReadMessage = Pick<Message, "creator" | "plainText" | "attachment" | "deleted" | "joined">;
 
+/**
+ * The conversation a question is asked in, oldest first: `messages`, the room's latest, or a thread's
+ * first message and latest replies, ending with the question, and for a thread, `before`, the room's
+ * messages before its first message.
+ */
+export interface Conversation<T extends ReadMessage = ReadMessage> {
+  messages: T[];
+  before?: T[];
+}
+
+/** Every message of `conversation`, oldest first: the room's before a thread, then the thread's. */
+export const allOf = <T extends ReadMessage>({ messages, before = [] }: Conversation<T>): T[] => [...before, ...messages];
 
 /** Why a question for @ember gets no answer, which the room logs. */
 export class AnswerError extends Error {}
@@ -71,7 +90,7 @@ export class AnswerError extends Error {}
  */
 export function questionFor(
   answerer: Answerer,
-  conversation: ReadMessage[],
+  conversation: Conversation,
   asker: User,
   where: AskedIn,
   levels: AnswerLevels,
@@ -106,15 +125,16 @@ const WEB_TOOLS_REFUSED =
   "You can't search the web or open links this time, as AI Gateway didn't take the tools for them with the model you answer with. When someone asks you to, say so.";
 
 /**
- * The messages of `conversation` @ember reads: the question it ends with, and as many of those before it
- * as fit in `MAX_CONVERSATION_LENGTH` characters, the newest first, but for a thread's first message, which
- * comes before them all.
+ * The part of `conversation` @ember reads: the question it ends with, and as many of the messages before
+ * it as fit in `MAX_CONVERSATION_LENGTH` characters, the newest first, but for a thread's first message,
+ * which comes before them all, and the room's messages before the thread, which come after them all, the
+ * nearest the thread first.
  */
-export function readable<T extends ReadMessage>(conversation: T[], inThread: boolean): T[] {
-  const question = conversation.at(-1)!;
-  const before = conversation.slice(0, -1);
-  const [first, ...replies] = before;
-  const candidates = inThread && first ? [first, ...replies.reverse()] : before.reverse();
+export function readable<T extends ReadMessage>({ messages, before = [] }: Conversation<T>, inThread: boolean): Conversation<T> {
+  const question = messages.at(-1)!;
+  const earlier = messages.slice(0, -1);
+  const [first, ...replies] = earlier;
+  const candidates = [...(inThread && first ? [first, ...replies.reverse()] : earlier.reverse()), ...before.toReversed()];
   const kept = new Set<T>([question]);
   let length = question.plainText.length;
   for (const message of candidates) {
@@ -122,21 +142,42 @@ export function readable<T extends ReadMessage>(conversation: T[], inThread: boo
     if (length > MAX_CONVERSATION_LENGTH) break;
     kept.add(message);
   }
-  return conversation.filter((message) => kept.has(message));
+  const isKept = (message: T) => kept.has(message);
+  return { messages: messages.filter(isKept), before: before.filter(isKept) };
 }
+
+/** What a model is told ahead of the room's messages before the thread it's asked in. */
+export const BEFORE_THE_THREAD = "The room's messages before the thread, oldest first:";
+
+/** What it's told after them. */
+export const THE_THREAD = "The thread follows, starting with the message it's under.";
 
 /**
  * The conversation as the model of the answerer `answererId` reads it: each message after its writer's
- * name, a file as its name, and the answerer's own answers as the model's turns, leaving out what was
- * deleted and what has nothing to read. Other bots' messages, @ember's and agents' among them, are read
- * as anyone's.
+ * name, a file as its name, and the answerer's own answers as the model's turns, but for one that would
+ * come first, as a model's conversation starts with someone's, leaving out what was deleted, join lines
+ * and what has nothing to read. Other bots' messages, @ember's and agents' among them, are read as
+ * anyone's. The room's messages before a thread are one turn ahead of the thread's, each as anyone's, as
+ * they're only what led to it.
  */
-function turnsOf(answererId: UserId | null, messages: ReadMessage[]): Turn[] {
-  return messages.flatMap((message): Turn[] => {
-    const text = message.attachment ? `(shares a file, ${message.plainText})` : message.plainText.trim();
-    if (message.deleted || text === "") return [];
-    return [message.creator.id === answererId ? { role: "assistant", text } : { role: "user", text: `${message.creator.name}: ${text}` }];
+function turnsOf(answererId: UserId | null, { messages, before = [] }: Conversation): Turn[] {
+  const lines = before.flatMap((message) => {
+    const text = textOf(message);
+    return text === null ? [] : [`${message.creator.name}: ${text}`];
   });
+  const turns: Turn[] = lines.length > 0 ? [{ role: "user", text: [BEFORE_THE_THREAD, ...lines, THE_THREAD].join("\n\n") }] : [];
+  for (const message of messages) {
+    const text = textOf(message);
+    if (text === null) continue;
+    turns.push(message.creator.id === answererId && turns.length > 0 ? { role: "assistant", text } : { role: "user", text: `${message.creator.name}: ${text}` });
+  }
+  return turns;
+}
+
+/** What a model reads of `message`: its text, or the name of the file it shares, or null when it's deleted, a join line, which says nothing, or has nothing to read. */
+function textOf(message: ReadMessage): string | null {
+  const text = message.attachment ? `(shares a file, ${message.plainText})` : message.plainText.trim();
+  return message.deleted || message.joined || text === "" ? null : text;
 }
 
 /**
@@ -144,8 +185,8 @@ function turnsOf(answererId: UserId | null, messages: ReadMessage[]): Turn[] {
  * text, with the pages its answer came from, whose addresses the answer may have fetched (`answerOf`).
  * Its own answers and bots' messages are left out, as their writers aren't among `people`.
  */
-export function writtenBy(people: ReadonlySet<UserId>, conversation: Message[], inThread: boolean): string[] {
-  return readable(conversation, inThread).flatMap(({ creator, plainText, deleted }) => (!deleted && people.has(creator.id) ? [plainText] : []));
+export function writtenBy(people: ReadonlySet<UserId>, conversation: Conversation<Message>, inThread: boolean): string[] {
+  return allOf(readable(conversation, inThread)).flatMap(({ creator, plainText, deleted, joined }) => (!deleted && !joined && people.has(creator.id) ? [plainText] : []));
 }
 
 /**
@@ -167,7 +208,10 @@ interface Fetchable {
   preview(url: string): boolean;
 }
 
-const markdown = new Marked({ gfm: true });
+const markdown = new Marked({ gfm: true }, MARKDOWN_LIMITS);
+
+/** The Markdown an answer is written in, as it's read for its cards, whose ```slack blocks end at their first fence (`CARD_FENCES`). */
+const cardsMarkdown = new Marked({ gfm: true }, MARKDOWN_LIMITS, CARD_FENCES);
 
 /** The most characters of a page's title that its link among an answer's sources shows. */
 const MAX_SOURCE_TITLE_LENGTH = 80;
@@ -219,28 +263,25 @@ function fetchableIn(written: readonly string[], sources: readonly Source[], own
   return { picture, preview: (url) => picture(url) && !isOnHost(url, ownHosts) };
 }
 
-/** The language of a fenced code block in which an answer writes a Slack payload, for its cards. */
-const CARDS_LANGUAGE = "slack";
-
 /**
  * The Markdown answer `text` writes outside its ```slack blocks, its prose, and the cards of the Slack
  * payloads they hold, as a bot's webhook posts them (`slackMessage`), with only the pictures that are
- * `fetchable`. A payload's own text goes, as the prose is the answer's text. A block whose payload
- * doesn't parse, or posts no card the room keeps, stays the code it's written as, as does one inside a
- * list or a quote.
+ * `fetchable`. A payload's own text goes, as the prose is the answer's text. A block ends at its first
+ * fence, even with words after it on its line, which the prose has after it (`CARD_FENCES`). A block
+ * whose payload doesn't parse, or posts no card the room keeps, stays the code it's written as, as does
+ * one inside a list or a quote.
  */
 function cardsIn(text: string, fetchable: Fetchable): { prose: string; cards: Card[] } {
-  const tokens = markdown.lexer(text);
-  const posted = tokens.map((token) => (token.type === "code" && languageOf(token.lang) === CARDS_LANGUAGE ? slackCardsOf(token.text, fetchable) : null));
-  if (posted.every((cards) => cards === null)) return { prose: text, cards: [] };
+  const tokens = cardsMarkdown.lexer(text);
+  const posted = tokens.map((token) => (isCardsBlock(token) ? slackCardsOf(token.text, fetchable) : null));
+  const midLine = tokens.map((token, index) => endsMidLine(token, tokens[index + 1]));
+  if (posted.every((cards) => cards === null) && !midLine.includes(true)) return { prose: text, cards: [] };
   // The lexer's blocks are the text as it's written, a block at a time. A blank line in place of each
-  // payload keeps the blocks around it apart, as a line after a paragraph or a table would join it.
-  const prose = tokens.map(({ raw }, index) => (posted[index] === null ? raw : "\n\n")).join("");
+  // payload keeps the blocks around it apart, as a line after a paragraph or a table would join it, and a
+  // line break after a block that stays code, where it ended mid-line, ends it there as it's shown too.
+  const prose = tokens.map(({ raw }, index) => (posted[index] !== null ? "\n\n" : midLine[index] ? `${raw}\n` : raw)).join("");
   return { prose, cards: posted.flatMap((cards) => cards ?? []) };
 }
-
-/** A fenced code block's language: the first word after its fence, in lowercase, as `slack` in ```Slack json. */
-const languageOf = (info: string | undefined) => (info ?? "").trim().split(/\s/)[0]?.toLowerCase();
 
 /**
  * The cards the Slack payload `json` posts, with only the pictures that are `fetchable`, or null when it

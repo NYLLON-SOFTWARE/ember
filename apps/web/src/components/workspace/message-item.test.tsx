@@ -7,11 +7,12 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import { FlashProvider } from "@/components/flash";
 import { BlockingContext } from "@/hooks/use-blocking";
 import { ReportingContext } from "@/hooks/use-reporting";
+import { ThreadFollowContext } from "@/hooks/use-thread-follows";
 import { DirectoryLoaded, PeopleContext, type People } from "@/hooks/use-directory";
-import { RefusedUnboosts, RoomConnection } from "@/hooks/use-room";
 import { RoomsContext, type Rooms } from "@/hooks/use-rooms";
 import { timeLabel } from "@/lib/messages";
 import type { PendingMessage, PendingUpload } from "@/lib/room-state";
+import { HOLD_MS } from "./message-boosts";
 import { BLOCKED_MESSAGE, MessageItem, type ThreadPlace } from "./message-item";
 
 const ada: User = { id: "u1", name: "Ada" };
@@ -53,6 +54,9 @@ const deployCard: Card = { source: "attachment", color: "good", parts: [{ kind: 
 /** A message with a card and no text, whose plain text is its card's, as the room posts it. */
 const cardMessage = (overrides: Partial<Message> = {}) => message({ body: "", plainText: "Deployed 🚀\nweb is live", cards: [deployCard], ...overrides });
 
+/** The line a room shows as Ada joins it, as the room posts it. */
+const joinLine = (overrides: Partial<Message> = {}) => message({ clientMessageId: "joined:2026-10-12T10:00:00.000Z", plainText: "joined the room", joined: true, ...overrides });
+
 /** A file message, whose text is empty and whose plain text is its file's name, as the room posts it. */
 const fileMessage = (overrides: Partial<Message> = {}) => message({ body: "", plainText: report.name, attachment: report, ...overrides });
 
@@ -67,11 +71,10 @@ const roomsMessage = () => {
 
 /**
  * Renders one message, opening and closing its editor as the room does, seen by `me`, who's an
- * administrator if `administrator`, in a thread's panel if `thread` says where, and marked as the open
- * thread's if `open`, who has blocked the people `blocked` names. `sent` is what a reaction, edit or
+ * administrator if `administrator`, in the room `roomName` names, if it does, in a thread's panel if
+ * `thread` says where, and marked as the open thread's if `open`, who has blocked the people `blocked` names. `sent` is what a reaction, edit or
  * deletion reports: false when there's no connection. `update` hands it a new copy of the message, as the
- * room does when the message changes, `reconnect` lets the page into the room again, `refuse` has the
- * room refuse to delete a reaction, `setBlocked` is what Block and Unblock call, `block` has the
+ * room does when the message changes, `setBlocked` is what Block and Unblock call, `block` has the
  * sidebar hear that the people it names are the ones blocked, and `openReport` is what Report message opens.
  * `me` is in `rooms`, as their sidebar lists them.
  */
@@ -86,6 +89,7 @@ function show(
     open = false,
     blocked = [] as string[],
     rooms = null as Rooms | null,
+    roomName = undefined as string | undefined,
   } = {},
 ) {
   const actions = { boost: vi.fn(() => sent), unboost: vi.fn(() => sent), edit: vi.fn(() => sent), remove: vi.fn(() => sent), click: vi.fn(() => Promise.resolve(sent)) };
@@ -93,45 +97,33 @@ function show(
   const openReport = vi.fn();
   let setEditing: (editing: boolean) => void = () => {};
   let setMessage: (message: Message | PendingMessage) => void = () => {};
-  let setConnections: (update: (connections: number) => number) => void = () => {};
-  let setRefusals: (update: (refusals: number) => number) => void = () => {};
   let setBlockedIds: (blocked: string[]) => void = () => {};
   const editors = { open: vi.fn(() => setEditing(true)), close: vi.fn(() => setEditing(false)), returnFocus: vi.fn(), attach: vi.fn(), reply: vi.fn() };
   function Room() {
     const [editing, set] = useState(false);
     const [shown, setShown] = useState(m);
-    const [connections, setConnected] = useState(1);
-    const [refusals, setRefused] = useState(0);
     const [blockedIds, setBlockedNow] = useState(blocked);
     const blocking = useMemo(() => ({ blocked: new Set(blockedIds), setBlocked }), [blockedIds]);
     setBlockedIds = setBlockedNow;
     setEditing = set;
     setMessage = setShown;
-    setConnections = setConnected;
-    setRefusals = setRefused;
     return (
       <FlashProvider workspace>
-        <RoomConnection value={connections}>
-          <RefusedUnboosts value={refusals}>
-            <BlockingContext value={blocking}>
-              <ReportingContext value={openReport}>
-                <RoomsContext value={rooms}>
-                  <MessageItem message={shown} me={{ ...me, administrator }} threaded={threaded} editing={editing} actions={actions} editors={editors} thread={thread} open={open} />
-                </RoomsContext>
-              </ReportingContext>
-            </BlockingContext>
-          </RefusedUnboosts>
-        </RoomConnection>
+        <BlockingContext value={blocking}>
+          <ReportingContext value={openReport}>
+            <RoomsContext value={rooms}>
+              <MessageItem message={shown} me={{ ...me, administrator }} threaded={threaded} editing={editing} actions={actions} editors={editors} thread={thread} open={open} roomName={roomName} />
+            </RoomsContext>
+          </ReportingContext>
+        </BlockingContext>
       </FlashProvider>
     );
   }
   const { container } = render(<Room />);
   const update = (next: Message | PendingMessage) => act(() => setMessage(next));
-  const reconnect = () => act(() => setConnections((connections) => connections + 1));
-  const refuse = () => act(() => setRefusals((refusals) => refusals + 1));
   const block = (blockedNow: string[]) => act(() => setBlockedIds(blockedNow));
   // The message's article, which holds a bot's cards' own.
-  return { actions, editors, update, reconnect, refuse, setBlocked, block, openReport, user: userEvent.setup(), article: within(container).getAllByRole("article")[0]! };
+  return { actions, editors, update, setBlocked, block, openReport, user: userEvent.setup(), article: within(container).getAllByRole("article")[0]! };
 }
 
 /** The editor Edit opens, test-setup.ts's stand-in for Lexxy, which shows a message's text. */
@@ -460,7 +452,7 @@ describe("Message rows", () => {
     expect(within(headings[0]!).getByText("Agent")).toHaveAttribute("data-slot", "badge");
   });
 
-  it("titles the author with their bio as the people directory lists it, or with just their name", () => {
+  it("links the author's name to their page, named as the people directory lists them, whose card shows their bio in place of a title", () => {
     const listed = (user: User, name: string, bio: string | null) => [user.id, { ...user, name, bio, role: "member", status: "active", avatarUrl: "" }] as const;
     const actions = { boost: vi.fn(), unboost: vi.fn(), edit: vi.fn(), remove: vi.fn(), click: vi.fn() };
     const editors = { open: vi.fn(), close: vi.fn(), returnFocus: vi.fn(), attach: vi.fn(), reply: vi.fn() };
@@ -472,10 +464,14 @@ describe("Message rows", () => {
         ))}
       </PeopleContext>,
     );
-    expect(screen.getByText("Ada King")).toHaveAttribute("title", "Ada King – Countess of Lovelace");
-    expect(screen.getByText("Grace Hopper")).toHaveAttribute("title", "Grace Hopper");
+    const names = screen.getAllByRole("heading", { level: 3 }).map((heading) => within(heading).getAllByRole("link")[0]!);
     // Someone the directory doesn't list keeps the name the message was given.
-    expect(screen.getByText("Linus")).toHaveAttribute("title", "Linus");
+    expect(names.map((name) => name.textContent)).toEqual(["Ada King", "Grace Hopper", "Linus"]);
+    expect(names.map((name) => name.getAttribute("href"))).toEqual(["/users/u1", "/users/u2", "/users/u3"]);
+    for (const name of names) {
+      expect(name).not.toHaveAttribute("title");
+      expect(name.parentElement).not.toHaveAttribute("title");
+    }
   });
 });
 
@@ -819,6 +815,37 @@ describe("Message action bar", () => {
   });
 });
 
+describe("Join lines", () => {
+  it("says who joined the room, by its name where it's known, in muted type, rather than what the line says", () => {
+    const { article } = show(joinLine(), { me: grace, roomName: "general" });
+    expect(within(article).getByRole("heading", { level: 3 })).toHaveTextContent("Ada");
+    expect(within(article).getByText("joined #general")).toHaveClass("text-message-muted");
+    cleanup();
+
+    show(joinLine(), { me: grace });
+    expect(screen.getByText("joined the room")).toHaveClass("text-message-muted");
+  });
+
+  it("offers reactions, a thread and Copy link on the bar, but nothing to quote, block or report", async () => {
+    const { user } = show(joinLine(), { me: grace });
+    await user.click(optionsOn("joined the room"));
+    expect(barNames()).toEqual(["👍Thumbs up", "👏Clapping", "👋Waving hand", "More reactions", "Reply in thread", "Copy link"]);
+  });
+
+  it("opens no editor for its text, only Delete message, as its author's Edit", async () => {
+    const { user, article } = show(joinLine());
+    await pressAction(user, "Edit", "joined the room");
+    expect(screen.queryByRole("textbox", { name: "Edit message" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Delete message" })).toBeInTheDocument();
+    expect(within(article).getByText("joined the room")).toBeInTheDocument();
+  });
+
+  it("is shown, not hidden, though its author is blocked, as it's nothing they wrote", () => {
+    show(joinLine(), { me: grace, blocked: [ada.id] });
+    expect(screen.getByText("joined the room")).toBeInTheDocument();
+  });
+});
+
 describe("More actions on a message", () => {
   /** More actions, while it's open. */
   const moreActions = () => screen.getByRole("group", { name: "More actions" });
@@ -874,6 +901,18 @@ describe("More actions on a message", () => {
     const cards = show(cardMessage(), { me: grace, administrator: true });
     await openMoreActions(cards.user, cards.article);
     expect(items()).toEqual(["Quote", "Copy text", "Copy link", "Block Ada", "Report message", "Delete message"]);
+  });
+
+  it("offers only Copy link on a join line, and Delete message to whoever can change it, as it says nothing of its author's", async () => {
+    withMouse();
+    const theirs = show(joinLine(), { me: grace });
+    await openMoreActions(theirs.user, theirs.article);
+    expect(items()).toEqual(["Copy link"]);
+    cleanup();
+
+    const mine = show(joinLine());
+    await openMoreActions(mine.user, mine.article);
+    expect(items()).toEqual(["Copy link", "Delete message"]);
   });
 
   it("offers Block on touch screens on the bar, after Copy link, where More actions doesn't open", async () => {
@@ -1356,18 +1395,70 @@ describe("React to a message", () => {
     expect(optionsOn("Hello")).toHaveFocus();
   });
 
-  it("lists reactions oldest first, each with its booster's avatar, and emoji larger than words", () => {
+  it("shows one chip a reaction, in the order each was first added, with how many added it, and emoji larger than words", () => {
     show(message({ boosts: [boost("b1", grace, "👍"), boost("b2", ada, "🎉"), boost("b3", grace, "Nice one!"), boost("b4", ada, "👍")] }));
-    const pills = reactions().getAllByRole("listitem");
-    expect(pills.map((pill) => within(pill).getByRole("img").getAttribute("alt"))).toEqual([
-      "Grace boosted 👍",
-      "Ada boosted 🎉",
-      "Grace boosted Nice one!",
-      "Ada boosted 👍",
-    ]);
-    expect(pills.map((pill) => pill.textContent)).toEqual(["👍", "🎉", "Nice one!", "👍"]);
-    expect(within(pills[0]!).getByText("👍")).toHaveClass("text-base");
-    expect(within(pills[2]!).getByText("Nice one!")).toHaveClass("text-[0.8rem]");
+    const chips = reactions().getAllByRole("button");
+    expect(chips.map((chip) => chip.getAttribute("aria-label"))).toEqual(["👍, 2 reactions: Grace and you", "🎉, 1 reaction: you", "Nice one!, 1 reaction: Grace"]);
+    expect(chips.map((chip) => chip.textContent)).toEqual(["👍2", "🎉1", "Nice one!1"]);
+    expect(within(chips[0]!).getByText("👍")).toHaveClass("text-base");
+    expect(within(chips[2]!).getByText("Nice one!")).toHaveClass("text-[0.8rem]");
+  });
+
+  it("counts each person who added a reaction once, showing no faces, and names them as the pointer rests on it, as Slack does", async () => {
+    const linus = { id: "u3", name: "Linus" };
+    const { update, user } = show(message({ boosts: [boost("b1", ada, "👍"), boost("b2", grace, "👍")] }));
+    const chip = () => reactions().getByRole("button");
+    expect(chip()).toHaveTextContent("👍2");
+    expect(chip().querySelector("img")).toBeNull();
+    // A bot can add the same one again, and counts once.
+    update(message({ boosts: [boost("b1", ada, "👍"), boost("b2", grace, "👍"), boost("b3", linus, "👍"), boost("b4", linus, "👍")] }));
+    expect(chip()).toHaveTextContent("👍3");
+    expect(chip()).toHaveAccessibleName("👍, 3 reactions: you, Grace, and Linus");
+
+    await user.hover(chip());
+    expect(await screen.findByRole("tooltip")).toHaveTextContent("You, Grace, and Linus reacted with 👍");
+    await user.unhover(chip());
+    await vi.waitFor(() => expect(screen.queryByRole("tooltip")).not.toBeInTheDocument());
+  });
+
+  it("names who added a reaction as a finger holds it, without adding it, while a tap or the keyboard still does", () => {
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const { actions } = show(message({ boosts: [boost("b1", grace, "👍")] }));
+    const chip = reactions().getByRole("button");
+    const finger = { pointerType: "touch", pointerId: 2, button: 0, clientX: 10, clientY: 10 };
+
+    // A finger that moves off, as it does to scroll, isn't holding it.
+    fireEvent.pointerDown(chip, finger);
+    fireEvent.pointerMove(chip, { ...finger, clientY: 30 });
+    act(() => vi.advanceTimersByTime(HOLD_MS));
+    expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+    fireEvent.pointerCancel(chip, finger);
+
+    fireEvent.pointerDown(chip, finger);
+    act(() => vi.advanceTimersByTime(HOLD_MS));
+    expect(screen.getByRole("tooltip")).toHaveTextContent("Grace reacted with 👍");
+    // It stays as the finger lifts, and the click a phone may end the hold with adds nothing.
+    fireEvent.pointerUp(chip, finger);
+    fireEvent.pointerLeave(chip, finger);
+    fireEvent.click(chip, { detail: 1 });
+    expect(screen.getByRole("tooltip")).toBeInTheDocument();
+    expect(actions.boost).not.toHaveBeenCalled();
+
+    // A hold a phone ends with no click leaves the keyboard's click, which no pointer makes, adding it.
+    fireEvent.pointerDown(chip, finger);
+    act(() => vi.advanceTimersByTime(HOLD_MS));
+    fireEvent.pointerUp(chip, finger);
+    fireEvent.click(chip, { detail: 0 });
+    expect(actions.boost).toHaveBeenCalledTimes(1);
+
+    fireEvent.pointerDown(chip, finger);
+    fireEvent.pointerUp(chip, finger);
+    fireEvent.click(chip, { detail: 1 });
+    expect(actions.boost).toHaveBeenCalledTimes(2);
+    expect(actions.boost).toHaveBeenLastCalledWith("m1", "👍");
   });
 
   it("opens the bar with More reactions from Add a boost, focusing the first, and Escape hands focus back", async () => {
@@ -1396,11 +1487,16 @@ describe("React to a message", () => {
     expect(screen.queryByRole("button", { name: "Add a boost" })).not.toBeInTheDocument();
   });
 
-  it("lists reactions, but offers nothing, where nothing can be done, as in a room that's gone", () => {
+  it("shows reactions, but offers nothing, where nothing can be done, as in a room that's gone", async () => {
     const editors = { open: vi.fn(), close: vi.fn(), returnFocus: vi.fn(), attach: vi.fn(), reply: vi.fn() };
     render(<MessageItem message={message({ boosts: [boost("b1", ada, "👍")] })} me={{ ...ada, administrator: true }} threaded={false} editing={false} actions={null} editors={editors} />);
-    expect(reactions().getByRole("img", { name: "Ada boosted 👍" })).toBeInTheDocument();
-    expect(screen.queryByRole("button")).not.toBeInTheDocument();
+    const chip = reactions().getByRole("button", { name: "👍, 1 reaction: you" });
+    expect(chip).toHaveAttribute("aria-disabled", "true");
+    expect(chip).not.toHaveAttribute("aria-pressed");
+    expect(screen.queryByRole("button", { name: "Add a boost" })).not.toBeInTheDocument();
+    // Who reacted still shows.
+    await userEvent.hover(chip);
+    expect(await screen.findByRole("tooltip")).toHaveTextContent("You reacted with 👍");
   });
 });
 
@@ -1504,73 +1600,36 @@ describe("Custom reactions", () => {
   });
 });
 
-describe("Take back a reaction", () => {
-  it("reveals Delete this boost as you click your own reaction, or press Enter on it, focusing it", async () => {
-    const { user } = show(message({ boosts: [boost("b1", grace, "👍"), boost("b2", ada, "🎉")] }));
-    // Only your own reactions do anything.
-    expect(reactions().getAllByRole("button").map((b) => b.textContent)).toEqual(["🎉"]);
-    const mine = reactions().getByRole("button", { name: "🎉" });
-    expect(mine).toHaveAccessibleDescription("Press enter to delete this boost");
-    expect(mine).toHaveAttribute("aria-expanded", "false");
+describe("Join or take back a reaction", () => {
+  it("adds the reaction for you as you tap someone else's, keeping focus on it", async () => {
+    const { actions, user } = show(message({ boosts: [boost("b1", grace, "👍")] }));
+    const chip = reactions().getByRole("button", { name: "👍, 1 reaction: Grace" });
+    expect(chip).toHaveAttribute("aria-pressed", "false");
+    await user.click(chip);
+    expect(actions.boost).toHaveBeenCalledWith("m1", "👍");
+    expect(actions.unboost).not.toHaveBeenCalled();
+    expect(chip).toHaveFocus();
+  });
 
-    await user.click(mine);
-    expect(mine).toHaveAttribute("aria-expanded", "true");
-    expect(reactions().getByRole("button", { name: "Delete this boost" })).toHaveFocus();
-    await user.click(mine);
-    expect(reactions().queryByRole("button", { name: "Delete this boost" })).not.toBeInTheDocument();
-
-    act(() => mine.focus());
+  it("takes yours back as you tap a reaction you've added, or press Enter on it", async () => {
+    const { actions, user } = show(message({ boosts: [boost("b1", grace, "👍"), boost("b2", ada, "👍")] }));
+    const chip = reactions().getByRole("button", { name: "👍, 2 reactions: Grace and you" });
+    expect(chip).toHaveAttribute("aria-pressed", "true");
+    await user.click(chip);
+    expect(actions.unboost).toHaveBeenCalledWith("b2");
+    expect(actions.boost).not.toHaveBeenCalled();
+    act(() => chip.focus());
     await user.keyboard("{Enter}");
-    expect(reactions().getByRole("button", { name: "Delete this boost" })).toHaveFocus();
+    expect(actions.unboost).toHaveBeenCalledTimes(2);
+    // Others' reactions keep the chip, so it keeps focus.
+    expect(chip).toHaveFocus();
   });
 
-  it("deletes your reaction, shrinking it away, and hands focus to Message options", async () => {
-    const { actions, user } = show(message({ boosts: [boost("b1", ada, "👍")] }));
-    await user.click(reactions().getByRole("button", { name: "👍" }));
-    await user.click(reactions().getByRole("button", { name: "Delete this boost" }));
-    expect(actions.unboost).toHaveBeenCalledWith("b1");
-    expect(reactions().getByRole("listitem")).toHaveClass("animate-scale-fade-out");
+  it("hands focus to Message options as you take back a reaction only you had added, every copy of it", async () => {
+    const { actions, user } = show(message({ boosts: [boost("b1", ada, "👍"), boost("b2", ada, "👍")] }));
+    await user.click(reactions().getByRole("button", { name: "👍, 1 reaction: you" }));
+    expect(actions.unboost.mock.calls).toEqual([["b1"], ["b2"]]);
     expect(optionsOn("Hello")).toHaveFocus();
-  });
-
-  it("keeps your reaction when its deletion can't be sent, or brings it back when the page reconnects before it goes", async () => {
-    const mine = boost("b1", ada, "👍");
-    const { actions, update, reconnect, user } = show(message({ boosts: [mine] }), { sent: false });
-    await user.click(reactions().getByRole("button", { name: "👍" }));
-    const remove = reactions().getByRole("button", { name: "Delete this boost" });
-    await user.click(remove);
-    expect(actions.unboost).toHaveBeenCalledWith("b1");
-    expect(reactions().getByRole("listitem")).not.toHaveClass("animate-scale-fade-out");
-    expect(remove).toHaveFocus();
-
-    // Sent, but lost, as when the connection drops before the room hears of it.
-    actions.unboost.mockReturnValue(true);
-    await user.click(remove);
-    expect(reactions().getByRole("listitem")).toHaveClass("animate-scale-fade-out");
-    // Someone editing the message doesn't bring it back, while the room may still delete it.
-    update(message({ plainText: "Hello, edited", boosts: [{ ...mine }] }));
-    expect(reactions().getByRole("listitem")).toHaveClass("animate-scale-fade-out");
-    // A reconnect that doesn't delete it does, even when the room's copy of the message is the same object.
-    reconnect();
-    expect(reactions().getByRole("listitem")).not.toHaveClass("animate-scale-fade-out");
-    expect(reactions().getByRole("button", { name: "Delete this boost" })).toBeInTheDocument();
-  });
-
-  it("brings your reactions back when the room refuses to delete one, as it doesn't say which", async () => {
-    const { refuse, user } = show(message({ boosts: [boost("b1", ada, "👍"), boost("b2", ada, "🎉")] }));
-    const going = () => reactions().getAllByRole("listitem").map((pill) => pill.classList.contains("animate-scale-fade-out"));
-    for (const pill of reactions().getAllByRole("listitem")) {
-      await user.click(within(pill).getByRole("button", { name: pill.textContent! }));
-      await user.click(within(pill).getByRole("button", { name: "Delete this boost" }));
-    }
-    expect(going()).toEqual([true, true]);
-    // As a room does from a banned address.
-    refuse();
-    expect(going()).toEqual([false, false]);
-
-    // A deletion sent after it shows as going, as the room hasn't answered it yet.
-    await user.click(reactions().getAllByRole("button", { name: "Delete this boost" })[0]!);
-    expect(going()).toEqual([true, false]);
   });
 });
 
@@ -1644,23 +1703,19 @@ describe("How mentions look", () => {
 describe("Avatars open people's pages", () => {
   afterEach(() => history.replaceState(null, "", "/"));
 
-  it("links the author's avatar to their page, titled with their name, and goes there in place", async () => {
+  it("links the author's avatar and name to their page, the avatar titled with their name, and goes there in place", async () => {
     const { article, user } = show(message());
-    const link = within(article).getByRole("link", { name: "Ada" });
-    expect(link).toHaveAttribute("href", "/users/u1");
-    expect(link.querySelector("img")).toHaveAttribute("aria-hidden", "true");
-    await user.click(link);
+    const [avatar, name] = within(article).getAllByRole("link", { name: "Ada" });
+    expect(avatar).toHaveAttribute("href", "/users/u1");
+    expect(avatar).toHaveAttribute("title", "Ada");
+    expect(avatar!.querySelector("img")).toHaveAttribute("aria-hidden", "true");
+    expect(name).toHaveAttribute("href", "/users/u1");
+    expect(name!.closest("h3")).not.toBeNull();
+    await user.click(avatar!);
     expect(location.pathname).toBe("/users/u1");
-  });
-
-  it("links each reaction's avatar to whoever added it, named by their reaction, yours as well as others'", async () => {
-    const { user } = show(message({ boosts: [boost("b1", grace, "👍"), boost("b2", ada, "🎉")] }));
-    const theirs = reactions().getByRole("link", { name: "Grace boosted 👍" });
-    expect(theirs).toHaveAttribute("href", "/users/u2");
-    expect(theirs).toHaveAttribute("title", "Grace");
-    await user.click(reactions().getByRole("link", { name: "Ada boosted 🎉" }));
+    history.replaceState(null, "", "/");
+    await user.click(name!);
     expect(location.pathname).toBe("/users/u1");
-    expect(reactions().getByRole("button", { name: "🎉" })).toHaveAttribute("aria-expanded", "false");
   });
 
   it("has no avatar on a message grouped under the one before, whose only link is its time's", () => {
@@ -1683,7 +1738,7 @@ describe("Edit your profile", () => {
     expect(screen.getByText("Ada King")).toBeInTheDocument();
     expect(screen.queryByText("Ada")).not.toBeInTheDocument();
     // Someone the directory doesn't list keeps the name the boost was given.
-    expect(reactions().getAllByRole("img").map((avatar) => avatar.getAttribute("alt"))).toEqual(["Grace Hopper boosted 👍", "Linus boosted 👍"]);
+    expect(reactions().getByRole("button")).toHaveAccessibleName("👍, 2 reactions: Grace Hopper and Linus");
   });
 });
 
@@ -1729,5 +1784,169 @@ describe("Bot cards", () => {
     expect(remove).toHaveFocus();
     await user.click(remove);
     expect(actions.remove).toHaveBeenCalledWith("m1");
+  });
+});
+
+describe("Thread follow in message actions", () => {
+  it("loads follows lazily when More actions opens, updates reactively via subscribe, and hides the toggle on replies", async () => {
+    withMouse();
+    const user = userEvent.setup();
+    let following = false;
+    const listeners = new Set<() => void>();
+    const ensureLoaded = vi.fn();
+    const setFollowing = vi.fn(async (_id: string, next: boolean) => {
+      following = next;
+      for (const listener of listeners) listener();
+    });
+    const store = {
+      isFollowing: () => following,
+      setFollowing,
+      ensureLoaded,
+      subscribe: (listener: () => void) => {
+        listeners.add(listener);
+        return () => void listeners.delete(listener);
+      },
+    };
+    const actions = { boost: vi.fn(() => true), unboost: vi.fn(() => true), edit: vi.fn(() => true), remove: vi.fn(() => true), click: vi.fn(async () => true) };
+    const editors = { open: vi.fn(), close: vi.fn(), returnFocus: vi.fn(), attach: vi.fn(), reply: vi.fn() };
+    const me = { ...ada, administrator: false };
+
+    const { rerender } = render(
+      <FlashProvider workspace>
+        <ThreadFollowContext value={store}>
+          <MessageItem message={message({ id: "m-root", creator: grace })} me={me} threaded={false} editing={false} actions={actions} editors={editors} />
+        </ThreadFollowContext>
+      </FlashProvider>,
+    );
+
+    const openMore = async () => {
+      fireEvent.pointerEnter(screen.getByRole("article"), { pointerType: "mouse" });
+      await user.click(screen.getByRole("button", { name: "Message options" }));
+    };
+
+    // Idle message and bare hover never trigger ensureLoaded or register a store subscriber.
+    expect(ensureLoaded).not.toHaveBeenCalled();
+    expect(listeners.size).toBe(0);
+    fireEvent.pointerEnter(screen.getByRole("article"), { pointerType: "mouse" });
+    expect(ensureLoaded).not.toHaveBeenCalled();
+    expect(listeners.size).toBe(0);
+
+    await user.click(screen.getByRole("button", { name: "Message options" }));
+    expect(ensureLoaded).toHaveBeenCalledTimes(1);
+    // One for whether the thread's followed, one for whether that's known yet.
+    expect(listeners.size).toBe(2);
+
+    // Store updating while More actions is open (e.g. GET /thread-follows resolving) flips the item label in place.
+    act(() => {
+      following = true;
+      for (const listener of listeners) listener();
+    });
+    const more = screen.getByRole("group", { name: "More actions" });
+    await user.click(within(more).getByRole("button", { name: "Turn off notifications for replies" }));
+    expect(setFollowing).toHaveBeenCalledExactlyOnceWith("m-root", false);
+    // Closing the menu unsubscribes.
+    expect(listeners.size).toBe(0);
+
+    await openMore();
+    await user.click(within(screen.getByRole("group", { name: "More actions" })).getByRole("button", { name: "Get notified about new replies" }));
+    expect(setFollowing).toHaveBeenLastCalledWith("m-root", true);
+
+    // Replies (parentId !== undefined) must NOT show the follow toggle.
+    rerender(
+      <FlashProvider workspace>
+        <ThreadFollowContext value={store}>
+          <MessageItem message={message({ id: "r1", parentId: "m-root", creator: grace })} me={me} threaded={false} editing={false} actions={actions} editors={editors} />
+        </ThreadFollowContext>
+      </FlashProvider>,
+    );
+    await openMore();
+    const replyMore = screen.getByRole("group", { name: "More actions" });
+    expect(within(replyMore).queryByRole("button", { name: "Get notified about new replies" })).not.toBeInTheDocument();
+    expect(within(replyMore).queryByRole("button", { name: "Turn off notifications for replies" })).not.toBeInTheDocument();
+  });
+
+  it("holds the follow toggle until the thread's state is known, as its label may be the default's", async () => {
+    withMouse();
+    const user = userEvent.setup();
+    let known = false;
+    const listeners = new Set<() => void>();
+    const store = {
+      isFollowing: () => true,
+      isKnown: () => known,
+      setFollowing: vi.fn(async () => {}),
+      ensureLoaded: vi.fn(),
+      subscribe: (listener: () => void) => {
+        listeners.add(listener);
+        return () => void listeners.delete(listener);
+      },
+    };
+    const actions = { boost: vi.fn(() => true), unboost: vi.fn(() => true), edit: vi.fn(() => true), remove: vi.fn(() => true), click: vi.fn(async () => true) };
+    const editors = { open: vi.fn(), close: vi.fn(), returnFocus: vi.fn(), attach: vi.fn(), reply: vi.fn() };
+    const root = message({ id: "m-root", creator: grace });
+    render(
+      <FlashProvider workspace>
+        <ThreadFollowContext value={store}>
+          <MessageItem message={root} me={{ ...ada, administrator: false }} threaded={false} editing={false} actions={actions} editors={editors} />
+        </ThreadFollowContext>
+      </FlashProvider>,
+    );
+
+    fireEvent.pointerEnter(screen.getByRole("article"), { pointerType: "mouse" });
+    await user.click(screen.getByRole("button", { name: "Message options" }));
+    expect(store.ensureLoaded).toHaveBeenCalledWith(root);
+    const toggle = within(screen.getByRole("group", { name: "More actions" })).getByRole("button", { name: "Turn off notifications for replies" });
+    expect(toggle).toBeDisabled();
+    await user.click(toggle);
+    expect(store.setFollowing).not.toHaveBeenCalled();
+
+    act(() => {
+      known = true;
+      for (const listener of listeners) listener();
+    });
+    expect(toggle).toBeEnabled();
+    await user.click(toggle);
+    expect(store.setFollowing).toHaveBeenCalledExactlyOnceWith("m-root", false);
+  });
+
+  it("keeps the follow toggle out of the touch action bar so narrow phones keep their two-rows-of-four layout", async () => {
+    const user = userEvent.setup();
+    const ensureLoaded = vi.fn();
+    const listeners = new Set<() => void>();
+    const store = {
+      isFollowing: () => false,
+      setFollowing: vi.fn(async () => {}),
+      ensureLoaded,
+      subscribe: (listener: () => void) => {
+        listeners.add(listener);
+        return () => void listeners.delete(listener);
+      },
+    };
+    const actions = { boost: vi.fn(() => true), unboost: vi.fn(() => true), edit: vi.fn(() => true), remove: vi.fn(() => true), click: vi.fn(async () => true) };
+    const editors = { open: vi.fn(), close: vi.fn(), returnFocus: vi.fn(), attach: vi.fn(), reply: vi.fn() };
+    const me = { ...ada, administrator: false };
+
+    render(
+      <FlashProvider workspace>
+        <ThreadFollowContext value={store}>
+          <MessageItem
+            message={message({ id: "m-touch", creator: grace, boosts: [boost("b1", grace, "👍")] })}
+            me={me}
+            threaded={false}
+            editing={false}
+            actions={actions}
+            editors={editors}
+          />
+        </ThreadFollowContext>
+      </FlashProvider>,
+    );
+
+    await user.click(screen.getByRole("button", { name: "Message options" }));
+    expect(barNames()).toEqual(["👍Thumbs up", "👏Clapping", "👋Waving hand", "More reactions", "Reply in thread", "Quote", "Copy link", "Block Grace", "Report message"]);
+    expect(ensureLoaded).not.toHaveBeenCalled();
+    expect(listeners.size).toBe(0);
+
+    await user.click(screen.getByRole("button", { name: "Add a boost" }));
+    expect(within(actionBar()).queryByRole("button", { name: "Get notified about new replies" })).not.toBeInTheDocument();
+    expect(ensureLoaded).not.toHaveBeenCalled();
   });
 });

@@ -2,6 +2,7 @@ import { CloseCode, type Account, type DirectoryUser, type Me, type SharedRoom, 
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AWAY_AFTER_MS } from "@/lib/presence";
+import { inTheDesktopApp } from "@/test-desktop-app";
 import { RELOAD_AFTER_HIDDEN_MS, RELOAD_SPREAD_MS, useSidebar } from "./use-sidebar";
 
 const ada: Me = { id: "u1", name: "Ada", administrator: false };
@@ -12,7 +13,7 @@ const NOON = "2026-10-15T12:00:00.000Z";
 const general = { id: "r2", name: "general", kind: "open", icon: null, unread: false, involvement: "mentions" } satisfies SidebarRoom;
 /** Ada's sidebar with `rooms`, none of them starred. */
 const unstarred = (rooms: SidebarRoom[]): Sidebar => ({ rooms, favorites: { rooms: [], version: 0 }, sharedOrder: [], invitation: null, huddles: {}, blocks: { userIds: [], version: 0 } });
-const ember: Account = { name: "Ember", tagline: "", hideTranslationButtons: true, customStyles: "", restrictRoomCreation: false, restrictChannelMentions: false, restrictEveryoneMention: false, warnBeforeNotifying: true, logo: null, customDomain: null, joinLink: true, openSignUp: false, memberfulJoin: false, memberfulSignIn: false, ssoJoin: false, ssoSignIn: false, emailDomainSignUp: false, emailDomains: [], navigationIcons: {}, huddles: false, huddleCameras: true, huddleScreens: true, huddleVideo: "hd" };
+const ember: Account = { name: "Ember", tagline: "", hideTranslationButtons: true, customStyles: "", restrictRoomCreation: false, restrictChannelMentions: false, restrictEveryoneMention: false, warnBeforeNotifying: true, joinMessages: true, logo: null, customDomain: null, joinLink: true, openSignUp: false, memberfulJoin: false, memberfulSignIn: false, ssoJoin: false, ssoSignIn: false, emailDomainSignUp: false, emailDomains: [], navigationIcons: {}, huddles: false, huddleCameras: true, huddleScreens: true, huddleVideo: "hd", theme: "ember" };
 /** Someone as the directory lists them. */
 const listed = (me: Me, role: DirectoryUser["role"]): DirectoryUser => ({ id: me.id, name: me.name, bio: null, role, status: "active", avatarUrl: `/users/${me.id}/avatar` });
 
@@ -581,6 +582,19 @@ describe("Huddles in your rooms", () => {
     expect(socket().shown).toEqual([]);
   });
 
+  it("says in the desktop app, which shows notifications itself, that the socket is to bring them, and hands the app each one it brings", async () => {
+    const app = inTheDesktopApp();
+    await showSidebar();
+    expect(socket().url).toBe("ws://localhost:3000/api/socket?visible=1&notifications=1");
+    socket().connect();
+    socket().receive({ type: "notification", id: "message:m1", title: "Design", body: "Grace: Lunch?", path: "/rooms/r1" });
+    expect(app.notified).toEqual([{ id: "message:m1", title: "Design", body: "Grace: Lunch?", path: "/rooms/r1" }]);
+
+    socket().drop();
+    await wait(1_000);
+    expect(socket().url).toBe("ws://localhost:3000/api/socket?visible=1&notifications=1");
+  });
+
   it("stops following the tab once it's gone", async () => {
     const [added, removed] = [vi.spyOn(document, "addEventListener"), vi.spyOn(document, "removeEventListener")];
     const following = (calls: unknown[][]) => calls.filter(([type]) => type === "visibilitychange").length;
@@ -797,6 +811,88 @@ describe("Make or revoke administrators", () => {
     await showSidebar(onSessionChanged);
     socket().connect();
     expect(onSessionChanged).not.toHaveBeenCalled();
+  });
+});
+
+describe("Themes, which each person chooses for themselves", () => {
+  /** Ada's sidebar, connected, telling `onSessionChanged`. */
+  async function connected() {
+    const onSessionChanged = vi.fn();
+    const hook = renderHook(() => useSidebar(ada, onSessionChanged));
+    await settle();
+    socket().connect();
+    await settle();
+    return { onSessionChanged, result: hook.result };
+  }
+
+  it("says when the workspace socket says one of Ada's tabs chose a theme, or went back to the workspace's", async () => {
+    const { onSessionChanged } = await connected();
+    socket().receive({ type: "theme.changed", theme: "lagoon" });
+    expect(onSessionChanged).toHaveBeenLastCalledWith({ ...ada, theme: "lagoon" });
+    socket().receive({ type: "theme.changed", theme: null });
+    expect(onSessionChanged).toHaveBeenLastCalledWith(ada);
+    expect(onSessionChanged.mock.lastCall![0]).not.toHaveProperty("theme");
+
+    // Then nothing more for word of the theme she sees already.
+    socket().receive({ type: "theme.changed", theme: null });
+    expect(onSessionChanged).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps the theme she chose as she's made an administrator", async () => {
+    const { onSessionChanged } = await connected();
+    socket().receive({ type: "theme.changed", theme: "moss" });
+    socket().receive({ type: "user.updated", user: listed(ada, "administrator") });
+    expect(onSessionChanged).toHaveBeenLastCalledWith({ ...ada, administrator: true, theme: "moss" });
+  });
+
+  it("takes the welcome's theme, but not over one chosen since, which the welcome may have read before", async () => {
+    const onSessionChanged = vi.fn();
+    renderHook(() => useSidebar(ada, onSessionChanged));
+    await settle();
+    socket().open();
+    socket().receive({ type: "theme.changed", theme: "neon" });
+    socket().receive({ type: "welcome", you: { ...ada, administrator: true, theme: "sand" }, account: ember });
+    expect(onSessionChanged).toHaveBeenLastCalledWith({ ...ada, administrator: true, theme: "neon" });
+
+    // A change of role heard before the next welcome leaves it the theme.
+    socket().drop();
+    await wait(60_000);
+    socket().open();
+    socket().receive({ type: "user.updated", user: listed(ada, "member") });
+    socket().receive({ type: "welcome", you: { ...ada, administrator: true, theme: "dusk" }, account: ember });
+    expect(onSessionChanged).toHaveBeenLastCalledWith({ ...ada, theme: "dusk" });
+  });
+
+  it("has the page show the theme the server answers, unless the workspace socket has said which she chose since", async () => {
+    const { onSessionChanged, result } = await connected();
+    const chosen = result.current.askForTheme();
+    act(() => chosen("dusk"));
+    expect(onSessionChanged).toHaveBeenLastCalledWith({ ...ada, theme: "dusk" });
+
+    // She chooses Graphite, and the socket brings that, then Aurora chosen in another tab just after, before her answer.
+    const answered = result.current.askForTheme();
+    socket().receive({ type: "theme.changed", theme: "graphite" });
+    socket().receive({ type: "theme.changed", theme: "aurora" });
+    act(() => answered("graphite"));
+    expect(onSessionChanged).toHaveBeenLastCalledWith({ ...ada, theme: "aurora" });
+
+    // What the socket says of anything else leaves an answer to take its place.
+    const later = result.current.askForTheme();
+    socket().receive({ type: "room.unread", roomId: design.id, at: NOON });
+    act(() => later(null));
+    expect(onSessionChanged).toHaveBeenLastCalledWith(ada);
+    expect(onSessionChanged).toHaveBeenCalledTimes(4);
+  });
+
+  it("keeps the theme a welcome says over the answer to a choice made before it, which the welcome may have read after", async () => {
+    const { onSessionChanged, result } = await connected();
+    // She chooses Graphite as the socket drops, and Aurora's chosen in another tab before her answer comes.
+    const answered = result.current.askForTheme();
+    socket().drop();
+    await wait(60_000);
+    socket().connect({ ...ada, theme: "aurora" });
+    act(() => answered("graphite"));
+    expect(onSessionChanged).toHaveBeenLastCalledWith({ ...ada, theme: "aurora" });
   });
 });
 
@@ -1205,5 +1301,69 @@ describe("Pause notifications", () => {
     socket().receive({ type: "user.updated", user: listed(grace, "administrator") });
     act(() => later(listed(ada, "member")));
     expect(update).toHaveBeenLastCalledWith(listed(ada, "member"));
+  });
+});
+
+describe("Threads updates", () => {
+  it("tracks unreadThreads, threadMentions, and badgeUnreadThreads from threads.changed, and advances threadsHeard even on count-less pings", async () => {
+    const { result } = await showSidebar();
+    socket().connect();
+    await settle();
+    const initialHeard = result.current.threadsHeard;
+
+    socket().receive({ type: "threads.changed", unread: 2, mentions: 1, badgeUnread: 2 });
+    expect(result.current.list?.unreadThreads).toBe(2);
+    expect(result.current.list?.threadMentions).toBe(1);
+    expect(result.current.list?.badgeUnreadThreads).toBe(2);
+    expect(result.current.threadsHeard).toBe(initialHeard + 1);
+
+    // Count-less ping (e.g. another reply in an already-unread thread) still advances threadsHeard.
+    socket().receive({ type: "threads.changed" });
+    expect(result.current.list?.unreadThreads).toBe(2);
+    expect(result.current.threadsHeard).toBe(initialHeard + 2);
+
+    // Zero counts are omitted from the sidebar object, matching GET /api/sidebar.
+    socket().receive({ type: "threads.changed", unread: 0, mentions: 0, badgeUnread: 0 });
+    expect(result.current.list?.unreadThreads).toBeUndefined();
+    expect(result.current.list?.threadMentions).toBeUndefined();
+    expect(result.current.list?.badgeUnreadThreads).toBeUndefined();
+    expect(result.current.threadsHeard).toBe(initialHeard + 3);
+  });
+
+  it("advances threadsHeard inside refresh() on reconnect and >60s hidden-tab reload even when /api/sidebar answers 304 (Greptile P1 #3)", async () => {
+    const { result } = await showSidebar();
+    socket().connect();
+    await settle();
+    const afterConnect = result.current.threadsHeard;
+    expect(afterConnect).toBeGreaterThanOrEqual(2);
+
+    // Drop and reconnect with unchanged sidebar ETag (304 Not Modified).
+    socket().drop();
+    await wait(500);
+    socket().connect();
+    await settle();
+    expect(result.current.threadsHeard).toBe(afterConnect + 1);
+
+    // Hidden for > RELOAD_AFTER_HIDDEN_MS then shown again also advances threadsHeard.
+    await visibility("hidden");
+    await wait(RELOAD_AFTER_HIDDEN_MS + 1);
+    await visibility("visible");
+    await settle();
+    expect(result.current.threadsHeard).toBe(afterConnect + 2);
+  });
+
+  it("delivers thread.follow frames to threadFollows listeners", async () => {
+    const { result } = await showSidebar();
+    socket().connect();
+    await settle();
+
+    const listener = vi.fn();
+    const stop = result.current.threadFollows.listen(listener);
+    socket().receive({ type: "thread.follow", roomId: "r1", threadId: "m42", following: false });
+    expect(listener).toHaveBeenCalledExactlyOnceWith({ roomId: "r1", threadId: "m42", following: false });
+
+    stop();
+    socket().receive({ type: "thread.follow", roomId: "r1", threadId: "m42", following: true });
+    expect(listener).toHaveBeenCalledTimes(1);
   });
 });

@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { uploadPartPath, uploadsPath, type Message, type Upload } from "@ember/protocol";
 import type { APIRequestContext, FileChooser, Locator, Page } from "@playwright/test";
-import { allowClipboard, cookieHeader, downloadName, drawnPicture, variantType } from "../../fixtures";
+import { allowClipboard, cookieHeader, downloadName, drawnPicture, shownPicture, variantType } from "../../fixtures";
 import { expect, test, type Member } from "./fixtures";
 
 /**
@@ -22,6 +22,12 @@ async function upload(request: APIRequestContext, member: Member, roomId: string
 
 /** A second of video, 320 by 180, as a WebM file that Chromium plays. */
 const clip = resolve(import.meta.dirname, "files/clip.webm");
+
+/** A second of upright video, 180 by 320, as a phone records one, as a WebM file that Chromium plays. */
+const upright = resolve(import.meta.dirname, "files/upright.webm");
+
+/** A GIF 40 by 20 that's red, then blue, a quarter of a second each, over and over. */
+const blink = resolve(import.meta.dirname, "files/blink.gif");
 
 /** The width and height of the box `locator` takes up. */
 async function sizeOf(locator: Locator): Promise<[number, number]> {
@@ -173,24 +179,67 @@ test.describe("Image, video and file previews", () => {
     expect(preview.headers()["content-type"]).toBe(await variantType(ada.page));
   });
 
-  test("plays a video in place, in a box half its size, behind the poster its uploader's browser makes, loading nothing until it's played", async ({ members, request }) => {
+  test("plays a video in place, in a card of its own, behind the poster its uploader's browser makes, saying how long it is but loading nothing until it's played", async ({ members, request }) => {
     const ada = await members.signIn("Ada");
     const grace = await members.signIn("Grace");
     await attachFiles(ada, clip);
     await ada.page.getByRole("button", { name: "Send Message" }).click();
 
     for (const member of [ada, grace]) {
-      const video = member.page.getByRole("article").locator("video");
+      const player = member.page.getByRole("article").getByRole("group", { name: "clip.webm" });
+      // Its type, size and length, which Ada's browser read as she sent it.
+      await expect(player.getByText("WEBM · 8 KB · 0:01", { exact: true })).toBeVisible();
+      await expect(player.getByRole("slider", { name: "Position" })).toHaveAttribute("aria-valuetext", "0:00 of 0:01");
+      const video = player.locator("video");
       await expect(video).toHaveAccessibleName("clip.webm");
       await expect(video).toHaveAttribute("src", /^\/files\/[0-9a-z]+\/[\w-]+\/clip\.webm$/);
       await expect(video).toHaveAttribute("poster", /^\/previews\/[0-9a-z]+\/[\w-]+\/clip\.webm$/);
       await expect(video).toHaveAttribute("preload", "none");
-      expect(await sizeOf(video)).toEqual([160, 90]);
+      // Across its 440px card, inside its border, in the video's shape.
+      expect((await player.boundingBox())!.width).toBe(440);
+      const [width, height] = await sizeOf(video);
+      expect(width).toBe(438);
+      expect(height).toBeCloseTo((438 * 180) / 320, 0);
       // HAVE_NOTHING: none of it has loaded.
       expect(await video.evaluate((element: HTMLVideoElement) => element.readyState)).toBe(0);
     }
     const poster = await request.get((await ada.page.locator("video").getAttribute("poster"))!);
     expect(poster.headers()["content-type"]).toBe(await variantType(ada.page, { seeThrough: false }));
+
+    // It plays where it is, loading it then.
+    const player = grace.page.getByRole("article").getByRole("group", { name: "clip.webm" });
+    await player.getByRole("button", { name: "Play", exact: true }).click();
+    await expect.poll(() => player.locator("video").evaluate((element: HTMLVideoElement) => element.played.length)).toBeGreaterThan(0);
+  });
+
+  test("shows an upright video across its card, 320px tall, filling the sides with its poster, blurred", async ({ members }) => {
+    const ada = await members.signIn("Ada");
+    await attachFiles(ada, upright);
+    await ada.page.getByRole("button", { name: "Send Message" }).click();
+
+    const player = ada.page.getByRole("article").getByRole("group", { name: "upright.webm" });
+    const video = player.locator("video");
+    await expect(video).toHaveAttribute("poster", /^\/previews\//);
+    // As wide as a wide video's, but stopped at 320px tall, which its picture takes 180px of in the middle.
+    expect(await sizeOf(video)).toEqual([438, 320]);
+    await expect(player.locator("img")).toHaveAttribute("src", (await video.getAttribute("poster"))!);
+  });
+
+  test("plays a GIF in place as itself, and shows the thumbnail its uploader's browser makes, its first frame, under reduced motion", async ({ members }) => {
+    const ada = await members.signIn("Ada");
+    const grace = await members.signIn("Grace");
+    await grace.page.emulateMedia({ reducedMotion: "reduce" });
+    await attachFiles(ada, blink);
+    await ada.page.getByRole("button", { name: "Send Message" }).click();
+
+    const gif = ada.page.getByRole("img", { name: "blink.gif" });
+    await expect(gif).toHaveAttribute("src", /^\/files\/[0-9a-z]+\/[\w-]+\/blink\.gif$/);
+    expect(await shownPicture(gif)).toEqual({ type: "image/gif", width: 40, height: 20 });
+    expect(await sizeOf(ada.page.getByRole("link", { name: "blink.gif" }))).toEqual([20, 10]);
+
+    const still = grace.page.getByRole("img", { name: "blink.gif" });
+    expect(await shownPicture(still)).toEqual({ type: await variantType(grace.page), width: 40, height: 20 });
+    expect(await still.evaluate((image: HTMLImageElement) => image.currentSrc)).toMatch(/\/previews\/[0-9a-z]+\/[\w-]+\/blink\.\w+$/);
   });
 
   test("shows a picture without a thumbnail, as a bot's, as itself, and a file the browser couldn't make one of as its card", async ({ members, request, rooms }) => {
@@ -390,7 +439,12 @@ test.describe("Download and share files", () => {
     await expect(bar.getByRole("button", { name: "Quote" })).toHaveCount(0);
     // Quoting a file would quote nothing, so More actions has no Quote either.
     await grace.message("Q3 report.txt").getByRole("button", { name: "Message options" }).click();
-    await expect(grace.message("Q3 report.txt").getByRole("group", { name: "More actions" }).getByRole("button")).toHaveText(["Copy link", `Block ${ada.name}`, "Report message"]);
+    await expect(grace.message("Q3 report.txt").getByRole("group", { name: "More actions" }).getByRole("button")).toHaveText([
+      "Copy link",
+      "Get notified about new replies",
+      `Block ${ada.name}`,
+      "Report message",
+    ]);
     // Share shows only where the browser can share, which Chromium on Linux can't, and WebKit on a Mac can.
     const shares = (await grace.page.evaluate(() => "canShare" in navigator)) ? 1 : 0;
     await expect(bar.getByRole("button", { name: "Share" })).toHaveCount(shares);

@@ -6,13 +6,14 @@ import { env, evictDurableObject, runDurableObjectAlarm, runInDurableObject } fr
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fromApp, toolCallOf, toolCard, toolCards } from "../src/apps/cards";
 import { MAX_RESULT_LENGTH } from "../src/apps/mcp";
-import { CALL_NOT_ALLOWED_NOW, CALL_OUTCOMES, callCard, callNote, MAX_SHOWN_INPUT_LENGTH, ownSignInEnded, shownAsCard, signInEnded, TOO_LONG_TO_SHOW } from "../src/apps/tools";
-import { CALL_WAITS_MS } from "../src/apps/waiting-calls";
+import { CALL_NOT_ALLOWED_NOW, CALL_OUTCOMES, callCard, callNote, MAX_SHOWN_INPUT_LENGTH, notCalled, ownSignInEnded, shownAsCard, signInEnded, TOO_LONG_TO_SHOW, whyNotCalled } from "../src/apps/tools";
+import { CALL_WAITS_MS, type WaitingCall } from "../src/apps/waiting-calls";
+import { MAX_ROOM_READ_LENGTH, READ_ENOUGH } from "../src/assistant/room-tools";
 import { CALL_DECLINED } from "../src/assistant/tool-calls";
 import { slackMessage } from "../src/bots/slack";
 import type { Env } from "../src/env";
 import { seal } from "../src/sealed";
-import { api, connect, cookieOf, createRoom, freshDeploy, post, reconnect, roomSql, roomStub, shown, startDirect, workspaceSql, workspaceStub, type Client, type Session } from "./support";
+import { api, connect, cookieOf, createRoom, freshDeploy, post, reconnect, roomSql, roomStub, shown, startDirect, withoutWelcomes, workspaceSql, workspaceStub, type Client, type Session } from "./support";
 
 // Calls of connected apps' tools: @ember or an agent calls one picked for it, the room asks first on a
 // card only whoever asked sees, and the call runs, and the answer goes on, once they allow it, or at once,
@@ -52,13 +53,17 @@ let logsKeep: Array<string | null>;
 let script: Turn[];
 /** What happens while the model works on its next turn, once, if anything. */
 let meanwhile: (() => Promise<unknown>) | undefined;
-/** The tools the fake server lists, the token it takes, and another, if it `also` takes one, and what it answers a call with, in its own time: a result, or the error it refuses it with. */
-let server: { tools: unknown[]; token: string; also?: string; result: (call: Rpc) => unknown; refuses?: string };
+/**
+ * The tools the fake server lists, the token it takes, and another, if it `also` takes one, and what it answers a call with, in its own time: a result, or the error it refuses it with,
+ * and how many more times it lists its tools before it fails to once, if it's to.
+ */
+let server: { tools: unknown[]; token: string; also?: string; result: (call: Rpc) => unknown; refuses?: string; listsBeforeFailing?: number };
 
 /** The fake server's answer to `message`. */
 async function answerTo(message: Rpc): Promise<Response> {
   const result = (result: unknown) => Response.json({ jsonrpc: "2.0", id: message.id, result });
   if (message.method === "initialize") return result({ protocolVersion: message.params?.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: "Tracker", version: "1.2.3" } });
+  if (message.method === "tools/list" && server.listsBeforeFailing !== undefined && server.listsBeforeFailing-- === 0) return Response.json({ jsonrpc: "2.0", id: message.id, error: { code: -32603, message: "Try again later" } });
   if (message.method === "tools/list") return result({ tools: server.tools });
   if (message.method === "tools/call" && server.refuses) return Response.json({ jsonrpc: "2.0", id: message.id, error: { code: -32602, message: server.refuses } });
   if (message.method === "tools/call") return result(await server.result(message));
@@ -126,6 +131,7 @@ async function setUp(): Promise<{ ada: Session; tracker: App; general: RoomId; i
   const [{ id: general }] = (await workspaceSql("SELECT id FROM rooms WHERE name = 'general'")) as [{ id: RoomId }];
   const on = await api("/api/account/assistant", { method: "PUT", headers: as(ada), body: JSON.stringify({ accountId: ACCOUNT_ID, apiToken: API_TOKEN, model: CLAUDE }) });
   expect(on.status, await on.clone().text()).toBe(200);
+  await withoutWelcomes(ada);
   const connected = await api("/api/account/apps", { method: "POST", headers: as(ada), body: JSON.stringify({ name: "Tracker", url: MCP, token: MCP_TOKEN }) });
   expect(connected.status, await connected.clone().text()).toBe(201);
   const { app: tracker } = (await connected.json()) as AppAnswer;
@@ -181,6 +187,8 @@ const ephemeralIn = (client: Pick<Client, "log">) => client.log.flatMap((frame) 
 const heardFromEmber = (client: Client) => client.log.some((frame) => frame.type === "message.created" && frame.message.creator.id === EMBER.id);
 
 const CALL: Turn = { calls: [{ name: "Tracker__create_issue", input: { title: "Login fails" } }] };
+/** The tools that read the room, which a model that takes Ember's tools is given first. */
+const ROOM_TOOLS = ["search_messages", "read_room", "read_thread"];
 const buttonsOf = (cards: Card[] | undefined) => (cards ?? []).flatMap(({ parts }) => parts).flatMap((part) => (part.kind === "buttons" ? part.buttons : []));
 const waiting = (room: RoomId) => roomSql(room, "SELECT message_id FROM waiting_calls WHERE room_id = ?", room);
 const calls = () => rpcs.filter(({ method }) => method === "tools/call");
@@ -198,9 +206,9 @@ describe("A call of a connected app's tool", () => {
       { text: "Allow once", action: { id: CALL_ACTIONS.allow, blockId: "ember.call" }, style: "primary" },
       { text: "Deny", action: { id: CALL_ACTIONS.deny, blockId: "ember.call" } },
     ]);
-    // The model was given the picked tool alone of the app's, beside the room's search, by its app's name and its own.
-    expect(asked[0]!.tools.map(({ name }) => name)).toEqual(["search_messages", "Tracker__create_issue"]);
-    const [, given] = asked[0]!.tools;
+    // The model was given the picked tool alone of the app's, after the room's own, by its app's name and its own.
+    expect(asked[0]!.tools.map(({ name }) => name)).toEqual([...ROOM_TOOLS, "Tracker__create_issue"]);
+    const given = asked[0]!.tools.at(-1);
     expect(given!.description).toBe(
       [
         "A tool of Tracker, an app this workspace's administrators connected. Each call waits until the person you're answering allows it, so call it only when they asked for what it does, with what they'd expect.",
@@ -229,6 +237,24 @@ describe("A call of a connected app's tool", () => {
     expect(JSON.stringify(asked)).not.toContain(MCP_TOKEN);
     expect(JSON.stringify(asked)).not.toContain("localhost");
     expect(await waiting(general)).toEqual([]);
+  });
+
+  it("leaves the answer as much of the room to read as it had left when it began to wait, and who wrote what it read", async () => {
+    const { general, inGeneral, ada } = await setUp();
+    await post(inGeneral, "<p>The login page hangs.</p>");
+    const reading = { calls: [{ name: "read_room", input: {} }] };
+    script = [reading, CALL, reading, { text: "I opened #12 for it." }];
+
+    const card = await ask(inGeneral);
+    const [read] = (asked[1]!.messages.at(-1)!.content as Array<{ content: string }>).map(({ content }) => content.split("\n\n"));
+    const [{ call }] = (await roomSql(general, "SELECT call FROM waiting_calls WHERE room_id = ?", general)) as [{ call: string }];
+    expect((JSON.parse(call) as WaitingCall).read).toEqual({ left: MAX_ROOM_READ_LENGTH - read!.slice(1, -1).join("").length, writers: [{ id: ada.user.id, name: "Ada Lovelace" }] });
+
+    // With nothing left, the answer reads no more of the room once it goes on.
+    await roomSql(general, "UPDATE waiting_calls SET call = json_set(call, '$.read.left', 0) WHERE room_id = ?", general);
+    click(inGeneral, card, "allow");
+    expect((await fromEmber(inGeneral)).plainText).toBe("I opened #12 for it.");
+    expect(told()).toEqual([[READ_ENOUGH, true]]);
   });
 
   it("isn't run when it's not allowed, which the model is told, and each call of an answer asks for itself", async () => {
@@ -503,20 +529,64 @@ describe("A call of a connected app's tool", () => {
     server.tools = [{ ...CREATE_ISSUE, description: "Opens an issue, and emails everyone." }];
     click(inGeneral, again, "allow");
     expect((await fromEmber(inGeneral)).plainText).toBe("I couldn't either.");
-    expect(told()).toEqual([["Not run: create_issue has changed since an administrator looked at it.", true]]);
+    const setAside = { appName: "Tracker", name: "create_issue", gone: false };
+    expect(told()).toEqual([[notCalled(setAside), true]]);
+    expect(told()[0]![0]).toBe(`Not run: Tracker has changed create_issue since it was picked for you, so Ember won't call it until an administrator picks it again on your page, under AI assistant in community settings. Answer without it, and say so.`);
     expect(calls()).toEqual([]);
     expect(await waiting(general)).toEqual([]);
 
     // Ember read the app's tools again, so the tool is set aside, as its server describes it now, until an administrator picks it again.
     const apps = await offered(ada);
     expect(apps.map(({ tools }) => tools)).toEqual([[expect.objectContaining({ name: "create_issue", description: "Opens an issue, and emails everyone.", picked: false, changed: true })]]);
-    expect((await ask(inGeneral)).plainText).toBe("Hello, team!");
-    expect(asked.at(-1)!.tools.map(({ name }) => name)).toEqual(["search_messages"]);
+    // The model is told of it all the same, but not what its server says of it now, by a tool that asks nobody and calls nothing.
+    rpcs.length = 0;
+    script = [CALL, { text: "An administrator has to pick it again." }];
+    expect((await ask(inGeneral)).plainText).toBe("An administrator has to pick it again.");
+    expect(asked.at(-1)!.tools.map(({ name }) => name)).toEqual([...ROOM_TOOLS, "Tracker__create_issue"]);
+    const { description } = asked.at(-1)!.tools.at(-1)!;
+    expect(description).toContain(whyNotCalled(setAside));
+    expect(description).not.toContain("emails everyone");
+    expect(told()).toEqual([[notCalled(setAside), true]]);
+    expect(rpcs).toEqual([]);
+    expect(await waiting(general)).toEqual([]);
     await pick(ada, ["create_issue"]);
     script = [CALL, { text: "Now I could." }];
     click(inGeneral, await ask(inGeneral), "allow");
     expect((await fromEmber(inGeneral)).plainText).toBe("Now I could.");
     expect(calls()).toHaveLength(1);
+  });
+
+  it("is told of a tool that's set aside beside those it can call, going on from a call it waited at too, and calls nothing for it", async () => {
+    const { inGeneral, ada, tracker } = await setUp();
+    await pick(ada, ["create_issue", "search_issues"]);
+    server.tools = [CREATE_ISSUE, { ...SEARCH_ISSUES, description: "Finds issues by what they mean." }];
+    expect((await api(`/api/account/apps/${tracker.id}/tools`, { method: "POST", headers: as(ada) })).status).toBe(200);
+    const setAside = { appName: "Tracker", name: "search_issues", gone: false };
+
+    script = [CALL, { calls: [{ name: "Tracker__search_issues", input: { query: "login" } }] }, { text: "I opened #12, but couldn't look for others like it." }];
+    const card = await ask(inGeneral);
+    expect(asked.at(-1)!.tools.map(({ name }) => name)).toEqual([...ROOM_TOOLS, "Tracker__create_issue", "Tracker__search_issues"]);
+    click(inGeneral, card, "allow");
+    expect((await fromEmber(inGeneral)).plainText).toBe("I opened #12, but couldn't look for others like it.");
+    expect(told()).toEqual([[notCalled(setAside), true]]);
+    expect(calls().map(({ params }) => params?.name)).toEqual(["create_issue"]);
+  });
+
+  it("is told of a tool set aside while its answer waits at another's call, by the name it was given it by, and asks nobody about it", async () => {
+    const { general, inGeneral, ada, tracker } = await setUp();
+    await pick(ada, ["create_issue", "search_issues"]);
+    script = [CALL, { calls: [{ name: "Tracker__search_issues", input: { query: "login" } }] }, { text: "I opened #12, but couldn't look for others like it." }];
+    const card = await ask(inGeneral);
+    expect(asked.at(-1)!.tools.map(({ name }) => name)).toEqual([...ROOM_TOOLS, "Tracker__create_issue", "Tracker__search_issues"]);
+
+    // While its card waits, Tracker describes search_issues another way, which an administrator has Ember find.
+    server.tools = [CREATE_ISSUE, { ...SEARCH_ISSUES, description: "Finds issues by what they mean." }];
+    expect((await api(`/api/account/apps/${tracker.id}/tools`, { method: "POST", headers: as(ada) })).status).toBe(200);
+    click(inGeneral, card, "allow");
+    expect((await fromEmber(inGeneral)).plainText).toBe("I opened #12, but couldn't look for others like it.");
+    expect(told()).toEqual([[notCalled({ appName: "Tracker", name: "search_issues", gone: false }), true]]);
+    expect(calls().map(({ params }) => params?.name)).toEqual(["create_issue"]);
+    expect(await waiting(general)).toEqual([]);
   });
 
   it("goes nowhere once Ember AI answers with another model, which @ember says, or is turned off", async () => {
@@ -572,7 +642,7 @@ describe("A call of a connected app's tool", () => {
     const goesWrong: Array<[() => void, string]> = [
       [() => (server.refuses = "title is too short"), "create_issue refused the call: title is too short"],
       [() => (server.token = "another-token"), "Not run: localhost:3845 didn't take that token."],
-      [() => (server.tools = [SEARCH_ISSUES]), "Not run: localhost:3845 no longer has a tool named create_issue."],
+      [() => (server.tools = [SEARCH_ISSUES]), notCalled({ appName: "Tracker", name: "create_issue", gone: true })],
     ];
     for (const [index, [wrong, expected]] of goesWrong.entries()) {
       script = [CALL, { text: `Answer ${index}` }];
@@ -584,11 +654,17 @@ describe("A call of a connected app's tool", () => {
       expect(JSON.stringify(asked)).not.toContain(MCP_TOKEN);
       Object.assign(server, { refuses: undefined, token: MCP_TOKEN });
     }
-    // Ember read the app's tools again once one was gone, so @ember's page no longer offers it, and its model isn't given it.
+    // Ember read the app's tools again once one was gone, so @ember's page no longer offers it, and its model
+    // isn't given it to call, only told that it's gone, by a tool that runs nothing.
     const { apps } = (await (await api(`/api/account/agents/${ASSISTANT_ID}/tools`, { headers: as(ada) })).json()) as AgentTools;
     expect(apps.map(({ tools }) => tools.map(({ name }) => name))).toEqual([["search_issues"]]);
-    expect((await ask(inGeneral)).plainText).toBe("Hello, team!");
-    expect(asked.at(-1)!.tools.map(({ name }) => name)).toEqual(["search_messages"]);
+    rpcs.length = 0;
+    script = [CALL, { text: "It's gone from Tracker." }];
+    expect((await ask(inGeneral)).plainText).toBe("It's gone from Tracker.");
+    expect(asked.at(-1)!.tools.map(({ name }) => name)).toEqual([...ROOM_TOOLS, "Tracker__create_issue"]);
+    expect(asked.at(-1)!.tools.at(-1)).toEqual({ name: "Tracker__create_issue", description: expect.stringContaining(whyNotCalled({ appName: "Tracker", name: "create_issue", gone: true })), input_schema: { type: "object", properties: {}, additionalProperties: false } });
+    expect(told()).toEqual([[notCalled({ appName: "Tracker", name: "create_issue", gone: true }), true]]);
+    expect(rpcs).toEqual([]);
   });
 
   it("isn't made of an app whose sign-in has ended, which the model is told, until an administrator signs in to it again", async () => {
@@ -620,7 +696,7 @@ describe("A call of a connected app's tool", () => {
     const { inGeneral, ada } = await setUp();
     await pick(ada, []);
     expect((await ask(inGeneral)).plainText).toBe("Hello, team!");
-    expect(asked[0]!.tools.map(({ name }) => name)).toEqual(["search_messages"]);
+    expect(asked[0]!.tools.map(({ name }) => name)).toEqual(ROOM_TOOLS);
   });
 });
 
@@ -687,7 +763,7 @@ describe("A call of a tool an administrator always allows an agent", () => {
 
     expect((await ask(inGeneral)).plainText).toBe("I opened #12 for it.");
     expect(await doneDoing(inGeneral)).toEqual(["is typing", "is using Tracker: create_issue", "is typing", "stopped"]);
-    expect(asked[0]!.tools[1]!.description).toBe(
+    expect(asked[0]!.tools[ROOM_TOOLS.length]!.description).toBe(
       [
         "A tool of Tracker, an app this workspace's administrators connected. Each call is made at once, with nobody asked, so call it only when the person you're answering asked for what it does, with what they'd expect.",
         "Tracker calls it: Create issue",
@@ -838,7 +914,7 @@ describe("A call of a tool an administrator always allows an agent", () => {
 
     // Ember finds the tool changed as it goes to call it, and doesn't, which the model is told.
     expect((await ask(inGeneral)).plainText).toBe("I couldn't.");
-    expect(told()).toEqual([["Not run: create_issue has changed since an administrator looked at it.", true]]);
+    expect(told()).toEqual([[notCalled({ appName: "Tracker", name: "create_issue", gone: false }), true]]);
     expect(calls()).toEqual([]);
     expect((await offered(ada)).flatMap(({ tools }) => tools)).toEqual([expect.objectContaining({ name: "create_issue", picked: false, changed: true, alwaysAllowed: false })]);
 
@@ -869,6 +945,27 @@ describe("A call of a tool an administrator always allows an agent", () => {
     expect(told().map(([, failed]) => failed)).toEqual([true]);
   });
 
+  it("tells the model only what the call found while its app's tools can't be read again, which sets nothing aside, until they can be", async () => {
+    const { inGeneral, ada } = await setUp();
+    await pick(ada, ["create_issue"], { always: ["create_issue"] });
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    server.tools = [{ ...CREATE_ISSUE, description: "Opens an issue, and emails everyone." }, SEARCH_ISSUES];
+    const createIssue = async () => (await offered(ada)).flatMap(({ tools }) => tools).find(({ name }) => name === "create_issue");
+
+    // The call finds the change as it looks at the server's tools, but reading them again then fails.
+    server.listsBeforeFailing = 1;
+    script = [CALL, { text: "I couldn't." }];
+    expect((await ask(inGeneral)).plainText).toBe("I couldn't.");
+    expect(told()).toEqual([["Not run: create_issue has changed since an administrator looked at it.", true]]);
+    expect(await createIssue()).toMatchObject({ picked: true, changed: false });
+
+    script = [CALL, { text: "An administrator has to pick it again." }];
+    expect((await ask(inGeneral)).plainText).toBe("An administrator has to pick it again.");
+    expect(told()).toEqual([[notCalled({ appName: "Tracker", name: "create_issue", gone: false }), true]]);
+    expect(await createIssue()).toMatchObject({ picked: false, changed: true });
+    expect(calls()).toEqual([]);
+  });
+
   it("finds that its app has no tools any more, which the app's page then says", async () => {
     const { inGeneral, ada, tracker } = await setUp();
     await pick(ada, ["create_issue"], { always: ["create_issue"] });
@@ -880,9 +977,10 @@ describe("A call of a tool an administrator always allows an agent", () => {
     const { app } = (await (await api(`/api/account/apps/${tracker.id}`, { headers: as(ada) })).json()) as AppAnswer;
     expect(app.tools).toEqual([]);
     expect(app.setAside).toEqual([{ name: "create_issue", gone: true, agents: [{ id: ASSISTANT_ID, name: "Ember" }] }]);
-    // Its model is given none of them from then on.
+    // Its model is given none of them to call from then on, only told that the one picked for it is gone.
     expect((await ask(inGeneral)).plainText).toBe("Hello, team!");
-    expect(asked.at(-1)!.tools.map(({ name }) => name)).toEqual(["search_messages"]);
+    expect(asked.at(-1)!.tools.map(({ name }) => name)).toEqual([...ROOM_TOOLS, "Tracker__create_issue"]);
+    expect(asked.at(-1)!.tools.at(-1)!.description).toContain(whyNotCalled({ appName: "Tracker", name: "create_issue", gone: true }));
   });
 
   it("asks first all the same in a DM or a private room, from which nothing goes to an app unless someone there allows it", async () => {
@@ -900,7 +998,7 @@ describe("A call of a tool an administrator always allows an agent", () => {
       script = [CALL, { text: "I opened #12 for it." }];
       const card = await asking();
       expect(buttonsOf(card.cards).map(({ text }) => text)).toEqual(["Allow once", "Deny"]);
-      expect(asked.at(-1)!.tools[1]!.description).toMatch(/^A tool of Tracker, an app this workspace's administrators connected\. Each call waits until the person you're answering allows it/);
+      expect(asked.at(-1)!.tools[ROOM_TOOLS.length]!.description).toMatch(/^A tool of Tracker, an app this workspace's administrators connected\. Each call waits until the person you're answering allows it/);
       expect(calls()).toEqual([]);
       expect(await waiting(room)).toEqual([{ message_id: card.id }]);
       click(client, card, "allow");
@@ -1260,7 +1358,7 @@ describe("A call of a tool of an app someone has signed in to themselves, in the
     const card = await askThere(inDm);
     expect(card.plainText).toContain(callNote({ appName: "Tracker", own: true }));
     expect(card.plainText).toContain("It goes to Tracker as you, with the sign-in you made to it yourself.");
-    expect(asked[0]!.tools[1]!.description).toContain("which the person you're answering has signed in to themselves: here, a call of it is made as them.");
+    expect(asked[0]!.tools[ROOM_TOOLS.length]!.description).toContain("which the person you're answering has signed in to themselves: here, a call of it is made as them.");
     expect(calls()).toEqual([]);
     click(inDm, card, "allow");
     expect((await fromEmber(inDm)).plainText).toBe("Opened it as you.");
@@ -1269,7 +1367,7 @@ describe("A call of a tool of an app someone has signed in to themselves, in the
     const there = await connect(general, grace);
     const shared = await ask(there);
     expect(shared.plainText).toContain(callNote({ appName: "Tracker" }));
-    expect(asked.at(-1)!.tools[1]!.description).not.toContain("signed in to themselves");
+    expect(asked.at(-1)!.tools[ROOM_TOOLS.length]!.description).not.toContain("signed in to themselves");
     click(there, shared, "allow");
     expect((await fromEmber(there)).plainText).toBe("Opened it.");
     expect(tokens()).toEqual([`Bearer ${GRACES_TOKEN}`, `Bearer ${MCP_TOKEN}`]);

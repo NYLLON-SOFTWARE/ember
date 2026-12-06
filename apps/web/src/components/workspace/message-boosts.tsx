@@ -1,17 +1,60 @@
-import { useContext, useId, useImperativeHandle, useLayoutEffect, useRef, useState, type Ref } from "react";
+import { useEffect, useId, useImperativeHandle, useLayoutEffect, useRef, useState, type MouseEvent, type PointerEvent, type Ref } from "react";
 import { MAX_BOOST_LENGTH, type Boost, type Me, type Message } from "@ember/protocol";
 import { isAllEmoji } from "@ember/richtext/dom";
-import { ArrowUp, Emoji, Minus, Xmark } from "@/components/icons/iconoir";
+import { ArrowUp, Emoji, Xmark } from "@/components/icons/iconoir";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useNameOf } from "@/hooks/use-directory";
-import { RefusedUnboosts, RoomConnection } from "@/hooks/use-room";
 import { useScrollIntoView } from "@/hooks/use-scroll-into-view";
 import { pressedAlone } from "@/lib/keyboard";
 import { cn } from "@/lib/utils";
 import type { MessageActions } from "./message-item";
-import { AvatarLink, UserAvatar } from "./user-avatar";
+import { UserAvatar } from "./user-avatar";
 
 /** A custom reaction starts with something other than a space. */
 const CUSTOM_REACTION = String.raw`\S+.*`;
+
+/** One reaction and everyone who added it, oldest first. */
+export interface BoostGroup {
+  content: string;
+  boosts: Boost[];
+}
+
+/**
+ * A message's boosts gathered by what they say, in the order each was first added, so everyone who added
+ * the same reaction shares one chip, as Slack shows them. A bot can add the same one more than once.
+ */
+export function groupBoosts(boosts: readonly Boost[]): BoostGroup[] {
+  const groups = new Map<string, BoostGroup>();
+  for (const boost of boosts) {
+    const group = groups.get(boost.content);
+    if (group) group.boosts.push(boost);
+    else groups.set(boost.content, { content: boost.content, boosts: [boost] });
+  }
+  return [...groups.values()];
+}
+
+const namesOf = new Intl.ListFormat("en-US", { type: "conjunction" });
+
+/** The most people a reaction's tooltip names: past that, it names ten and counts the others. */
+const MOST_NAMED = 11;
+
+/**
+ * Who added a reaction, as its tooltip names them: everyone, or once there are more than eleven, the
+ * first ten and how many others, so it never says "1 others".
+ */
+export function whoReacted(names: readonly string[]): string {
+  const named = names.length > MOST_NAMED ? [...names.slice(0, MOST_NAMED - 1), `${names.length - MOST_NAMED + 1} others`] : names;
+  return namesOf.format(named);
+}
+
+/** How long a mouse rests on a reaction before its tooltip shows who added it, so one passing over a row of them doesn't flash each. */
+const WHO_DELAY_MS = 300;
+
+/** How long a finger holds a reaction before its tooltip shows who added it, as Slack's apps show them. */
+export const HOLD_MS = 500;
+
+/** How far a finger can drift while it holds a reaction before the hold is taken for a scroll. */
+const STILL_PX = 8;
 
 interface Props {
   message: Message;
@@ -27,19 +70,16 @@ interface Props {
   onAddBoost: (button: HTMLButtonElement) => void;
   /** Closes the Custom reaction form. */
   onCloseCustom: () => void;
-  /** Hands focus to the message's Message options, as a reaction sent or deleted here does. */
+  /** Hands focus to the message's Message options, as a reaction sent or taken back here does. */
   returnFocus: () => void;
 }
 
 /**
- * The reactions under a message (Campfire's boosts.css): a pill for each, oldest first, then Add a
+ * The reactions under a message: a chip for each reaction, in the order each was first added, then Add a
  * boost, which opens the message's bar with More reactions showing, or the Custom reaction form that New
  * boost opens in its place. Add a boost shows once the message has a reaction, as messages.css shows it.
  */
 export function MessageBoosts({ message, me, threaded, actions, customizing, customField, onAddBoost, onCloseCustom, returnFocus }: Props) {
-  const hint = useId();
-  const deletable = (boost: Boost) => actions !== null && boost.booster.id === me.id;
-
   // The form closes once its reaction is sent, and stays, keeping what's written, when it can't be.
   const add = (content: string) => {
     if (!actions?.boost(message.id, content)) return;
@@ -52,10 +92,13 @@ export function MessageBoosts({ message, me, threaded, actions, customizing, cus
     returnFocus();
   };
 
-  // Focus would go with the reaction, so it goes to Message options, as it does once you react from the bar.
-  const remove = (boost: Boost) => {
-    const sent = actions!.unboost(boost.id);
-    if (sent) returnFocus();
+  // A tap adds the reaction, or takes back yours, each copy a quick double tap may have stored. Where the chip
+  // goes with them, focus goes to Message options, as it would with the chip.
+  const toggle = ({ content, boosts }: BoostGroup) => {
+    const mine = boosts.filter((boost) => boost.booster.id === me.id);
+    if (mine.length === 0) return actions!.boost(message.id, content);
+    const sent = mine.map((boost) => actions!.unboost(boost.id)).every(Boolean);
+    if (sent && mine.length === boosts.length) returnFocus();
     return sent;
   };
 
@@ -71,26 +114,27 @@ export function MessageBoosts({ message, me, threaded, actions, customizing, cus
       )}
     >
       <ul aria-label="Reactions" className="flex flex-wrap gap-x-[0.4ch] empty:hidden">
-        {message.boosts.map((boost) => (
-          <BoostPill key={boost.id} boost={boost} hint={hint} onDelete={deletable(boost) ? () => remove(boost) : null} />
+        {groupBoosts(message.boosts).map((group) => (
+          <BoostChip key={group.content} group={group} me={me} onToggle={actions && (() => toggle(group))} />
         ))}
       </ul>
-      {message.boosts.some(deletable) && (
-        <span id={hint} hidden>
-          Press enter to delete this boost
-        </span>
-      )}
       {customizing ? (
         <CustomReaction me={me} fieldRef={customField} onAdd={add} onCancel={cancel} />
       ) : (
         actions &&
         message.boosts.length > 0 && (
-          <button
-            type="button"
-            className="mt-1 grid size-9 shrink-0 cursor-pointer place-items-center rounded-full border bg-background text-[0.66em] text-foreground touch:size-11 hover:not-active:border-muted-foreground"
-            onClick={(event) => onAddBoost(event.currentTarget)}
-          >
-            <Emoji className="h-5 w-[1.3em]" />
+          // A pill the size of the reactions beside it, as Slack's Add reaction is, in a button that takes a
+          // finger's taps 44px across on touch screens. Its hit area can't spread past the pill instead, as the
+          // next message would cover it.
+          <button type="button" className="group/boost mt-1 grid shrink-0 cursor-pointer place-items-center rounded-full touch:size-11" onClick={(event) => onAddBoost(event.currentTarget)}>
+            <span
+              className={cn(
+                "grid h-6 w-[34px] place-items-center rounded-full border border-transparent bg-hover text-muted-foreground touch:h-8 touch:w-11",
+                "group-hover/boost:not-group-active/boost:border-muted-foreground group-hover/boost:not-group-active/boost:bg-background group-hover/boost:not-group-active/boost:text-foreground",
+              )}
+            >
+              <Emoji className="size-[18px]" />
+            </span>
             <span className="sr-only">Add a boost</span>
           </button>
         )
@@ -100,79 +144,114 @@ export function MessageBoosts({ message, me, threaded, actions, customizing, cus
 }
 
 /**
- * One reaction: its booster's avatar, named "<name> boosted <content>", then the content, larger when
- * it's all emoji. Clicking your own, or pressing Enter on it, reveals Delete this boost and focuses it,
- * as boost_delete_controller.js does, and Delete shrinks it away while it goes. Other people's do
- * nothing.
+ * One reaction, as Slack shows it: the reaction, larger when it's all emoji, and how many people added it.
+ * The whole chip is one button, so a fingertip can't miss it: it adds the reaction for you, or takes yours
+ * back once you've added it, which the chip marks in blue. Who added it is in its name, and in a tooltip as a
+ * mouse rests on it or a finger holds it. Where nothing can be done to the message, the chip only shows.
  */
-function BoostPill({ boost, hint, onDelete }: { boost: Boost; hint: string; onDelete: (() => boolean) | null }) {
+function BoostChip({ group, me, onToggle }: { group: BoostGroup; me: Me; onToggle: (() => boolean) | null }) {
   const nameOf = useNameOf();
-  const [expanded, setExpanded] = useState(false);
-  // The connection the deletion went on, and the room's refusals to delete a reaction by then. The reaction
-  // comes back if the page reconnects before it goes, since the deletion may have been lost with the
-  // connection it went on, or if the room refuses to delete one, since it doesn't say which.
-  const connection = useContext(RoomConnection);
-  const refusals = useContext(RefusedUnboosts);
-  const [deletedAt, setDeletedAt] = useState<{ connection: number; refusals: number } | null>(null);
-  const deleting = deletedAt?.connection === connection && deletedAt.refusals === refusals;
-  const remove = useRef<HTMLButtonElement>(null);
-  const content = cn("min-w-0 leading-normal", isAllEmoji(boost.content) ? "text-base" : "text-[0.8rem]");
-
-  useLayoutEffect(() => {
-    if (expanded) remove.current?.focus();
-  }, [expanded]);
-
-  const reveal = onDelete && expanded;
+  const [showingWho, setShowingWho] = useState(false);
+  const hold = useHold(() => setShowingWho(true));
+  const mine = group.boosts.some((boost) => boost.booster.id === me.id);
+  // Each booster once, though a bot may have added the reaction more than once.
+  const boosters = [...new Map(group.boosts.map((boost) => [boost.booster.id, boost.booster])).values()];
+  const names = boosters.map((booster) => (booster.id === me.id ? "you" : nameOf(booster)));
+  const label = `${group.content}, ${boosters.length === 1 ? "1 reaction" : `${boosters.length} reactions`}: ${namesOf.format(names)}`;
+  // The tooltip's sentence starts with "You" where you added it first.
+  const who = whoReacted(boosters[0]!.id === me.id ? ["You", ...names.slice(1)] : names);
+  const emoji = isAllEmoji(group.content);
 
   return (
-    <li
-      className={cn(
-        "relative mt-1 flex max-w-full items-center gap-x-[0.4ch] rounded-[4rem] border bg-background pt-[0.1em] pb-[0.1em] pl-[0.1em] hover:not-active:border-muted-foreground",
-        // The pill keeps the gap before its Delete button while that's hidden.
-        reveal ? "pr-[0.2em]" : "pr-[calc(0.2em+0.4ch)]",
-        deleting && "pointer-events-none animate-scale-fade-out motion-reduce:animate-none motion-reduce:opacity-0",
-      )}
-    >
-      {/*
-       * 2.2ch of the medium weight of the avatar button, over the button that takes the rest of the
-       * pill's clicks. A pill has no room for two targets a fingertip can find, so on touch screens your own
-       * is all that button.
-       */}
-      <AvatarLink
-        user={boost.booster}
-        reach="dense"
-        label={`${nameOf(boost.booster)} boosted ${boost.content}`}
-        className={cn("z-[1] size-[2.2ch] font-medium", onDelete && "touch:pointer-events-none")}
-      />
-      {onDelete ? (
-        <button
-          type="button"
-          aria-expanded={expanded}
-          aria-describedby={hint}
-          // The whole pill takes the click, so a fingertip can find it.
-          className={cn(content, "cursor-pointer after:absolute after:-inset-px after:rounded-[4rem]")}
-          onClick={() => setExpanded((shown) => !shown)}
-        >
-          {boost.content}
-        </button>
-      ) : (
-        <span className={content}>{boost.content}</span>
-      )}
-      {reveal && (
-        <button
-          ref={remove}
-          type="button"
-          className="relative ml-auto grid size-9 shrink-0 cursor-pointer place-items-center rounded-full border border-transparent bg-negative-button text-[0.55rem] text-white touch:size-11 hover:not-active:brightness-70"
-          onClick={() => {
-            if (onDelete()) setDeletedAt({ connection, refusals });
-          }}
-        >
-          <Minus className="h-5 w-[1.3em]" />
-          <span className="sr-only">Delete this boost</span>
-        </button>
-      )}
+    <li className="mt-1 flex max-w-full">
+      <Tooltip open={showingWho} onOpenChange={setShowingWho} delayDuration={WHO_DELAY_MS} disableHoverableContent>
+        {/* Focus doesn't open it, so a chip that focus comes back to isn't left with it showing. */}
+        <TooltipTrigger asChild onFocus={(event) => event.preventDefault()}>
+          <button
+            type="button"
+            aria-label={label}
+            aria-pressed={onToggle ? mine : undefined}
+            // Still focusable where nothing can be done, so who reacted can be read there too.
+            aria-disabled={!onToggle || undefined}
+            {...hold.handlers}
+            onClick={(event) => {
+              // Where a phone ends a hold with a click, it leaves the reaction be, and the tooltip showing.
+              if (hold.endedBy(event)) {
+                event.preventDefault();
+                return;
+              }
+              onToggle?.();
+            }}
+            className={cn(
+              "flex h-6 max-w-full cursor-pointer items-center gap-1 rounded-full border border-transparent bg-hover px-2 select-none [-webkit-touch-callout:none] aria-disabled:cursor-default touch:h-8 touch:px-2.5",
+              "not-aria-disabled:hover:not-active:border-muted-foreground not-aria-disabled:hover:not-active:bg-background focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-foreground",
+              mine && "border-link bg-reacted not-aria-disabled:hover:not-active:border-link not-aria-disabled:hover:not-active:bg-reacted",
+            )}
+          >
+            <span aria-hidden="true" className={cn("min-w-0", emoji ? "text-base leading-none touch:text-lg" : "text-[0.8rem] leading-4 touch:text-sm")}>
+              {group.content}
+            </span>
+            <span aria-hidden="true" className={cn("text-xs leading-4 text-message-muted tabular-nums touch:text-[13px]", mine && "font-bold text-link")}>
+              {boosters.length}
+            </span>
+          </button>
+        </TooltipTrigger>
+        <TooltipContent className="flex max-w-60 flex-col items-center gap-1.5 py-2 text-center">
+          <span aria-hidden="true" className={cn("grid min-w-11 place-items-center rounded-md bg-background px-2 text-foreground", emoji ? "h-11 text-[1.75rem] leading-none" : "py-1 text-sm")}>
+            {group.content}
+          </span>
+          <span>
+            <strong className="font-semibold">{who}</strong> reacted with {group.content}
+          </span>
+        </TooltipContent>
+      </Tooltip>
     </li>
   );
+}
+
+/**
+ * Opens a tooltip as a finger holds its button still, as one resting under a mouse does, which a tooltip
+ * can't on its own on a touch screen. `endedBy` says whether a click is the one a phone may end a hold
+ * with: a pointer's, after a hold, and never the keyboard's, whose detail is 0, since a phone that ends a
+ * hold with no click leaves it noted until the next press.
+ */
+function useHold(onHold: () => void) {
+  const press = useRef<{ x: number; y: number; timer: ReturnType<typeof setTimeout> } | null>(null);
+  const held = useRef(false);
+  const letGo = () => {
+    clearTimeout(press.current?.timer);
+    press.current = null;
+  };
+  useEffect(() => letGo, []);
+
+  const handlers = {
+    onPointerDown: (event: PointerEvent) => {
+      held.current = false;
+      letGo();
+      if (event.pointerType !== "touch") return;
+      const timer = setTimeout(() => {
+        press.current = null;
+        held.current = true;
+        onHold();
+      }, HOLD_MS);
+      press.current = { x: event.clientX, y: event.clientY, timer };
+    },
+    onPointerMove: (event: PointerEvent) => {
+      const pressed = press.current;
+      if (pressed && Math.hypot(event.clientX - pressed.x, event.clientY - pressed.y) > STILL_PX) letGo();
+    },
+    onPointerUp: letGo,
+    onPointerCancel: letGo,
+    // A finger leaves the button as it lifts, which would close the tooltip its hold opened.
+    onPointerLeave: (event: PointerEvent) => {
+      if (event.pointerType === "touch") event.preventDefault();
+    },
+    // A phone would otherwise answer a long press with a menu of its own.
+    onContextMenu: (event: MouseEvent) => {
+      if (press.current || held.current) event.preventDefault();
+    },
+  };
+  return { handlers, endedBy: (click: MouseEvent) => held.current && click.detail > 0 };
 }
 
 /**

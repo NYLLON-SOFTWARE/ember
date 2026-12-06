@@ -548,7 +548,31 @@ describe("Hide a room", () => {
 
   it("marks no row of a room you've hidden unread, so Activity leaves it out", () => {
     expect(markedUnread(hidden(room("r1", "Design", true)), null)).toBe(false);
-    expect(markedUnread({ ...room("r1", "Design", true), involvement: "nothing" }, null)).toBe(true);
+    expect(markedUnread({ ...room("r1", "Design", true), involvement: "everything" }, null)).toBe(true);
+  });
+});
+
+describe("Mute a room", () => {
+  const muted = <T extends SidebarRoom>(listed: T): T => ({ ...listed, involvement: "nothing" });
+
+  it("marks the row of a room you've muted unread only for the mentions of you it counts, so Activity leaves the rest out", () => {
+    expect(markedUnread(muted(room("r1", "Design", true)), null)).toBe(false);
+    expect(markedUnread(muted({ ...room("r1", "Design", true), mentionCount: 2 }), null)).toBe(true);
+    expect(markedUnread(muted({ ...room("r1", "Design", true), mentionCount: 2 }), "r1")).toBe(false);
+  });
+
+  it("marks a DM you've muted for its messages, every one of which is for you, as Slack still badges a muted DM", () => {
+    expect(markedUnread(muted({ ...direct("d1", "Ada"), unread: true, unreadCount: 3 }), null)).toBe(true);
+    expect(markedUnread(muted({ ...direct("d1", "Ada"), unread: true, unreadCount: 3 }), "d1")).toBe(false);
+    expect(markedUnread(muted(direct("d1", "Ada")), null)).toBe(false);
+  });
+
+  it("marks a muted room's row once the server counts a mention of you, after a message that didn't mention you", () => {
+    const loaded = roomListReducer(NO_ROOM_LIST, { type: "loaded", list: sidebar([muted(room("r1", "Design"))]) });
+    const marked = roomListReducer(loaded, { type: "marked", roomId: "r1", at: NOON });
+    expect(markedUnread(marked.list!.rooms[0]!, null)).toBe(false);
+    const mentioned = roomListReducer(marked, { type: "marked", roomId: "r1", at: NOON, mentions: 1 });
+    expect(markedUnread(mentioned.list!.rooms[0]!, null)).toBe(true);
   });
 });
 
@@ -619,5 +643,24 @@ describe("Huddle sounds, which each person turns on or off for themselves", () =
   it("takes the sounds the list has otherwise, and has them all heard when the first list fails to arrive", () => {
     expect(roomListReducer(roomListReducer(loaded, { type: "asked" }), { type: "loaded", list: { ...list, huddleSounds: NO_MUSIC } }).list!.huddleSounds).toEqual(NO_MUSIC);
     expect(roomListReducer(NO_ROOM_LIST, { type: "unanswered" }).list).not.toHaveProperty("huddleSounds");
+  });
+});
+
+describe("Threads counts", () => {
+  const list = sidebar([room("r1", "general")]);
+  const loaded = roomListReducer(NO_ROOM_LIST, { type: "loaded", list });
+
+  it("updates unreadThreads, threadMentions, and badgeUnreadThreads, omitting counts at zero", () => {
+    const withUnread = roomListReducer(loaded, { type: "threads", unread: 2, mentions: 1, badgeUnread: 2 });
+    expect(withUnread.list).toMatchObject({ unreadThreads: 2, threadMentions: 1, badgeUnreadThreads: 2 });
+
+    // Partial updates leave unspecified counts intact, and count-less updates are a no-op.
+    const unchanged = roomListReducer(withUnread, { type: "threads" });
+    expect(unchanged.list).toBe(withUnread.list);
+
+    const cleared = roomListReducer(withUnread, { type: "threads", unread: 0, mentions: 0, badgeUnread: 0 });
+    expect(cleared.list).not.toHaveProperty("unreadThreads");
+    expect(cleared.list).not.toHaveProperty("threadMentions");
+    expect(cleared.list).not.toHaveProperty("badgeUnreadThreads");
   });
 });

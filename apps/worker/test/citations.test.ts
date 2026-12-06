@@ -88,6 +88,14 @@ describe("What an answer cites of the pages Ember's searches found", () => {
     expect(citedIn(`The score:\n\n${indented(card(payload))}\n\nFinal.`, PAGES)).toEqual({ text: `The score:\n\n${indented(card(uncited))}\n\nFinal.`, cited: [NEWS] });
   });
 
+  it("reads a card's block as ending at its closing fence though a citation follows on the fence's line, and takes that citation out too", () => {
+    const payload = { blocks: [{ type: "section", text: { type: "mrkdwn", text: "Warriors 112, Lakers 108 [3]" } }] };
+    const uncited = { blocks: [{ type: "section", text: { type: "mrkdwn", text: "Warriors 112, Lakers 108" } }] };
+    expect(citedIn(`The score:\n\n${card(payload)} [2]\n\nFinal.`, PAGES)).toEqual({ text: `The score:\n\n${card(uncited)} \n\nFinal.`, cited: [NEWS, BLOG] });
+    const tight = '```slack\n{"blocks":[{"type":"section","text":{"type":"mrkdwn","text":"Top"}}]}\n```';
+    expect(citedIn(`${tight} [2]`, PAGES)).toEqual({ text: `${tight} `, cited: [BLOG] });
+  });
+
   it("leaves a card's payload as it's written when it cites nothing, or doesn't parse, as it then shows as code", () => {
     const tight = '```slack\n{"blocks":[{"type":"section","text":{"type":"mrkdwn","text":"Top"}}]}\n```';
     expect(citedIn(tight, PAGES)).toEqual({ text: tight, cited: [] });
@@ -104,5 +112,13 @@ describe("What an answer cites of the pages Ember's searches found", () => {
 
   it("counts no pages when no searches found any", () => {
     expect(citedIn("It's a proxy [1].", [])).toEqual({ text: "It's a proxy [1].", cited: [] });
+  });
+
+  it("reads a table however few cells its rows write, and quotes however deep they go, only as far as Markdown here is read", () => {
+    // A header of 1,500 cells over rows of a letter each, which marked gives 1,500 cells apiece.
+    const table = [`|${"h|".repeat(1_500)}`, `|${"-|".repeat(1_500)}`, ...Array<string>(2_990).fill("a")].join("\n");
+    expect(citedIn(`${table} [2]`, PAGES)).toEqual({ text: table, cited: [BLOG] });
+    const quoted = `${">".repeat(5_000)} deep`;
+    expect(citedIn(`${quoted} [1]`, PAGES)).toEqual({ text: quoted, cited: [DOCS] });
   });
 });

@@ -45,9 +45,12 @@ lexxy-editor {
 }
 
 /* The mentions menu needs a solid surface — the editor's transparent canvas
-   would let messages show through it */
+   would let messages show through it — and Ember's typeface, where Lexxy's
+   is the system's */
 .lexxy-prompt-menu {
   --lexxy-color-canvas: var(--background);
+
+  font-family: inherit;
 
   border: 1px solid var(--border);
   /* As wide as a name and @username side by side, up to 44ch where Lexxy's stops at 20ch, while the editor has room. */
@@ -68,11 +71,47 @@ lexxy-editor {
   }
 }
 
+/*
+ * The commands / lists, after Slack's list of them: each one's /name in semibold and what follows the name
+ * in the muted ink, with what it does under them, in a list as wide as the text, up to 34rem, which / opens
+ * at the start of.
+ */
+.lexxy-prompt-menu:has(.command) {
+  inline-size: min(34rem, calc(100% - var(--lexxy-prompt-offset-x)));
+  max-block-size: min(22rem, 50dvh);
+  max-inline-size: none;
+}
+
+.command {
+  display: grid;
+  line-height: 1.35;
+  min-inline-size: 0;
+  padding-block: 2px;
+}
+
+.command__title {
+  overflow-wrap: anywhere;
+
+  strong {
+    font-weight: 600;
+  }
+}
+
+.command__usage,
+.command__description {
+  color: var(--muted-foreground);
+}
+
+.command__description {
+  font-size: 0.9em;
+}
+
 /* Same for the code block language picker: with a transparent canvas the
    native dropdown renders white-on-white in dark mode */
 lexxy-editor lexxy-code-language-picker select {
   background-color: var(--background);
   color: var(--foreground);
+  font-family: inherit;
 
   option {
     background-color: var(--background);
@@ -380,8 +419,9 @@ action-text-attachment[content-type~="application/vnd.actiontext.opengraph-embed
 /*
  * Campfire's embeds.css, for a link preview in the editor, as LinkPreview (message-body.tsx) draws one in a
  * message: a card of the page's title, linked, and its description, cut at six lines, then its image, 16:9
- * under them, or beside them at 100ch wide and up. An X avatar is small and round, beside them at any width.
- * The card's `gap` class is Campfire's utility, spelled out here.
+ * under them, or beside them at 100ch wide and up where that leaves them 24ch, which a reply beside the room
+ * doesn't. An X avatar is small and round, beside them at any width. The card's `gap` class is Campfire's
+ * utility, spelled out here.
  */
 .lexxy-content {
   .og-embed {
@@ -399,10 +439,12 @@ action-text-attachment[content-type~="application/vnd.actiontext.opengraph-embed
     @media (min-width: 100ch) {
       align-items: start;
       flex-direction: row;
+      flex-wrap: wrap;
     }
 
     &.og-embed--twitter-avatar {
       flex-direction: row;
+      flex-wrap: nowrap;
     }
   }
 
@@ -413,6 +455,15 @@ action-text-attachment[content-type~="application/vnd.actiontext.opengraph-embed
     overflow: hidden;
     text-overflow: clip;
     white-space: normal;
+
+    /*
+     * Beside the image, it takes what the image leaves but no more than its text needs, so a short one
+     * keeps the image beside it.
+     */
+    @media (min-width: 100ch) {
+      flex: 1 1 24ch;
+      max-inline-size: max-content;
+    }
   }
 
   .og-embed__description {
@@ -461,9 +512,9 @@ action-text-attachment[content-type~="application/vnd.actiontext.opengraph-embed
 }
 
 /*
- * The composer: 14px text, between 40px and min(32dvh, 300px) tall, then scrolling. At 900px wide and
- * below it's at least 30px, and there and on touch screens its text is 16px, as `touch:` sizes fields,
- * so iOS doesn't zoom in.
+ * The composer: 15px text, as Slack's and a message's are, between 40px and min(32dvh, 300px) tall, then
+ * scrolling. At 900px wide and below it's at least 30px, and there and on touch screens its text is 16px,
+ * as `touch:` sizes fields, so iOS doesn't zoom in.
  *
  * The text takes the card's padding around it and all the room above the buttons, so a tap anywhere
  * there lands in it, 44px tall on phones. The sizes above are the text's, inside that padding. Under the
@@ -476,7 +527,7 @@ action-text-attachment[content-type~="application/vnd.actiontext.opengraph-embed
     display: flex;
     flex: 1;
     flex-direction: column;
-    font-size: 14px;
+    font-size: 15px;
     margin: 0;
     padding: 0;
   }

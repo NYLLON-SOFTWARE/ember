@@ -1,6 +1,6 @@
-import { useContext, useEffect, type ReactNode } from "react";
+import { useContext, useEffect, useState, type ReactNode } from "react";
 import { searchOfQuery, type Me, type Room } from "@ember/protocol";
-import { Clock, Headset, Search as SearchIcon } from "@/components/icons/iconoir";
+import { Clock, Headset, MessageText, Search as SearchIcon } from "@/components/icons/iconoir";
 import { PageLink } from "@/components/page-link";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { PeopleContext, type People } from "@/hooks/use-directory";
@@ -26,9 +26,9 @@ function ConversationMark({ room, me }: { room: Room; me: Me }) {
 
 /**
  * What History lists for a visit: the room or DM by its name now, a thread by its room's or the people
- * in its DM, a search by its filters and words, someone by their name, and Huddles. Null for a room or
- * DM no longer listed, such as one left, someone the directory doesn't know, and an address that names
- * nothing it lists.
+ * in its DM, a search by its filters and words, someone by their name, Huddles, and Threads. Null for a
+ * room or DM no longer listed, such as one left, someone the directory doesn't know, and an address that
+ * names nothing it lists.
  */
 function placeOf(visit: Visit, me: Me, rooms: readonly Room[], people: People, names: SearchNames): Place | null {
   const [path = "", query = ""] = visit.address.split("?", 2);
@@ -49,6 +49,8 @@ function placeOf(visit: Visit, me: Me, rooms: readonly Room[], people: People, n
       return { ...visit, label: `“${searchLabel(searchOfQuery(new URLSearchParams(query)).search, names)}”`, mark: <SearchIcon className="size-[18px]" /> };
     case "huddles":
       return { ...visit, label: "Huddles", mark: <Headset className="size-[18px]" /> };
+    case "threads":
+      return { ...visit, label: "Threads", mark: <MessageText className="size-[18px]" /> };
     default:
       return null;
   }
@@ -94,9 +96,10 @@ export function HistoryMenu({ me, rooms, className }: Props) {
     if (here !== null) recordVisit(me.id, here);
   }, [me.id, here]);
   const places = visits.filter(({ address }) => address !== here).flatMap((visit) => placeOf(visit, me, rooms, people, names) ?? []);
+  const [open, setOpen] = useState(false);
   return (
-    <DropdownMenu>
-      <ShortcutTooltip label="History">
+    <DropdownMenu open={open} onOpenChange={setOpen}>
+      <ShortcutTooltip label="History" hidden={open}>
         <DropdownMenuTrigger aria-label="History" className={className}>
           <Clock className="size-5" />
         </DropdownMenuTrigger>

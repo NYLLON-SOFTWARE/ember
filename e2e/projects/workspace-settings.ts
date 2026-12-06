@@ -37,6 +37,12 @@ export const TURN_KEY = { keyId: "7e1a".repeat(8), apiToken: "e2e-only-not-a-tur
 export const TURN_PORT = Number(process.env.E2E_TURN_PORT ?? 8795);
 /** The project that sets the second server up. */
 export const SETTINGS_FIRST_RUN = "workspace-settings-first-run";
+/**
+ * The spec that signs someone up without a link, which Ember stops once SIGN_UPS_PER_HOUR people have
+ * joined in the hour, as the other specs' new people soon have, so it goes before them.
+ */
+const OPEN_SIGN_UP = "ways-to-join.spec.ts";
+const OPEN_SIGN_UP_PROJECT = "workspace-settings-open-sign-up";
 
 /** A desktop Chromium on the second server, which is served over HTTPS, as a deployment is. */
 const ON_SETTINGS_SERVER: Project<PlaywrightTestOptions, PlaywrightWorkerOptions>["use"] = {
@@ -61,11 +67,21 @@ const ON_SETTINGS_SERVER: Project<PlaywrightTestOptions, PlaywrightWorkerOptions
 export const workspaceSettingsProjects: Project<PlaywrightTestOptions, PlaywrightWorkerOptions>[] = [
   { name: SETTINGS_FIRST_RUN, testDir: "./tests/first-run", use: ON_SETTINGS_SERVER },
   {
-    name: "workspace-settings",
+    name: OPEN_SIGN_UP_PROJECT,
     testDir: "./tests/workspace-settings",
+    testMatch: OPEN_SIGN_UP,
     fullyParallel: false,
     workers: 1,
     dependencies: [SETTINGS_FIRST_RUN],
+    use: ON_SETTINGS_SERVER,
+  },
+  {
+    name: "workspace-settings",
+    testDir: "./tests/workspace-settings",
+    testIgnore: OPEN_SIGN_UP,
+    fullyParallel: false,
+    workers: 1,
+    dependencies: [OPEN_SIGN_UP_PROJECT],
     use: ON_SETTINGS_SERVER,
   },
 ];

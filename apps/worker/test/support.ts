@@ -33,6 +33,7 @@ import worker from "../src/index";
 import { forgetNewestRelease } from "../src/releases";
 import { searchIndex } from "../src/search-index";
 import { workspace, type Workspace } from "../src/workspace";
+import type { WorkspaceStore } from "../src/workspace-store";
 
 export const origin = "https://ember.test";
 
@@ -206,6 +207,53 @@ export async function cutOff(room: RoomId, calls: number[] = []): Promise<() => 
     });
 }
 
+/**
+ * Has the Workspace hold the next call room `room` makes to tell it what the room has logged until
+ * `release` is called, as a call can still be out while a busy room logs more, which waits for the call
+ * after it. `called` waits until the call has come.
+ */
+export async function holdNextCall(room: RoomId): Promise<{ called: () => Promise<void>; release: () => void }> {
+  let came = false;
+  let release!: () => void;
+  const released = new Promise<void>((resolve) => (release = resolve));
+  await runInDurableObject(workspaceStub(), (instance: Workspace) => {
+    const store = (instance as unknown as { store: WorkspaceStore }).store;
+    const apply = store.applyRoomEvents.bind(store);
+    store.applyRoomEvents = async (roomId, ...rest) => {
+      if (roomId === room) {
+        store.applyRoomEvents = apply;
+        came = true;
+        await released;
+      }
+      return apply(roomId, ...rest);
+    };
+  });
+  // Looked at again and again, since workerd can't wake a test from inside the Workspace.
+  return { called: () => vi.waitFor(() => expect(came).toBe(true), { interval: 2, timeout: 5000 }), release };
+}
+
+/** Waits until `done` says so, looking every few milliseconds, as a test or an object can't wake the other. */
+export async function until(done: () => boolean): Promise<void> {
+  while (!done()) await new Promise((resolve) => setTimeout(resolve, 5));
+}
+
+/**
+ * Holds each call of `method` of `prototype`'s objects as it begins, until the test lets them `go` on,
+ * with what waits until as many `calls` have `reached` it. The calls are made in a Durable Object's own
+ * context, and neither it nor the test goes on from the other's promises without taking its context, so
+ * each waits by looking.
+ */
+export function holding<T extends object>(prototype: T, method: keyof T & string): { reached: (calls?: number) => Promise<void>; go: () => void } {
+  let [arrived, gone] = [0, false];
+  const held = prototype[method] as (...args: unknown[]) => unknown;
+  vi.spyOn(prototype as Record<string, (...args: unknown[]) => unknown>, method).mockImplementation(async function (this: T, ...args: unknown[]) {
+    arrived++;
+    await until(() => gone);
+    return held.apply(this, args);
+  });
+  return { reached: (calls = 1) => until(() => arrived >= calls), go: () => void (gone = true) };
+}
+
 /** How `ws` closes, once it does. */
 export const closeOf = (ws: WebSocket) => new Promise<CloseEvent>((resolve) => ws.addEventListener("close", resolve));
 
@@ -361,6 +409,16 @@ export async function addKeptModels(...models: KeptModel[]): Promise<void> {
   const kept = models.map(({ thinkingLevels, ...model }) => ({ ...model, thinking_levels: thinkingLevels }));
   await workspaceSql("UPDATE accounts SET settings = json_set(settings, '$.assistant.models', json(?))", JSON.stringify([...others, ...kept]));
   await restartWorkspace();
+}
+
+/**
+ * Turns Welcome new members off as `administrator`, while Ember AI is on, for a test that watches what
+ * people's sockets hear, or what @ember posts, as people join, which @ember's welcome in general would
+ * add to (member-welcomes.test.ts).
+ */
+export async function withoutWelcomes(administrator: Session): Promise<void> {
+  const off = await api("/api/account/assistant", { method: "PATCH", headers: { Cookie: administrator.cookie }, body: JSON.stringify({ welcomes: false }) });
+  expect(off.status, await off.clone().text()).toBe(200);
 }
 
 /** Has the agent `agentId` answer with `model`, which Ember no longer offers, as an agent made before Ember stopped offering it does. */

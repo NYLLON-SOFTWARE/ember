@@ -19,7 +19,10 @@ export async function appPage(request: Request, env: Env, path: string, { turnst
   const response = new Response(page.body, page);
   response.headers.set("Link", preloadsFor(request));
   response.headers.append("Vary", "Cookie");
-  response.headers.set("Content-Security-Policy", contentSecurityPolicy(request, await appScriptHashes(request, env, page.headers.get("ETag")), turnstile));
+  response.headers.set(
+    "Content-Security-Policy",
+    contentSecurityPolicy(request, await appScriptHashes(request, env, page.headers.get("ETag")), turnstile, env.DIRECT_UPLOADS?.connectOrigins),
+  );
   return response;
 }
 

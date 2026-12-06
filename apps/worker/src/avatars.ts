@@ -10,6 +10,7 @@ import { avatarOf, newAvatarKey, pictureFormOf, storePicture, variantKey, type P
 import { hasBody } from "./files/serving";
 import { NO_STORAGE } from "./files/uploads";
 import { empty, signInFirst } from "./pages";
+import type { FileStore } from "./runtime";
 import { workspace } from "./workspace";
 
 // People's avatars, as Campfire's Users::AvatarsController serves them: an image at the address
@@ -19,7 +20,7 @@ import { workspace } from "./workspace";
 /** `expires_in 30.minutes, public: true, stale_while_revalidate: 1.week` */
 const CACHE_CONTROL = "max-age=1800, public, stale-while-revalidate=604800";
 
-/** Where the built app has @ember's picture: Ember's flame in white on the app icon's sunset. */
+/** Where the built app has @ember's picture: Ember's flame in white on a sunset. */
 const FLAME = "/assistant-avatar.svg";
 
 /** Rails' `/users/:user_id/avatar`, which takes the token as the id. */
@@ -105,7 +106,7 @@ async function image(request: Request, svg: string, bot: boolean): Promise<Respo
  * it, or why it's refused (`avatarOf`). Whatever gives someone the avatar takes the reservation, and R2
  * deletes it once the reservation runs out if nothing has, however the request ends.
  */
-export async function storeAvatar(env: Env, files: R2Bucket, form: FormData): Promise<StoredPicture | PictureRefusal> {
+export async function storeAvatar(env: Env, files: FileStore, form: FormData): Promise<StoredPicture | PictureRefusal> {
   const upload = await avatarOf(form);
   if ("error" in upload) return upload;
   const key = newAvatarKey();

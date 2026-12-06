@@ -118,6 +118,26 @@ describe("Light, dark or system appearance", () => {
     await user.click(screen.getByRole("link", { name: "Your profile" }));
     expect(dialog()).not.toBeInTheDocument();
   });
+
+  it("opens modally on touch screens so sidebar links underneath aren't exposed behind the dialog", async () => {
+    const original = window.matchMedia;
+    window.matchMedia = ((query: string) => ({
+      matches: query === "(pointer: coarse)",
+      media: query,
+      addEventListener() {},
+      removeEventListener() {},
+    })) as unknown as typeof window.matchMedia;
+    try {
+      const user = userEvent.setup();
+      const button = renderOnRail();
+      const profile = screen.getByRole("link", { name: "Your profile" });
+      await user.click(button);
+      expect(dialog()).toBeInTheDocument();
+      expect(profile.closest("[data-aria-hidden='true']")).not.toBeNull();
+    } finally {
+      window.matchMedia = original;
+    }
+  });
 });
 
 describe("Navigation icons", () => {

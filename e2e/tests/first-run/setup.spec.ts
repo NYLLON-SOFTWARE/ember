@@ -1,8 +1,8 @@
-import type { Bootstrap } from "@ember/protocol";
+import { JOIN_LINE_ROOM_SIZE, type Account, type Bootstrap } from "@ember/protocol";
 import { APP_SECRET_UNKNOWN } from "@ember/protocol/huddles";
 import type { Page } from "@playwright/test";
 import { expect, test } from "../../fixtures";
-import { ADMINISTRATOR, drawnPicture, SAME_ORIGIN, shownPicture, variantType } from "../../fixtures";
+import { ADMINISTRATOR, createSession, drawnPicture, SAME_ORIGIN, shownPicture, variantType } from "../../fixtures";
 import { SETUP_TOKEN } from "../../projects/first-run";
 import { AI_GATEWAY_ACCOUNT, SETTINGS_FIRST_RUN, SFU_APP } from "../../projects/workspace-settings";
 import { startFakeSfu } from "../workspace-settings/fake-sfu";
@@ -16,6 +16,18 @@ import { startFakeSfu } from "../workspace-settings/fake-sfu";
 // tests' to ask, so there the answer is Not now. The second asks the Realtime SFU the huddles spec fakes,
 // so there setup turns huddles on, and the test turns them off again once it has seen them on, which
 // leaves the workspace as the other suites expect a new one: huddles off.
+//
+// A new workspace has Ember's theme. The other suites measure the layout and colors Ember has without
+// one, so once the test has seen it, it gives the workspace Basic, as an administrator can in Custom
+// styles, and the themes' own specs choose the themes they look at.
+//
+// A new workspace also posts a line in each room someone joins. Every open room takes in everyone, so
+// someone joining with the link, as a few specs do, would have a line in every other test's rooms while
+// they run. So once the test has seen that on, it turns it off, as an administrator can in General
+// settings, which leaves the lines to private rooms and rooms of JOIN_LINE_ROOM_SIZE people or fewer.
+// On the main server, where the other suites run side by side, it signs that many people in with just
+// a name too, as their tests do, so no open room there is ever that small. The join lines' spec on the
+// second server turns them on again while it looks at them.
 
 /** Answers setup's question by setting huddles up: the two steps, with the app's keys the faked SFU knows, and on to Ember. */
 async function setUpHuddles(page: Page) {
@@ -126,6 +138,16 @@ test.describe("Set up the workspace", () => {
       expect(forgotten.status(), await forgotten.text()).toBe(200);
     }
     await expect(startHuddle).toHaveCount(0);
+    const html = page.locator("html");
+    await expect(html).toHaveAttribute("data-theme", "ember");
+    const basic = await page.request.patch("/api/account", { headers: SAME_ORIGIN, data: { theme: "basic" } });
+    expect(basic.status(), await basic.text()).toBe(200);
+    await expect(html).not.toHaveAttribute("data-theme");
+    expect(((await basic.json()) as { account: Account }).account.joinMessages).toBe(true);
+    const quiet = await page.request.patch("/api/account", { headers: SAME_ORIGIN, data: { settings: { joinMessages: false } } });
+    expect(quiet.status(), await quiet.text()).toBe(200);
+    expect(((await quiet.json()) as { account: Account }).account.joinMessages).toBe(false);
+    if (!withHuddles) for (let signedIn = 0; signedIn < JOIN_LINE_ROOM_SIZE; signedIn++) await createSession(request, "Test Person");
     // Their avatar is the variant their browser made of the photo, within 512×512.
     expect(await shownPicture(page.getByRole("link", { name: "Your profile" }).locator("img"))).toEqual({ type: await variantType(page), width: 341, height: 512 });
     // Setup made the rooms general and random, and nothing else.

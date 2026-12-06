@@ -74,6 +74,9 @@ async function join(person: typeof grace): Promise<Session> {
   const [{ join_code: joinCode }] = (await workspaceSql("SELECT join_code FROM accounts")) as [{ join_code: string }];
   const response = await api(`/api/join/${joinCode}`, { method: "POST", body: JSON.stringify(person) });
   expect(response.status, await response.clone().text()).toBe(201);
+  // Joining wakes the alarm at once to send the rooms their join lines. Once they're sent, that run has
+  // delivered the purges due before them, so it takes none a test queues to run the alarm on itself.
+  await vi.waitFor(async () => expect(await workspaceSql("SELECT id FROM pending_join_lines")).toEqual([]), { timeout: 5_000 });
   return { user: shown(((await response.json()) as { user: Me }).user), cookie: cookieOf(response) };
 }
 
@@ -907,7 +910,7 @@ describe("What a ban blocks", () => {
     const token = new URL(link!).hash.slice("#token=".length);
     const everything = () =>
       Promise.all(
-        ["accounts", "bans", "email_link_requests", "email_links", "favorites", "memberships", "password_resets", "rooms", "sessions", "users"].map((table) =>
+        ["accounts", "bans", "email_link_requests", "email_links", "favorites", "memberful_codes", "memberful_connection_codes", "memberships", "password_resets", "rooms", "sessions", "users"].map((table) =>
           workspaceSql(`SELECT * FROM ${table} ORDER BY rowid`),
         ),
       );
@@ -926,6 +929,8 @@ describe("What a ban blocks", () => {
       ["POST", "/api/join/email", { name: "Hal", password: "heuristically", token }],
       ["POST", "/api/password_resets", { emailAddress: ada.emailAddress }],
       ["PUT", "/api/password_resets", { emailAddress: ada.emailAddress, code: "12345678", password: "new password" }],
+      ["POST", "/api/memberful_codes", { emailAddress: ada.emailAddress }],
+      ["PUT", "/api/memberful_codes", { emailAddress: ada.emailAddress, code: "12345678" }],
       ["PATCH", "/api/account", { name: "Banned" }],
       ["POST", "/api/invitations", { emailAddresses: ["linus@example.com"] }],
       ["POST", `/api/invitations/${invitation.id}/resend`],
@@ -936,6 +941,8 @@ describe("What a ban blocks", () => {
       ["DELETE", `/api/account/users/${linus.user.id}`],
       ["PUT", "/api/sidebar/order", { roomIds: [] }],
       ["PATCH", "/api/users/me/profile", { name: "Ada King" }],
+      ["POST", "/api/users/me/memberful_codes", { currentPassword: ada.password, emailAddress: ada.emailAddress }],
+      ["PUT", "/api/users/me/memberful_codes", { emailAddress: ada.emailAddress, code: "12345678" }],
       ["POST", `/api/users/${linus.user.id}/ban`],
       ["DELETE", `/api/users/${member.user.id}/ban`],
       ["POST", "/api/rooms", { name: "Banned" }],
@@ -1110,9 +1117,16 @@ describe("What a ban blocks", () => {
     readOnly.send({ type: "message.delete", messageId: hals.id });
     readOnly.send({ type: "boost.create", messageId: adas.id, content: "👍" });
     readOnly.send({ type: "boost.delete", boostId: boost.id });
+    readOnly.send({ type: "message.schedule", clientMessageId: "later", body: "Later?", sendAt: new Date(Date.now() + 60_000).toISOString() });
+    readOnly.send({ type: "scheduled.edit", scheduledId: "scheduled", body: "Edited" });
+    readOnly.send({ type: "scheduled.reschedule", scheduledId: "scheduled", sendAt: new Date(Date.now() + 60_000).toISOString() });
+    readOnly.send({ type: "scheduled.send", scheduledId: "scheduled" });
+    readOnly.send({ type: "scheduled.delete", scheduledId: "scheduled" });
     const refused = { type: "error", message: "Request failed (429)" };
     expect(await readOnly.next("error")).toEqual({ ...refused, clientMessageId: "refused", failed: "message.create" });
     for (const failed of ["message.update", "message.preview", "message.delete", "boost.create", "boost.delete"]) expect(await readOnly.next("error")).toEqual({ ...refused, failed });
+    expect(await readOnly.next("error")).toEqual({ ...refused, clientMessageId: "later", failed: "message.schedule" });
+    for (const failed of ["scheduled.edit", "scheduled.reschedule", "scheduled.send", "scheduled.delete"]) expect(await readOnly.next("error")).toEqual({ ...refused, scheduledId: "scheduled", failed });
 
     readOnly.send({ type: "typing.start" });
     expect(await adaInLobby.next("typing")).toEqual({ type: "typing", user: hal.user, typing: true });
@@ -1130,6 +1144,7 @@ describe("What a ban blocks", () => {
     expect(adaInLobby.pending("boost.deleted")).toEqual([]);
     expect(await roomSql(lobby, "SELECT id, body FROM messages WHERE room_id = ? AND creator_id = ?", lobby, hal.user.id)).toEqual([{ id: hals.id, body: hals.body }]);
     expect(await roomSql(lobby, "SELECT id FROM boosts WHERE room_id = ?", lobby)).toEqual([{ id: boost.id }]);
+    expect(await roomSql(lobby, "SELECT id FROM scheduled_messages WHERE room_id = ?", lobby)).toEqual([]);
   });
 
   it("takes a socket's address, and whether a ban blocks it, from the Worker, whatever the upgrade says", async () => {

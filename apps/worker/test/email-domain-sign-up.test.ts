@@ -112,12 +112,12 @@ function fakeBinding(refusal: () => unknown = () => undefined, held?: Promise<vo
 }
 
 /** The links to join with on their way to each address: how many, and the last of them, which that address's next waits for. */
-type EmailsLinks = { emailingLinks: Map<string, { asked: number; last: Promise<unknown> }> };
+type EmailsLinks = { emailsOnTheirWay: Map<string, { asked: number; last: Promise<unknown> }> };
 
 /** Waits for the links the Workspace is emailing, which it emails once it has answered. */
 const emailed = () =>
   runInDurableObject(workspaceStub(), async (instance: Workspace) => {
-    await Promise.all(Array.from((instance as unknown as EmailsLinks).emailingLinks.values(), ({ last }) => last));
+    await Promise.all(Array.from((instance as unknown as EmailsLinks).emailsOnTheirWay.values(), ({ last }) => last));
   });
 
 /** Runs `run` with the Workspace sending email through a fake binding, answering what it was asked to send once it has sent it. */
@@ -309,9 +309,25 @@ describe("Join with an email domain", () => {
         from: { name: "Ember", email: "ember@example.com" },
         to: "Hal@Example.org",
         subject: "Your link to join Ember",
-        text: `Someone asked to join Ember with this email address.\n\nJoin here: ${link}\n\nThe link works once, for an hour, and joins with Hal@Example.org. If you didn't ask for it, you can ignore this email: nobody joins without the link.\n`,
-        html: expect.stringContaining(`<a href="${link}">Join Ember</a>`) as unknown,
+        text: [
+          "Ember — Join workspace",
+          "",
+          "Here's your link to join",
+          "",
+          "We received a request to join Ember with this email address. Use the link below to set up your account:",
+          "",
+          `Join here: ${link}`,
+          "",
+          "This link works once, for an hour, and joins with Hal@Example.org. Didn't ask to join? You can safely ignore this email — nobody can join without this link.",
+          "",
+          "—",
+          "Sent to Hal@Example.org for Ember",
+          "ember.test",
+          "",
+        ].join("\n"),
+        html: expect.stringContaining(`href="${link}"`) as unknown,
       });
+      expect(email!.html).toContain(">Join Ember</a>");
 
       // Only the secret's digest is kept, with the address as given.
       const [row] = (await workspaceSql("SELECT kind, email_address, token_digest, invited_by, created_at, expires_at FROM email_links")) as Array<Record<string, string | null>>;
@@ -525,7 +541,7 @@ describe("Join with an email domain", () => {
       // The link Ann asked for last is the one that works.
       await expectGone(await lookUp(tokenIn(linkIn(sent[0]!))));
       expect(await (await lookUp(tokenIn(linkIn(sent[2]!)))).json()).toEqual({ kind: "email_domain", emailAddress: "ANN@example.org" });
-      expect(await runInDurableObject(workspaceStub(), (instance: Workspace) => (instance as unknown as EmailsLinks).emailingLinks.size)).toBe(0);
+      expect(await runInDurableObject(workspaceStub(), (instance: Workspace) => (instance as unknown as EmailsLinks).emailsOnTheirWay.size)).toBe(0);
     });
 
     it("has no more on their way to an address at once than it's emailed in an hour, however many are asked for", async () => {
@@ -536,7 +552,7 @@ describe("Join with an email domain", () => {
       await withWorkspaceEnv({ EMAIL: binding }, async () => {
         for (let n = 1; n <= EMAILS_PER_ADDRESS + 2; n++) expect((await ask(n % 2 ? "hal@example.org" : "HAL@example.org")).status).toBe(202);
         await vi.waitFor(() => expect(sent).toHaveLength(1));
-        expect(await runInDurableObject(workspaceStub(), (instance: Workspace) => (instance as unknown as EmailsLinks).emailingLinks.get("hal@example.org")?.asked)).toBe(EMAILS_PER_ADDRESS);
+        expect(await runInDurableObject(workspaceStub(), (instance: Workspace) => (instance as unknown as EmailsLinks).emailsOnTheirWay.get("hal@example.org")?.asked)).toBe(EMAILS_PER_ADDRESS);
         // Another address's is on its way all the same.
         expect((await ask("ann@example.org")).status).toBe(202);
         await vi.waitFor(() => expect(sent.map(({ to }) => to)).toEqual(["hal@example.org", "ann@example.org"]));

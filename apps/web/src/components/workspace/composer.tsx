@@ -1,22 +1,37 @@
-import { Suspense, useContext, useEffect, useEffectEvent, useImperativeHandle, useLayoutEffect, useRef, useState, type Ref } from "react";
-import { MAX_FILE_SIZE, type LinkPreview } from "@ember/protocol";
+import { lazy, Suspense, useContext, useEffect, useEffectEvent, useImperativeHandle, useLayoutEffect, useRef, useState, type Ref } from "react";
+import { flushSync } from "react-dom";
+import { MAX_FILE_SIZE, THREAD_DELETED, type LinkPreview, type ScheduledMessage } from "@ember/protocol";
 import { hasPreview, linkedUrls, OPENGRAPH_EMBED_CONTENT_TYPE, previewContent, writtenBody } from "@ember/richtext/dom";
-import { AtSign, Page, Send, TextSquare, XmarkCircle } from "@/components/icons/iconoir";
+import { AtSign, Microphone, Page, Send, SlashSquare, TextSquare, VideoCamera, XmarkCircle } from "@/components/icons/iconoir";
 import { useNameOf } from "@/hooks/use-directory";
+import type { Scheduling } from "@/hooks/use-room";
 import { RoomsContext } from "@/hooks/use-rooms";
 import { fetchLinkPreview, mentionPromptSrc } from "@/lib/api";
+import { recordsClips, type ClipKind } from "@/lib/clips";
+import { previewOf } from "@/lib/previews";
 import { dropTarget } from "@/lib/drop-target";
+import { keepSavedDrafts, keepsDrafts, readSavedDrafts, savedDraft, type SavedDraft } from "@/lib/saved-drafts";
 import { breaksLine, hasTouchKeyboard, pressedAlone, sendsMessage, uploadsFiles, writesSnippet } from "@/lib/keyboard";
 import type { Typist } from "@/lib/room-state";
+import { bodyAfter, commandIn, isBlankBody, nameWritten, withShrug, type CommandRunner, type SlashCommand } from "@/lib/slash-commands";
 import { tooLargeToAttach } from "@/lib/uploads";
 import { cn } from "@/lib/utils";
+import { videoLengthOf } from "@/lib/video-length";
+import { waveformOf } from "@/lib/waveform";
 import { AttachMenu } from "./attach-menu";
+import { DraftsMenu, type Drafts } from "./drafts-menu";
 import { RichTextEditor, editorLoaded, type PastedLink, type RichTextEditorHandle } from "./editor";
 import { EmojiButton } from "./emoji-button";
-import { FormattingToolbar, LinkDialog, useFormatting } from "./formatting-toolbar";
+import { Divider, FormattingToolbar, LinkDialog, useFormatting } from "./formatting-toolbar";
 import { useNotifyConfirm } from "./notify-confirm";
+import { CustomTimeDialog, ScheduleMenu } from "./schedule-menu";
+import { ScheduledDialog, ScheduledLine } from "./scheduled-messages";
 import { ShortcutTooltip } from "./shortcut-tooltip";
 import { SnippetDialog } from "./snippet-dialog";
+
+// The clips' recorders, which load with the pages few visits need (pages.ts), whose huddles' cameras they share.
+const VideoClipDialog = lazy(() => import("./pages").then((pages) => ({ default: pages.VideoClipDialog })));
+const AudioClipRecorder = lazy(() => import("./pages").then((pages) => ({ default: pages.AudioClipRecorder })));
 
 /**
  * The typing indicator (Campfire's typing_tracker.js and composer.css): the names of whoever is typing,
@@ -59,6 +74,41 @@ const BUTTON = "flex size-8 shrink-0 cursor-pointer items-center justify-center 
 const TOOL = cn(BUTTON, "rounded-[7px] hover:not-active:brightness-85 [@media(hover:hover)_and_(pointer:fine)]:hover:bg-hover aria-expanded:bg-hover");
 
 /**
+ * Record video clip and Record audio clip, and the line before them, which give way on touch screens, and in a
+ * card narrower than the row's eight buttons and its two lines, 292px, or where there's no Run shortcut, as in
+ * a huddle's thread, seven buttons and a line: 247px. A line, as the formatting row's, takes 11px, and isn't
+ * drawn for fingers, whose row keeps to its buttons, as Slack's apps' does.
+ */
+const CLIP_BUTTON = "touch:hidden @max-[18.25rem]:hidden";
+const CLIP_BUTTON_WITHOUT_SHORTCUT = "touch:hidden @max-[15.4375rem]:hidden";
+
+/**
+ * Manage drafts, which gives way in a card narrower than the row's nine buttons with it and its two lines,
+ * 326px, or for fingers, seven, 320px, and where there's no Run shortcut, one button and one line fewer:
+ * 281px, or for fingers, 274px. The wider widths are kept from fingers, whose row has no lines, by `md:` and
+ * `not-pointer-coarse:`, which together are where `touch:` isn't.
+ */
+const DRAFTS_BUTTON = "md:not-pointer-coarse:@max-[20.375rem]:hidden touch:@max-[20rem]:hidden";
+const DRAFTS_BUTTON_WITHOUT_SHORTCUT = "md:not-pointer-coarse:@max-[17.5625rem]:hidden touch:@max-[17.125rem]:hidden";
+
+/**
+ * Schedule for later's chevron, joined to Send, as Slack's is, and Send beside it: it gives way on touch
+ * screens, and in a card narrower than the row's nine buttons, its two lines and it, 346px, or where there's no
+ * Run shortcut, 301px, where + has what it does.
+ */
+const SCHEDULE_BUTTON = "flex h-8 w-5 shrink-0 cursor-pointer items-center justify-center rounded-e-full border-s border-background/25 disabled:pointer-events-none";
+const SCHEDULE_BUTTON_SHOWN = "touch:hidden @max-[21.625rem]:hidden";
+const SCHEDULE_BUTTON_SHOWN_WITHOUT_SHORTCUT = "touch:hidden @max-[18.8125rem]:hidden";
+const SEND_BESIDE_SCHEDULE = "rounded-e-none touch:rounded-e-full @max-[21.625rem]:rounded-e-full";
+const SEND_BESIDE_SCHEDULE_WITHOUT_SHORTCUT = "rounded-e-none touch:rounded-e-full @max-[18.8125rem]:rounded-e-full";
+
+/** What's said of a / that names no command, which isn't sent. */
+const isntACommand = (name: string) => `/${name} isn't a command. To send a message that starts with /, put a space before it.`;
+
+/** Whether `button` is in the row under the text, rather than given way, where + has what it does. */
+const shownInRow = (button: HTMLButtonElement | null) => !!button && getComputedStyle(button).display !== "none";
+
+/**
  * Where what someone has written in a room, or in one of its threads, and not yet sent is kept in this
  * browser, for each person apart, so whoever signs in here next doesn't see it.
  */
@@ -72,6 +122,12 @@ function readDraft(key: string): string | undefined {
     return undefined;
   }
 }
+
+/** Whether a non-empty draft is stored locally for `threadId` in `roomId` for `userId`. */
+export const hasThreadDraft = (userId: string, roomId: string, threadId: string): boolean => {
+  const saved = readDraft(draftKey(userId, roomId, threadId));
+  return saved !== undefined && saved !== "";
+};
 
 /** Keeps `body` as the draft under `key`, or none once it's null, and answers whether it could. */
 function keepDraft(key: string, body: string | null): boolean {
@@ -105,6 +161,30 @@ function showDraft(key: string, lookAgain: () => void): () => void {
     if (composers.size === 0) showing.delete(key);
     for (const other of composers) other();
   };
+}
+
+/**
+ * Keeps `body` as the draft under `key` where there's none, as a command that didn't run is kept once its
+ * composer has gone, and has the composers showing it look again.
+ */
+function restoreDraft(key: string, body: string): void {
+  if (readDraft(key) !== undefined || !keepDraft(key, body)) return;
+  for (const lookAgain of showing.get(key) ?? []) lookAgain();
+}
+
+/**
+ * Forgets `body` as the draft kept as `key`, as it's gone to the room, unless something else has been
+ * written there since, telling the composers of it showing, which then show what's written as they open.
+ */
+function forgetDraft(key: string, body: string): void {
+  if (readDraft(key) !== body || !keepDraft(key, null)) return;
+  for (const lookAgain of showing.get(key) ?? []) lookAgain();
+}
+
+/** The command `body` starts with, once its name is written, as / no longer lists the commands, whose usage shows over the card. */
+function commandNamedIn(body: string | null): SlashCommand | null {
+  const written = body === null ? null : commandIn(body);
+  return written?.command && nameWritten(written) ? written.command : null;
 }
 
 /**
@@ -207,13 +287,12 @@ const noPreviews = (): DraftPreviews => ({ asking: null, asked: new Set(), added
  */
 function useLinkPreviews(opening: number) {
   const draft = useRef(noPreviews());
-  useEffect(
-    () => () => {
-      draft.current.asking?.request.abort();
-      draft.current = noPreviews();
-    },
-    [opening],
-  );
+  /** Forgets the draft's previews: as its editor goes or opens again, and as what's written goes otherwise than as a message, as a command's does. */
+  const dropped = () => {
+    draft.current.asking?.request.abort();
+    draft.current = noPreviews();
+  };
+  useEffect(() => dropped, [opening]);
 
   const pasted = async ({ url, insertBelowLink }: PastedLink) => {
     const previews = draft.current;
@@ -242,7 +321,7 @@ function useLinkPreviews(opening: number) {
     void pastedPreview.then((found) => found ?? typedLinkPreview(links, asked)).then((found) => found && addPreview(found));
   };
 
-  return { pasted, sent };
+  return { pasted, sent, dropped };
 }
 
 /** The preview of the first of a message's `links` to a web page whose preview wasn't `asked` for as it was pasted. */
@@ -290,32 +369,45 @@ function splitName(name: string): [string, string] {
 }
 
 /**
- * The address of a picture's thumbnail, which is let go once its chip goes.
+ * The address of a picture's thumbnail, or of a video's poster once it's taken, the one its message will show, as
+ * a clip's is from where its thumbnail was chosen. It's let go once its chip goes.
  */
 function useThumbnail(file: File): string | undefined {
   const [thumbnail, setThumbnail] = useState<string>();
   useLayoutEffect(() => {
-    if (!isImage(file)) return;
-    const url = URL.createObjectURL(file);
-    setThumbnail(url);
-    return () => URL.revokeObjectURL(url);
+    let url: string | undefined;
+    let gone = false;
+    const show = (picture: Blob) => {
+      if (!gone) setThumbnail((url = URL.createObjectURL(picture)));
+    };
+    if (file.type.startsWith("image/")) show(file);
+    else if (file.type.startsWith("video/")) void previewOf(file).then((poster) => poster && show(poster));
+    return () => {
+      gone = true;
+      if (url) URL.revokeObjectURL(url);
+    };
   }, [file]);
   return thumbnail;
 }
 
-const isImage = (file: File) => file.type.startsWith("image/");
-
 /**
- * A file picked to send, styled by Campfire's composer.css: a picture's thumbnail, or a file icon, over
- * its name and a circled ×. Pressing it takes the file back out, which it says to screen readers too.
+ * A file picked to send, styled by Campfire's composer.css: a picture's thumbnail, or a video's poster, as
+ * Slack shows a clip, or a file icon, over its name and a circled ×. Pressing it takes the file back out,
+ * which it says to screen readers too.
  */
 function FileChip({ file, onRemove }: { file: File; onRemove: () => void }) {
   const thumbnail = useThumbnail(file);
+  // A sound's waveform and a video's length go as its upload starts, so the browser starts on them while the
+  // message is written.
+  useEffect(() => {
+    void waveformOf(file);
+    void videoLengthOf(file);
+  }, [file]);
   const [name, extension] = splitName(file.name);
   const tile = "aspect-[5/4] w-full shrink-0 rounded-[1em] border border-muted-foreground";
   return (
     <button type="button" aria-label={`Remove ${file.name}`} onClick={onRemove} className="flex w-[100px] cursor-pointer flex-col items-center rounded-[1em]">
-      {isImage(file) ? (
+      {thumbnail ? (
         <img src={thumbnail} alt="" className={cn(tile, "object-cover")} />
       ) : (
         <span className={cn(tile, "flex items-center justify-center")}>
@@ -328,6 +420,16 @@ function FileChip({ file, onRemove }: { file: File; onRemove: () => void }) {
         <XmarkCircle className="ms-[0.5em] -me-[0.5em] size-[1.3em] shrink-0" />
       </span>
     </button>
+  );
+}
+
+/** The command being written, over the composer's card, as Slack shows it: its name, what it takes, and what it does. */
+function CommandUsage({ command: { name, usage, description } }: { command: SlashCommand }) {
+  return (
+    <p className="w-full px-3 text-[13px] leading-normal text-muted-foreground wrap-anywhere">
+      <strong className="font-semibold text-message-ink">/{name}</strong>
+      {usage && ` ${usage}`} <span className="ms-[1ch]">{description}</span>
+    </p>
   );
 }
 
@@ -364,21 +466,48 @@ interface Props {
    * to the room is ticked for that, until they've gone.
    */
   threadId?: string;
+  /** Whether Also send to the room starts ticked, as a reply that went with it ticked, but unanswered, left it. */
+  defaultAlsoSend?: boolean;
   /**
    * Sends a message, its body markup, answering how to add the preview of a link in it that comes once
-   * it has gone, or null when it didn't go: then it stays to be changed.
+   * it has gone, `true` when sent without post-send preview updates, null when it didn't go, or a
+   * Promise settling to `true` once stored, a refusal reason to show above the card, or `false` when
+   * failed (keeping what's written and its draft intact until stored).
    */
-  onSend: (body: string, alsoSend: boolean) => AddPreview | null;
+  onSend: (body: string, alsoSend: boolean) => AddPreview | true | null | Promise<boolean | string>;
   /** Sends files, each as a message of its own, before the message written with them. */
   onSendFiles: (files: File[], alsoSend: boolean) => void;
-  onTyping: (active: boolean) => void;
+  onTyping?: (active: boolean) => void;
   /** Opens the editor on your newest message, for Up Arrow. */
   onEditLastMessage?: () => void;
+  /** The commands / lists, Slack's that Ember can do in the room. */
+  commands?: readonly SlashCommand[];
+  /**
+   * Runs a command written, but /shrug and /snippet, which the composer runs itself, settling with
+   * whether it ran, which empties the composer: one that didn't stays to be put right. A message it sends
+   * to a room asks first, by the composer, where it would notify six or more there. Without it, a message
+   * that starts with a / is sent as it is.
+   */
+  onCommand?: CommandRunner;
+  /**
+   * Schedule for later, where the room schedules messages: what schedules what's written, and what you
+   * have scheduled in the room, of which the line over the card counts those where the composer writes.
+   */
+  scheduling?: ComposerScheduling;
   /** Whether the editor takes focus as it shows, except on touch screens, as it does unless something else is to have it. */
   autoFocus?: boolean;
   /** Whether the people @ lists show above the text with a mouse too, as on touch screens: for a composer with something under it that would cut the list off. */
   mentionsAbove?: boolean;
+  /** Mounted inside a card (as on /threads) rather than as a room's footer landmark. */
+  inline?: boolean;
   ref?: Ref<ComposerHandle>;
+}
+
+export interface ComposerScheduling extends Scheduling {
+  /** Every message you have scheduled in the room, soonest first. */
+  scheduled: ScheduledMessage[];
+  /** Says, as the page does, when the message just scheduled will be sent. */
+  onScheduled: (at: Date) => void;
 }
 
 export interface ComposerHandle {
@@ -395,23 +524,52 @@ export interface ComposerHandle {
   giveBack(markup: string, why: string, alsoSend: boolean): boolean;
 }
 
+const ignoreTyping = () => {};
+
 /**
  * The composer: a card with Slack's formatting row on top, then the editor, and below it Slack's buttons:
  * + (Text snippet, Upload from your computer), Show formatting, which shows or hides the row, Emoji,
- * Mention someone, and a round Send button, grey until there's something to send. @ offers the room's
- * people to mention, and # the rooms you're in. Files picked, pasted or dropped, and snippets, wait
- * above the card to go with the next message. What's written is kept as a draft until it's sent. A
- * thread's has Also send to the room before Send. A message the room won't take for what it says, as one
- * with a word Blocked words keeps out, comes back to be changed, saying why above the card. One whose
- * @channel, @here or @everyone would notify a room of six or more asks first, as Slack's does.
+ * Mention someone, Record video clip and Record audio clip, which are in + where the row has no room for
+ * them, as on touch screens, as in Slack's apps, Run shortcut, which types / for the commands, Manage
+ * drafts, once there are drafts to list, and a round Send button, grey until there's something to send, with
+ * Schedule for later's chevron joined to it, where the room schedules messages, over which a line counts
+ * those you have scheduled where the composer writes, and lists them. @ offers the room's people to
+ * mention, # the rooms you're in, and a / that starts the message Slack's commands Ember can do, a message
+ * that starts with one running it. Files picked, pasted or dropped, snippets and clips wait above the card
+ * to go with the next message. What's written is kept as a draft until it's sent, or put aside for another
+ * with Manage drafts' Save as draft, which lists it to open again. A thread's has Also send to the room
+ * before Manage drafts and Send. A message the room won't take for what it says, as one with a word
+ * Blocked words keeps out, comes back to be changed, saying why above the card. One whose @channel, @here
+ * or @everyone would notify a room of six or more asks first, as Slack's does.
  */
-export function Composer({ roomId, roomName, direct = false, userId, typing, disabled, deferEditor = false, threadId, onSend, onSendFiles, onTyping, onEditLastMessage, autoFocus = true, mentionsAbove = false, ref }: Props) {
+export function Composer({
+  roomId,
+  roomName,
+  direct = false,
+  userId,
+  typing,
+  disabled,
+  deferEditor = false,
+  threadId,
+  defaultAlsoSend = false,
+  onSend,
+  onSendFiles,
+  onTyping = ignoreTyping,
+  onEditLastMessage,
+  commands,
+  onCommand,
+  scheduling,
+  autoFocus = true,
+  mentionsAbove = false,
+  inline = false,
+  ref,
+}: Props) {
   const editor = useRef<RichTextEditorHandle>(null);
   const form = useRef<HTMLFormElement>(null);
   const formatting = useFormatting(editor);
   const rooms = useContext(RoomsContext);
   const [formattingShown, showFormatting] = useFormattingShown();
-  const [alsoSend, setAlsoSend] = useState(false);
+  const [alsoSend, setAlsoSend] = useState(defaultAlsoSend);
   const key = draftKey(userId, roomId, threadId);
   const [draft, setDraft] = useState(() => readDraft(key));
   // What's kept of the draft as far as this composer knows: what it read as it opened, or has kept since.
@@ -429,22 +587,56 @@ export function Composer({ roomId, roomName, direct = false, userId, typing, dis
   // Whether nothing's written, which, with no files picked, leaves Send grey, as Slack's is.
   const [blank, setBlank] = useState(!draft);
   const [writingSnippet, setWritingSnippet] = useState(false);
+  // The clip being recorded: a video clip in its dialog, or an audio clip over the card. Where the browser can't record one, there are no buttons for them.
+  const [recordingClip, setRecordingClip] = useState<ClipKind | null>(null);
+  const [clips] = useState(recordsClips);
+  const clipButton = onCommand ? CLIP_BUTTON : CLIP_BUTTON_WITHOUT_SHORTCUT;
+  // The drafts put aside here, which Manage drafts lists, and whether they couldn't be kept, which leaves
+  // what's written as it was. Where this browser can't keep them at all, there's no Manage drafts.
+  const [keepsSaved] = useState(keepsDrafts);
+  const [saved, setSaved] = useState(() => readSavedDrafts(key));
+  const [notSaved, setNotSaved] = useState(false);
+  const draftsButton = useRef<HTMLButtonElement>(null);
+  // Why the room refused to schedule what's written, Custom time's dialog, and the list of what's scheduled here.
+  const [notScheduled, setNotScheduled] = useState<string | null>(null);
+  // Whether what's written is being scheduled, as the room's answer comes, which Send and Schedule for later
+  // wait for, so it doesn't go twice.
+  const beingScheduled = useRef(false);
+  const [scheduleAwaited, setScheduleAwaited] = useState(false);
+  // Whether what's written is being sent asynchronously (as over HTTP), which Send and Schedule wait for so it doesn't go twice.
+  const sending = useRef(false);
+  const [sendAwaited, setSendAwaited] = useState(false);
+  // The sent body currently being cleared after an async send succeeded, so editor clear's onChange never wipes a newer draft saved elsewhere.
+  const clearingSentBody = useRef<string | null>(null);
+  const [pickingTime, setPickingTime] = useState(false);
+  const [listingScheduled, setListingScheduled] = useState(false);
+  const scheduleButton = useRef<HTMLButtonElement>(null);
   // Whether the editor can be written in, which Emoji and Mention someone wait for, since what they wrote before
   // would be lost.
   const [editorReady, setEditorReady] = useState(false);
   const fileField = useRef<HTMLInputElement>(null);
+  const videoClipButton = useRef<HTMLButtonElement>(null);
   // Whether the editor was blank when it last changed, so emptying it tells the room you've stopped once.
   const wasBlank = useRef(!draft);
   // Whether Quote wrote what the editor opens with, before it showed, so it takes focus as Quote has it do.
   const replied = useRef(false);
+  // The command being written, whose usage shows over the card, as it does for a draft that opens with
+  // one, and what's said of one that isn't a command.
+  const [usage, setUsage] = useState(() => (onCommand ? commandNamedIn(draft ?? null) : null));
+  const [notACommand, setNotACommand] = useState<string | null>(null);
+  // Whether a command is running, which another waits for.
+  const running = useRef(false);
   // Why the room wouldn't take what's written here, which went back to be changed, until something's sent.
   const [refusal, setRefusal] = useState<{ key: string; why: string } | null>(null);
   const placeholder = threadId !== undefined ? "Reply…" : `Message ${direct ? "" : "#"}${roomName}`;
   // Only a message to a room's timeline notifies it, so only its composer asks first.
   const notifyConfirm = useNotifyConfirm(roomId, roomName, !direct && threadId === undefined, () => editor.current?.focus());
 
+  // Keeps `body` as what's written, answering whether it could.
   const keep = (body: string | null) => {
-    if (keepDraft(key, body)) kept.current = body;
+    const keeps = keepDraft(key, body);
+    if (keeps) kept.current = body;
+    return keeps;
   };
 
   // What's written changed, to `body`, or to nothing: the room hears whether you're typing, and it's kept.
@@ -458,14 +650,17 @@ export function Composer({ roomId, roomName, direct = false, userId, typing, dis
 
   // Another composer of this draft has gone, as a thread's in its huddle goes from over the thread's own,
   // beside its room. Where it left the draft other than this one has it, what it left is what's written
-  // here: the editor opens again with it, as it opened with the draft it found.
+  // here: the editor opens again with it, as it opened with the draft it found. It may have put drafts
+  // aside, or opened them, too.
   const lookAgain = useEffectEvent(() => {
+    setSaved(readSavedDrafts(key));
     const left = readDraft(key) ?? null;
     if (left === kept.current) return;
     kept.current = left;
     wasBlank.current = left === null;
     setBlank(left === null);
     setDraft(left ?? undefined);
+    setUsage(onCommand ? commandNamedIn(left) : null);
     setEditorReady(false);
     setReopened((times) => times + 1);
   });
@@ -508,28 +703,89 @@ export function Composer({ roomId, roomName, direct = false, userId, typing, dis
     return () => document.removeEventListener("keydown", keyDown);
   }, []);
 
-  const changed = () => wrote(editor.current!.isBlank() ? null : editor.current!.value());
+  const changed = () => {
+    const body = editor.current!.isBlank() ? null : editor.current!.value();
+    if (body === null && clearingSentBody.current !== null) {
+      const sentBody = clearingSentBody.current;
+      clearingSentBody.current = null;
+      if (readDraft(key) !== sentBody) {
+        wasBlank.current = true;
+        setBlank(true);
+        kept.current = null;
+        setNotACommand(null);
+        setNotSaved(false);
+        setNotScheduled(null);
+        setUsage(null);
+        return;
+      }
+    } else {
+      clearingSentBody.current = null;
+    }
+    wrote(body);
+    setNotACommand(null);
+    setNotSaved(false);
+    setNotScheduled(null);
+    setUsage(onCommand ? commandNamedIn(body) : null);
+  };
 
-  // This sends nothing while the room is disconnected, and otherwise sends the files picked, then what's
-  // written unless it's blank, and focuses the editor, on touch screens too. Before the editor shows, as
-  // its code loads, only the files go. Also send to the room is unticked once anything's gone, as Slack
-  // unticks it.
-  const send = () => {
-    if (disabled) return;
+  // What's written, unless it's blank.
+  const whatsWritten = () => (editor.current && !editor.current.isBlank() ? editor.current.value() : null);
+
+  // This sends nothing while the room is disconnected, and otherwise sends the files picked, then `body`,
+  // what's written unless it's blank, and focuses the editor, on touch screens too. Before the editor
+  // shows, as its code loads, only the files go. Also send to the room is unticked once anything's gone,
+  // as Slack unticks it.
+  const send = (body = whatsWritten()) => {
+    if (disabled || beingScheduled.current || sending.current) return;
     setRefusal(null);
+    const sendAlso = alsoSend;
     if (picked.files.length > 0) {
-      onSendFiles(picked.files.map(({ file }) => file), alsoSend);
+      onSendFiles(picked.files.map(({ file }) => file), sendAlso);
       picked.clear();
       setAlsoSend(false);
     }
     const written = editor.current;
     if (!written) return;
-    if (!written.isBlank()) {
-      const body = written.value();
+    if (body !== null) {
       // One the room won't take, as when it's too long, stays to be cut down.
-      const addPreview = onSend(body, alsoSend);
-      if (!addPreview) return;
-      linkPreviews.sent(body, addPreview);
+      const sent = onSend(body, sendAlso);
+      if (!sent) return;
+      if (sent instanceof Promise) {
+        // Cancel any in-flight link preview for this message so a late embed cannot alter editor markup before send resolves.
+        linkPreviews.dropped();
+        sending.current = true;
+        setSendAwaited(true);
+        void sent
+          .catch(() => false as const)
+          .then((outcome) => {
+            sending.current = false;
+            setSendAwaited(false);
+            if (outcome === true) {
+              const stillWritten = editor.current;
+              if (!stillWritten) {
+                linkPreviews.dropped();
+                forgetDraft(key, body);
+              } else if (!stillWritten.isBlank() && stillWritten.value() === body) {
+                const focused = document.activeElement;
+                const keepFocus = !focused || focused === document.body || (form.current?.contains(focused) ?? false);
+                linkPreviews.dropped();
+                wasBlank.current = true;
+                clearingSentBody.current = body;
+                stillWritten.clear();
+                if (readDraft(key) === body) keep(null);
+                else kept.current = null;
+                setBlank(true);
+                setAlsoSend(false);
+                if (keepFocus) stillWritten.focus();
+              }
+            } else if (typeof outcome === "string" && editor.current) {
+              setRefusal({ key, why: outcome });
+            }
+          });
+        return;
+      }
+      if (typeof sent === "function") linkPreviews.sent(body, sent);
+      else linkPreviews.dropped();
       // Everyone else stops showing you as typing when your message arrives.
       wasBlank.current = true;
       written.clear();
@@ -546,13 +802,179 @@ export function Composer({ roomId, roomName, direct = false, userId, typing, dis
     sendNow.current = send;
   });
 
-  // What's written that would notify a room of six or more waits, with the files picked, until its
-  // writer says to send it.
-  const submit = () => {
-    if (disabled) return;
+  // What's written is done with, as a command that's run is: the room hears you've stopped typing, and a
+  // link's preview, asked for or added, goes with it, leaving the next message's links their own.
+  const doneWith = (written: RichTextEditorHandle) => {
+    written.clear();
+    wrote(null);
+    setUsage(null);
+    setRefusal(null);
+    linkPreviews.dropped();
+  };
+
+  // What's written, as it's to go: with ¯\_(ツ)_/¯ at its end while it's /shrug, and as it is while it's no
+  // command; or undefined, to send nothing, once it's become another command, which runs only as it's
+  // submitted, since the composer can still be written in while the room's counts come.
+  const toSend = () => {
+    const body = whatsWritten();
+    const typedIn = body !== null && onCommand ? commandIn(body) : null;
+    if (!typedIn) return body;
+    return typedIn.command?.name === "shrug" ? withShrug(bodyAfter(typedIn.markup, 1 + typedIn.typed.name.length)) : undefined;
+  };
+
+  // Sends what's written, and the files picked, asking first if it would notify a room of six or more,
+  // of what it says then: what goes is what's written once the counts come, or Send is pressed.
+  const sendWritten = () =>
+    notifyConfirm.confirm(
+      () => toSend() ?? "",
+      () => {
+        const body = toSend();
+        if (body !== undefined) sendNow.current(body);
+      },
+    );
+
+  // Keeps `drafts` as those put aside here, and lists them, answering whether they could be kept.
+  const keepSaved = (drafts: SavedDraft[]) => {
+    const keeps = keepSavedDrafts(key, drafts);
+    if (keeps) setSaved(drafts);
+    else setNotSaved(true);
+    return keeps;
+  };
+
+  // Save as draft: what's written is put aside, newest of the drafts listed, and the composer empties for another.
+  const putAside = () => {
     const written = editor.current;
-    if (written && !written.isBlank()) notifyConfirm.confirm(() => editor.current?.value() ?? "", () => sendNow.current());
+    if (written && !written.isBlank() && keepSaved([savedDraft(written.value()), ...readSavedDrafts(key)])) doneWith(written);
+  };
+
+  // The draft put aside as `id` is written in the composer, and what's written put aside in its place, with
+  // the previews asked for of its links forgotten, as it's no longer what's written. One that another
+  // composer of this draft has opened meanwhile has gone from the list. The draft opened is kept as what's
+  // written before it shows, so it isn't lost as the page goes: where there's no room for it, the drafts are
+  // put back as they were, and what's written stays.
+  const openDraft = (id: string) => {
+    const written = editor.current;
+    const drafts = readSavedDrafts(key);
+    const opened = drafts.find((draft) => draft.id === id);
+    if (!written || !opened) return setSaved(drafts);
+    const others = drafts.filter((draft) => draft !== opened);
+    if (!keepSaved(written.isBlank() ? others : [savedDraft(written.value()), ...others])) return;
+    if (!keep(opened.body)) {
+      keepSaved(drafts);
+      return setNotSaved(true);
+    }
+    written.replace(opened.body);
+    linkPreviews.dropped();
+  };
+
+  const drafts: Drafts | undefined = keepsSaved
+    ? {
+        place: threadId !== undefined ? "thread" : direct ? "conversation" : "room",
+        look: () => {
+          const written = editor.current;
+          const listed = readSavedDrafts(key);
+          setSaved(listed);
+          return { written: written && !written.isBlank() ? written.value() : null, saved: listed };
+        },
+        onPutAside: putAside,
+        onOpen: openDraft,
+      }
+    : undefined;
+
+  // Where the composer writes, as "in" goes on, and what you have scheduled there: replies in its thread, or
+  // the room's own messages, with the replies whose thread's message has been deleted, which have no thread
+  // to be listed in.
+  const place = threadId !== undefined ? "in this thread" : direct ? "in this conversation" : `in #${roomName}`;
+  const scheduledHere =
+    scheduling?.scheduled.filter((message) => (threadId === undefined ? message.parentId === undefined || message.failure === THREAD_DELETED : message.parentId === threadId)) ?? [];
+  // Something written can be scheduled, but not files, which go as they're sent, nor a command, nor what's
+  // being scheduled already.
+  const schedulable = editorReady && !blank && picked.files.length === 0 && usage === null && !scheduleAwaited && !sendAwaited;
+
+  // Schedules what's written for `at`, as a reply sent to the room too while Also send to the room is
+  // ticked, asking first, as Send does, if it would notify a room of six or more once it's sent. A command
+  // isn't scheduled.
+  const scheduleWritten = (at: Date) => {
+    const written = editor.current;
+    if (!scheduling || !written || written.isBlank() || beingScheduled.current || sending.current) return;
+    const typedIn = onCommand ? commandIn(written.value()) : null;
+    if (typedIn) return setNotACommand(typedIn.command ? `/${typedIn.command.name} can't be scheduled.` : isntACommand(typedIn.typed.name));
+    notifyConfirm.confirm(() => whatsWritten() ?? "", () => void scheduleNow(scheduling, at), "Schedule");
+  };
+
+  // Schedules what's written by now, unless it's been emptied, or become a command, while the room's counts
+  // came. Once the room has it, the composer empties, as Send empties it, unless something else has been
+  // written meanwhile, and where the composer has gone meanwhile, its draft is forgotten, as it's scheduled.
+  // One the room refuses stays, with why over the card.
+  const scheduleNow = async (scheduling: ComposerScheduling, at: Date) => {
+    const body = whatsWritten();
+    if (body === null || (onCommand && commandIn(body)) || beingScheduled.current || sending.current) return;
+    beingScheduled.current = true;
+    setScheduleAwaited(true);
+    const refusal = await scheduling.schedule(body, at, threadId === undefined ? undefined : { parentId: threadId, alsoSend });
+    beingScheduled.current = false;
+    setScheduleAwaited(false);
+    if (refusal !== null) return setNotScheduled(refusal);
+    const stillWritten = editor.current;
+    if (!stillWritten) forgetDraft(key, body);
+    else if (!stillWritten.isBlank() && stillWritten.value() === body) {
+      doneWith(stillWritten);
+      setAlsoSend(false);
+    }
+    scheduling.onScheduled(at);
+  };
+
+  // A command that didn't run is written again, to put right, unless something else has been written
+  // meanwhile: in the editor, or, where the composer has gone, as when its room was left meanwhile, as its
+  // draft, which it opens with.
+  const writeAgain = (markup: string) => {
+    const written = editor.current;
+    if (!written) restoreDraft(key, markup);
+    else if (written.isBlank()) written.replace(markup);
+  };
+
+  // Runs the command written, as Slack does: /shrug sends the message with ¯\_(ツ)_/¯ at its end, and the
+  // files picked, asking first as any message does if it would notify a room of six or more; /snippet
+  // opens Text snippet, leaving what follows it written; and the room runs the rest, one at a time, which
+  // empties the composer as it starts, as it may leave the room. One that doesn't run is written again. A
+  // / that names no command says so, and sends nothing.
+  const run = (written: RichTextEditorHandle, typedIn: NonNullable<ReturnType<typeof commandIn>>) => {
+    const { command, typed, markup } = typedIn;
+    if (!command) return setNotACommand(isntACommand(typed.name));
+    if (command.name === "shrug") return sendWritten();
+    if (command.name === "snippet") {
+      const left = bodyAfter(markup, 1 + typed.name.length);
+      if (isBlankBody(left)) doneWith(written);
+      else written.replace(left);
+      return setWritingSnippet(true);
+    }
+    if (running.current) return;
+    running.current = true;
+    doneWith(written);
+    void onCommand!({ ...typedIn, command }, notifyConfirm.askToNotify)
+      .catch(() => false)
+      .then((ran) => {
+        running.current = false;
+        if (!ran) writeAgain(markup);
+      });
+  };
+
+  // This sends nothing while the room is disconnected, and otherwise runs the command written, or sends
+  // the files picked, then what's written unless it's blank: what would notify a room of six or more
+  // waits, with the files picked, until its writer says to send it.
+  const submit = () => {
+    if (disabled || beingScheduled.current || sending.current) return;
+    const written = editor.current;
+    const command = written && onCommand && !written.isBlank() ? commandIn(written.value()) : null;
+    if (command) return run(written!, command);
+    if (written && !written.isBlank()) sendWritten();
     else send();
+  };
+
+  // Puts focus back in the text as the clip's recorder goes, once the recorder, which kept the text from it, has gone.
+  const closeClip = () => {
+    flushSync(() => setRecordingClip(null));
+    editor.current?.focus();
   };
 
   const keyDown = (event: KeyboardEvent) => {
@@ -579,9 +1001,11 @@ export function Composer({ roomId, roomName, direct = false, userId, typing, dis
     submit();
   };
 
+  const Shell = inline ? "div" : "footer";
   return (
-    // A thread's panel is narrower than its room, and its composer keeps closer to its sides.
-    <footer className={cn(FOOTER, threadId !== undefined && "px-4")}>
+    // A thread's panel is narrower than its room, and its composer keeps closer to its sides. Inline inside
+    // a /threads card, it sits inside the card without a footer landmark or viewport bottom padding.
+    <Shell className={inline ? "px-4 pt-1.5 pb-3 max-md:px-3" : cn(FOOTER, threadId !== undefined && "px-4")}>
       <form
         ref={form}
         className="composer relative min-w-0 [contain:inline-size]"
@@ -599,8 +1023,14 @@ export function Composer({ roomId, roomName, direct = false, userId, typing, dis
         {...dropTarget(picked.add)}
       >
         <TypingIndicator typists={typing} />
-        {/* The files picked, and those too large to send. */}
-        <div className={cn("flex flex-wrap items-center gap-x-[1ch] gap-y-2", (picked.files.length > 0 || picked.errors.length > 0) && "pb-2")}>
+        {/* What's scheduled here, the files picked, those too large to send, and the command being written, or a / that names none, or drafts that couldn't be saved, or what couldn't be scheduled. */}
+        <div
+          className={cn(
+            "flex flex-wrap items-center gap-x-[1ch] gap-y-2",
+            (scheduledHere.length > 0 || picked.files.length > 0 || picked.errors.length > 0 || usage || notACommand || notSaved || notScheduled) && "pb-2",
+          )}
+        >
+          {scheduledHere.length > 0 && <ScheduledLine count={scheduledHere.length} place={place} onOpen={() => setListingScheduled(true)} />}
           {picked.files.map(({ key, file }) => (
             <FileChip key={key} file={file} onRemove={() => picked.remove(key)} />
           ))}
@@ -609,13 +1039,40 @@ export function Composer({ roomId, roomName, direct = false, userId, typing, dis
               {picked.errors.join(" ")}
             </p>
           )}
+          {notACommand && (
+            <p role="alert" className="w-full px-3 py-2.5 text-[13px] leading-normal text-negative wrap-anywhere">
+              {notACommand}
+            </p>
+          )}
+          {notSaved && (
+            <p role="alert" className="w-full px-3 py-2.5 text-[13px] leading-normal text-negative wrap-anywhere">
+              Your drafts couldn't be saved, as this browser has no room left for them.
+            </p>
+          )}
+          {notScheduled && (
+            <p role="alert" className="w-full px-3 py-2.5 text-[13px] leading-normal text-negative wrap-anywhere">
+              {notScheduled}
+            </p>
+          )}
+          {usage && <CommandUsage command={usage} />}
         </div>
         {refusal?.key === key && (
           <p role="alert" className="px-3 pb-2 text-[13px] leading-normal text-negative wrap-anywhere">
             {refusal.why}
           </p>
         )}
-        <div className="@container flex min-h-[108px] min-w-0 flex-col rounded-[12px] border bg-surface p-3 max-md:min-h-[100px] max-md:p-2.5">
+        <div
+          className={cn(
+            "@container relative flex min-h-[108px] min-w-0 flex-col rounded-[12px] border bg-surface p-3 max-md:min-h-[100px] max-md:p-2.5",
+            // An audio clip being recorded takes the card's place, keeping what's under it, out of sight and reach.
+            recordingClip === "audio" && "[&>:not([data-clip-recorder])]:invisible",
+          )}
+        >
+          {recordingClip === "audio" && (
+            <Suspense fallback={null}>
+              <AudioClipRecorder onRecorded={(clip) => picked.add([clip])} onClose={closeClip} />
+            </Suspense>
+          )}
           {formattingShown && (
             <FormattingToolbar
               formatting={formatting}
@@ -636,10 +1093,14 @@ export function Composer({ roomId, roomName, direct = false, userId, typing, dis
                   placeholder={placeholder}
                   rows={2}
                   initialValue={draft}
-                  // A room's composer offers @here, @channel and, in an open room, @everyone too, which notify
+                  // /invite and /msg are for people the room may not have, so @ offers everyone after them. A
+                  // room's composer offers @here, @channel and, in an open room, @everyone too, which notify
                   // nobody from a thread or a DM.
-                  mentionsFrom={mentionPromptSrc(roomId, threadId === undefined && !direct)}
+                  mentionsFrom={
+                    usage?.name === "invite" || usage?.name === "msg" ? mentionPromptSrc(null) : mentionPromptSrc(roomId, threadId === undefined && !direct)
+                  }
                   rooms={rooms}
+                  commands={onCommand && commands}
                   // Under the text on touch screens are the keyboard and the home indicator.
                   mentionsAbove={mentionsAbove || hasTouchKeyboard()}
                   // Opened again, it leaves focus where it is, with whatever is in front of it now.
@@ -655,7 +1116,7 @@ export function Composer({ roomId, roomName, direct = false, userId, typing, dis
               )}
             </Suspense>
           </div>
-          <div className="flex flex-none items-center gap-0.5 @max-[20rem]:flex-wrap touch:@max-[28rem]:flex-wrap">
+          <div className="flex flex-none items-center gap-0.5 @max-[34.625rem]:flex-wrap">
             {/* Upload from your computer's, and Cmd or Ctrl+O's, file picker. */}
             <input
               ref={fileField}
@@ -673,6 +1134,12 @@ export function Composer({ roomId, roomName, direct = false, userId, typing, dis
               disabled={disabled}
               onUpload={() => fileField.current?.click()}
               onSnippet={() => setWritingSnippet(true)}
+              onRecordClip={clips ? setRecordingClip : undefined}
+              clipsInRow={() => shownInRow(videoClipButton.current)}
+              drafts={drafts}
+              draftsInRow={() => shownInRow(draftsButton.current)}
+              schedule={scheduling && { schedulable, onSchedule: scheduleWritten, onCustomTime: () => setPickingTime(true) }}
+              scheduleInRow={() => shownInRow(scheduleButton.current)}
               onClosed={() => editor.current?.focus()}
               // Slack's + sits in a circle of its own.
               className={cn(BUTTON, "rounded-full bg-hover hover:not-active:brightness-95 aria-expanded:brightness-95")}
@@ -712,12 +1179,55 @@ export function Composer({ roomId, roomName, direct = false, userId, typing, dis
                 <AtSign className="size-[18px] opacity-70" />
               </button>
             </ShortcutTooltip>
+            {/* The row has no room for these on touch screens, nor in a composer too narrow for its eight buttons,
+                where + has them, as Slack's apps' + does. A line parts each group of the row's buttons from the
+                one before, as in Slack's. */}
+            {clips && (
+              <>
+                <Divider className={clipButton} />
+                <ShortcutTooltip label="Record video clip">
+                  <button
+                    ref={videoClipButton}
+                    type="button"
+                    disabled={disabled}
+                    aria-label="Record video clip"
+                    onClick={() => setRecordingClip("video")}
+                    className={cn(TOOL, clipButton)}
+                  >
+                    <VideoCamera className="size-[18px] opacity-70" />
+                  </button>
+                </ShortcutTooltip>
+                <ShortcutTooltip label="Record audio clip">
+                  <button type="button" disabled={disabled} aria-label="Record audio clip" onClick={() => setRecordingClip("audio")} className={cn(TOOL, clipButton)}>
+                    <Microphone className="size-[18px] opacity-70" />
+                  </button>
+                </ShortcutTooltip>
+              </>
+            )}
+            {onCommand && <Divider className="touch:hidden" />}
+            {onCommand && (
+              <ShortcutTooltip label="Run shortcut">
+                <button
+                  type="button"
+                  disabled={disabled || !editorReady}
+                  aria-label="Run shortcut"
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => editor.current?.startCommand()}
+                  className={TOOL}
+                >
+                  <SlashSquare className="size-[18px] opacity-70" />
+                </button>
+              </ShortcutTooltip>
+            )}
             {/* For fingers, the box sits far enough into its label for a fingertip on it to land on the label. Where
-                the buttons would leave the label too little room, it takes a line of its own above them: for
-                fingers' bigger buttons that's as on a phone held upright, and otherwise as in a huddle's thread,
-                which is narrower than a room's. There the box sits over the middle of +. */}
+                the buttons would leave the label too little room, it takes a line of its own above them, with its
+                box over the middle of +: under 34.625rem, with the clips' two more, the lines and Schedule for
+                later's chevron, as in a thread beside its room, and a huddle's, which leaves room for fingers'
+                bigger buttons too, as on a phone held upright. A button added to the row takes room from the
+                label, so this grows with it, as for Manage drafts, whose room is kept while it isn't there, so the
+                label doesn't move as it comes. */}
             {threadId !== undefined && (
-              <label className="mr-2 ml-2.5 flex min-w-0 cursor-pointer items-center gap-[7px] text-[13px] leading-[18px] text-message-muted @max-[20rem]:order-first @max-[20rem]:mr-0 @max-[20rem]:ml-2 @max-[20rem]:min-h-7 @max-[20rem]:basis-full touch:ml-0 touch:min-h-11 touch:pl-3.5 touch:text-sm touch:@max-[28rem]:order-first touch:@max-[28rem]:mr-0 touch:@max-[28rem]:basis-full">
+              <label className="mr-2 ml-2.5 flex min-w-0 cursor-pointer items-center gap-[7px] text-[13px] leading-[18px] text-message-muted @max-[34.625rem]:order-first @max-[34.625rem]:mr-0 @max-[34.625rem]:ml-2 @max-[34.625rem]:min-h-7 @max-[34.625rem]:basis-full touch:ml-0 touch:min-h-11 touch:pl-3.5 touch:text-sm">
                 <input
                   type="checkbox"
                   checked={alsoSend}
@@ -736,25 +1246,56 @@ export function Composer({ roomId, roomName, direct = false, userId, typing, dis
                 </span>
               </label>
             )}
-            <ShortcutTooltip label="Send message">
-              <button
-                type="submit"
-                disabled={disabled}
-                data-empty={(blank && picked.files.length === 0) || undefined}
-                // Keep focus in the editor, so a phone's keyboard stays up between messages.
-                onMouseDown={(event) => event.preventDefault()}
-                className={cn(
-                  BUTTON,
-                  "ml-auto rounded-full bg-foreground text-background hover:not-active:brightness-70",
-                  // Slack's paper plane is grey, with nothing behind it, until there's something to send.
-                  "data-empty:bg-transparent data-empty:text-muted-foreground data-empty:hover:not-active:brightness-100",
-                  "disabled:pointer-events-none disabled:opacity-50 disabled:grayscale disabled:contrast-50",
+            <div className="ml-auto flex items-center gap-0.5">
+              {/* Once there's something written, or put aside, to list, as Slack's shows once something's written. */}
+              {drafts && (!blank || saved.length > 0) && (
+                <DraftsMenu
+                  ref={draftsButton}
+                  drafts={drafts}
+                  disabled={disabled || !editorReady}
+                  onClosed={() => editor.current?.focus()}
+                  className={cn(TOOL, onCommand ? DRAFTS_BUTTON : DRAFTS_BUTTON_WITHOUT_SHORTCUT)}
+                />
+              )}
+              <div className="flex items-center">
+                <ShortcutTooltip label="Send message">
+                  <button
+                    type="submit"
+                    disabled={disabled || scheduleAwaited || sendAwaited}
+                    data-empty={(blank && picked.files.length === 0) || undefined}
+                    // Keep focus in the editor, so a phone's keyboard stays up between messages.
+                    onMouseDown={(event) => event.preventDefault()}
+                    className={cn(
+                      BUTTON,
+                      "rounded-full bg-send text-send-foreground hover:not-active:brightness-70",
+                      // Slack's paper plane is grey, with nothing behind it, until there's something to send.
+                      "data-empty:bg-transparent data-empty:text-muted-foreground data-empty:hover:not-active:brightness-100",
+                      "disabled:pointer-events-none disabled:opacity-50 disabled:grayscale disabled:contrast-50",
+                      scheduling && (onCommand ? SEND_BESIDE_SCHEDULE : SEND_BESIDE_SCHEDULE_WITHOUT_SHORTCUT),
+                    )}
+                  >
+                    <Send className="size-[18px]" />
+                    <span className="sr-only">Send Message</span>
+                  </button>
+                </ShortcutTooltip>
+                {scheduling && (
+                  <ScheduleMenu
+                    ref={scheduleButton}
+                    disabled={disabled || !schedulable}
+                    onSchedule={scheduleWritten}
+                    onCustomTime={() => setPickingTime(true)}
+                    onClosed={() => editor.current?.focus()}
+                    className={cn(
+                      SCHEDULE_BUTTON,
+                      onCommand ? SCHEDULE_BUTTON_SHOWN : SCHEDULE_BUTTON_SHOWN_WITHOUT_SHORTCUT,
+                      // Grey as Send is while there's nothing to schedule, and faded as it is while the room's away.
+                      schedulable ? "bg-send text-send-foreground hover:not-active:brightness-70" : "border-muted-foreground/25 bg-transparent text-muted-foreground",
+                      disabled && "opacity-50 grayscale contrast-50",
+                    )}
+                  />
                 )}
-              >
-                <Send className="size-[18px]" />
-                <span className="sr-only">Send Message</span>
-              </button>
-            </ShortcutTooltip>
+              </div>
+            </div>
           </div>
         </div>
       </form>
@@ -762,7 +1303,26 @@ export function Composer({ roomId, roomName, direct = false, userId, typing, dis
       <LinkDialog formatting={formatting} />
       <SnippetDialog open={writingSnippet} onOpenChange={setWritingSnippet} onCreate={(file) => picked.add([file])} onClosed={() => editor.current?.focus()} />
       {notifyConfirm.dialog}
-    </footer>
+      {scheduling && (
+        <>
+          <CustomTimeDialog open={pickingTime} onOpenChange={setPickingTime} onPick={scheduleWritten} onClosed={() => editor.current?.focus()} />
+          <ScheduledDialog
+            open={listingScheduled}
+            onOpenChange={setListingScheduled}
+            messages={scheduledHere}
+            roomId={roomId}
+            place={place}
+            scheduling={scheduling}
+            onClosed={() => editor.current?.focus()}
+          />
+        </>
+      )}
+      {recordingClip === "video" && (
+        <Suspense fallback={null}>
+          <VideoClipDialog onRecorded={(clip) => picked.add([clip])} onClose={closeClip} />
+        </Suspense>
+      )}
+    </Shell>
   );
 }
 

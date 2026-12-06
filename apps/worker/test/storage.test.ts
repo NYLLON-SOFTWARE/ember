@@ -2,7 +2,7 @@ import { bodyFromPlainText, prepareBody } from "@ember/richtext";
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
-import { openDb, statement } from "../src/db";
+import { openDb, sharedDb, statement, type Db, type DbDriver } from "../src/db";
 import type { Env } from "../src/env";
 import { MIGRATIONS, migrate, SEARCH_MIGRATIONS, type Scope } from "../src/migrations";
 import { searchStatement, type IndexSearch } from "../src/search-index";
@@ -11,7 +11,7 @@ import { apiWith, connect, freshRoom, objectSql, post, roomSql, roomStub, search
 
 /** The tables each kind of object keeps. A migration's new tables go under the scope it names. */
 const TABLES: Record<Exclude<Scope, "search">, string[]> = {
-  room: ["blobs", "boosts", "changed_huddles", "message_deletions", "messages", "revocations", "room_events", "unindexed_messages", "waiting_calls"],
+  room: ["blobs", "boosts", "changed_huddles", "join_lines", "message_deletions", "messages", "revocations", "room_events", "scheduled_messages", "unindexed_messages", "waiting_calls"],
   workspace: [
     "accounts",
     "agent_tools",
@@ -25,6 +25,8 @@ const TABLES: Record<Exclude<Scope, "search">, string[]> = {
     "email_links",
     "favorites",
     "identities",
+    "memberful_codes",
+    "memberful_connection_codes",
     "membership_catch_ups",
     "membership_checks",
     "memberships",
@@ -35,6 +37,7 @@ const TABLES: Record<Exclude<Scope, "search">, string[]> = {
     "password_resets",
     "past_huddles",
     "pending_identities",
+    "pending_join_lines",
     "pending_picture_deletions",
     "pending_purges",
     "pending_readers",
@@ -48,6 +51,7 @@ const TABLES: Record<Exclude<Scope, "search">, string[]> = {
     "sections",
     "session_addresses",
     "sessions",
+    "thread_follows",
     "users",
     "webhooks",
   ],
@@ -64,6 +68,7 @@ const SEARCH_TABLES = [
   "search_keys",
   "search_mentions",
   "search_messages",
+  "search_pairing",
   "search_readers",
   "search_rekeys",
   "search_rooms",
@@ -444,6 +449,30 @@ describe("Durable Object SQLite or D1", () => {
     expect(found).toEqual({ all: [11, 9, 7, 5, 3, 1], from: [9, 5, 1], links: [9, 5, 1], files: [7, 1], threads: [1] });
   });
 
+  it("has a search index from before it paired runs of Chinese, Japanese and Korean characters walk what it held from its newest, and one that held nothing walk nothing", async () => {
+    const walks = [];
+    for (const [name, held] of [["search-pairs-before", [3, 1, 2]], ["search-pairs-empty", []]] as const) {
+      // As above, a new room's storage stands in for the search index's from before.
+      const room = await freshRoom(name);
+      const walk = await runInDurableObject(roomStub(room), (_room, state: DurableObjectState) => {
+        const { sql } = state.storage;
+        sql.exec("CREATE TABLE d1_migrations (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT UNIQUE)");
+        for (const { name, sql: migration } of SEARCH_MIGRATIONS.filter(({ name }) => name < "0007")) {
+          sql.exec(migration);
+          sql.exec("INSERT INTO d1_migrations (name) VALUES (?)", name);
+        }
+        for (const number of held) sql.exec("INSERT INTO search_messages (id, message_id, room_id, message) VALUES (?, ?, 'general', '{}')", number, `m${number}`);
+        migrate(state.storage, "search");
+        return { pairing: sql.exec("SELECT before FROM search_pairing").toArray(), paired: sql.exec("SELECT paired FROM search_messages ORDER BY id").toArray() };
+      });
+      walks.push(walk);
+    }
+    expect(walks).toEqual([
+      { pairing: [{ before: 4 }], paired: [{ paired: 0 }, { paired: 0 }, { paired: 0 }] },
+      { pairing: [], paired: [] },
+    ]);
+  });
+
   it("runs a batch as one transaction: if a statement fails, the ones before it are undone", async () => {
     const room = await freshRoom("batch");
     // D1 keeps every room's messages in one table, so the ids are the room's own.
@@ -467,5 +496,35 @@ describe("Durable Object SQLite or D1", () => {
     expect(empty).toEqual([]);
     expect(String(failure)).toMatch(/UNIQUE constraint failed: messages\.id/);
     expect(bodies).toEqual([{ body: "first" }]);
+  });
+
+  it("delegates openDb and sharedDb to DB_DRIVER when one is supplied, and keeps search on DO storage on D1 otherwise", async () => {
+    const opened: Scope[] = [];
+    const custom: Db = {
+      all: async () => [],
+      run: async () => {},
+      batch: async () => [],
+    };
+    const driver: DbDriver = {
+      open: (scope) => {
+        opened.push(scope);
+        return custom;
+      },
+      shared: () => custom,
+    };
+    const withDriver = { ...(env as unknown as Env), DB_DRIVER: driver };
+    expect(sharedDb(withDriver)).toBe(custom);
+    const unusedStorage = {} as DurableObjectStorage;
+    for (const scope of ["room", "workspace", "search"] as const) {
+      expect(openDb(withDriver, unusedStorage, scope)).toBe(custom);
+    }
+    expect(opened).toEqual(["room", "workspace", "search"]);
+
+    const room = await freshRoom("open-search");
+    const tables = await runInDurableObject(roomStub(room), async (_room, state: DurableObjectState) => {
+      const db = openDb(env as unknown as Env, state.storage, "search");
+      return db.all<{ name: string }>(MIGRATED_TABLES);
+    });
+    expect(tables).toEqual(SEARCH_TABLES.map((name) => ({ name })));
   });
 });

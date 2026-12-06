@@ -11,7 +11,7 @@ import { urlOf } from "./request-url";
 // previews and photos being picked use; and sockets open to this host alone. Only the pages that show
 // Turnstile's check may load its script and frame: open sign-up's and those that ask Ember to email a
 // link to join or a code to reset a password, while Ember has a widget's keys, and the one Set up
-// Turnstile frames to check a widget's.
+// Turnstile and the sign-in page frame to draw a widget's check.
 
 /** Where browsers send what the policy blocked, which the Worker logs. */
 export const CSP_REPORT_PATH = "/csp-report";
@@ -34,27 +34,37 @@ const TURNSTILE_ORIGIN = "https://challenges.cloudflare.com";
  */
 const WEB_ANALYTICS_BEACON = "https://static.cloudflareinsights.com/beacon.min.js/";
 
+/** Allowed HTTPS host-source for extra `connect-src` entries (e.g. direct-to-storage upload origins). */
+const CONNECT_ORIGIN = /^https:\/\/(?:\*\.)?[a-z0-9-]+(?:\.[a-z0-9-]+)*(?::[1-9][0-9]{0,4})?$/i;
+
 /**
  * The policy for an answer to `request`, letting its page run the inline scripts whose SHA-256
  * hashes, in base64, are `scriptHashes`, and, with `turnstile`, Turnstile's check. Sockets name the
  * host, since Safari reads `'self'` as the page's own scheme alone, and on plain HTTP, as `wrangler dev`
- * serves it, previews' images may load over plain HTTP too. Written once for each host, scheme, set of
- * hashes and check, since every answer gets one.
+ * serves it, previews' images may load over plain HTTP too. Optional `connectOrigins` appends trusted
+ * HTTPS origins to `connect-src` for direct browser-to-storage uploads. Written once for each host,
+ * scheme, set of hashes, check and extra origins, since every answer gets one.
  */
-export function contentSecurityPolicy(request: Request, scriptHashes: readonly string[] = [], turnstile = false): string {
+export function contentSecurityPolicy(
+  request: Request,
+  scriptHashes: readonly string[] = [],
+  turnstile = false,
+  connectOrigins: readonly string[] = [],
+): string {
   const { host } = urlOf(request);
   const https = isHttps(request);
-  const key = `${https ? "https" : "http"} ${host} ${scriptHashes.join(" ")}${turnstile ? " turnstile" : ""}`;
+  const extra = connectOrigins.filter((origin) => CONNECT_ORIGIN.test(origin));
+  const key = `${https ? "https" : "http"} ${host} ${scriptHashes.join(" ")}${turnstile ? " turnstile" : ""}${extra.length ? ` connect:${extra.join(" ")}` : ""}`;
   let policy = policies.get(key);
   if (policy === undefined) {
-    policy = writePolicy(host, https, scriptHashes, turnstile);
+    policy = writePolicy(host, https, scriptHashes, turnstile, extra);
     if (policies.size >= MAX_POLICIES) policies.delete(policies.keys().next().value!);
     policies.set(key, policy);
   }
   return policy;
 }
 
-function writePolicy(host: string, https: boolean, scriptHashes: readonly string[], turnstile: boolean): string {
+function writePolicy(host: string, https: boolean, scriptHashes: readonly string[], turnstile: boolean, connectOrigins: readonly string[]): string {
   return [
     "default-src 'self'",
     ["script-src 'self'", WEB_ANALYTICS_BEACON, ...scriptHashes.map((hash) => `'sha256-${hash}'`), ...(turnstile ? [TURNSTILE_ORIGIN] : [])].join(" "),
@@ -62,7 +72,7 @@ function writePolicy(host: string, https: boolean, scriptHashes: readonly string
     "style-src 'self' 'unsafe-inline'",
     `img-src 'self' https:${https ? "" : " http:"} data: blob:`,
     "media-src 'self' blob:",
-    `connect-src 'self' ${https ? "wss" : "ws"}://${host}`,
+    ["connect-src 'self'", `${https ? "wss" : "ws"}://${host}`, ...connectOrigins].join(" "),
     "worker-src 'self'",
     "manifest-src 'self'",
     "object-src 'none'",

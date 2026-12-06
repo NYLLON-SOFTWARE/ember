@@ -1,10 +1,15 @@
-import { FILE_TOO_LARGE, MAX_FILE_SIZE, uploadPartPath, uploadPreviewPath, uploadsPath, type Message } from "@ember/protocol";
+import { FILE_TOO_LARGE, MAX_FILE_SIZE, uploadCompletePath, uploadPartPath, uploadPreviewPath, uploadsPath, type Message } from "@ember/protocol";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { previewOf } from "./previews";
 import { CONNECTION_LOST, UPLOAD_FAILED, UploadError, uploadFile } from "./uploads";
+import { videoLengthOf } from "./video-length";
+import { waveformOf } from "./waveform";
 
 // jsdom makes no previews (previews.test.ts tests making them), so files have none unless a test gives one.
 vi.mock("./previews", () => ({ previewOf: vi.fn(async () => null) }));
+// Nor waveforms (waveform.test.ts tests working them out), or videos' lengths (video-length.test.ts).
+vi.mock("./waveform", () => ({ waveformOf: vi.fn(async () => null) }));
+vi.mock("./video-length", () => ({ videoLengthOf: vi.fn(async () => null) }));
 
 /** Stands in for the browser's XMLHttpRequest, which tests answer as the Worker would. */
 class FakeRequest {
@@ -12,6 +17,8 @@ class FakeRequest {
 
   method = "";
   url = "";
+  headers: Record<string, string> = {};
+  responseHeaders: Record<string, string> = {};
   body: Blob | null = null;
   status = 0;
   responseText = "";
@@ -27,6 +34,14 @@ class FakeRequest {
     this.url = url;
   }
 
+  setRequestHeader(name: string, value: string) {
+    this.headers[name] = value;
+  }
+
+  getResponseHeader(name: string) {
+    return this.responseHeaders[name.toLowerCase()] ?? null;
+  }
+
   addEventListener(type: string, listener: EventListener) {
     this.events.addEventListener(type, listener);
   }
@@ -40,9 +55,10 @@ class FakeRequest {
     this.upload.dispatchEvent(new ProgressEvent("progress", { lengthComputable: true, loaded, total: this.body!.size }));
   }
 
-  answer(status: number, text = "") {
+  answer(status: number, text = "", headers: Record<string, string> = {}) {
     this.status = status;
     this.responseText = text;
+    this.responseHeaders = Object.fromEntries(Object.entries(headers).map(([k, v]) => [k.toLowerCase(), v]));
     this.events.dispatchEvent(new Event("load"));
   }
 
@@ -74,11 +90,13 @@ describe("Attach files", () => {
     const file = new File(["abcdefghij", "klmnopqrst", "uvwxy"], "notes.txt", { type: "text/plain" });
     const uploading = uploadFile("r1", file, "c1", () => {});
 
-    expect(fetch).toHaveBeenCalledExactlyOnceWith(uploadsPath("r1"), {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name: "notes.txt", type: "text/plain", size: 25, clientMessageId: "c1" }),
-    });
+    await vi.waitFor(() =>
+      expect(fetch).toHaveBeenCalledExactlyOnceWith(uploadsPath("r1"), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: "notes.txt", type: "text/plain", size: 25, clientMessageId: "c1" }),
+      }),
+    );
     for (const [n, text] of ["abcdefghij", "klmnopqrst"].entries()) {
       const request = await part(n + 1);
       expect([request.method, request.url, await request.body!.text()]).toEqual(["PUT", uploadPartPath("r1", "k1", n + 1), text]);
@@ -89,6 +107,51 @@ describe("Attach files", () => {
     const last = await part(3);
     expect(await last.body!.text()).toBe("uvwxy");
     last.answer(201, JSON.stringify(message));
+    expect(await uploading).toEqual(message);
+  });
+
+  it("starts a sound's upload with its waveform, once the browser has worked it out", async () => {
+    const levels = Array.from({ length: 100 }, (_, n) => n);
+    let heard!: (waveform: number[]) => void;
+    vi.mocked(waveformOf).mockReturnValueOnce(new Promise((resolve) => (heard = resolve)));
+    const fetch = vi.fn(async () => started(1));
+    vi.stubGlobal("fetch", fetch);
+    const clip = new File(["sound"], "Audio clip 2026-11-23 at 9.42.10 AM.m4a", { type: "audio/mp4" });
+    const uploading = uploadFile("r1", clip, "c1", () => {});
+
+    await vi.waitFor(() => expect(waveformOf).toHaveBeenCalledWith(clip));
+    expect(fetch).not.toHaveBeenCalled();
+    heard(levels);
+    await vi.waitFor(() =>
+      expect(fetch).toHaveBeenCalledExactlyOnceWith(uploadsPath("r1"), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: clip.name, type: "audio/mp4", size: 5, clientMessageId: "c1", waveform: levels }),
+      }),
+    );
+    (await part(1)).answer(201, JSON.stringify(message));
+    expect(await uploading).toEqual(message);
+  });
+
+  it("starts a video's upload with its length, once the browser has read it", async () => {
+    let read!: (seconds: number) => void;
+    vi.mocked(videoLengthOf).mockReturnValueOnce(new Promise((resolve) => (read = resolve)));
+    const fetch = vi.fn(async () => started(1));
+    vi.stubGlobal("fetch", fetch);
+    const clip = new File(["video"], "Video clip 2026-11-23 at 10.43.12 AM.mp4", { type: "video/mp4" });
+    const uploading = uploadFile("r1", clip, "c1", () => {});
+
+    await vi.waitFor(() => expect(videoLengthOf).toHaveBeenCalledWith(clip));
+    expect(fetch).not.toHaveBeenCalled();
+    read(15.023);
+    await vi.waitFor(() =>
+      expect(fetch).toHaveBeenCalledExactlyOnceWith(uploadsPath("r1"), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: clip.name, type: "video/mp4", size: 5, clientMessageId: "c1", duration: 15.023 }),
+      }),
+    );
+    (await part(1)).answer(201, JSON.stringify(message));
     expect(await uploading).toEqual(message);
   });
 
@@ -105,11 +168,13 @@ describe("Threads", () => {
     const fetch = vi.fn(async () => started(1));
     vi.stubGlobal("fetch", fetch);
     const uploading = uploadFile("r1", new File(["hi"], "notes.txt", { type: "text/plain" }), "c1", () => {}, { parentId: "m0", alsoSend: true });
-    expect(fetch).toHaveBeenCalledExactlyOnceWith(uploadsPath("r1"), {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name: "notes.txt", type: "text/plain", size: 2, clientMessageId: "c1", parentId: "m0", alsoSend: true }),
-    });
+    await vi.waitFor(() =>
+      expect(fetch).toHaveBeenCalledExactlyOnceWith(uploadsPath("r1"), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: "notes.txt", type: "text/plain", size: 2, clientMessageId: "c1", parentId: "m0", alsoSend: true }),
+      }),
+    );
     (await part(1)).answer(201, JSON.stringify(message));
     expect(await uploading).toEqual(message);
   });
@@ -230,5 +295,96 @@ describe("Upload progress", () => {
     Object.defineProperty(file, "size", { value: MAX_FILE_SIZE + 1 });
     await expect(uploadFile("r1", file, "c1", () => {})).rejects.toThrow(new UploadError(FILE_TOO_LARGE));
     expect(fetch).not.toHaveBeenCalled();
+  });
+});
+
+describe("Direct-to-storage uploads", () => {
+  it("uploads a file straight to direct.target with headers, sends direct.preview, and calls /complete", async () => {
+    const thumbnail = new Blob(["thumb"], { type: "image/webp" });
+    vi.mocked(previewOf).mockResolvedValueOnce(thumbnail);
+    const fetch = vi.fn(async (url: string) => {
+      if (url === uploadsPath("r1")) {
+        return Response.json(
+          {
+            id: "k1",
+            partSize: 10,
+            parts: 1,
+            direct: {
+              target: { url: "https://storage.test/files/k1", headers: { "x-token": "abc" } },
+              preview: { url: "https://storage.test/previews/k1", headers: { "x-preview": "1" } },
+            },
+          },
+          { status: 201 },
+        );
+      }
+      if (url === "https://storage.test/previews/k1") return new Response(null, { status: 200 });
+      if (url === uploadCompletePath("r1", "k1")) return Response.json(message, { status: 201 });
+      throw new Error(`Unexpected fetch ${url}`);
+    });
+    vi.stubGlobal("fetch", fetch);
+
+    const progress: number[] = [];
+    const uploading = uploadFile("r1", new File(["hello!"], "notes.txt", { type: "text/plain" }), "c1", (p) => progress.push(p));
+
+    const put = await part(1);
+    expect([put.method, put.url, put.headers, await put.body!.text()]).toEqual(["PUT", "https://storage.test/files/k1", { "x-token": "abc" }, "hello!"]);
+    put.sent(3);
+    put.answer(200);
+
+    expect(await uploading).toEqual(message);
+    expect(progress).toEqual([50, 100]);
+    expect(fetch).toHaveBeenCalledWith("https://storage.test/previews/k1", { method: "PUT", headers: { "x-preview": "1" }, body: thumbnail });
+    expect(fetch).toHaveBeenLastCalledWith(uploadCompletePath("r1", "k1"), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: "{}",
+    });
+  });
+
+  it("uploads parts directly and posts their ETags to /complete for direct multipart uploads", async () => {
+    const fetch = vi.fn(async (url: string) => {
+      if (url === uploadsPath("r1")) {
+        return Response.json(
+          {
+            id: "k2",
+            partSize: 5,
+            parts: 2,
+            direct: {
+              parts: [{ url: "https://storage.test/p1" }, { url: "https://storage.test/p2" }],
+            },
+          },
+          { status: 201 },
+        );
+      }
+      if (url === uploadCompletePath("r1", "k2")) return Response.json(message, { status: 201 });
+      throw new Error(`Unexpected fetch ${url}`);
+    });
+    vi.stubGlobal("fetch", fetch);
+
+    const progress: number[] = [];
+    const uploading = uploadFile("r1", new File(["abcdefgh"], "big.bin"), "c1", (p) => progress.push(p));
+
+    const p1 = await part(1);
+    expect([p1.url, await p1.body!.text()]).toEqual(["https://storage.test/p1", "abcde"]);
+    p1.sent(5);
+    p1.answer(200, "", { ETag: '"e1"' });
+
+    const p2 = await part(2);
+    expect([p2.url, await p2.body!.text()]).toEqual(["https://storage.test/p2", "fgh"]);
+    p2.sent(3);
+    p2.answer(200, "", { ETag: '"e2"' });
+
+    expect(await uploading).toEqual(message);
+    expect(progress).toEqual([62, 100]);
+    expect(fetch).toHaveBeenLastCalledWith(uploadCompletePath("r1", "k2"), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        parts: [
+          { partNumber: 1, etag: '"e1"' },
+          { partNumber: 2, etag: '"e2"' },
+        ],
+      }),
+    });
   });
 });

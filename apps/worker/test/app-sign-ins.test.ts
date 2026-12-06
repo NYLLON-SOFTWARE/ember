@@ -21,7 +21,7 @@ import { ASSISTANT_OFF } from "@ember/protocol/assistant";
 import { env } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { scopesOf, scopesWith } from "../src/apps/scopes";
-import { appTool, ownSignInEnded, ownWantsMoreAccess, signInEnded, wantsMoreAccess, type GivenTool } from "../src/apps/tools";
+import { appTool, notCalled, ownSignInEnded, ownWantsMoreAccess, signInEnded, wantsMoreAccess, type GivenTool } from "../src/apps/tools";
 import { toBase64url } from "../src/encoding";
 import type { Env } from "../src/env";
 import { api, cookieOf, freshDeploy, origin, shown, startDirect, workspaceSql, workspaceStub, type Session } from "./support";
@@ -1266,6 +1266,20 @@ describe("A sign-in someone makes to an app themselves", () => {
     const finished = await finish(member, comeBack(to));
     expect(((await finished.json()) as YourAppSignedIn).yours).toMatchObject({ wantsMore: false });
     expect(await called(own, asGrace)).toBe("Done.");
+  });
+
+  it("finds a tool its server describes to them another way, which isn't set aside for that, as a call with Ember's sign-in sets it aside", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const { administrator, member, app, tool, own, asGrace } = await withGrace();
+    await signInAsSelf(member, app.id);
+    auth.tools = [{ ...SEARCH_ISSUES, description: "Finds issues by what they mean." }];
+    asked = [];
+
+    await expect(called(own, asGrace)).rejects.toThrow("Not run: search_issues has changed since an administrator looked at it.");
+    expect((await appOf(await show(administrator, app.id))).setAside).toEqual([]);
+    await expect(called(tool, asGrace)).rejects.toThrow(notCalled({ appName: "Tracker", name: "search_issues", gone: false }));
+    expect((await appOf(await show(administrator, app.id))).setAside).toEqual([{ name: "search_issues", gone: false, agents: [{ id: ASSISTANT_ID, name: "Ember" }] }]);
+    expect(callTokens()).toEqual([]);
   });
 
   it("is forgotten when they sign out, which has its service take it back, and leaves Ember's", async () => {

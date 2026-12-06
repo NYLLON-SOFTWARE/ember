@@ -1,7 +1,7 @@
 import type { EphemeralMessage, Message } from "@ember/protocol";
 import { describe, expect, it, vi } from "vitest";
 import { displayBody, OPENGRAPH_EMBED_CONTENT_TYPE, previewContent, ROOM_MENTION_CONTENT_TYPE, roomMentionContent, type MentionRoom } from "@ember/richtext/dom";
-import { dateLabel, dateTimeLabel, huddleStartedLabel, lastReplyLabel, newestWrittenBy, replyQuote, timeLabel, timeline, visitedLabel } from "./messages";
+import { dateLabel, dateTimeLabel, huddleStartedLabel, lastReplyLabel, newestWrittenBy, recordedLabel, replyQuote, timeLabel, timeline, visitedLabel } from "./messages";
 
 const at = (iso: string, creatorId = "u1"): Message => ({
   id: iso,
@@ -45,6 +45,12 @@ describe("Group messages by author", () => {
     expect(items.map((i) => i.threaded)).toEqual([false, false, false]);
   });
 
+  it("groups nothing under a join line, nor it under anything, as Slack shows each on its own", () => {
+    const joined: Message = { ...at("2026-10-12T09:01:00"), plainText: "joined the room", joined: true };
+    const items = timeline([at("2026-10-12T09:00:00"), joined, at("2026-10-12T09:02:00")]);
+    expect(items.map((i) => i.threaded)).toEqual([false, false, false]);
+  });
+
   it("puts each message only you see after those that came before it, ahead of any still sending, and groups nothing under it, nor it under anything", () => {
     const shownAlone = (iso: string, creatorId = "u1"): EphemeralMessage => ({ ...at(iso, creatorId), id: `e${iso}`, cards: [] });
     const sending = { ...at("2026-10-12T09:00:30"), pending: true as const };
@@ -64,12 +70,13 @@ describe("Group messages by author", () => {
 });
 
 describe("Edit your newest message", () => {
-  it("finds the newest message someone wrote, which the message of a huddle they started isn't", () => {
+  it("finds the newest message someone wrote, which neither the message of a huddle they started nor their join line is", () => {
     const [first, theirs, second] = [at("2026-10-12T09:00:00"), at("2026-10-12T09:01:00", "u2"), at("2026-10-12T09:02:00")];
     const huddle: Message = { ...at("2026-10-12T09:03:00"), huddle: { startedAt: "2026-10-12T09:03:00.000Z" } };
-    expect(newestWrittenBy([first, theirs, second, huddle], "u1")).toBe(second);
-    expect(newestWrittenBy([first, theirs, second, huddle], "u2")).toBe(theirs);
-    expect(newestWrittenBy([huddle], "u1")).toBeUndefined();
+    const joined: Message = { ...at("2026-10-12T09:04:00"), plainText: "joined the room", joined: true };
+    expect(newestWrittenBy([first, theirs, second, huddle, joined], "u1")).toBe(second);
+    expect(newestWrittenBy([first, theirs, second, huddle, joined], "u2")).toBe(theirs);
+    expect(newestWrittenBy([huddle, joined], "u1")).toBeUndefined();
   });
 });
 
@@ -103,6 +110,16 @@ describe("The Huddles page", () => {
     expect(huddleStartedLabel(new Date(2026, 9, 12, 9, 41), now)).toBe("Oct 12");
     expect(huddleStartedLabel(new Date(2025, 9, 12, 9, 41), now)).toBe("Oct 12, 2025");
     expect(huddleStartedLabel(lastNight, new Date(2026, 10, 1, 0, 5))).toBe(`Yesterday at ${timeLabel(lastNight)}`);
+  });
+});
+
+describe("Video clips", () => {
+  it("says when a clip was recorded: its day, with its year in another, at its time where its name tells it", () => {
+    const now = new Date(2026, 10, 24, 9, 0);
+    const at = new Date(2026, 10, 23, 10, 43);
+    expect(recordedLabel({ at, timed: true }, now)).toBe(`Recorded Nov 23 at ${timeLabel(at)}`);
+    expect(recordedLabel({ at, timed: false }, now)).toBe("Recorded Nov 23");
+    expect(recordedLabel({ at: new Date(2025, 10, 23), timed: false }, now)).toBe("Recorded Nov 23, 2025");
   });
 });
 

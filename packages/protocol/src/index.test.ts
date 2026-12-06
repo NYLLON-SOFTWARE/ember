@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { BLOCKED_WORDS_NOT_A_LIST, blockedWordUnmatchable } from "./blocked-words";
 import {
+  ASSISTANT_ID,
   ASSISTANT_NAME,
   canBeCustomDomain,
   CUSTOM_DOMAIN_NOT_A_HOST,
@@ -33,6 +34,7 @@ import {
   mailboxOf,
   mailboxText,
   mailboxUnder,
+  LISTENER_REFUSED,
   MAX_ACCOUNT_NAME_LENGTH,
   MAX_BIO_LENGTH,
   MAX_BOOST_LENGTH,
@@ -47,9 +49,12 @@ import {
   MAX_ROOM_NAME_LENGTH,
   MAX_SHARED_ORDER,
   MAX_TAGLINE_LENGTH,
+  MAX_THREAD_CARD_REPLIES,
   MAX_TURNSTILE_TOKEN_LENGTH,
   MAX_USER_NAME_LENGTH,
   MAX_USERNAME_LENGTH,
+  MAX_WEBSITE_LENGTH,
+  MESSAGE_TOO_LONG,
   memberfulProblemOf,
   memberfulSignInPath,
   MIN_PASSWORD_LENGTH,
@@ -71,17 +76,28 @@ import {
   parseInvitationRequest,
   parseEmailLinkSignUp,
   parseInvolvementChange,
+  parseMembersChange,
   parseNewDirect,
   parseNewRoom,
   parseOpenSignUp,
   parsePasswordReset,
   parsePasswordResetRequest,
   parsePasswordResetWithCode,
+  parseMemberfulCodeRequest,
+  parseMemberfulCodeSignIn,
+  parseMemberfulConnectionCodeRequest,
   parseMemberfulDisconnection,
   parseProfileChanges,
+  parseThreadFollowBody,
+  parseThreadReadBody,
+  parseThreadReplyBody,
   usernameFrom,
   usernameOf,
+  websiteLabelOf,
+  websiteOf,
   USERNAME_REFUSED,
+  WEBSITE_REFUSED,
+  WEBSITE_TOO_LONG,
   parseResendApiKey,
   parseRoleChange,
   parseRoomChanges,
@@ -107,6 +123,8 @@ import {
   signsUpWithEmailDomain,
   startingInvolvement,
   TAGLINE_TOO_LONG,
+  THREAD_PREVIEW_REPLIES,
+  THREADS_PAGE_SIZE,
   TURNSTILE_FAILED,
   TURNSTILE_SECRET_KEY_REFUSED,
   TURNSTILE_SITE_KEY_REFUSED,
@@ -115,6 +133,7 @@ import {
   withEmailAddress,
   withNavigationIcons,
   workspaceSocketQuery,
+  type ServerFrame,
   type WorkspaceServerFrame,
 } from "./index";
 
@@ -186,6 +205,44 @@ describe("Link previews after sending", () => {
   });
 });
 
+describe("Schedule a message", () => {
+  const scheduled = { type: "message.schedule", clientMessageId: "c1", body: "<p>hi</p>", sendAt: "2026-11-18T17:00:00.000Z" };
+
+  it("schedules a message as message.create sends one, in a thread too, for a time it writes as toISOString does", () => {
+    expect(parse(scheduled)).toEqual(scheduled);
+    expect(parse({ ...scheduled, sendAt: "2026-11-18T09:00:00-08:00" })).toEqual(scheduled);
+    expect(parse({ ...scheduled, parentId: "m1" })).toEqual({ ...scheduled, parentId: "m1", alsoSend: false });
+    expect(parse({ ...scheduled, parentId: "m1", alsoSend: true })).toEqual({ ...scheduled, parentId: "m1", alsoSend: true });
+  });
+
+  it("refuses a time that isn't one, and what message.create would refuse", () => {
+    for (const sendAt of [undefined, null, 1_795_000_000_000, "", "tomorrow", "2026-13-01T00:00:00Z", `2026-11-18T17:00:00.000Z${" ".repeat(7)}`]) {
+      expect(parse({ ...scheduled, sendAt }), String(sendAt)).toBeNull();
+    }
+    expect(parse({ ...scheduled, body: 7 })).toBeNull();
+    expect(parse({ ...scheduled, body: "x".repeat(MAX_MESSAGE_HTML_LENGTH + 1) })).toBeNull();
+    expect(parse({ ...scheduled, clientMessageId: "" })).toBeNull();
+    expect(parse({ ...scheduled, parentId: "" })).toBeNull();
+  });
+
+  it("edits, moves, sends now or deletes a scheduled message by its id", () => {
+    const edited = { type: "scheduled.edit", scheduledId: "s1", body: "<p>hello</p>" };
+    expect(parse(edited)).toEqual(edited);
+    expect(parse({ ...edited, body: "x".repeat(MAX_MESSAGE_HTML_LENGTH + 1) })).toBeNull();
+    const moved = { type: "scheduled.reschedule", scheduledId: "s1", sendAt: "2026-11-23T17:00:00Z" };
+    expect(parse(moved)).toEqual({ ...moved, sendAt: "2026-11-23T17:00:00.000Z" });
+    expect(parse({ ...moved, sendAt: "soon" })).toBeNull();
+    expect(parse({ type: "scheduled.send", scheduledId: "s1" })).toEqual({ type: "scheduled.send", scheduledId: "s1" });
+    expect(parse({ type: "scheduled.delete", scheduledId: "s1" })).toEqual({ type: "scheduled.delete", scheduledId: "s1" });
+    for (const scheduledId of [undefined, "", 42, "x".repeat(65)]) {
+      expect(parse({ ...edited, scheduledId }), String(scheduledId)).toBeNull();
+      expect(parse({ ...moved, scheduledId }), String(scheduledId)).toBeNull();
+      expect(parse({ type: "scheduled.send", scheduledId }), String(scheduledId)).toBeNull();
+      expect(parse({ type: "scheduled.delete", scheduledId }), String(scheduledId)).toBeNull();
+    }
+  });
+});
+
 describe("Threads", () => {
   it("sends a reply to a message's thread, and to the room too only when it says so", () => {
     const reply = { type: "message.create", clientMessageId: "c1", body: "<p>hi</p>", parentId: "m1" };
@@ -214,6 +271,93 @@ describe("Threads", () => {
     expect(read({ visible: "1", apart: "1" })).toMatchObject({ visible: true, apart: true });
     for (const apart of ["0", "", "true", "yes"]) expect(read({ apart }).apart, apart).toBeUndefined();
     expect(read({}).apart).toBeUndefined();
+  });
+
+  it("keeps the Threads view's paging and reply preview sizes", () => {
+    expect(THREADS_PAGE_SIZE).toBe(20);
+    expect(THREAD_PREVIEW_REPLIES).toBe(3);
+    expect(MAX_THREAD_CARD_REPLIES).toBe(20);
+  });
+
+  it("parses an inline thread reply, refusing malformed ids, bodies and flags", () => {
+    expect(parseThreadReplyBody({ clientMessageId: "c1", body: "<p>hi</p>" })).toEqual({ clientMessageId: "c1", body: "<p>hi</p>", alsoSend: false });
+    expect(parseThreadReplyBody({ clientMessageId: "c1", body: "<p>hi</p>", alsoSend: true, extra: 1 })).toEqual({ clientMessageId: "c1", body: "<p>hi</p>", alsoSend: true });
+    expect(parseThreadReplyBody({ clientMessageId: "c1", body: "", alsoSend: false })).toEqual({ clientMessageId: "c1", body: "", alsoSend: false });
+    expect(parseThreadReplyBody({ clientMessageId: "c1", body: "x".repeat(MAX_MESSAGE_HTML_LENGTH) })).toEqual({
+      clientMessageId: "c1",
+      body: "x".repeat(MAX_MESSAGE_HTML_LENGTH),
+      alsoSend: false,
+    });
+    expect(parseThreadReplyBody({ clientMessageId: "c1", body: "x".repeat(MAX_MESSAGE_HTML_LENGTH + 1) })).toBe(MESSAGE_TOO_LONG);
+    for (const bad of [
+      null,
+      undefined,
+      [],
+      "hi",
+      {},
+      { clientMessageId: "", body: "<p>hi</p>" },
+      { clientMessageId: "c".repeat(65), body: "<p>hi</p>" },
+      { clientMessageId: 7, body: "<p>hi</p>" },
+      { clientMessageId: "c1" },
+      { clientMessageId: "c1", body: 7 },
+      { clientMessageId: "c1", body: "<p>hi</p>", alsoSend: "yes" },
+      { clientMessageId: "c1", body: "<p>hi</p>", alsoSend: null },
+    ]) {
+      expect(typeof parseThreadReplyBody(bad), JSON.stringify(bad)).toBe("string");
+    }
+  });
+
+  it("parses a thread follow change, requiring a boolean following flag", () => {
+    expect(parseThreadFollowBody({ following: true })).toEqual({ following: true });
+    expect(parseThreadFollowBody({ following: false, extra: 1 })).toEqual({ following: false });
+    for (const bad of [null, undefined, [], true, {}, { following: "true" }, { following: 1 }, { following: null }]) {
+      expect(typeof parseThreadFollowBody(bad), JSON.stringify(bad)).toBe("string");
+    }
+  });
+
+  it("parses a thread read body, taking an empty or missing body, or an ISO upTo timestamp", () => {
+    expect(parseThreadReadBody(undefined)).toEqual({});
+    expect(parseThreadReadBody(null)).toEqual({});
+    expect(parseThreadReadBody({})).toEqual({});
+    expect(parseThreadReadBody({ upTo: undefined })).toEqual({});
+    expect(parseThreadReadBody({ upTo: "2026-12-04T19:00:00.000Z" })).toEqual({ upTo: "2026-12-04T19:00:00.000Z" });
+    expect(parseThreadReadBody({ upTo: "2026-12-04T11:00:00-08:00", extra: 1 })).toEqual({ upTo: "2026-12-04T19:00:00.000Z" });
+    for (const bad of [
+      [],
+      "",
+      "2026-12-04T19:00:00.000Z",
+      42,
+      true,
+      { upTo: null },
+      { upTo: "" },
+      { upTo: 1_795_000_000_000 },
+      { upTo: "tomorrow" },
+      { upTo: "2026-13-01T00:00:00Z" },
+      { upTo: `2026-12-04T19:00:00.000Z${" ".repeat(7)}` },
+    ]) {
+      expect(typeof parseThreadReadBody(bad), JSON.stringify(bad)).toBe("string");
+    }
+  });
+
+  it("parses thread server frames with optional unread and follow metadata", () => {
+    const opened: ServerFrame = {
+      type: "thread.opened",
+      parentId: "m1",
+      parent: null,
+      messages: [],
+      hasMore: false,
+      following: true,
+      unreadAt: "2026-12-04T19:00:00.000Z",
+      unreadMessageId: "r2",
+    };
+    expect(parseServerFrame(JSON.stringify(opened))).toEqual(opened);
+
+    const changedWithCounts: WorkspaceServerFrame = { type: "threads.changed", unread: 2, mentions: 1, badgeUnread: 1 };
+    const changedNudge: WorkspaceServerFrame = { type: "threads.changed" };
+    const followed: WorkspaceServerFrame = { type: "thread.follow", roomId: "r1", threadId: "m1", following: false };
+    expect(parseServerFrame<WorkspaceServerFrame>(JSON.stringify(changedWithCounts))).toEqual(changedWithCounts);
+    expect(parseServerFrame<WorkspaceServerFrame>(JSON.stringify(changedNudge))).toEqual(changedNudge);
+    expect(parseServerFrame<WorkspaceServerFrame>(JSON.stringify(followed))).toEqual(followed);
   });
 });
 
@@ -362,11 +506,20 @@ describe("One live connection per tab outside the open room", () => {
     expect(read({ visible: "yes" })).toEqual({ visible: false });
   });
 
+  it("carries on a workspace socket's address that its tab is in an app that shows notifications itself, only when it is", () => {
+    expect(workspaceSocketQuery({ visible: true, notifications: true })).toBe("?visible=1&notifications=1");
+    expect(workspaceSocketQuery({ visible: false })).toBe("?visible=0");
+    const read = (params: Record<string, string>) => parseWorkspaceSocketParams({ get: (name) => params[name] ?? null });
+    expect(read({ visible: "0", notifications: "1" })).toEqual({ visible: false, notifications: true });
+    expect(read({ visible: "1", notifications: "0" })).toEqual({ visible: true });
+    expect(read({ visible: "1", notifications: "yes" })).toEqual({ visible: true });
+  });
+
   it("reads the workspace socket's frames as the server sends them", () => {
     const welcome: WorkspaceServerFrame = {
       type: "welcome",
-      you: { id: "u1", name: "Ada", administrator: true },
-      account: { name: "Ember", tagline: "", hideTranslationButtons: true, customStyles: "", restrictRoomCreation: false, restrictChannelMentions: false, restrictEveryoneMention: false, warnBeforeNotifying: true, logo: null, customDomain: null, joinLink: true, openSignUp: false, memberfulJoin: false, memberfulSignIn: false, ssoJoin: false, ssoSignIn: false, emailDomainSignUp: false, emailDomains: [], navigationIcons: {}, huddles: false, huddleCameras: true, huddleScreens: true, huddleVideo: "hd" },
+      you: { id: "u1", name: "Ada", administrator: true, theme: "dusk" },
+      account: { name: "Ember", tagline: "", hideTranslationButtons: true, customStyles: "", restrictRoomCreation: false, restrictChannelMentions: false, restrictEveryoneMention: false, warnBeforeNotifying: true, joinMessages: true, logo: null, customDomain: null, joinLink: true, openSignUp: false, memberfulJoin: false, memberfulSignIn: false, ssoJoin: false, ssoSignIn: false, emailDomainSignUp: false, emailDomains: [], navigationIcons: {}, huddles: false, huddleCameras: true, huddleScreens: true, huddleVideo: "hd", theme: "ember" },
     };
     expect(parseServerFrame<WorkspaceServerFrame>(JSON.stringify(welcome))).toEqual(welcome);
     expect(parseServerFrame<WorkspaceServerFrame>('{"type":7}')).toBeNull();
@@ -487,6 +640,24 @@ describe("Allow huddles in a room", () => {
   });
 });
 
+describe("Pick the AI agent in a room's conversation", () => {
+  it("takes the id of the agent to pick, alone or with the room's other changes, null for none, or nothing to change", () => {
+    expect(parseRoomChanges({ listener: ASSISTANT_ID })).toEqual({ listener: ASSISTANT_ID });
+    expect(parseRoomChanges({ name: "Design", listener: null })).toEqual({ name: "Design", listener: null });
+    expect(parseRoomChanges({ name: "Design" })).toHaveProperty("listener", undefined);
+  });
+
+  it("refuses anything but an id or null", () => {
+    for (const listener of ["", 0, true, "x".repeat(65), [ASSISTANT_ID], { id: ASSISTANT_ID }]) {
+      expect(parseRoomChanges({ name: "Design", listener }), JSON.stringify(listener)).toBe(LISTENER_REFUSED);
+    }
+  });
+
+  it("takes no agent for a new room, which starts with none in its conversation", () => {
+    expect(parseNewRoom({ kind: "open", name: "Design", listener: ASSISTANT_ID })).not.toHaveProperty("listener");
+  });
+});
+
 describe("Switch a room between open and private", () => {
   it("takes making a room open, with or without a new name, and ignores members it doesn't need", () => {
     expect(parseRoomChanges({ kind: "open" })).toEqual({ kind: "open" });
@@ -505,6 +676,24 @@ describe("Add and remove private room members", () => {
     for (const memberIds of [undefined, "u1", [1], [""], tooMany]) {
       expect(parseRoomChanges({ kind: "closed", memberIds }), JSON.stringify(memberIds)?.slice(0, 40)).toBe(`Members must be a list of at most ${MAX_LISTED_USERS} user ids`);
     }
+  });
+
+  it("takes whom to put in a private room and take out of it, as /invite and /remove do, either of them left out for nobody", () => {
+    expect(parseMembersChange({ addedIds: ["u1", "u2"], removedIds: ["u3"] })).toEqual({ addedIds: ["u1", "u2"], removedIds: ["u3"] });
+    expect(parseMembersChange({ addedIds: ["u1"] })).toEqual({ addedIds: ["u1"], removedIds: [] });
+    expect(parseMembersChange({ removedIds: ["u3"] })).toEqual({ addedIds: [], removedIds: ["u3"] });
+    expect(parseMembersChange({})).toEqual({ addedIds: [], removedIds: [] });
+  });
+
+  it("refuses people to put in or take out that aren't listed as user ids, or that are both", () => {
+    const tooMany = Array.from({ length: MAX_LISTED_USERS + 1 }, (_, i) => `u${i}`);
+    for (const ids of [null, "u1", [1], [""], tooMany]) {
+      for (const change of [{ addedIds: ids }, { removedIds: ids }]) {
+        expect(parseMembersChange(change), JSON.stringify(change).slice(0, 40)).toBe(`Members must be a list of at most ${MAX_LISTED_USERS} user ids`);
+      }
+    }
+    expect(parseMembersChange({ addedIds: ["u1", "u2"], removedIds: ["u2"] })).toBe("Nobody can be put in a room and taken out of it at once");
+    for (const data of [null, "u1", ["u1"]]) expect(parseMembersChange(data)).toBe("Expected a JSON object");
   });
 });
 
@@ -1199,6 +1388,19 @@ describe("Edit your profile", () => {
     ["a username with a letter that isn't ASCII's", { username: "adá" }, USERNAME_REFUSED],
     ["a username with a comma", { username: "ada,grace" }, USERNAME_REFUSED],
     ["a username longer than one can be", { username: "a".repeat(MAX_USERNAME_LENGTH + 1) }, USERNAME_REFUSED],
+    ["a website that isn't text", { website: 1815 }, "Website must be text"],
+    ["a website longer than the form takes", { website: `ada.example/${"x".repeat(MAX_WEBSITE_LENGTH)}` }, "Website must be at most 200 characters"],
+    ["a website longer than the form takes once https:// is before it", { website: `ada.example/${"x".repeat(MAX_WEBSITE_LENGTH - "ada.example/".length)}` }, WEBSITE_TOO_LONG],
+    ["a website longer than the form takes once its letters are encoded", { website: `ada.example/${"é".repeat(40)}` }, WEBSITE_TOO_LONG],
+    ["a script for a website", { website: "javascript:alert(1)" }, WEBSITE_REFUSED],
+    ["a script with slashes for a website", { website: "javascript://ada.example/%0Aalert(1)" }, WEBSITE_REFUSED],
+    ["an email address for a website", { website: "mailto:ada@example.com" }, WEBSITE_REFUSED],
+    ["a website that isn't on the web", { website: "ftp://ada.example" }, WEBSITE_REFUSED],
+    ["a website that signs in somewhere", { website: "https://ada:secret@ada.example" }, WEBSITE_REFUSED],
+    ["a website at an IP address", { website: "http://192.168.1.1/admin" }, WEBSITE_REFUSED],
+    ["a website on this computer", { website: "localhost:8787" }, WEBSITE_REFUSED],
+    ["a word for a website", { website: "ada" }, WEBSITE_REFUSED],
+    ["a website with a space in its domain", { website: "ada lovelace.example" }, WEBSITE_REFUSED],
   ])("refuses %s and says why", (_, body, error) => {
     expect(parseProfileChanges(body)).toBe(error);
   });
@@ -1209,6 +1411,27 @@ describe("Edit your profile", () => {
     expect(parseProfileChanges({ username: "ada love-lace" })).toEqual({ username: "adalove-lace" });
     expect(parseProfileChanges({ username: " " })).toEqual({ username: "" });
     expect(parseProfileChanges({ username: "a".repeat(MAX_USERNAME_LENGTH) })).toEqual({ username: "a".repeat(MAX_USERNAME_LENGTH) });
+  });
+
+  it("keeps a website with https:// before one typed without, without a bare domain's slash, with an international domain in ASCII, and a blank one as none", () => {
+    expect(parseProfileChanges({ website: " ada.example " })).toEqual({ website: "https://ada.example" });
+    expect(parseProfileChanges({ website: "HTTP://WWW.Ada.Example/" })).toEqual({ website: "http://www.ada.example" });
+    expect(parseProfileChanges({ website: "https://ada.example:8443/Notes?from=ember#engine" })).toEqual({ website: "https://ada.example:8443/Notes?from=ember#engine" });
+    expect(parseProfileChanges({ website: "bücher.example/ada" })).toEqual({ website: "https://xn--bcher-kva.example/ada" });
+    expect(parseProfileChanges({ website: " " })).toEqual({ website: "" });
+    const longest = `https://ada.example/${"x".repeat(MAX_WEBSITE_LENGTH - "https://ada.example/".length)}`;
+    expect(parseProfileChanges({ website: longest })).toEqual({ website: longest });
+  });
+});
+
+describe("Websites", () => {
+  it("show without their scheme", () => {
+    expect(websiteLabelOf("https://ada.example")).toBe("ada.example");
+    expect(websiteLabelOf("http://ada.example/notes?from=ember")).toBe("ada.example/notes?from=ember");
+  });
+
+  it("are kept as typed when they're already as Ember keeps them", () => {
+    for (const website of ["https://ada.example", "http://ada.example/notes", "https://xn--bcher-kva.example/ada"]) expect(websiteOf(website)).toBe(website);
   });
 });
 
@@ -1330,6 +1553,43 @@ describe("Reset a forgotten password with an emailed code", () => {
   it("links to its page, and back to sign in, with the email address typed", () => {
     expect(withEmailAddress(PASSWORD_RESET_PATH, "ada+ember@example.com")).toBe("/passwords/new?email_address=ada%2Bember%40example.com");
     expect(withEmailAddress("/session/new", "")).toBe("/session/new");
+  });
+});
+
+describe("Sign in with a code Ember emails a Memberful member", () => {
+  it("takes an ask for a code as an ask for a code to reset a password is taken", () => {
+    expect(parseMemberfulCodeRequest({ emailAddress: " Katherine@example.com" })).toEqual({ emailAddress: " Katherine@example.com" });
+    expect(parseMemberfulCodeRequest({ emailAddress: "katherine@example.com", turnstileToken: "XXXX.DUMMY.TOKEN.XXXX" })).toEqual({
+      emailAddress: "katherine@example.com",
+      turnstileToken: "XXXX.DUMMY.TOKEN.XXXX",
+    });
+    expect(parseMemberfulCodeRequest({ emailAddress: "  " })).toBe(EMAIL_ADDRESS_NEEDED);
+    expect(parseMemberfulCodeRequest({ emailAddress: `${"a".repeat(MAX_EMAIL_ADDRESS_LENGTH)}@example.org` })).toBe(EMAIL_ADDRESS_TOO_LONG);
+  });
+
+  it("takes the code with its address, read as typed, and refuses one that can't be a code on the code's field", () => {
+    expect(parseMemberfulCodeSignIn({ emailAddress: "katherine@example.com", code: "1234-5678" })).toEqual({ emailAddress: "katherine@example.com", code: "12345678" });
+    expect(parseMemberfulCodeSignIn({ emailAddress: "katherine@example.com", code: "1234" })).toEqual({ error: PASSWORD_RESET_CODE_NEEDED, field: "code" });
+    expect(parseMemberfulCodeSignIn({ emailAddress: `${"a".repeat(MAX_EMAIL_ADDRESS_LENGTH)}@example.org`, code: "12345678" })).toEqual({
+      error: EMAIL_ADDRESS_TOO_LONG,
+      field: "emailAddress",
+    });
+    for (const body of [null, [], { emailAddress: "katherine@example.com" }, { emailAddress: "", code: "12345678" }, { emailAddress: "katherine@example.com", code: 12345678 }]) {
+      expect(parseMemberfulCodeSignIn(body), JSON.stringify(body)).toHaveProperty("error");
+      expect(parseMemberfulCodeSignIn(body)).not.toHaveProperty("field");
+    }
+  });
+
+  it("takes an ask for a code to connect a Memberful account with your password, while you have one, and the account's address", () => {
+    expect(parseMemberfulConnectionCodeRequest({ emailAddress: " Katherine@example.com" })).toEqual({ emailAddress: " Katherine@example.com" });
+    expect(parseMemberfulConnectionCodeRequest({ currentPassword: "hidden figures", emailAddress: "katherine@example.com" })).toEqual({
+      currentPassword: "hidden figures",
+      emailAddress: "katherine@example.com",
+    });
+    expect(parseMemberfulConnectionCodeRequest({ currentPassword: "hidden figures", emailAddress: "  " })).toBe(EMAIL_ADDRESS_NEEDED);
+    expect(parseMemberfulConnectionCodeRequest({ emailAddress: `${"a".repeat(MAX_EMAIL_ADDRESS_LENGTH)}@example.org` })).toBe(EMAIL_ADDRESS_TOO_LONG);
+    expect(parseMemberfulConnectionCodeRequest({ currentPassword: 42, emailAddress: "katherine@example.com" })).toBe("Current password must be text");
+    for (const body of [null, [], "katherine@example.com", {}]) expect(typeof parseMemberfulConnectionCodeRequest(body), JSON.stringify(body)).toBe("string");
   });
 });
 

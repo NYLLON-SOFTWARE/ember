@@ -1,8 +1,11 @@
 import {
   ASSISTANT_ID,
   ASSISTANT_NAME,
+  DEFAULT_THEME,
   DELETED_PERSON_NAME,
+  JOIN_LINE_ROOM_SIZE,
   MAX_FAVORITES,
+  MAX_ID_LENGTH,
   MAX_OTHER_ADDRESSES,
   MAX_PUSH_SUBSCRIPTIONS,
   MAX_SECTIONS,
@@ -10,9 +13,11 @@ import {
   NAVIGATION_SLOTS,
   PASSWORD_RESET_CODE_TRIES,
   RECENT_SEARCHES,
+  THREADS_PAGE_SIZE,
   emailDomainOf,
   isHost,
   isRoomIcon,
+  isThemeName,
   mailboxOf,
   mailboxText,
   parseSearch,
@@ -27,6 +32,7 @@ import {
   type EmailLinkKind,
   type Favorites,
   type Involvement,
+  type MembersChange,
   type NavigationIconChanges,
   type NavigationIcons,
   type PersonRole,
@@ -39,6 +45,7 @@ import {
   type RoomKind,
   type RoomLayout,
   type RoomSettings,
+  type RoomThreadFollows,
   type SavedRoomLayout,
   type Search,
   type Section,
@@ -47,6 +54,7 @@ import {
   type SharedRoom,
   type SidebarRoom,
   type SidebarSection,
+  type ThemeName,
   type User,
   type UserId,
   type UserStatus,
@@ -112,9 +120,10 @@ const NEW_ACCOUNT_SETTINGS = JSON.stringify({ restrict_room_creation_to_administ
 /**
  * What a new account's settings and custom CSS read as: no tagline, translation buttons hidden, no CSS,
  * anyone may create rooms and use @channel, @here and @everyone, which ask first in a room of six or
- * more, no custom domain, people join with the join link but can't sign up without it, nor join with
- * Memberful or an email domain, members sign in with passwords, the rail has its own icons, and in
- * huddles cameras may go on and screens be shared, at huddles' own video quality.
+ * more, every room shows who joins it, no custom domain, people join with the join link but can't sign up without it, nor join with
+ * Memberful or an email domain, members sign in with passwords, the rail has its own icons, in
+ * huddles cameras may go on and screens be shared, at huddles' own video quality, and pages have Ember's
+ * theme.
  */
 export const NEW_ACCOUNT_LOOKS = {
   tagline: "",
@@ -124,6 +133,7 @@ export const NEW_ACCOUNT_LOOKS = {
   restrictChannelMentions: false,
   restrictEveryoneMention: false,
   warnBeforeNotifying: true,
+  joinMessages: true,
   huddleCameras: true,
   huddleScreens: true,
   huddleVideo: DEFAULT_HUDDLE_VIDEO as HuddleVideoQuality,
@@ -137,6 +147,7 @@ export const NEW_ACCOUNT_LOOKS = {
   emailDomainSignUp: false,
   emailDomains: [] as string[],
   navigationIcons: {},
+  theme: DEFAULT_THEME,
 } as const;
 
 /**
@@ -165,6 +176,8 @@ export interface JoinableAccount extends Omit<Account, "logo" | "huddles"> {
   assistantInstructions: string;
   /** What Ember adds around them, as administrators changed it, or null for Ember's own, whether Ember AI is on or not. */
   assistantPromptTemplate: string | null;
+  /** Whether @ember welcomes each person who joins, as administrators have Welcome new members, whether Ember AI is on or not. */
+  assistantWelcomes: boolean;
   /** The SFU app huddles run through, while an administrator has them on, or else null. */
   huddles: SavedHuddles | null;
   /** The single sign-on provider an administrator set up, or else null. */
@@ -276,7 +289,7 @@ export interface NewAccount {
 
 /**
  * What `WorkspaceStore.changeAccount` changes: the name, the tagline, the settings workspace settings'
- * switches change, huddles' video quality, the custom domain and the ones it moved away from, the
+ * switches change, huddles' video quality, the theme, the custom domain and the ones it moved away from, the
  * navigation icons whose slots change, the From address, the sealed Resend API key, Turnstile's keys,
  * Memberful's, the SFU app huddles run through, the domains Email domain lets in, and the words Blocked
  * words keeps out. Memberful's two settings change together, or not at all, as `memberful`.
@@ -291,9 +304,11 @@ export type AccountChange = Partial<
     | "restrictChannelMentions"
     | "restrictEveryoneMention"
     | "warnBeforeNotifying"
+    | "joinMessages"
     | "huddleCameras"
     | "huddleScreens"
     | "huddleVideo"
+    | "theme"
     | "customDomain"
     | "otherAddresses"
     | "joinLink"
@@ -338,6 +353,8 @@ export interface StoredSession {
   guest: boolean;
   /** When the session was last refreshed, in milliseconds since the epoch. */
   lastActiveAt: number;
+  /** The theme the person chose on their profile, or null while they see the workspace's. */
+  theme: ThemeName | null;
 }
 
 /** Someone as the people directory lists them, with when they last changed, which their avatar's address follows. */
@@ -345,6 +362,8 @@ export interface DirectoryEntry extends User {
   /** The username they picked, or null while they have none. */
   username: string | null;
   bio: string | null;
+  /** Their website's address, as `websiteOf` keeps one, or null while they have none. */
+  website: string | null;
   role: Role;
   status: UserStatus;
   updatedAt: string;
@@ -511,6 +530,32 @@ export interface SavedPasswordReset {
 }
 
 /**
+ * A code Ember emailed a member of the Memberful site to sign in with, as it's kept: its digest, the
+ * address it went to, the site whose member has it, and when it was made and stops working.
+ */
+export interface SavedMemberfulCode {
+  emailAddress: string;
+  codeDigest: string;
+  site: string;
+  createdAt: string;
+  expiresAt: string;
+}
+
+/**
+ * A code Ember emailed the address a Memberful account has, for someone here to connect that account to
+ * theirs from their profile, as it's kept: what a code to sign in with is kept with, and whose account
+ * it connects, with the digest of the password that checked out as they asked for it.
+ */
+export type SavedMemberfulConnectionCode = SavedMemberfulCode & Connecting;
+
+/** What trying a code to connect a Memberful account answers: its digest, the site it was emailed for, and the password it goes with. */
+export interface TriedMemberfulConnectionCode {
+  codeDigest: string;
+  site: string;
+  passwordDigest: string;
+}
+
+/**
  * The sessions a new password ends, all of its person's but `kept`, the one saving it, whose sockets it
  * closes with `code` in every room they're in, due at `dueAt`, and the push subscriptions it forgets with
  * them, all of theirs but those at `pushEndpoint`, its browser's. `kept` stays signed in, but the sign-in
@@ -655,7 +700,7 @@ export interface AvatarChange {
 }
 
 /** What `WorkspaceStore.changeProfile` saves: someone's profile, and the digest of a new password, or null to keep theirs. */
-export interface ProfileChange extends Pick<Profile, "name" | "username" | "emailAddress" | "bio"> {
+export interface ProfileChange extends Pick<Profile, "name" | "username" | "emailAddress" | "bio" | "website"> {
   passwordDigest: string | null;
 }
 
@@ -688,6 +733,66 @@ export interface SidebarRooms {
   invitationRoomId: RoomId | null;
   /** How many open reports an active administrator sees, which leave out the reports of them, or else null. */
   openReports: number | null;
+  /** How many followed threads in non-hidden rooms (muted included) have unread replies. */
+  unreadThreads: number;
+  /** Sum of unread direct `@mention` counts across followed threads in non-hidden rooms. */
+  threadMentions: number;
+  /** How many followed unread threads count toward Activity and app badges (unmuted, or muted with mentions). */
+  badgeUnreadThreads: number;
+}
+
+/** Unread thread counts for one person across their non-hidden rooms. */
+export interface ThreadCounts {
+  unread: number;
+  mentions: number;
+  badgeUnread: number;
+}
+
+/** A thread someone follows, by its room and parent message, with unread/mention state and latest reply time. */
+export interface ThreadFollow {
+  roomId: RoomId;
+  threadId: string;
+  unread: number;
+  mentions: number;
+  unreadAt: string | null;
+  unreadMessageId: string | null;
+  repliedAt: string;
+}
+
+/** Position in `/api/threads` pagination: which half (unread or read) and the last listed thread's sort key. */
+export interface ThreadCursor {
+  unread: boolean;
+  repliedAt: string;
+  threadId: string;
+}
+
+/** Someone's stored follow and unread state on a thread, plus whether its room is a 1:1 DM. */
+export interface ThreadState {
+  following: boolean | null;
+  unreadAt: string | null;
+  unreadMessageId: string | null;
+  directPair: boolean;
+}
+
+/** Encodes a `ThreadCursor` as an opaque URL-safe token for `GET /api/threads?cursor=...`. */
+export function encodeThreadCursor({ unread, repliedAt, threadId }: ThreadCursor): string {
+  return btoa(JSON.stringify([unread ? 1 : 0, repliedAt, threadId])).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+/** Decodes an opaque cursor from `GET /api/threads?cursor=...`, or null if malformed. */
+export function parseThreadCursor(raw: string): ThreadCursor | null {
+  if (raw.length === 0 || raw.length > 256 || !/^[A-Za-z0-9_-]+$/.test(raw)) return null;
+  try {
+    const padded = raw.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat((4 - (raw.length % 4)) % 4);
+    const parsed: unknown = JSON.parse(atob(padded));
+    if (!Array.isArray(parsed) || parsed.length !== 3) return null;
+    const [flag, repliedAt, threadId] = parsed;
+    if ((flag !== 0 && flag !== 1) || typeof repliedAt !== "string" || typeof threadId !== "string") return null;
+    if (repliedAt.length === 0 || repliedAt.length > 64 || threadId.length === 0 || threadId.length > MAX_ID_LENGTH) return null;
+    return { unread: flag === 1, repliedAt, threadId };
+  } catch {
+    return null;
+  }
 }
 
 interface BlockedRow {
@@ -725,7 +830,7 @@ export interface ReportedHuddle {
 
 /** What changing a room changed, and who's in it then. */
 export interface SavedRoomChange {
-  /** Whether its name, kind or icon changed, or whether it allows huddles. */
+  /** Whether its name, kind or icon changed, whether it allows huddles, or the AI agent its settings picked for its conversation. */
   roomChanged: boolean;
   /** Whether it moved to another section, or out of one. */
   sectionChanged: boolean;
@@ -738,6 +843,8 @@ export interface SavedRoomChange {
   madePrivate: boolean;
   /** Whether the shared order ranks the room, which the sidebars of the people it put in have left out. */
   ranked: boolean;
+  /** The AI agent in its conversation once it's changed, while it can be (`LISTENER`), as who's in it says too, or null. */
+  listener: UserId | null;
 }
 
 /** What applying events from a room's log changed. */
@@ -748,10 +855,14 @@ export interface AppliedEvents {
   active: { at: string; userIds: UserId[] } | null;
   /** The new messages' pushes, oldest message first, when they were asked for. */
   pushes: MessagePush[];
+  /** The new messages' notifications, oldest message first, for the apps of those asked about that show them themselves. */
+  notifications: AppNotifications[];
   /** The new messages' deliveries to bots' webhooks, oldest message first. */
   webhooks: MessageWebhook[];
   /** The new messages @ember and the agents are to answer, oldest first, each agent mentioned once. */
   asks: AssistantAsk[];
+  /** Whose unread thread counts changed, additional followers to nudge, and reply authors/mentioned users newly/re-following a thread. */
+  threads: { counts: Map<UserId, ThreadCounts>; nudged: UserId[]; followed: Array<{ threadId: string; userIds: UserId[] }> };
 }
 
 /**
@@ -782,6 +893,16 @@ export interface MessagePush {
  */
 export interface InvitationPush extends MessagePush {
   ttl: number;
+}
+
+/**
+ * A notification, as a push would show it, for the apps of `userIds` that show notifications themselves,
+ * as the desktop app does, which can't be pushed to: `id` names what it's of, as every app is told it.
+ */
+export interface AppNotifications {
+  id: string;
+  notification: PushPayload;
+  userIds: UserId[];
 }
 
 /** One of someone's push subscriptions, with the user agent of the browser that saved it, if it sent one. */
@@ -815,9 +936,14 @@ export interface MessageWebhook {
 
 /**
  * A new message @ember or an agent, `botId`, is to answer, as `MESSAGE_BOTS` finds it: the message, its
- * author and the room's name, or null for a DM.
+ * author, the room's name, or null for a DM, and the thread it's in, if it's in one. One the agent in the
+ * room's conversation only hears, which nobody asked it, is `listening`: it answers that only when it can
+ * help (`Listening`).
  */
-export type AssistantAsk = MessageWebhook;
+export interface AssistantAsk extends MessageWebhook {
+  threadId?: string;
+  listening?: true;
+}
 
 /**
  * A bot's webhook as a delivery to it finds it: the bot, by its name now, with its token, and the URL it
@@ -862,6 +988,23 @@ interface PendingPurgeRow extends Omit<PendingPurge, "deletedAccount"> {
   deletedAccount: number;
 }
 
+/** A join line the outbox has yet to send its room: who joined it, and when, as their membership records it. */
+export interface PendingJoinLine {
+  id: number;
+  roomId: RoomId;
+  user: User;
+  joinedAt: string;
+}
+
+/** A join line as `DUE_JOIN_LINES` reads it. */
+interface JoinLineRow {
+  id: number;
+  roomId: RoomId;
+  userId: UserId;
+  name: string;
+  joinedAt: string;
+}
+
 interface SessionRow {
   session_id: string;
   last_active_at: string;
@@ -869,6 +1012,7 @@ interface SessionRow {
   name: string;
   administrator: number;
   guest: number;
+  theme: string | null;
 }
 
 const INSERT_SESSION = `INSERT INTO sessions (id, user_id, token_digest, ip_address, user_agent, last_active_at, created_at, updated_at)
@@ -985,6 +1129,9 @@ const COUNT_EMAIL_LINK_REQUEST = `INSERT INTO email_link_requests (email_address
     count = CASE WHEN email_link_requests.counted_since > ?3 THEN email_link_requests.count + 1 ELSE 1 END
   RETURNING count, counted_since`;
 
+/** How many times the address ?1 has been counted in the hour its count is of, if that hour began after ?2. */
+const EMAIL_LINK_REQUESTS_OF = `SELECT count FROM email_link_requests WHERE email_address = lower(?1) AND counted_since > ?2`;
+
 /** Takes back a time the address ?1 was counted in the hour that began at ?2, while its count is of that hour still. */
 const UNCOUNT_EMAIL_LINK_REQUEST = `UPDATE email_link_requests SET count = count - 1 WHERE email_address = lower(?1) AND counted_since = ?2 AND count > 0`;
 
@@ -1025,6 +1172,23 @@ const TRY_PASSWORD_RESET = `UPDATE password_resets SET attempts = attempts + 1 W
 
 /** Whose that code is, if its digest is ?3. */
 const PASSWORD_RESET_HOLDER = `SELECT user_id FROM password_resets WHERE ${WORKING_PASSWORD_RESET} AND code_digest = ?3`;
+
+/**
+ * Keeps the code Ember emailed the address ?1 to sign in with Memberful, whose digest is ?2, for the
+ * member of the site ?3 who has it, made at ?4 and working until ?5, in place of any the address had, and
+ * not tried yet. The address is kept in lowercase, so that its case keeps no code of its own.
+ */
+const SAVE_MEMBERFUL_CODE = `INSERT INTO memberful_codes (email_address, code_digest, site, created_at, expires_at) VALUES (lower(?1), ?2, ?3, ?4, ?5)
+  ON CONFLICT (email_address) DO UPDATE SET code_digest = excluded.code_digest, site = excluded.site, created_at = excluded.created_at, expires_at = excluded.expires_at, attempts = 0`;
+
+/** Deletes the codes to sign in with Memberful that stopped working at ?1 or before, which nobody used. */
+const FORGET_EXPIRED_MEMBERFUL_CODES = `DELETE FROM memberful_codes WHERE expires_at <= ?1`;
+
+/** Counts a try of the code that works at ?2 for the address ?1, while it has been tried fewer than ?3 times, answering its digest and its site. */
+const TRY_MEMBERFUL_CODE = `UPDATE memberful_codes SET attempts = attempts + 1 WHERE email_address = lower(?1) AND expires_at > ?2 AND attempts < ?3 RETURNING code_digest, site`;
+
+/** Spends that code, if its digest is ?3, answering it if it did. */
+const SPEND_MEMBERFUL_CODE = `DELETE FROM memberful_codes WHERE email_address = lower(?1) AND expires_at > ?2 AND code_digest = ?3 RETURNING code_digest`;
 
 /** The active person whose email address is exactly ?, and their password's digest, unless they have no password. */
 const PASSWORD_FOR = `SELECT id, password_digest FROM users WHERE email_address = ? AND status = ${ACTIVE} AND password_digest <> ''`;
@@ -1124,16 +1288,42 @@ const CONNECT_IDENTITY = `INSERT INTO identities (issuer, subject, user_id, chec
   RETURNING user_id`;
 
 /**
- * Links the account at issuer ?1 with subject ?2, its membership read at ?3, named ?5 with the email
- * address ?6, at ?4, to whoever here has the address ?7, whatever its case, if only one person does, and
- * they can have one connected and aren't connected to another account there: what signing in for the
- * first time does with an address the single sign-on provider verified, while it's set to. Only someone
- * who proved the address is theirs here too, by joining with a link emailed to it, and hasn't changed it
- * since, is linked by it, so that nobody can claim a colleague's address ahead of them, and never an
+ * Keeps the code Ember emailed the address ?3 for the person ?1 to connect the Memberful account that has
+ * it, at the site ?5, whose digest is ?4, made at ?6 and working until ?7, in place of any they had, and
+ * not tried yet, if they can connect one and their password's digest is still ?2, or "" without one, as it
+ * was checked. The address is kept in lowercase, as a code to sign in with's is.
+ */
+const SAVE_MEMBERFUL_CONNECTION_CODE = `INSERT INTO memberful_connection_codes (user_id, password_digest, email_address, code_digest, site, created_at, expires_at)
+  SELECT id, ?2, lower(?3), ?4, ?5, ?6, ?7 FROM users WHERE id = ?1 AND ${CONNECTABLE} AND coalesce(password_digest, '') = ?2
+  ON CONFLICT (user_id) DO UPDATE SET password_digest = excluded.password_digest, email_address = excluded.email_address, code_digest = excluded.code_digest,
+    site = excluded.site, created_at = excluded.created_at, expires_at = excluded.expires_at, attempts = 0`;
+
+/** Deletes the codes to connect a Memberful account that stopped working at ?1 or before, which nobody used. */
+const FORGET_EXPIRED_MEMBERFUL_CONNECTION_CODES = `DELETE FROM memberful_connection_codes WHERE expires_at <= ?1`;
+
+/**
+ * Counts a try of the code that works at ?3 for the person ?1 to connect the Memberful account with the
+ * address ?2, while it has been tried fewer than ?4 times, answering its digest, its site, and the
+ * password it goes with.
+ */
+const TRY_MEMBERFUL_CONNECTION_CODE = `UPDATE memberful_connection_codes SET attempts = attempts + 1
+  WHERE user_id = ?1 AND email_address = lower(?2) AND expires_at > ?3 AND attempts < ?4 RETURNING code_digest, site, password_digest`;
+
+/** Spends the person ?1's code to connect a Memberful account, while it works at ?2, if its digest is ?3, answering it if it did. */
+const SPEND_MEMBERFUL_CONNECTION_CODE = `DELETE FROM memberful_connection_codes WHERE user_id = ?1 AND expires_at > ?2 AND code_digest = ?3 RETURNING code_digest`;
+
+/**
+ * Links the account at issuer ?1 with subject ?2, signed in with by way of ?8, its membership read at ?3,
+ * named ?5 with the email address ?6, at ?4, to whoever here has the address ?7, whatever its case, if
+ * only one person does, and they can have one connected and aren't connected to another account there:
+ * what signing in for the first time does with an address the single sign-on provider verified, while
+ * it's set to, or one a code Ember emailed proved the Memberful member's. Only someone who proved the
+ * address is theirs here too, by joining with a link emailed to it, and hasn't changed it since, is
+ * linked by it, so that nobody can claim a colleague's address ahead of them, and never an
  * administrator, who connects one from their profile, with their password.
  */
 const LINK_VERIFIED_EMAIL = `INSERT INTO identities (issuer, subject, user_id, checked_at, created_at, updated_at, name, email_address, via)
-  SELECT ?1, ?2, users.id, ?3, ?4, ?4, ?5, ?6, 'sso' FROM users WHERE lower(users.email_address) = lower(?7) AND ${CONNECTABLE}
+  SELECT ?1, ?2, users.id, ?3, ?4, ?4, ?5, ?6, ?8 FROM users WHERE lower(users.email_address) = lower(?7) AND ${CONNECTABLE}
     AND users.email_verified_at IS NOT NULL AND users.role <> ${ADMINISTRATOR}
     AND (SELECT count(*) FROM users AS same WHERE lower(same.email_address) = lower(?7)) = 1
     AND NOT EXISTS (SELECT 1 FROM identities WHERE identities.user_id = users.id AND identities.issuer = ?1)
@@ -1227,7 +1417,7 @@ const INSERT_TRANSFERRED_SESSION = `INSERT INTO sessions (id, user_id, token_dig
 
 /** The session a token's digest names, if its person is still active. */
 const SESSION = `SELECT sessions.id AS session_id, sessions.last_active_at, users.id AS user_id, users.name,
-    users.role = ${ADMINISTRATOR} AS administrator, users.guest
+    users.role = ${ADMINISTRATOR} AS administrator, users.guest, users.theme
   FROM sessions JOIN users ON users.id = sessions.user_id
   WHERE sessions.token_digest = ? AND users.status = ${ACTIVE}`;
 
@@ -1237,6 +1427,7 @@ interface DirectoryRow {
   name: string;
   username: string | null;
   bio: string | null;
+  website: string | null;
   role: number;
   status: number;
   updated_at: string;
@@ -1312,6 +1503,7 @@ const directoryEntry = (row: DirectoryRow): DirectoryEntry => ({
   name: row.name,
   username: row.username,
   bio: row.bio,
+  website: row.website,
   role: ROLES[row.role] ?? "member",
   status: STATUSES[row.status] ?? "active",
   updatedAt: row.updated_at,
@@ -1462,6 +1654,15 @@ function warnsBeforeNotifying(settings: Record<string, unknown> | null): boolean
   return warn === undefined || isPresent(warn);
 }
 
+/**
+ * Whether the account's settings have every room show who joins it: until the setting is stored, then
+ * only while it's present, as for the question before notifying a room. Settings that don't parse show it.
+ */
+function showsJoinMessages(settings: Record<string, unknown> | null): boolean {
+  const show = settings ? settings.join_messages : true;
+  return show === undefined || isPresent(show);
+}
+
 /** The account's tagline, which its settings keep as `tagline`, or empty while it has none. */
 const taglineIn = (settings: Record<string, unknown> | null) => (typeof settings?.tagline === "string" ? settings.tagline : "");
 
@@ -1580,6 +1781,13 @@ const showsHuddleCameras = (settings: Record<string, unknown> | null) => setting
 /** Whether they let screens be shared in huddles, which they keep as `huddle_screens`: unless that's stored as false, as the Screen sharing switch stores it. */
 const sharesHuddleScreens = (settings: Record<string, unknown> | null) => settings?.huddle_screens !== false;
 
+/**
+ * The theme they give everyone who hasn't chosen their own, which they keep as `ember_theme` once an
+ * administrator chooses it: Ember's until then, as for an account set up before Ember had themes, or
+ * one whose theme Ember no longer has.
+ */
+const themeIn = (settings: Record<string, unknown> | null): ThemeName => (isThemeName(settings?.ember_theme) ? settings.ember_theme : DEFAULT_THEME);
+
 /** How sharp they have huddles' video, which they keep as `huddle_video`: huddles' own quality until Video quality stores one. */
 const huddleVideoIn = (settings: Record<string, unknown> | null): HuddleVideoQuality => (isHuddleVideoQuality(settings?.huddle_video) ? settings.huddle_video : DEFAULT_HUDDLE_VIDEO);
 
@@ -1659,6 +1867,9 @@ function assistantPromptTemplateIn(settings: Record<string, unknown> | null): st
   const kept = settings?.assistant_prompt_template;
   return typeof kept === "string" ? kept : null;
 }
+
+/** Whether @ember welcomes the people who join, which the account's settings keep as `assistant_welcomes`: unless that's stored as false, as Welcome new members stores it. */
+const welcomesNewcomers = (settings: Record<string, unknown> | null) => settings?.assistant_welcomes !== false;
 
 /** `kept` as one of a dial's `levels`, or null when it isn't one. */
 const levelIn = <T extends string>(levels: readonly T[], kept: unknown): T | null => ((levels as readonly unknown[]).includes(kept) ? (kept as T) : null);
@@ -1760,7 +1971,17 @@ interface ChannelMentionsAllowedRow {
   channel_mentions_allowed: number;
 }
 
-interface RoomToChangeRow extends Omit<SharedRoom, "huddles" | "channelMentions">, HuddlesAllowedRow, ChannelMentionsAllowedRow, RoomSectionRow {
+/** The AI agent in a room's conversation, as `LISTENER` reads it: its id, or null while there's none. */
+interface ListenerRow {
+  listener: UserId | null;
+}
+
+/** A shared room as the statements that read it as everyone in it sees it read it (`sharedRoomOf`). */
+interface SharedRoomRow extends Omit<SharedRoom, "huddles" | "channelMentions" | "listener">, HuddlesAllowedRow, ChannelMentionsAllowedRow, ListenerRow {}
+
+interface RoomToChangeRow extends SharedRoomRow, RoomSectionRow {
+  /** The AI agent its settings picked for its conversation, by id, even while it can't be in it, or null for none. */
+  listener_id: UserId | null;
   /** Its section's name, or null for none. */
   section_name: string | null;
   can_administer: number;
@@ -1786,8 +2007,8 @@ interface StartRow {
   started_at: string;
 }
 
-/** A room someone is in, as `ROOMS_FOR_USER` reads it: a DM's name and icon are null, and it's in no section. */
-interface SidebarRow extends HuddleRow, HuddlesAllowedRow, ChannelMentionsAllowedRow, StartRow, RoomSectionRow {
+/** A room someone is in, as `ROOMS_FOR_USER` reads it: a DM's name and icon are null, and it's in no section or conversation. */
+interface SidebarRow extends HuddleRow, HuddlesAllowedRow, ChannelMentionsAllowedRow, ListenerRow, StartRow, RoomSectionRow {
   id: RoomId;
   kind: SidebarRoom["kind"];
   name: string | null;
@@ -1838,8 +2059,20 @@ function invitationPushes(roomId: RoomId, rows: InvitationPushRow[]): Invitation
   return [{ payload: invitationPayload(roomId, { kind, name }, inviter_name), deliveries: rows.map(deliveryOf), ttl: INVITATION_TTL_SECONDS }];
 }
 
+/** A new message's notification, for the people `MESSAGE_NOTIFICATIONS` found it reaches: none when it found nobody. */
+function messageNotifications(roomId: RoomId, { message }: RoomEvent, rows: NotifiedRow[]): AppNotifications[] {
+  if (rows.length === 0) return [];
+  const [{ kind, name, author_name }] = rows as [NotifiedRow];
+  const { id, plainText, parentId } = message!;
+  const notification = messagePayload(roomId, { kind, name }, author_name, plainText, parentId === undefined ? undefined : { parentId, replyId: id });
+  return [{ id: `message:${id}`, notification, userIds: userIdsOf(rows) }];
+}
+
 /** Whether `ROOM_RANKED` found that the shared order ranks the room. */
 const isRanked = (rows: unknown[]) => (rows as Array<{ ranked: number }>)[0]?.ranked === 1;
+
+/** The AI agent in a room's conversation as `ROOM_LISTENER` found it, or null. */
+const listenerOf = (rows: unknown[]) => (rows as ListenerRow[])[0]?.listener ?? null;
 
 /** A DM's people, as the app has them, from the rows naming them. */
 const membersOf = (rows: DirectMemberRow[]): User[] => rows.map(({ id, name }) => ({ id, name }));
@@ -1855,10 +2088,14 @@ const allowsHuddles = ({ huddles_allowed }: HuddlesAllowedRow) => huddles_allowe
 /** What a shared room says of @channel, @here and @everyone in it: that they're off while its settings don't allow them, and nothing otherwise. */
 export const allowingChannelMentions = (allowed: boolean): Pick<SharedRoom, "channelMentions"> => (allowed ? {} : { channelMentions: false });
 
-/** What a shared room says of what its settings allow in it, as `row` reads them. */
-const roomSwitches = (row: HuddlesAllowedRow & ChannelMentionsAllowedRow): Pick<SharedRoom, "huddles" | "channelMentions"> => ({
+/** What a shared room says of the AI agent in its conversation: its id while there's one, and nothing otherwise. */
+export const listenedBy = (listener: UserId | null | undefined): Pick<SharedRoom, "listener"> => (listener ? { listener } : {});
+
+/** What a shared room says of what its settings allow in it, and of the AI agent in its conversation, as `row` reads them. */
+const roomSwitches = (row: HuddlesAllowedRow & ChannelMentionsAllowedRow & ListenerRow): Pick<SharedRoom, "huddles" | "channelMentions" | "listener"> => ({
   ...allowingHuddles(allowsHuddles(row)),
   ...allowingChannelMentions(row.channel_mentions_allowed !== 0),
+  ...listenedBy(row.listener),
 });
 
 /** A DM, `id`, last active at `activeAt`, with the people `members` reads, and who it welcomes, if anyone. */
@@ -1882,11 +2119,17 @@ const sidebarRoom = (row: SidebarRow, members?: DirectMemberRow[]): SidebarRoom 
   involvement: row.involvement,
 });
 
+/** A shared room as everyone in it sees it, as `row` reads it. */
+const sharedRoomOf = (row: SharedRoomRow): SharedRoom => ({ id: row.id, kind: row.kind, name: row.name, icon: row.icon, ...roomSwitches(row) });
+
 const roomToChange = (row: RoomToChangeRow) => ({
-  room: { id: row.id, kind: row.kind, name: row.name, icon: row.icon, ...roomSwitches(row) },
+  room: sharedRoomOf(row),
   canAdminister: row.can_administer === 1,
   canChangeHuddles: row.can_change_huddles === 1,
   canChangeChannelMentions: row.can_change_channel_mentions === 1,
+  // Only administrators pick it, as they turn huddles on or off.
+  canChangeListener: row.can_change_huddles === 1,
+  listenerPicked: row.listener_id,
   section: row.section_id === null || row.section_name === null ? null : { id: row.section_id, name: row.section_name },
 });
 
@@ -1896,6 +2139,8 @@ const storedSession = (row: SessionRow): StoredSession => ({
   administrator: row.administrator === 1,
   guest: row.guest === 1,
   lastActiveAt: Date.parse(row.last_active_at),
+  // A theme Ember no longer has is none, which shows the workspace's.
+  theme: isThemeName(row.theme) ? row.theme : null,
 });
 
 /** When a room was last active: when its latest message came, or when it was made, until one has. */
@@ -1903,6 +2148,54 @@ const ACTIVE_AT = `coalesce(rooms.last_message_at, rooms.created_at) AS active_a
 
 /** Who a room welcomes, for a DM started as they joined, and when it was made (`StartRow`). */
 const START = `rooms.newcomer_id, rooms.created_at AS started_at`;
+
+/**
+ * Whether the user `user` reads can be the AI agent in the conversation of room `room`, both read by
+ * the statement: @ember or an agent an administrator made, while it's active, as it is while Ember AI is
+ * on, and in the room, and anyone can ask it, as nobody asks it there.
+ */
+const canListen = (user: string, room: string) => `${user}.role = ${BOT} AND ${user}.status = ${ACTIVE} AND ${user}.agent_access IS NULL
+    AND (${user}.id = '${ASSISTANT_ID}' OR EXISTS (SELECT 1 FROM agents WHERE agents.user_id = ${user}.id))
+    AND EXISTS (SELECT 1 FROM memberships AS listening WHERE listening.room_id = ${room} AND listening.user_id = ${user}.id)`;
+
+/**
+ * The AI agent in the conversation of the room the statement reads as `rooms`, as its settings picked it,
+ * while it can be (`canListen`), or null (`ListenerRow`). Few rooms have one picked, so the rest read nothing more.
+ */
+const LISTENER = `CASE WHEN rooms.listener_id IS NULL THEN NULL
+    ELSE (SELECT listeners.id FROM users AS listeners WHERE listeners.id = rooms.listener_id AND ${canListen("listeners", "rooms.id")}) END AS listener`;
+
+/**
+ * The AI agents that can be in the conversation of room ?, by name (`canListen`). They're few, so
+ * they're read first, with @ember, each one's user and membership found by their keys.
+ */
+export const ROOM_LISTENERS = `SELECT users.id, users.name FROM (SELECT '${ASSISTANT_ID}' AS id UNION ALL SELECT user_id FROM agents) AS answerers
+    CROSS JOIN users ON users.id = answerers.id
+  WHERE ${canListen("users", "?1")} ORDER BY lower(users.name), users.id`;
+
+/** Whether Ember AI is on, as @ember's user is active only while it is. */
+const ASSISTANT_ON = `SELECT EXISTS (SELECT 1 FROM users WHERE id = '${ASSISTANT_ID}' AND status = ${ACTIVE}) AS found`;
+
+/** Bot ?2, if it's the AI agent in the conversation of room ?1, as the room's settings picked it, while it can be (`canListen`). */
+export const LISTENER_IN = `SELECT users.id FROM rooms JOIN users ON users.id = rooms.listener_id
+  WHERE rooms.id = ?1 AND rooms.kind <> 'direct' AND users.id = ?2 AND ${canListen("users", "rooms.id")}`;
+
+/** The AI agent in the conversation of room ?, while it can be (`LISTENER`). */
+const ROOM_LISTENER = `SELECT ${LISTENER} FROM rooms WHERE rooms.id = ?`;
+
+/** The AI agent the settings of room ? picked for its conversation, by name, whether or not it can be in it now. */
+const PICKED_LISTENER = `SELECT users.id, users.name FROM rooms JOIN users ON users.id = rooms.listener_id WHERE rooms.id = ?`;
+
+/** The shared rooms as everyone in them sees them (`SharedRoomRow`). */
+const SHARED_ROOMS = `SELECT rooms.id, rooms.kind, rooms.name, rooms.icon, rooms.huddles_allowed, rooms.channel_mentions_allowed, ${LISTENER}
+  FROM rooms WHERE rooms.kind <> 'direct'`;
+
+/**
+ * The rooms whose settings picked an AI agent for their conversation, any agent, or bot ?, as everyone in
+ * them sees them, found by the index of the few that picked one.
+ */
+export const ROOMS_LISTENED = `${SHARED_ROOMS} AND rooms.listener_id IS NOT NULL`;
+export const ROOMS_LISTENED_BY = `${SHARED_ROOMS} AND rooms.listener_id = ?`;
 
 /** Someone here, and the DM, `roomId`, that is to welcome a newcomer to them. */
 export interface Welcome {
@@ -1942,7 +2235,7 @@ function welcomedBy({ id, name }: User, welcomes: Welcome[], started: Array<{ id
  */
 export const ROOMS_FOR_USER = `SELECT rooms.id, rooms.kind, rooms.name, rooms.icon, ${ACTIVE_AT}, ${START}, memberships.unread_at IS NOT NULL AS unread,
     memberships.unread_at AS unread_since, memberships.unread_count, memberships.mention_count, memberships.involvement, rooms.shared_position, rooms.huddle_started_at,
-    rooms.huddle_user_ids, rooms.huddles_allowed, rooms.channel_mentions_allowed, rooms.section_id
+    rooms.huddle_user_ids, rooms.huddles_allowed, rooms.channel_mentions_allowed, ${LISTENER}, rooms.section_id
   FROM memberships JOIN rooms ON rooms.id = memberships.room_id
   WHERE memberships.user_id = ? ORDER BY memberships.created_at, rooms.created_at, rooms.id`;
 
@@ -1959,6 +2252,13 @@ const sharedOrderOf = (rows: SidebarRow[]): RoomId[] =>
  * `ROOMS_FOR_USER`, so the old preview's is its general.
  */
 export const ORIGINAL_ROOM = `SELECT id FROM rooms ORDER BY created_at, id LIMIT 1`;
+
+/**
+ * The room @ember welcomes the people who join in: the workspace's first room (`ORIGINAL_ROOM`), while
+ * it's open to everyone, as joining puts them in it, and @ember is in it.
+ */
+const WELCOME_ROOM = `SELECT id FROM rooms WHERE id = (${ORIGINAL_ROOM}) AND kind = 'open'
+  AND EXISTS (SELECT 1 FROM memberships WHERE memberships.room_id = rooms.id AND memberships.user_id = '${ASSISTANT_ID}')`;
 
 /**
  * How many people with a role other than ?2 joined at or after ?1, counting no further than ?3, so that
@@ -2076,6 +2376,21 @@ const blockedBy = (blocked: string) => `EXISTS (SELECT 1 FROM blocks WHERE block
 export const notPaused = (now: string) => `(users.notifications_paused_until IS NULL OR users.notifications_paused_until <= ${now})`;
 
 /**
+ * How many of the conversations of `userId`, a column, a push sets the app's badge to, as the web app's
+ * Activity counts them: those marked unread but the ones they've hidden, and of the ones they've muted,
+ * turning notifications off, only a room with a mention of them, or a DM, every message of which is for
+ * them, as Slack still badges a muted channel's mentions and a muted DM's messages, plus each unread
+ * followed thread in a non-hidden unmuted room, and any in a muted room with an unread mention.
+ */
+export const badgeOf = (userId: string) => `((SELECT count(*) FROM memberships AS marked WHERE marked.user_id = ${userId} AND marked.unread_at IS NOT NULL
+    AND marked.involvement <> 'invisible' AND (marked.involvement <> 'nothing' OR marked.mention_count > 0
+      OR EXISTS (SELECT 1 FROM rooms AS conversations WHERE conversations.id = marked.room_id AND conversations.kind = 'direct')))
+  + (SELECT count(*) FROM thread_follows AS unread_threads
+    JOIN memberships AS thread_rooms ON thread_rooms.user_id = unread_threads.user_id AND thread_rooms.room_id = unread_threads.room_id
+    WHERE unread_threads.user_id = ${userId} AND unread_threads.following = 1 AND unread_threads.unread_at IS NOT NULL AND unread_threads.replied_at IS NOT NULL
+      AND thread_rooms.involvement <> 'invisible' AND (thread_rooms.involvement <> 'nothing' OR unread_threads.mention_count > 0)))`;
+
+/**
  * Who of the people a JSON list ?2 names an invitation into room ?1's huddle by ?3 reaches: those in the
  * room, active, who hear its @mentions of them or more, since an invitation names them as a mention does,
  * and haven't blocked ?3.
@@ -2085,6 +2400,15 @@ export const HUDDLE_INVITEES = `SELECT memberships.user_id FROM memberships JOIN
     AND memberships.involvement IN ('everything', 'mentions') AND users.status = ${ACTIVE} AND NOT ${blockedBy("?3")}`;
 
 /**
+ * Whom of the people a JSON list ?3 names an invitation into room ?1's huddle by ?2 reaches, as
+ * `HUDDLE_INVITEES` has it, for the rows `memberships` and `users` read, leaving out guests unless ?4
+ * says they can stay signed in, and anyone whose notifications are paused past ?5, now (`notPaused`).
+ */
+const REACHED_BY_INVITATION = `rooms.id = ?1 AND memberships.user_id IN (SELECT value FROM json_each(?3))
+    AND memberships.involvement IN ('everything', 'mentions') AND users.status = ${ACTIVE} AND (users.guest = 0 OR ?4 = 1) AND ${notPaused("?5")}
+    AND NOT ${blockedBy("?2")}`;
+
+/**
  * Where an invitation into room ?1's huddle by ?2 is pushed: to the subscriptions of those of the
  * people a JSON list ?3 names whom it reaches, as `HUDDLE_INVITEES` has it, in the order they were
  * saved. Guests are left out unless ?4 says they can stay signed in, and anyone whose notifications are
@@ -2092,16 +2416,24 @@ export const HUDDLE_INVITEES = `SELECT memberships.user_id FROM memberships JOIN
  * its push sets the badge to, as a message's does.
  */
 export const INVITATION_PUSHES = `SELECT push_subscriptions.id, push_subscriptions.endpoint, push_subscriptions.p256dh_key, push_subscriptions.auth_key,
-    (SELECT count(*) FROM memberships AS marked WHERE marked.user_id = memberships.user_id AND marked.unread_at IS NOT NULL) AS badge,
+    ${badgeOf("memberships.user_id")} AS badge,
     rooms.kind, rooms.name, (SELECT name FROM users AS inviters WHERE inviters.id = ?2) AS inviter_name
   FROM rooms
     JOIN memberships ON memberships.room_id = rooms.id
     JOIN users ON users.id = memberships.user_id
     JOIN push_subscriptions ON push_subscriptions.user_id = memberships.user_id
-  WHERE rooms.id = ?1 AND memberships.user_id IN (SELECT value FROM json_each(?3))
-    AND memberships.involvement IN ('everything', 'mentions') AND users.status = ${ACTIVE} AND (users.guest = 0 OR ?4 = 1) AND ${notPaused("?5")}
-    AND NOT ${blockedBy("?2")}
+  WHERE ${REACHED_BY_INVITATION}
   ORDER BY push_subscriptions.id`;
+
+/**
+ * Whose apps an invitation is sent to as a notification, as `INVITATION_PUSHES` has it pushed, with the
+ * same parameters: each of those it reaches once, with the room and the name of whoever invites.
+ */
+export const INVITATION_NOTIFICATIONS = `SELECT memberships.user_id, rooms.kind, rooms.name, (SELECT name FROM users AS inviters WHERE inviters.id = ?2) AS inviter_name
+  FROM rooms
+    JOIN memberships ON memberships.room_id = rooms.id
+    JOIN users ON users.id = memberships.user_id
+  WHERE ${REACHED_BY_INVITATION}`;
 
 /** A room's huddle, as its row keeps it. */
 const HUDDLE = `SELECT huddle_started_at, huddle_user_ids FROM rooms WHERE id = ?`;
@@ -2212,6 +2544,15 @@ const KEPT_SUSPENDED_MEMBERSHIP = `EXISTS (SELECT 1 FROM users JOIN rooms ON roo
  */
 export const QUEUE_MEMBER_REVOCATIONS = `INSERT INTO pending_revocations (room_id, tag, code, due_at)
   SELECT room_id, user_id, ?, ? FROM memberships WHERE room_id = ? AND user_id NOT IN (SELECT value FROM json_each(?)) AND NOT ${KEPT_SUSPENDED_MEMBERSHIP}
+  RETURNING id`;
+
+/**
+ * Queues closing the sockets of the people a JSON list names in a room, but anyone suspended whose
+ * membership it keeps (`KEPT_SUSPENDED_MEMBERSHIP`), whom taking them out of it takes out, answering a row
+ * for each.
+ */
+export const QUEUE_REVOCATIONS_OF_MEMBERS = `INSERT INTO pending_revocations (room_id, tag, code, due_at)
+  SELECT room_id, user_id, ?, ? FROM memberships WHERE room_id = ? AND user_id IN (SELECT value FROM json_each(?)) AND NOT ${KEPT_SUSPENDED_MEMBERSHIP}
   RETURNING id`;
 
 /**
@@ -2327,6 +2668,21 @@ const LONGEST_RETRY_MS = 5 * 60 * 1000;
  */
 const RETRY_DOUBLINGS = 10;
 
+/**
+ * Which of the join lines a JSON array ?2 lists, each `[user id, when they joined]`, room ?1 is still to
+ * show: whoever joined is still in the room by the membership the line was queued with, and still active,
+ * as they aren't once they're banned. Read through the memberships' primary key.
+ */
+const STANDING_JOIN_LINES = `SELECT memberships.user_id AS userId, memberships.created_at AS joinedAt
+  FROM memberships JOIN users ON users.id = memberships.user_id
+  WHERE memberships.room_id = ?1 AND users.status = ${ACTIVE}
+    AND (memberships.user_id, memberships.created_at) IN (SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]') FROM json_each(?2))`;
+
+/** The join lines due by ?1, those due longest first, up to ?2, each with its joiner's name as it is now. */
+const DUE_JOIN_LINES = `SELECT pending_join_lines.id, pending_join_lines.room_id AS roomId, users.id AS userId, users.name, pending_join_lines.joined_at AS joinedAt
+  FROM pending_join_lines JOIN users ON users.id = pending_join_lines.user_id
+  WHERE pending_join_lines.due_at <= ?1 ORDER BY pending_join_lines.due_at, pending_join_lines.id LIMIT ?2`;
+
 /** Whether someone is in a room. */
 export const MEMBERSHIP = `SELECT 1 FROM memberships WHERE room_id = ? AND user_id = ?`;
 
@@ -2343,37 +2699,39 @@ export const ROOM_ACCESS = `SELECT EXISTS (SELECT 1 FROM memberships WHERE room_
   EXISTS (SELECT 1 FROM bans WHERE ip_address = ?) AS banned`;
 
 /**
-/**
- * Marks a room unread, as of a message, for its members who haven't hidden it, didn't write the message,
- * haven't blocked whoever did and aren't among the people a JSON list names, who are viewing it, answering
- * a row for each, with when the first message they haven't seen came and, in a DM, how many have come
- * since. In a room it writes only the rows of those not marked already, which a message in a DM writes
- * too, to count it. Nothing changes once the Workspace has applied the message's event, so one delivered
- * again is applied once.
+ * Marks a room unread, as of a message, for its members who were in it when the message was written,
+ * haven't hidden it, didn't write the message, haven't blocked whoever did and aren't among the people a
+ * JSON list names, who are viewing it, answering a row for each, with when the first message they haven't
+ * seen came and, in a DM, how many have come since. A room tells the Workspace of a message a moment
+ * after it, and longer in a burst, so someone can join meanwhile, and a message from before they did is
+ * never theirs to read. In a room it writes only the rows of those not marked already, which a message in
+ * a DM writes too, to count it. Nothing changes once the Workspace has applied the message's event, so
+ * one delivered again is applied once.
  */
 export const MARK_UNREAD = `UPDATE memberships SET unread_at = coalesce(unread_at, ?1), unread_count = unread_count + 1
-  WHERE room_id = ?2 AND involvement <> 'invisible' AND user_id <> ?3
+  WHERE room_id = ?2 AND created_at <= ?1 AND involvement <> 'invisible' AND user_id <> ?3
     AND (unread_at IS NULL OR EXISTS (SELECT 1 FROM rooms WHERE id = ?2 AND kind = 'direct'))
     AND user_id NOT IN (SELECT value FROM json_each(?4)) AND ?5 > (SELECT applied_seq FROM rooms WHERE id = ?2) AND NOT ${blockedBy("?3")}
   RETURNING user_id, unread_at, unread_count, mention_count`;
 
 /**
- * Counts a mention for each of room ?1's members a message by ?2, numbered ?4, notifies with @channel or
- * @everyone: those `MARK_UNREAD` marks, who haven't hidden the room, aren't among the people the JSON list
- * ?3 names, who are viewing it, and haven't blocked ?2, at Nothing too, as Slack counts a muted channel's
- * mentions. Once applied, the message counts for nobody again.
+ * Counts a mention for each of room ?1's members a message by ?2, numbered ?4 and written at ?5, notifies
+ * with @channel or @everyone: those `MARK_UNREAD` marks, who were in the room by then, haven't hidden it,
+ * aren't among the people the JSON list ?3 names, who are viewing it, and haven't blocked ?2, at Nothing
+ * too, as Slack counts a muted channel's mentions. Once applied, the message counts for nobody again.
  */
 export const COUNT_ROOM_MENTION = `UPDATE memberships SET mention_count = mention_count + 1
-  WHERE room_id = ?1 AND involvement <> 'invisible' AND user_id <> ?2 AND user_id NOT IN (SELECT value FROM json_each(?3))
+  WHERE room_id = ?1 AND created_at <= ?5 AND involvement <> 'invisible' AND user_id <> ?2 AND user_id NOT IN (SELECT value FROM json_each(?3))
     AND ?4 > (SELECT applied_seq FROM rooms WHERE id = ?1) AND NOT ${blockedBy("?2")}
   RETURNING user_id, unread_at, unread_count, mention_count`;
 
 /**
- * Counts a mention, as `COUNT_ROOM_MENTION` does, for each of them the JSON list ?5 names: whom the
- * message mentions by name, and with @here those active. A DM counts all its messages instead.
+ * Counts a mention, as `COUNT_ROOM_MENTION` does of a message written at ?6, for each of them the JSON
+ * list ?5 names: whom the message mentions by name, and with @here those active. A DM counts all its
+ * messages instead.
  */
 export const COUNT_MENTIONS = `UPDATE memberships SET mention_count = mention_count + 1
-  WHERE room_id = ?1 AND involvement <> 'invisible' AND user_id <> ?2 AND user_id NOT IN (SELECT value FROM json_each(?3))
+  WHERE room_id = ?1 AND created_at <= ?6 AND involvement <> 'invisible' AND user_id <> ?2 AND user_id NOT IN (SELECT value FROM json_each(?3))
     AND user_id IN (SELECT value FROM json_each(?5)) AND NOT EXISTS (SELECT 1 FROM rooms WHERE id = ?1 AND kind = 'direct')
     AND ?4 > (SELECT applied_seq FROM rooms WHERE id = ?1) AND NOT ${blockedBy("?2")}
   RETURNING user_id, unread_at, unread_count, mention_count`;
@@ -2399,6 +2757,238 @@ export const MARK_READ = `UPDATE memberships SET unread_at = NULL, unread_count 
   RETURNING user_id, unread_at, unread_count, mention_count`;
 
 /**
+ * Updates `thread_follows` for a reply ?10 (written at ?3 by ?4, numbered ?11) in thread ?2 of room ?1:
+ * drives from existing active followers, the reply's computed participant/mention list ?7, and 1:1 DM
+ * members (skipping explicitly unfollowed members unless they are the author or directly `@mentioned` in ?8).
+ * Applies 3-way visibility: thread viewers (?5) or author clear unread state; room-only viewers (?6 on
+ * `alsoSend` ?9 = 1) preserve existing unread state; unseen followers increment unread and mention counts
+ * and pin `unread_at` / `unread_message_id` to the first unread reply.
+ */
+export const FOLLOW_REPLY = `INSERT INTO thread_follows (user_id, room_id, thread_id, following, replied_at, unread_at, unread_message_id, unread_count, mention_count)
+  SELECT user_id, ?1, ?2, 1, ?3,
+    CASE WHEN seen THEN NULL ELSE ?3 END,
+    CASE WHEN seen THEN NULL ELSE ?10 END,
+    CASE WHEN seen THEN 0 ELSE 1 END,
+    CASE WHEN seen THEN 0 WHEN mentioned THEN 1 ELSE 0 END
+  FROM (
+    SELECT candidates.user_id,
+      (candidates.user_id = ?4
+        OR candidates.user_id IN (SELECT value FROM json_each(?5))
+        OR (?9 = 1 AND candidates.user_id IN (SELECT value FROM json_each(?6)))) AS seen,
+      (candidates.user_id IN (SELECT value FROM json_each(?8))) AS mentioned
+    FROM (
+      SELECT user_id FROM thread_follows WHERE room_id = ?1 AND thread_id = ?2 AND following = 1
+      UNION ALL
+      SELECT value AS user_id FROM json_each(?7)
+        WHERE NOT EXISTS (SELECT 1 FROM thread_follows AS existing WHERE existing.user_id = value AND existing.room_id = ?1 AND existing.thread_id = ?2 AND existing.following = 1)
+      UNION ALL
+      SELECT dm_members.user_id FROM rooms AS dm
+        JOIN memberships AS dm_members ON dm_members.room_id = dm.id
+        WHERE dm.id = ?1 AND dm.kind = 'direct'
+          AND (SELECT count(*) FROM memberships AS m2 WHERE m2.room_id = dm.id) <= 2
+          AND dm_members.user_id NOT IN (SELECT value FROM json_each(?7))
+          AND NOT EXISTS (SELECT 1 FROM thread_follows AS existing WHERE existing.user_id = dm_members.user_id AND existing.room_id = ?1 AND existing.thread_id = ?2 AND existing.following = 1)
+    ) AS candidates
+    JOIN memberships ON memberships.room_id = ?1 AND memberships.user_id = candidates.user_id
+    LEFT JOIN thread_follows AS prior ON prior.user_id = candidates.user_id AND prior.room_id = ?1 AND prior.thread_id = ?2
+    WHERE memberships.created_at <= ?3
+      AND ?11 > (SELECT applied_seq FROM rooms WHERE id = ?1)
+      AND NOT ${blockedBy("?4")}
+      AND (prior.following IS NULL OR prior.following = 1
+        OR candidates.user_id = ?4
+        OR candidates.user_id IN (SELECT value FROM json_each(?8)))
+  ) WHERE true
+  ON CONFLICT (user_id, room_id, thread_id) DO UPDATE SET
+    following = 1,
+    replied_at = CASE WHEN thread_follows.replied_at IS NULL OR excluded.replied_at > thread_follows.replied_at THEN excluded.replied_at ELSE thread_follows.replied_at END,
+    unread_at = CASE
+      WHEN excluded.unread_count = 1 THEN coalesce(thread_follows.unread_at, excluded.unread_at)
+      WHEN thread_follows.user_id = ?4 OR thread_follows.user_id IN (SELECT value FROM json_each(?5)) THEN NULL
+      ELSE thread_follows.unread_at
+    END,
+    unread_message_id = CASE
+      WHEN excluded.unread_count = 1 THEN coalesce(thread_follows.unread_message_id, excluded.unread_message_id)
+      WHEN thread_follows.user_id = ?4 OR thread_follows.user_id IN (SELECT value FROM json_each(?5)) THEN NULL
+      ELSE thread_follows.unread_message_id
+    END,
+    unread_count = CASE
+      WHEN excluded.unread_count = 1 THEN thread_follows.unread_count + 1
+      WHEN thread_follows.user_id = ?4 OR thread_follows.user_id IN (SELECT value FROM json_each(?5)) THEN 0
+      ELSE thread_follows.unread_count
+    END,
+    mention_count = CASE
+      WHEN excluded.unread_count = 1 THEN thread_follows.mention_count + excluded.mention_count
+      WHEN thread_follows.user_id = ?4 OR thread_follows.user_id IN (SELECT value FROM json_each(?5)) THEN 0
+      ELSE thread_follows.mention_count
+    END
+  RETURNING user_id, unread_count, following`;
+
+/** Clears ?2's unread state on thread ?3 in room ?1 from a room log event numbered ?4, once applied. */
+export const READ_THREAD = `UPDATE thread_follows SET unread_at = NULL, unread_message_id = NULL, unread_count = 0, mention_count = 0
+  WHERE user_id = ?2 AND room_id = ?1 AND thread_id = ?3 AND unread_at IS NOT NULL AND ?4 > (SELECT applied_seq FROM rooms WHERE id = ?1)
+  RETURNING user_id, 1 AS recount, following`;
+
+/** Clears ?1's unread state on thread ?3 in room ?2 directly (from `POST .../read` without an `upTo` bound). */
+export const MARK_THREAD_READ = `UPDATE thread_follows SET unread_at = NULL, unread_message_id = NULL, unread_count = 0, mention_count = 0
+  WHERE user_id = ?1 AND room_id = ?2 AND thread_id = ?3 AND unread_at IS NOT NULL
+  RETURNING user_id`;
+
+/** Clears ?1's unread state on thread ?3 in room ?2 only if no reply newer than ?4 (`upTo`) has arrived. */
+export const MARK_THREAD_READ_UP_TO = `UPDATE thread_follows SET unread_at = NULL, unread_message_id = NULL, unread_count = 0, mention_count = 0
+  WHERE user_id = ?1 AND room_id = ?2 AND thread_id = ?3 AND unread_at IS NOT NULL AND replied_at <= ?4
+  RETURNING user_id`;
+
+/** Clears every unread followed thread of ?1's in rooms they haven't hidden (`POST /api/threads/read`). */
+export const MARK_ALL_THREADS_READ = `UPDATE thread_follows SET unread_at = NULL, unread_message_id = NULL, unread_count = 0, mention_count = 0
+  WHERE user_id = ?1 AND following = 1 AND unread_at IS NOT NULL AND replied_at IS NOT NULL
+    AND EXISTS (SELECT 1 FROM memberships WHERE memberships.user_id = thread_follows.user_id AND memberships.room_id = thread_follows.room_id AND memberships.involvement <> 'invisible')
+  RETURNING thread_id`;
+
+/** Deletes all follows for thread ?2 in room ?1 once deleted for good (event ?3). */
+export const FORGET_THREAD = `DELETE FROM thread_follows
+  WHERE room_id = ?1 AND thread_id = ?2 AND ?3 > (SELECT applied_seq FROM rooms WHERE id = ?1)
+  RETURNING user_id, (following = 1 AND unread_at IS NOT NULL) AS recount, following`;
+
+/** Resets reply/unread state when an undeleted parent ?2 in room ?1 loses its last reply (event ?3). */
+export const EMPTY_THREAD = `UPDATE thread_follows
+  SET replied_at = NULL, unread_at = NULL, unread_message_id = NULL, unread_count = 0, mention_count = 0
+  WHERE room_id = ?1 AND thread_id = ?2 AND replied_at IS NOT NULL AND ?3 > (SELECT applied_seq FROM rooms WHERE id = ?1)
+  RETURNING user_id, following AS recount, following`;
+
+/**
+ * Active followers of thread ?2 in room ?1 to nudge when a message in it changes (event ?3), whose newest
+ * reply then came at ?4, recounting those whose unread replies all came after it, so were deleted.
+ */
+export const THREAD_CHANGED_FOLLOWERS = `SELECT user_id, coalesce(unread_at > ?4, 0) AS recount, 1 AS following FROM thread_follows
+  WHERE room_id = ?1 AND thread_id = ?2 AND following = 1 AND ?3 > (SELECT applied_seq FROM rooms WHERE id = ?1)`;
+
+/**
+ * Keeps thread ?2 in room ?1 from seeming to have a reply newer than ?4, when its newest reply came as a
+ * message in it changed (event ?3), as a reply deleted can have been, and clears the unread state of each
+ * follower whose unread replies all came after it, which `THREAD_CHANGED_FOLLOWERS` read first.
+ */
+export const TRIM_THREAD = `UPDATE thread_follows SET
+    replied_at = CASE WHEN replied_at > ?4 THEN ?4 ELSE replied_at END,
+    unread_at = CASE WHEN unread_at > ?4 THEN NULL ELSE unread_at END,
+    unread_message_id = CASE WHEN unread_at > ?4 THEN NULL ELSE unread_message_id END,
+    unread_count = CASE WHEN unread_at > ?4 THEN 0 ELSE unread_count END,
+    mention_count = CASE WHEN unread_at > ?4 THEN 0 ELSE mention_count END
+  WHERE room_id = ?1 AND thread_id = ?2 AND (replied_at > ?4 OR unread_at > ?4) AND ?3 > (SELECT applied_seq FROM rooms WHERE id = ?1)`;
+
+/** Manually follows thread ?3 in room ?2 for member ?1, storing its latest reply time ?4 (or NULL if 0 replies). */
+export const FOLLOW_THREAD = `INSERT INTO thread_follows (user_id, room_id, thread_id, following, replied_at, unread_at, unread_message_id, unread_count, mention_count)
+  SELECT ?1, ?2, ?3, 1, ?4, NULL, NULL, 0, 0
+  WHERE EXISTS (SELECT 1 FROM memberships WHERE room_id = ?2 AND user_id = ?1)
+  ON CONFLICT (user_id, room_id, thread_id) DO UPDATE SET
+    following = 1,
+    replied_at = CASE
+      WHEN thread_follows.replied_at IS NULL THEN excluded.replied_at
+      WHEN excluded.replied_at IS NULL THEN thread_follows.replied_at
+      WHEN excluded.replied_at > thread_follows.replied_at THEN excluded.replied_at
+      ELSE thread_follows.replied_at
+    END
+  RETURNING user_id`;
+
+/** Explicitly unfollows thread ?3 in room ?2 for member ?1, clearing any unread/mention counts on it. */
+export const UNFOLLOW_THREAD = `INSERT INTO thread_follows (user_id, room_id, thread_id, following, replied_at, unread_at, unread_message_id, unread_count, mention_count)
+  SELECT ?1, ?2, ?3, 0, NULL, NULL, NULL, 0, 0
+  WHERE EXISTS (SELECT 1 FROM memberships WHERE room_id = ?2 AND user_id = ?1)
+  ON CONFLICT (user_id, room_id, thread_id) DO UPDATE SET
+    following = 0,
+    unread_at = NULL,
+    unread_message_id = NULL,
+    unread_count = 0,
+    mention_count = 0
+  RETURNING user_id`;
+
+/**
+ * Unread thread counts `[unread, mentions, badgeUnread]` for each user in JSON list ?1 across non-hidden
+ * rooms, reading only the covering unread partial index.
+ */
+export const UNREAD_THREADS = `SELECT ids.value AS user_id, (
+    SELECT json_array(
+      count(*),
+      coalesce(sum(thread_follows.mention_count), 0),
+      coalesce(sum(CASE WHEN memberships.involvement <> 'nothing' OR thread_follows.mention_count > 0 THEN 1 ELSE 0 END), 0)
+    )
+    FROM thread_follows
+    JOIN memberships ON memberships.user_id = thread_follows.user_id AND memberships.room_id = thread_follows.room_id
+    WHERE thread_follows.user_id = ids.value AND thread_follows.following = 1 AND thread_follows.unread_at IS NOT NULL AND thread_follows.replied_at IS NOT NULL
+      AND memberships.involvement <> 'invisible'
+  ) AS counts
+  FROM json_each(?1) AS ids`;
+
+/** Members who have an unread followed thread in room ?1, read through the unread room partial index. */
+export const UNREAD_THREAD_FOLLOWERS = `SELECT DISTINCT user_id FROM thread_follows
+  WHERE room_id = ?1 AND following = 1 AND unread_at IS NOT NULL`;
+
+const FOLLOWED_THREAD_COLUMNS = `thread_follows.room_id AS roomId, thread_follows.thread_id AS threadId,
+  thread_follows.unread_count AS unread, thread_follows.mention_count AS mentions,
+  thread_follows.unread_at AS unreadAt, thread_follows.unread_message_id AS unreadMessageId,
+  thread_follows.replied_at AS repliedAt`;
+
+/** Unread followed threads for ?1 in non-hidden rooms, newest reply first (zero-sort index scan). */
+export const FOLLOWED_THREADS_UNREAD = `SELECT ${FOLLOWED_THREAD_COLUMNS}
+  FROM thread_follows
+  JOIN memberships ON memberships.user_id = thread_follows.user_id AND memberships.room_id = thread_follows.room_id
+  WHERE thread_follows.user_id = ?1 AND thread_follows.following = 1 AND thread_follows.unread_at IS NOT NULL AND thread_follows.replied_at IS NOT NULL
+    AND memberships.involvement <> 'invisible'
+  ORDER BY thread_follows.replied_at DESC, thread_follows.thread_id DESC
+  LIMIT ?2`;
+
+/** Next page of unread followed threads for ?1 after cursor (?2, ?3), newest reply first. */
+export const FOLLOWED_THREADS_UNREAD_AFTER = `SELECT ${FOLLOWED_THREAD_COLUMNS}
+  FROM thread_follows
+  JOIN memberships ON memberships.user_id = thread_follows.user_id AND memberships.room_id = thread_follows.room_id
+  WHERE thread_follows.user_id = ?1 AND thread_follows.following = 1 AND thread_follows.unread_at IS NOT NULL AND thread_follows.replied_at IS NOT NULL
+    AND (thread_follows.replied_at, thread_follows.thread_id) < (?2, ?3)
+    AND memberships.involvement <> 'invisible'
+  ORDER BY thread_follows.replied_at DESC, thread_follows.thread_id DESC
+  LIMIT ?4`;
+
+/** Read followed threads for ?1 in non-hidden rooms, newest reply first (zero-sort index scan). */
+export const FOLLOWED_THREADS_READ = `SELECT ${FOLLOWED_THREAD_COLUMNS}
+  FROM thread_follows
+  JOIN memberships ON memberships.user_id = thread_follows.user_id AND memberships.room_id = thread_follows.room_id
+  WHERE thread_follows.user_id = ?1 AND thread_follows.following = 1 AND thread_follows.unread_at IS NULL AND thread_follows.replied_at IS NOT NULL
+    AND memberships.involvement <> 'invisible'
+  ORDER BY thread_follows.replied_at DESC, thread_follows.thread_id DESC
+  LIMIT ?2`;
+
+/** Next page of read followed threads for ?1 after cursor (?2, ?3), newest reply first. */
+export const FOLLOWED_THREADS_READ_AFTER = `SELECT ${FOLLOWED_THREAD_COLUMNS}
+  FROM thread_follows
+  JOIN memberships ON memberships.user_id = thread_follows.user_id AND memberships.room_id = thread_follows.room_id
+  WHERE thread_follows.user_id = ?1 AND thread_follows.following = 1 AND thread_follows.unread_at IS NULL AND thread_follows.replied_at IS NOT NULL
+    AND (thread_follows.replied_at, thread_follows.thread_id) < (?2, ?3)
+    AND memberships.involvement <> 'invisible'
+  ORDER BY thread_follows.replied_at DESC, thread_follows.thread_id DESC
+  LIMIT ?4`;
+
+/** Stored follow/unread state for user ?1 on thread ?3 in room ?2, plus whether room ?2 is a 1:1 DM. */
+export const THREAD_STATE = `SELECT thread_follows.following,
+    thread_follows.unread_at AS unreadAt,
+    thread_follows.unread_message_id AS unreadMessageId,
+    (rooms.kind = 'direct' AND (SELECT count(*) FROM memberships WHERE room_id = rooms.id) <= 2) AS directPair
+  FROM rooms
+  LEFT JOIN thread_follows ON thread_follows.user_id = ?1 AND thread_follows.room_id = rooms.id AND thread_follows.thread_id = ?3
+  WHERE rooms.id = ?2`;
+
+/** Every explicit follow or unfollow row user ?1 has in room ?2, via primary-key prefix. */
+export const ROOM_THREAD_FOLLOWS = `SELECT thread_id, following FROM thread_follows WHERE user_id = ?1 AND room_id = ?2`;
+
+interface ThreadCountsRow {
+  user_id: UserId;
+  counts: string;
+}
+
+const parseThreadCounts = (raw: string | undefined): ThreadCounts => {
+  if (!raw) return { unread: 0, mentions: 0, badgeUnread: 0 };
+  const [unread = 0, mentions = 0, badgeUnread = 0] = JSON.parse(raw) as [number, number, number];
+  return { unread, mentions, badgeUnread };
+};
+
+/**
  * Everyone in DM ?1, to tell of a message in it, numbered ?2, that the Workspace hasn't applied yet,
  * and nobody for any other room or a message applied before.
  */
@@ -2406,58 +2996,140 @@ const TOLD_OF_DIRECT_MESSAGE = `SELECT user_id FROM memberships
   WHERE room_id = ?1 AND ?2 > (SELECT applied_seq FROM rooms WHERE id = ?1 AND kind = 'direct')`;
 
 /**
- * Where a new message, numbered ?4, by ?2 in room ?1 is pushed, to those of the room's active members
- * `whom` picks: to the subscriptions of each but its author, those who have blocked its author and the
- * people a JSON list ?3 names, who are viewing it, or its thread for a reply sent only there, those at all
- * messages first, then those at @mentions, each in the order they were saved. Guests are left out unless
- * ?5 says they can stay signed in, and anyone whose notifications are paused past ?6, now (`notPaused`).
- * Each comes with the room, its author's name and the count its push sets the badge to: how many of its
- * owner's conversations are marked unread. Nothing once the Workspace has applied the message's event.
+ * Where a new message, numbered ?4 and written at ?7, by ?2 in room ?1 is pushed, to those of the room's
+ * active members `whom` picks who were in it by then, as `MARK_UNREAD` marks: to the subscriptions of each
+ * but its author, those who have blocked its author and the people a JSON list ?3 names, who are viewing
+ * it, or its thread for a reply sent only there, those at all messages first, then those at @mentions,
+ * each in the order they were saved. Guests are left out unless ?5 says they can stay signed in, and
+ * anyone whose notifications are paused past ?6, now (`notPaused`). Each comes with the room, its author's
+ * name and the count its push sets the badge to: how many of its owner's conversations Activity counts
+ * (`badgeOf`). Nothing once the Workspace has applied the message's event.
  */
 const pushesOfMessage = (whom: string) => `SELECT push_subscriptions.id, push_subscriptions.endpoint, push_subscriptions.p256dh_key, push_subscriptions.auth_key,
-    (SELECT count(*) FROM memberships AS marked WHERE marked.user_id = memberships.user_id AND marked.unread_at IS NOT NULL) AS badge,
+    ${badgeOf("memberships.user_id")} AS badge,
     rooms.kind, rooms.name, (SELECT name FROM users AS authors WHERE authors.id = ?2) AS author_name
   FROM rooms
     JOIN memberships ON memberships.room_id = rooms.id
     JOIN users ON users.id = memberships.user_id
     JOIN push_subscriptions ON push_subscriptions.user_id = memberships.user_id
-  WHERE rooms.id = ?1 AND ?4 > rooms.applied_seq AND memberships.user_id <> ?2 AND users.status = ${ACTIVE} AND (users.guest = 0 OR ?5 = 1)
-    AND ${notPaused("?6")} AND memberships.user_id NOT IN (SELECT value FROM json_each(?3)) AND NOT ${blockedBy("?2")}
-    AND ${whom}
+  WHERE ${reachedByMessage(whom)}
   ORDER BY memberships.involvement = 'mentions', push_subscriptions.id`;
 
 /**
- * Where a new message is pushed (`pushesOfMessage`): to those at all messages, when it's in the room's
- * timeline, as ?7 says, and those at @mentions or all messages whom it mentions, a JSON list ?8, or who
- * follow the thread it's a reply in, a JSON list ?9.
+ * Whom of room ?1's members a new message, numbered ?4 and written at ?7, by ?2 reaches, as
+ * `pushesOfMessage` says, for the rows `memberships` and `users` read: those `whom` picks.
  */
-export const MESSAGE_PUSHES = pushesOfMessage(`((memberships.involvement = 'everything' AND ?7 = 1) OR (memberships.involvement IN ('everything', 'mentions')
-      AND (memberships.user_id IN (SELECT value FROM json_each(?8)) OR memberships.user_id IN (SELECT value FROM json_each(?9)))))`);
+const reachedByMessage = (whom: string) => `rooms.id = ?1 AND ?4 > rooms.applied_seq AND memberships.user_id <> ?2 AND memberships.created_at <= ?7 AND users.status = ${ACTIVE}
+    AND (users.guest = 0 OR ?5 = 1) AND ${notPaused("?6")} AND memberships.user_id NOT IN (SELECT value FROM json_each(?3)) AND NOT ${blockedBy("?2")}
+    AND ${whom}`;
 
 /**
- * Where a new message that notifies everyone in its room, as @channel does, and @everyone in an open
- * room, where everyone is, is pushed (`pushesOfMessage`): to those at @mentions or all messages, as a
- * mention of each of them would be.
+ * Whose apps a new message is sent to as a notification: whom it reaches, as `pushesOfMessage` pushes it
+ * to their subscriptions, of those the JSON list `apps`, a parameter, names, whose apps show notifications
+ * themselves. Each comes once, with the room and its author's name.
  */
-export const ROOM_MENTION_PUSHES = pushesOfMessage(`memberships.involvement IN ('everything', 'mentions')`);
+const notificationsOfMessage = (whom: string, apps: string) => `SELECT memberships.user_id, rooms.kind, rooms.name,
+    (SELECT name FROM users AS authors WHERE authors.id = ?2) AS author_name
+  FROM rooms
+    JOIN memberships ON memberships.room_id = rooms.id
+    JOIN users ON users.id = memberships.user_id
+  WHERE ${reachedByMessage(whom)} AND memberships.user_id IN (SELECT value FROM json_each(${apps}))`;
+
+/**
+ * Whom a top-level message reaches, for `MESSAGE_PUSHES` and `MESSAGE_NOTIFICATIONS`: those at all
+ * messages, and those at @mentions whom it mentions (a JSON list ?8).
+ */
+const REACHED_BY_MESSAGE = `(memberships.involvement = 'everything'
+    OR (memberships.involvement = 'mentions' AND memberships.user_id IN (SELECT value FROM json_each(?8))))`;
+
+/**
+ * Whom a reply in thread ?10 reaches, for `THREAD_REPLY_PUSHES` and `THREAD_REPLY_NOTIFICATIONS` (which
+ * run after `FOLLOW_REPLY` in the same batch): those at all messages when also sent to the room (?8 = 1),
+ * and those at @mentions or all messages whom it directly mentions (?9) or who follow thread ?10
+ * (`thread_follows.following = 1`). Muted (`nothing`) and hidden (`invisible`) rooms stay silent.
+ */
+const REACHED_BY_THREAD_REPLY = `((memberships.involvement = 'everything' AND ?8 = 1) OR (memberships.involvement IN ('everything', 'mentions')
+    AND (memberships.user_id IN (SELECT value FROM json_each(?9))
+      OR EXISTS (SELECT 1 FROM thread_follows WHERE thread_follows.user_id = memberships.user_id AND thread_follows.room_id = ?1 AND thread_follows.thread_id = ?10 AND thread_follows.following = 1))))`;
+
+/**
+ * Whom a new message that notifies everyone in its room, as @channel does, and @everyone in an open room,
+ * where everyone is, reaches, for `ROOM_MENTION_PUSHES` and `ROOM_MENTION_NOTIFICATIONS`: those at
+ * @mentions or all messages, as a mention of each of them would.
+ */
+const REACHED_BY_ROOM_MENTION = `memberships.involvement IN ('everything', 'mentions')`;
+
+/** Where a top-level message is pushed (`pushesOfMessage`), to those `REACHED_BY_MESSAGE` picks. */
+export const MESSAGE_PUSHES = pushesOfMessage(REACHED_BY_MESSAGE);
+
+/** Where a thread reply is pushed (`pushesOfMessage`), to those `REACHED_BY_THREAD_REPLY` picks. */
+export const THREAD_REPLY_PUSHES = pushesOfMessage(REACHED_BY_THREAD_REPLY);
+
+/** Where a new message that notifies everyone in its room is pushed (`pushesOfMessage`), to those `REACHED_BY_ROOM_MENTION` picks. */
+export const ROOM_MENTION_PUSHES = pushesOfMessage(REACHED_BY_ROOM_MENTION);
+
+/** Whose apps a top-level message is sent to (`notificationsOfMessage`), of those a JSON list ?9 names, as `MESSAGE_PUSHES` pushes it. */
+export const MESSAGE_NOTIFICATIONS = notificationsOfMessage(REACHED_BY_MESSAGE, "?9");
+
+/** Whose apps a thread reply is sent to (`notificationsOfMessage`), of those a JSON list ?11 names, as `THREAD_REPLY_PUSHES` pushes it. */
+export const THREAD_REPLY_NOTIFICATIONS = notificationsOfMessage(REACHED_BY_THREAD_REPLY, "?11");
+
+/** Whose apps a new message that notifies everyone in its room is sent to, of those a JSON list ?8 names, as `ROOM_MENTION_PUSHES` pushes it. */
+export const ROOM_MENTION_NOTIFICATIONS = notificationsOfMessage(REACHED_BY_ROOM_MENTION, "?8");
 
 /**
  * The statement that finds where the new message of `event`, in room `roomId`, is pushed, with the people
  * a JSON list `seeing` names viewing it, as of `now`: `ROOM_MENTION_PUSHES` for one that notifies everyone
- * in the room, with @channel or @everyone, and `MESSAGE_PUSHES` for any other, which takes those @here
- * notifies, `activeIds`, as mentioned.
+ * in the room, `THREAD_REPLY_PUSHES` for a reply in a thread, and `MESSAGE_PUSHES` for any other.
  */
 function messagePushesOf(
   roomId: RoomId,
-  { seq, userId, threadOnly, message }: RoomEvent & { message: PushedMessage },
+  event: RoomEvent & { message: PushedMessage },
   seeing: string,
   guests: boolean,
   activeIds: UserId[],
   now: string,
 ): Statement {
-  const shared = [roomId, userId, seeing, seq, guests ? 1 : 0, now] as const;
-  if (notifiesEveryone(message)) return statement(ROOM_MENTION_PUSHES, ...shared);
-  return statement(MESSAGE_PUSHES, ...shared, threadOnly ? 0 : 1, JSON.stringify(mentionedBy(message, activeIds)), JSON.stringify(message.followerIds ?? []));
+  return reachOf({ room: ROOM_MENTION_PUSHES, reply: THREAD_REPLY_PUSHES, others: MESSAGE_PUSHES }, roomId, event, seeing, guests, activeIds, now);
+}
+
+/**
+ * The statement that finds whose apps the new message of `event` is sent to as a notification, as
+ * `messagePushesOf` finds where it's pushed, of those a JSON list `apps` names.
+ */
+function messageNotificationsOf(
+  roomId: RoomId,
+  event: RoomEvent & { message: PushedMessage },
+  seeing: string,
+  guests: boolean,
+  activeIds: UserId[],
+  now: string,
+  apps: string,
+): Statement {
+  return reachOf({ room: ROOM_MENTION_NOTIFICATIONS, reply: THREAD_REPLY_NOTIFICATIONS, others: MESSAGE_NOTIFICATIONS }, roomId, event, seeing, guests, activeIds, now, apps);
+}
+
+/**
+ * The statement of `reaching` that finds whom the new message of `event` reaches, as `messagePushesOf`
+ * says: `room` for one that notifies everyone in the room, `reply` for a reply in a thread, and `others`
+ * for any other, given `after` once their parameters are.
+ */
+function reachOf(
+  reaching: { room: string; reply: string; others: string },
+  roomId: RoomId,
+  { seq, userId, at, threadOnly, message }: RoomEvent & { message: PushedMessage },
+  seeing: string,
+  guests: boolean,
+  activeIds: UserId[],
+  now: string,
+  ...after: string[]
+): Statement {
+  const shared = [roomId, userId, seeing, seq, guests ? 1 : 0, now, at] as const;
+  if (notifiesEveryone(message)) return statement(reaching.room, ...shared, ...after);
+  if (message.parentId !== undefined) {
+    return statement(reaching.reply, ...shared, threadOnly ? 0 : 1, JSON.stringify(mentionedBy(message, activeIds)), message.parentId, ...after);
+  }
+  return statement(reaching.others, ...shared, JSON.stringify(mentionedBy(message, activeIds)), ...after);
 }
 
 /** Whether `message` notifies everyone in its room, as @channel does, and @everyone in an open room. */
@@ -2471,11 +3143,47 @@ const mentionedBy = (message: PushedMessage, activeIds: UserId[]) => (message.no
  * names, with `seeing`, who is viewing the room, and `activeIds`, whom @here notifies, or null for a
  * reply sent only to its thread, which marks the room for nobody, or a message that mentions nobody.
  */
-function mentionCountsOf(roomId: RoomId, { seq, userId, threadOnly, message }: RoomEvent, seeing: string, activeIds: UserId[]): Statement | null {
+function mentionCountsOf(roomId: RoomId, { seq, userId, at, threadOnly, message }: RoomEvent, seeing: string, activeIds: UserId[]): Statement | null {
   if (!message || threadOnly) return null;
-  if (notifiesEveryone(message)) return statement(COUNT_ROOM_MENTION, roomId, userId, seeing, seq);
+  if (notifiesEveryone(message)) return statement(COUNT_ROOM_MENTION, roomId, userId, seeing, seq, at);
   const mentioned = mentionedBy(message, activeIds);
-  return mentioned.length > 0 ? statement(COUNT_MENTIONS, roomId, userId, seeing, seq, JSON.stringify(mentioned)) : null;
+  return mentioned.length > 0 ? statement(COUNT_MENTIONS, roomId, userId, seeing, seq, JSON.stringify(mentioned), at) : null;
+}
+
+/**
+ * What updates `thread_follows` for an event in room `roomId`, given `threadSeeing` (strictly thread
+ * viewers) and `roomSeeing` (room viewers, used only on `alsoSend` replies): a reply marks/follows via
+ * `FOLLOW_REPLY`, `thread-read` clears via `READ_THREAD`, `thread-gone` deletes via `FORGET_THREAD`,
+ * `thread-emptied` resets via `EMPTY_THREAD`, and `thread-changed` looks up active followers to nudge
+ * via `THREAD_CHANGED_FOLLOWERS`, before `threadTrimOf` trims what it says of the thread.
+ */
+function threadMarkOf(roomId: RoomId, event: RoomEvent, threadSeeing: string, roomSeeing: string): Statement | null {
+  const { seq, kind, userId, at, threadOnly, message, threadId } = event;
+  if (kind === "thread-read" && threadId !== undefined) return statement(READ_THREAD, roomId, userId, threadId, seq);
+  if (kind === "thread-gone" && threadId !== undefined) return statement(FORGET_THREAD, roomId, threadId, seq);
+  if (kind === "thread-emptied" && threadId !== undefined) return statement(EMPTY_THREAD, roomId, threadId, seq);
+  if (kind === "thread-changed" && threadId !== undefined) return statement(THREAD_CHANGED_FOLLOWERS, roomId, threadId, seq, at);
+  if (!isNewMessage(event) || message?.parentId === undefined) return null;
+  const followers = [...new Set([...(message.followerIds ?? []), userId, ...message.mentionIds])];
+  return statement(
+    FOLLOW_REPLY,
+    roomId,
+    message.parentId,
+    at,
+    userId,
+    threadSeeing,
+    roomSeeing,
+    JSON.stringify(followers),
+    JSON.stringify(message.mentionIds),
+    threadOnly ? 0 : 1,
+    message.id,
+    seq,
+  );
+}
+
+/** What trims a thread's follows in room `roomId` to when its newest reply came, after a `thread-changed` event's nudge reads them. */
+function threadTrimOf(roomId: RoomId, { seq, kind, at, threadId }: RoomEvent): Statement | null {
+  return kind === "thread-changed" && threadId !== undefined ? statement(TRIM_THREAD, roomId, threadId, seq, at) : null;
 }
 
 /** How many people are in room ?1 but ?2, those whose accounts are active, but bots, which no mention notifies. */
@@ -2526,12 +3234,26 @@ interface InvitationPushRow extends DeliveryRow {
   inviter_name: string;
 }
 
+/** Someone a new message's notification is for, with its room and its author's name. */
+interface NotifiedRow extends UserIdRow {
+  kind: RoomKind;
+  name: string | null;
+  author_name: string;
+}
+
+/** Someone an invitation's notification is for, with its room and the name of whoever invites. */
+interface InvitedRow extends UserIdRow {
+  kind: RoomKind;
+  name: string | null;
+  inviter_name: string;
+}
+
 /**
  * Someone's push subscription ?1, to send a test push to, with the count it sets the badge to, as
  * `MESSAGE_PUSHES` counts it, and nothing when it's someone else's, ?2 being whose it should be.
  */
 const TEST_PUSH = `SELECT id, endpoint, p256dh_key, auth_key,
-    (SELECT count(*) FROM memberships AS marked WHERE marked.user_id = push_subscriptions.user_id AND marked.unread_at IS NOT NULL) AS badge
+    ${badgeOf("push_subscriptions.user_id")} AS badge
   FROM push_subscriptions WHERE id = ?1 AND user_id = ?2`;
 
 export const deliveryOf = (row: DeliveryRow): PushDelivery => ({
@@ -2569,38 +3291,58 @@ const answersTo = (asker: string, room: string) => `(users.agent_access IS NULL 
 
 /**
  * The bots a new message, numbered ?4, by ?2 in room ?1 goes to: in a DM, the active bots in it, and in
- * any other room, the active bots in it whom the message mentions, a JSON list ?3; never its author.
- * They're the bots with webhooks, which it's delivered to, and @ember and the agents, which answer it
- * (`answers` 1) unless a bot wrote it, @ember or an agent among them, so that bots can't keep each other
- * talking, or it's from someone an agent kept for administrators doesn't answer (`answersTo`). Each
- * comes with the room's name, but a DM's, and the author's, and its id: a bot's webhook `BOT_WEBHOOK`
- * reads once the delivery's turn comes. Nothing once the Workspace has applied the message's event.
- * Webhooks and agents are few, so they're read first, with @ember, and each one's bot and membership
- * found by their keys.
+ * any other room, the active bots in it whom the message mentions, a JSON list ?3, and the AI agent in its
+ * conversation, if it has one that can be (`listening` 1); never its author. They're the bots with
+ * webhooks, which it's delivered to, and @ember and the agents, which answer it (`answers` 1) unless a
+ * bot wrote it, @ember or an agent among them, so that bots can't keep each other talking, or it's from
+ * someone an agent kept for administrators doesn't answer (`answersTo`). Each comes with the room's name,
+ * but a DM's, and the author's, and its id: a bot's webhook `BOT_WEBHOOK` reads once the delivery's turn
+ * comes. Nothing once the Workspace has applied the message's event. Webhooks and agents are few, so
+ * they're read first, with @ember, and each one's bot and membership found by their keys.
  */
 export const MESSAGE_BOTS = `SELECT users.id, bots.answers,
+    users.id NOT IN (SELECT value FROM json_each(?3)) AND NOT EXISTS (SELECT 1 FROM rooms WHERE id = ?1 AND kind = 'direct') AS listening,
     (SELECT name FROM rooms WHERE id = ?1 AND kind <> 'direct') AS room_name, (SELECT name FROM users AS authors WHERE authors.id = ?2) AS author_name
   FROM (SELECT user_id, 0 AS answers FROM webhooks UNION ALL SELECT '${ASSISTANT_ID}', 1 UNION ALL SELECT user_id, 1 FROM agents) AS bots
     CROSS JOIN users ON users.id = bots.user_id
   WHERE users.role = ${BOT} AND users.status = ${ACTIVE} AND users.id <> ?2
     AND (bots.answers = 0 OR NOT EXISTS (SELECT 1 FROM users AS authors WHERE authors.id = ?2 AND authors.role = ${BOT}))
     AND EXISTS (SELECT 1 FROM memberships WHERE memberships.room_id = ?1 AND memberships.user_id = users.id)
-    AND (users.id IN (SELECT value FROM json_each(?3)) OR EXISTS (SELECT 1 FROM rooms WHERE id = ?1 AND kind = 'direct'))
+    AND (users.id IN (SELECT value FROM json_each(?3)) OR EXISTS (SELECT 1 FROM rooms WHERE id = ?1 AND kind = 'direct')
+      OR (bots.answers = 1 AND users.agent_access IS NULL AND EXISTS (SELECT 1 FROM rooms WHERE id = ?1 AND kind <> 'direct' AND listener_id = users.id)))
     AND ${answersTo("?2", "?1")}
     AND ?4 > (SELECT applied_seq FROM rooms WHERE id = ?1)
   ORDER BY lower(users.name), users.id`;
 
-/** A bot a new message goes to, as `MESSAGE_BOTS` finds it, and whether it answers it, as @ember and the agents do. */
+/**
+ * A bot a new message goes to, as `MESSAGE_BOTS` finds it, whether it answers it, as @ember and the
+ * agents do, and whether it only hears it, as the AI agent in the room's conversation, which nobody asked.
+ */
 interface MessageBotRow {
   id: UserId;
   answers: number;
+  listening: number;
   room_name: string | null;
   author_name: string;
 }
 
-/** Where a new message goes, from the rows `MESSAGE_BOTS` found for it: to bots' webhooks, and to @ember and the agents to answer. */
-function messageDeliveries({ userId, message }: RoomEvent, rows: MessageBotRow[]): Array<MessageWebhook & { answers: boolean }> {
-  return rows.map((row) => ({ messageId: message!.id, author: { id: userId, name: row.author_name }, roomName: row.room_name, botId: row.id, answers: row.answers === 1 }));
+/**
+ * Where a new message goes, from the rows `MESSAGE_BOTS` found for it: to bots' webhooks, and to @ember
+ * and the agents to answer, or to hear, with the thread it's in, if it's in one. One that asks @ember or
+ * an agent something is theirs to answer, so the AI agent in the room's conversation doesn't hear it.
+ */
+function messageDeliveries({ userId, message }: RoomEvent, rows: MessageBotRow[]): Array<AssistantAsk & { answers: boolean }> {
+  const asks = rows.some((row) => row.answers === 1 && row.listening === 0);
+  const delivered = asks ? rows.filter((row) => row.answers === 0 || row.listening === 0) : rows;
+  return delivered.map((row) => ({
+    messageId: message!.id,
+    author: { id: userId, name: row.author_name },
+    roomName: row.room_name,
+    botId: row.id,
+    answers: row.answers === 1,
+    ...(message!.parentId !== undefined && { threadId: message!.parentId }),
+    ...(row.answers === 1 && row.listening === 1 && { listening: true as const }),
+  }));
 }
 
 /**
@@ -2626,7 +3368,7 @@ const ROOM_MEMBER = `SELECT users.name, users.role = ${ADMINISTRATOR} AS adminis
     AND EXISTS (SELECT 1 FROM memberships WHERE memberships.room_id = ?1 AND memberships.user_id = users.id)`;
 
 /** Whether a room's event is a new message: anyone's, or a bot's reply to a webhook delivery. */
-const isNewMessage = ({ kind }: RoomEvent) => kind !== "read";
+const isNewMessage = ({ kind }: RoomEvent) => kind === "message" || kind === "reply";
 
 /** Whether it's a new message in the room's timeline, as all but a reply sent only to its thread are. */
 const isRoomMessage = (event: RoomEvent) => isNewMessage(event) && !event.threadOnly;
@@ -2663,9 +3405,11 @@ const SET_RESTRICT_ROOM_CREATION = setSetting("restrict_room_creation_to_adminis
 const SET_RESTRICT_CHANNEL_MENTIONS = setSetting("restrict_channel_mentions_to_administrators");
 const SET_RESTRICT_EVERYONE_MENTION = setSetting("restrict_everyone_mention_to_administrators");
 const SET_WARN_BEFORE_NOTIFYING = setSetting("warn_before_notifying");
+const SET_JOIN_MESSAGES = setSetting("join_messages");
 const SET_HUDDLE_CAMERAS = setSetting("huddle_cameras");
 const SET_HUDDLE_SCREENS = setSetting("huddle_screens");
 const SET_HUDDLE_VIDEO = setSetting("huddle_video");
+const SET_THEME = setSetting("ember_theme");
 const SET_CUSTOM_DOMAIN = setSetting("custom_domain");
 const SET_JOIN_LINK = setSetting("join_link");
 const SET_OPEN_SIGN_UP = setSetting("open_sign_up");
@@ -2697,6 +3441,7 @@ const REMEMBER_ASSISTANT = rememberSetting("assistant");
 const REMEMBER_ASSISTANT_LIMITS = rememberSetting("assistant_limits");
 const REMEMBER_ASSISTANT_INSTRUCTIONS = rememberSetting("assistant_instructions");
 const REMEMBER_ASSISTANT_PROMPT_TEMPLATE = rememberSetting("assistant_prompt_template");
+const REMEMBER_ASSISTANT_WELCOMES = rememberSetting("assistant_welcomes");
 const REMEMBER_OTHER_ADDRESSES = rememberSetting("other_addresses");
 const REMEMBER_BLOCKED_WORDS = rememberSetting("blocked_words");
 
@@ -2785,6 +3530,12 @@ const turned = (on: boolean | undefined) => (on === undefined ? null : on ? 1 : 
  */
 const SET_HUDDLE_SOUNDS = `UPDATE users SET huddle_music = coalesce(?2, huddle_music), huddle_chimes = coalesce(?3, huddle_chimes), huddle_ring = coalesce(?4, huddle_ring)
   WHERE id = ?1 AND deleted_at IS NULL RETURNING ${HUDDLE_SOUNDS}`;
+
+/**
+ * Keeps ?2 as the theme ?1 chose, or null for the workspace's, answering it. Nothing is kept for someone
+ * who has deleted their account, whose row keeps none of their picks.
+ */
+const SET_THEME_OF = `UPDATE users SET theme = ?2 WHERE id = ?1 AND deleted_at IS NULL RETURNING theme`;
 
 /** Pauses ?2's notifications until ?1, an ISO time, or resumes them at null. */
 const PAUSE_NOTIFICATIONS = `UPDATE users SET notifications_paused_until = ?1 WHERE id = ?2`;
@@ -3068,7 +3819,7 @@ export const ACTIVE_PEOPLE = `SELECT id, name FROM users WHERE status = ${ACTIVE
  * are, deleted agents too, whose answers stay, and whom an agent not everyone can ask is kept for
  * (migrations/0063_agent_access.sql).
  */
-const DIRECTORY_COLUMNS = `users.id, users.name, users.username, users.bio, users.role, users.status, users.updated_at,
+const DIRECTORY_COLUMNS = `users.id, users.name, users.username, users.bio, users.website, users.role, users.status, users.updated_at,
   (users.role = ${BOT} AND users.bot_token IS NULL) AS agent, users.agent_access, users.notifications_paused_until`;
 
 /** Everyone ?1 is told of, for the people directory: removed and banned people too, whose messages stay (`listedTo`). */
@@ -3348,12 +4099,12 @@ const DEACTIVATE = `UPDATE users SET status = ${DEACTIVATED}, email_address = re
 /**
  * Deletes someone's account, ?3's, recording when, ?2: their row stays, deactivated, as a removed
  * person's does, so the rooms and DMs they were in still name somebody, but called ?1, with no email
- * address, password, username, bio, avatar or picks of theirs, and no longer an administrator. Their
+ * address, password, username, bio, website, avatar or picks of theirs, and no longer an administrator. Their
  * username is free for anyone then, as their email address is.
  */
-const DELETE_ACCOUNT = `UPDATE users SET name = ?1, status = ${DEACTIVATED}, role = ${MEMBER}, email_address = NULL, email_verified_at = NULL, password_digest = NULL, username = NULL, bio = NULL,
+const DELETE_ACCOUNT = `UPDATE users SET name = ?1, status = ${DEACTIVATED}, role = ${MEMBER}, email_address = NULL, email_verified_at = NULL, password_digest = NULL, username = NULL, bio = NULL, website = NULL,
   avatar_key = NULL, avatar_variant = NULL, assistant_thinking = NULL, assistant_answer_length = NULL, assistant_model = NULL,
-  huddle_music = 1, huddle_chimes = 1, huddle_ring = 1, notifications_paused_until = NULL, invitation_dismissed_at = NULL, deleted_at = ?2, updated_at = ?2 WHERE id = ?3`;
+  huddle_music = 1, huddle_chimes = 1, huddle_ring = 1, notifications_paused_until = NULL, invitation_dismissed_at = NULL, theme = NULL, deleted_at = ?2, updated_at = ?2 WHERE id = ?3`;
 
 /**
  * Takes what the reports of someone, ?2, kept of them (reports/store.ts) once they've deleted their
@@ -3361,7 +4112,7 @@ const DELETE_ACCOUNT = `UPDATE users SET name = ?1, status = ${DEACTIVATED}, rol
  * calling them ?1 as `DELETE_ACCOUNT` does. Who reported it, why, when, and how it was handled stay.
  */
 export const CLEAR_REPORTS_OF = `UPDATE reports SET subject = CASE WHEN message_id IS NULL
-    THEN json_set(subject, '$.person.name', ?1, '$.person.bio', NULL, '$.person.accountDeleted', json('true'))
+    THEN json_set(json_remove(subject, '$.person.website'), '$.person.name', ?1, '$.person.bio', NULL, '$.person.accountDeleted', json('true'))
     ELSE json_set(json_remove(subject, '$.message.attachment', '$.message.cards'), '$.message.creator.name', ?1, '$.message.body', '',
       '$.message.plainText', '', '$.message.mentions', json('[]'), '$.message.accountDeleted', json('true'))
   END
@@ -3432,9 +4183,9 @@ const KEEP_PICTURE = `DELETE FROM pending_picture_deletions WHERE object_key = ?
  * Saves someone's profile and records when, keeping their password unless given a new one's digest, and
  * forgetting that they proved their email address once it's another.
  */
-const CHANGE_PROFILE = `UPDATE users SET name = ?1, username = ?2, email_address = ?3, bio = ?4, password_digest = coalesce(?5, password_digest), updated_at = ?6,
-    email_verified_at = CASE WHEN email_address IS ?3 THEN email_verified_at END
-  WHERE id = ?7`;
+const CHANGE_PROFILE = `UPDATE users SET name = ?1, username = ?2, email_address = ?3, bio = ?4, website = ?5, password_digest = coalesce(?6, password_digest),
+    updated_at = ?7, email_verified_at = CASE WHEN email_address IS ?3 THEN email_verified_at END
+  WHERE id = ?8`;
 
 /** The same, with whether each is in a room, for its settings. */
 export const ACTIVE_PEOPLE_IN_ROOM = `SELECT users.id, users.name, memberships.user_id IS NOT NULL AS member
@@ -3485,6 +4236,12 @@ const MENTIONABLE_MEMBERS = `SELECT ${DIRECTORY_COLUMNS}
     AND ${askedBy("?3")}
   ORDER BY lower(users.name), users.id LIMIT ${MENTIONABLE_PAGE}`;
 
+/** How many people of one name `peopleNamed` finds, and the room's search finds what they wrote, as names aren't unique. */
+export const NAMESAKES = 5;
+
+/** The first few people named ?1, by id, with ASCII letters in either case alike, as SQLite's NOCASE compares them. */
+const PEOPLE_NAMED = `SELECT id FROM users WHERE name = ?1 COLLATE NOCASE ORDER BY id LIMIT ${NAMESAKES}`;
+
 /** Whether someone in a room can change it: administrators and the room's creator can. */
 const CAN_ADMINISTER = `(users.role = ${ADMINISTRATOR} OR rooms.creator_id = users.id) AS can_administer`;
 
@@ -3498,7 +4255,7 @@ const CAN_CHANGE_CHANNEL_MENTIONS = `users.role = ${ADMINISTRATOR} AS can_change
  * A room someone is in, unless it's a DM, whether they can change it, turn huddles on or off in it and
  * allow @channel, @here and @everyone there or not, and its section.
  */
-export const ROOM_TO_CHANGE = `SELECT rooms.id, rooms.kind, rooms.name, rooms.icon, rooms.huddles_allowed, rooms.channel_mentions_allowed, rooms.section_id,
+export const ROOM_TO_CHANGE = `SELECT rooms.id, rooms.kind, rooms.name, rooms.icon, rooms.huddles_allowed, rooms.channel_mentions_allowed, ${LISTENER}, rooms.listener_id, rooms.section_id,
     sections.name AS section_name, ${CAN_ADMINISTER}, ${CAN_CHANGE_HUDDLES}, ${CAN_CHANGE_CHANNEL_MENTIONS}
   FROM memberships JOIN rooms ON rooms.id = memberships.room_id JOIN users ON users.id = memberships.user_id
     LEFT JOIN sections ON sections.id = rooms.section_id
@@ -3560,8 +4317,38 @@ const GRANT_ROOM_TO_USERS = `INSERT INTO memberships (room_id, user_id, created_
   SELECT ?, id, ?, ? FROM users WHERE id IN (SELECT value FROM json_each(?)) AND agent_access IS NOT 'admin-dms'
   ON CONFLICT DO NOTHING RETURNING user_id`;
 
+/**
+ * Whether someone just put in a room is to have a join line there (`Message.joined`), as Slack says who
+ * joins a channel: an active person, not a bot, an AI agent or a guest, in a room that isn't a DM, while
+ * ?4 says every room shows them, as Show a message when people join rooms does, or else in a private
+ * room, or an open one of `JOIN_LINE_ROOM_SIZE` people or fewer, which counts no further.
+ */
+const SHOWS_JOIN_LINE = `users.status = ${ACTIVE} AND users.role <> ${BOT} AND users.guest = 0 AND rooms.kind <> 'direct'
+  AND (?4 OR rooms.kind = 'closed' OR (SELECT 1 FROM memberships AS everyone WHERE everyone.room_id = rooms.id LIMIT 1 OFFSET ${JOIN_LINE_ROOM_SIZE}) IS NULL)`;
+
+/** Queues the join lines, due at ?3, of newcomer ?1 in the rooms they were put in at ?2 (`SHOWS_JOIN_LINE`). */
+const QUEUE_JOIN_LINES_OF_NEWCOMER = `INSERT INTO pending_join_lines (room_id, user_id, joined_at, due_at)
+  SELECT rooms.id, users.id, ?2, ?3 FROM memberships JOIN rooms ON rooms.id = memberships.room_id JOIN users ON users.id = memberships.user_id
+  WHERE memberships.user_id = ?1 AND memberships.created_at = ?2 AND ${SHOWS_JOIN_LINE}`;
+
+/** Queues the join lines, due at ?3, of the people a JSON list ?5 names whom room ?1 took in at ?2 (`SHOWS_JOIN_LINE`). */
+const QUEUE_JOIN_LINES_IN_ROOM = `INSERT INTO pending_join_lines (room_id, user_id, joined_at, due_at)
+  SELECT rooms.id, users.id, ?2, ?3 FROM memberships JOIN rooms ON rooms.id = memberships.room_id JOIN users ON users.id = memberships.user_id
+  WHERE memberships.room_id = ?1 AND memberships.user_id IN (SELECT value FROM json_each(?5)) AND memberships.created_at = ?2 AND ${SHOWS_JOIN_LINE}`;
+
+/** Queues `userId`'s join lines in the rooms they were put in at `now` as they joined (`QUEUE_JOIN_LINES_OF_NEWCOMER`), due then. */
+const queueingJoinLinesOf = (userId: UserId, now: string, everywhere: boolean) => statement(QUEUE_JOIN_LINES_OF_NEWCOMER, userId, now, Date.parse(now), Number(everywhere));
+
+/** Queues the join lines of the people `userIds`, a JSON list, names whom room `roomId` took in at `now` (`QUEUE_JOIN_LINES_IN_ROOM`), due then. */
+const queueingJoinLinesIn = (roomId: RoomId, userIds: string, now: string, everywhere: boolean) =>
+  statement(QUEUE_JOIN_LINES_IN_ROOM, roomId, now, Date.parse(now), Number(everywhere), userIds);
+
 /** Takes everyone but the people a JSON list names and anyone suspended whose membership it keeps (`KEPT_SUSPENDED_MEMBERSHIP`) out of a room, and answers whom. */
 export const REVOKE_ROOM_FROM_OTHERS = `DELETE FROM memberships WHERE room_id = ? AND user_id NOT IN (SELECT value FROM json_each(?)) AND NOT ${KEPT_SUSPENDED_MEMBERSHIP}
+  RETURNING user_id`;
+
+/** Takes the people a JSON list names out of a room, but anyone suspended whose membership it keeps (`KEPT_SUSPENDED_MEMBERSHIP`), and answers whom. */
+export const REVOKE_ROOM_FROM_USERS = `DELETE FROM memberships WHERE room_id = ? AND user_id IN (SELECT value FROM json_each(?)) AND NOT ${KEPT_SUSPENDED_MEMBERSHIP}
   RETURNING user_id`;
 
 /** Who's in a room, which the memberships' key finds. */
@@ -3571,16 +4358,19 @@ export const ROOM_MEMBERS = `SELECT user_id FROM memberships WHERE room_id = ?`;
 const ROOM_RANKED = `SELECT shared_position IS NOT NULL AS ranked FROM rooms WHERE id = ?`;
 
 /**
- * Renames a room, changes its kind, sets its icon and says whether it allows huddles, and @channel, @here
- * and @everyone, keeping whichever is null as it is, and records when, unless nothing changes. An icon of
- * "" is the default `#`, stored as null.
+ * Renames a room, changes its kind, sets its icon, says whether it allows huddles, and @channel, @here
+ * and @everyone, and picks the AI agent in its conversation, keeping whichever is null as it is, and
+ * records when, unless nothing changes. An icon of "" is the default `#`, stored as null, and a listener
+ * of "" none.
  */
 const UPDATE_ROOM = `UPDATE rooms SET name = coalesce(?1, name), kind = coalesce(?2, kind),
     icon = CASE WHEN ?3 IS NULL THEN icon ELSE nullif(?3, '') END, huddles_allowed = coalesce(?6, huddles_allowed),
-    channel_mentions_allowed = coalesce(?7, channel_mentions_allowed), updated_at = ?4
+    channel_mentions_allowed = coalesce(?7, channel_mentions_allowed), listener_id = CASE WHEN ?8 IS NULL THEN listener_id ELSE nullif(?8, '') END,
+    updated_at = ?4
   WHERE id = ?5 AND (name IS NOT coalesce(?1, name) OR kind IS NOT coalesce(?2, kind)
     OR icon IS NOT CASE WHEN ?3 IS NULL THEN icon ELSE nullif(?3, '') END OR huddles_allowed IS NOT coalesce(?6, huddles_allowed)
-    OR channel_mentions_allowed IS NOT coalesce(?7, channel_mentions_allowed)) RETURNING id`;
+    OR channel_mentions_allowed IS NOT coalesce(?7, channel_mentions_allowed)
+    OR listener_id IS NOT CASE WHEN ?8 IS NULL THEN listener_id ELSE nullif(?8, '') END) RETURNING id`;
 
 /** Of the rooms a JSON list names, those that are neither registered nor deleted. */
 const UNREGISTERED_ROOMS = `SELECT DISTINCT value AS id FROM json_each(?)
@@ -3814,9 +4604,11 @@ export class WorkspaceStore {
       restrictChannelMentions: restrictsChannelMentions(settings),
       restrictEveryoneMention: restrictsEveryoneMention(settings),
       warnBeforeNotifying: warnsBeforeNotifying(settings),
+      joinMessages: showsJoinMessages(settings),
       huddleCameras: showsHuddleCameras(settings),
       huddleScreens: sharesHuddleScreens(settings),
       huddleVideo: huddleVideoIn(settings),
+      theme: themeIn(settings),
       customDomain: customDomainIn(settings),
       joinLink: joinsWithLinkIn(settings),
       openSignUp: signsUpOpenlyIn(settings),
@@ -3837,6 +4629,7 @@ export class WorkspaceStore {
       assistantMost: assistantMostIn(settings),
       assistantInstructions: assistantInstructionsIn(settings),
       assistantPromptTemplate: assistantPromptTemplateIn(settings),
+      assistantWelcomes: welcomesNewcomers(settings),
       huddles: huddlesIn(settings),
       sso: ssoIn(settings),
       outsideAi: isPresent(settings?.outside_ai),
@@ -3847,7 +4640,7 @@ export class WorkspaceStore {
   }
 
   /**
-   * Changes the workspace's name, tagline, settings, custom domain and the ones it moved away from,
+   * Changes the workspace's name, tagline, settings, theme, custom domain and the ones it moved away from,
    * navigation icons, From address, Resend API key, Turnstile's keys, Memberful's, huddles' SFU app, the
    * single sign-on provider, email domains and blocked words, as `change` has them, in one batch.
    * Memberful's settings are stored both at once, so that an account from before `memberful_join` reads
@@ -3863,9 +4656,11 @@ export class WorkspaceStore {
       restrictChannelMentions,
       restrictEveryoneMention,
       warnBeforeNotifying,
+      joinMessages,
       huddleCameras,
       huddleScreens,
       huddleVideo,
+      theme,
       customDomain,
       otherAddresses,
       joinLink,
@@ -3893,9 +4688,11 @@ export class WorkspaceStore {
       ...(restrictChannelMentions === undefined ? [] : [statement(SET_RESTRICT_CHANNEL_MENTIONS, JSON.stringify(restrictChannelMentions), now)]),
       ...(restrictEveryoneMention === undefined ? [] : [statement(SET_RESTRICT_EVERYONE_MENTION, JSON.stringify(restrictEveryoneMention), now)]),
       ...(warnBeforeNotifying === undefined ? [] : [statement(SET_WARN_BEFORE_NOTIFYING, JSON.stringify(warnBeforeNotifying), now)]),
+      ...(joinMessages === undefined ? [] : [statement(SET_JOIN_MESSAGES, JSON.stringify(joinMessages), now)]),
       ...(huddleCameras === undefined ? [] : [statement(SET_HUDDLE_CAMERAS, JSON.stringify(huddleCameras), now)]),
       ...(huddleScreens === undefined ? [] : [statement(SET_HUDDLE_SCREENS, JSON.stringify(huddleScreens), now)]),
       ...(huddleVideo === undefined ? [] : [statement(SET_HUDDLE_VIDEO, JSON.stringify(huddleVideo), now)]),
+      ...(theme === undefined ? [] : [statement(SET_THEME, JSON.stringify(theme), now)]),
       ...(customDomain === undefined ? [] : [statement(SET_CUSTOM_DOMAIN, JSON.stringify(customDomain), now)]),
       ...(otherAddresses === undefined ? [] : [statement(REMEMBER_OTHER_ADDRESSES, JSON.stringify(otherAddresses))]),
       ...(joinLink === undefined ? [] : [statement(SET_JOIN_LINK, JSON.stringify(joinLink), now)]),
@@ -3991,13 +4788,22 @@ export class WorkspaceStore {
 
   /**
    * Adds someone who joined with the join link as a member, with their session, in every open room,
-   * recording who invited them, if they joined with an invitation, and starts the DMs `welcomes` lists
-   * to welcome them, answering the ones it started. Any invitation to their email address is accepted,
-   * and the links to it spent, whichever way they joined. If someone has their email address already,
-   * the address's unique index refuses the first statement, and so the whole batch, which leaves the
-   * links as they were.
+   * queueing their join lines there, which every room shows while `joinLinesEverywhere` says so
+   * (`SHOWS_JOIN_LINE`), recording who invited them, if they joined with an invitation, and starts the
+   * DMs `welcomes` lists to welcome them, answering the ones it started. Any invitation to their email
+   * address is accepted, and the links to it spent, whichever way they joined. If someone has their
+   * email address already, the address's unique index refuses the first statement, and so the whole
+   * batch, which leaves the links as they were.
    */
-  async createMember(person: NewPerson, welcomes: Welcome[], sessionId: string, tokenDigest: string, client: Client, now: string): Promise<DirectRoom[]> {
+  async createMember(
+    person: NewPerson,
+    welcomes: Welcome[],
+    sessionId: string,
+    tokenDigest: string,
+    client: Client,
+    now: string,
+    joinLinesEverywhere: boolean,
+  ): Promise<DirectRoom[]> {
     const results = await this.db.batch([
       statement(
         `INSERT INTO users (id, name, email_address, password_digest, avatar_key, avatar_variant, invited_by, email_verified_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -4015,6 +4821,7 @@ export class WorkspaceStore {
       ...keeping(person.avatar),
       statement(INSERT_SESSION, sessionId, person.id, tokenDigest, client.ip, client.userAgent, now, now, now),
       statement(GRANT_OPEN_ROOMS_TO_USER, person.id, now, now),
+      queueingJoinLinesOf(person.id, now, joinLinesEverywhere),
       statement(SPEND_EMAIL_LINKS, person.emailAddress),
       ...welcoming(person.id, welcomes, now),
     ]);
@@ -4023,8 +4830,9 @@ export class WorkspaceStore {
 
   /**
    * Adds someone who signed in with `account`, an account elsewhere, by `via`, as a member with no
-   * password, linked to it, with their session, in every open room, spending the links to their email
-   * address and starting the DMs `welcomes` lists, as `createMember` adds someone who joins. If someone
+   * password, linked to it, with their session, in every open room, queueing their join lines there,
+   * spending the links to their email address and starting the DMs `welcomes` lists, as `createMember`
+   * adds someone who joins. If someone
    * has their email address already, or the account is linked to someone already, a unique index refuses
    * its statement, and so the whole batch.
    */
@@ -4039,6 +4847,7 @@ export class WorkspaceStore {
     client: Client,
     now: string,
     kept: SignInKept,
+    joinLinesEverywhere: boolean,
   ): Promise<DirectRoom[]> {
     const results = await this.db.batch([
       statement(
@@ -4065,6 +4874,7 @@ export class WorkspaceStore {
       ...this.keepingRefresh(account, kept),
       statement(INSERT_IDENTITY_SESSION, sessionId, person.id, tokenDigest, client.ip, client.userAgent, now, account.issuer, kept.sid),
       statement(GRANT_OPEN_ROOMS_TO_USER, person.id, now, now),
+      queueingJoinLinesOf(person.id, now, joinLinesEverywhere),
       statement(SPEND_EMAIL_LINKS, person.emailAddress),
       ...welcoming(person.id, welcomes, now),
     ]);
@@ -4074,6 +4884,12 @@ export class WorkspaceStore {
   /** Everyone already here whom a DM is to welcome someone who joins to (`WELCOMERS`). */
   async welcomers(): Promise<User[]> {
     return this.db.all<User>(WELCOMERS);
+  }
+
+  /** The room @ember welcomes the people who join in (`WELCOME_ROOM`), or null while there's none. */
+  async welcomeRoom(): Promise<RoomId | null> {
+    const [room] = await this.db.all<{ id: RoomId }>(WELCOME_ROOM);
+    return room?.id ?? null;
   }
 
   /**
@@ -4145,13 +4961,14 @@ export class WorkspaceStore {
   }
 
   /**
-   * Links `account`, at a single sign-on provider, to whoever here has `emailAddress`, which the provider
-   * says it verified, whatever its case, its membership read at `checkedAt`: only if one person does, who
-   * can have an account connected and isn't connected to another there. Answers whom it linked it to.
+   * Links `account`, at the single sign-on provider or the Memberful site, as `via` says, to whoever here
+   * has `emailAddress`, which the provider says it verified, or a code Ember emailed proved the member's,
+   * whatever its case, its membership read at `checkedAt`: only if one person does, who can have an
+   * account connected and isn't connected to another there. Answers whom it linked it to.
    */
-  async linkVerifiedEmail(account: LinkedAccount, emailAddress: string, checkedAt: number, now: string): Promise<UserId | null> {
+  async linkVerifiedEmail(account: LinkedAccount, via: "memberful" | "sso", emailAddress: string, checkedAt: number, now: string): Promise<UserId | null> {
     const { issuer, subject, name, emailAddress: shown } = account;
-    const [row] = await this.db.all<{ user_id: UserId }>(LINK_VERIFIED_EMAIL, issuer, subject, checkedAt, now, name, shown, emailAddress);
+    const [row] = await this.db.all<{ user_id: UserId }>(LINK_VERIFIED_EMAIL, issuer, subject, checkedAt, now, name, shown, emailAddress, via);
     return row?.user_id ?? null;
   }
 
@@ -4318,13 +5135,14 @@ export class WorkspaceStore {
    * whether it queued any.
    */
   async disconnectIdentity(userId: UserId, issuer: string, passwordDigest: string, ended: EndedByPassword): Promise<Disconnection> {
-    const [queued, , , , , unlinked] = await this.db.batch([
+    const [queued, , , , , , unlinked] = await this.db.batch([
       // Before their sessions go, which it finds their sockets by, and before the link, which each checks.
       statement(QUEUE_DISCONNECTED_SESSION_REVOCATIONS, userId, issuer, passwordDigest, SESSION_TAG_PREFIX, ended.code, ended.dueAt, ended.kept),
       statement(`DELETE FROM sessions WHERE user_id = ?1 AND id <> ?4 AND ${DISCONNECTING}`, userId, issuer, passwordDigest, ended.kept),
       statement(`UPDATE sessions SET transfers_since = ?5 WHERE id = ?4 AND ${DISCONNECTING}`, userId, issuer, passwordDigest, ended.kept, ended.dueAt),
       statement(`DELETE FROM push_subscriptions WHERE user_id = ?1 AND endpoint IS NOT ?4 AND ${DISCONNECTING}`, userId, issuer, passwordDigest, ended.pushEndpoint),
       statement(`DELETE FROM pending_identities WHERE user_id = ?1 AND ${DISCONNECTING}`, userId, issuer, passwordDigest),
+      statement(`DELETE FROM memberful_connection_codes WHERE user_id = ?1 AND ${DISCONNECTING}`, userId, issuer, passwordDigest),
       statement(DISCONNECT_IDENTITY, userId, issuer, passwordDigest),
     ]);
     return { disconnected: unlinked!.length > 0, queued: queued!.length > 0 };
@@ -4407,14 +5225,20 @@ export class WorkspaceStore {
 
   /**
    * Counts a time someone asked Ember to email `emailAddress`, whatever its case, at `now`: a link to join
-   * with it at the email domains, or a code to reset its password. Answers how many times it's been asked
-   * for in the hour its count is of, and when that hour began, which starts again once `since` is past,
-   * when the counts whose hour is over are forgotten.
+   * with it at the email domains, or a code to reset its password or sign in with Memberful. Answers how
+   * many times it's been asked for in the hour its count is of, and when that hour began, which starts
+   * again once `since` is past, when the counts whose hour is over are forgotten.
    */
   async countEmailRequest(emailAddress: string, now: string, since: string): Promise<{ count: number; countedSince: string }> {
     const [, counted] = await this.db.batch([statement(FORGET_EMAIL_LINK_REQUESTS, since), statement(COUNT_EMAIL_LINK_REQUEST, emailAddress, now, since)]);
     const [row] = counted as Array<{ count: number; counted_since: string }>;
     return { count: row!.count, countedSince: row!.counted_since };
+  }
+
+  /** How many times `countEmailRequest` has counted `emailAddress` in the hour its count is of, if that hour began after `since`, and else 0. */
+  async emailRequestsOf(emailAddress: string, since: string): Promise<number> {
+    const [row] = await this.db.all<{ count: number }>(EMAIL_LINK_REQUESTS_OF, emailAddress, since);
+    return row?.count ?? 0;
   }
 
   /** Takes back a time `countEmailRequest` counted `emailAddress` in the hour that began at `countedSince`, unless its count has started again since. */
@@ -4464,6 +5288,63 @@ export class WorkspaceStore {
   async passwordResetHolder(emailAddress: string, codeDigest: string, now: string): Promise<UserId | null> {
     const [row] = await this.db.all<{ user_id: UserId }>(PASSWORD_RESET_HOLDER, emailAddress, now, codeDigest);
     return row?.user_id ?? null;
+  }
+
+  /**
+   * Keeps `code`, the code Ember emailed an address to sign in with Memberful, in place of any it had,
+   * deleting in the same batch the codes that stopped working by the time it was made, which nobody used,
+   * so that those don't pile up.
+   */
+  async saveMemberfulCode({ emailAddress, codeDigest, site, createdAt, expiresAt }: SavedMemberfulCode): Promise<void> {
+    await this.db.batch([statement(FORGET_EXPIRED_MEMBERFUL_CODES, createdAt), statement(SAVE_MEMBERFUL_CODE, emailAddress, codeDigest, site, createdAt, expiresAt)]);
+  }
+
+  /**
+   * Counts a try of the code to sign in with Memberful that works, at `now`, for `emailAddress`, whatever
+   * its case, while it has tries left, answering its digest, to check the code tried against, and the site
+   * it was emailed for, or null while no code works for the address. Either way it changes what's stored
+   * (`passingChange`), so that how soon it answers doesn't say which.
+   */
+  async tryMemberfulCode(emailAddress: string, now: string): Promise<{ codeDigest: string; site: string } | null> {
+    const results = await this.db.batch([...passingChange(), statement(TRY_MEMBERFUL_CODE, emailAddress, now, PASSWORD_RESET_CODE_TRIES)]);
+    const [row] = results.at(-1) as Array<{ code_digest: string; site: string }>;
+    return row ? { codeDigest: row.code_digest, site: row.site } : null;
+  }
+
+  /** Spends the code to sign in with Memberful whose digest is `codeDigest`, while it works for `emailAddress` at `now`, answering whether it did. */
+  async spendMemberfulCode(emailAddress: string, codeDigest: string, now: string): Promise<boolean> {
+    return (await this.db.all(SPEND_MEMBERFUL_CODE, emailAddress, now, codeDigest)).length > 0;
+  }
+
+  /**
+   * Keeps `code`, a code Ember emailed the address a Memberful account has for someone here to connect
+   * that account to theirs, in place of any they had, unless they can't connect one anymore or their
+   * password has changed since it checked out, deleting in the same batch the codes that stopped working
+   * by the time it was made, which nobody used.
+   */
+  async saveMemberfulConnectionCode({ userId, passwordDigest, emailAddress, codeDigest, site, createdAt, expiresAt }: SavedMemberfulConnectionCode): Promise<void> {
+    await this.db.batch([
+      statement(FORGET_EXPIRED_MEMBERFUL_CONNECTION_CODES, createdAt),
+      statement(SAVE_MEMBERFUL_CONNECTION_CODE, userId, passwordDigest, emailAddress, codeDigest, site, createdAt, expiresAt),
+    ]);
+  }
+
+  /**
+   * Counts a try of the code that works, at `now`, for `userId` to connect the Memberful account with
+   * `emailAddress`, whatever its case, while it has tries left, answering its digest, to check the code
+   * tried against, the site it was emailed for and the password it goes with, or null while none works.
+   * It writes whether or not there's one, since one is kept only for an address a member has, which how
+   * soon it answers mustn't say to someone who asked for codes for others' addresses (`passingChange`).
+   */
+  async tryMemberfulConnectionCode(userId: UserId, emailAddress: string, now: string): Promise<TriedMemberfulConnectionCode | null> {
+    const results = await this.db.batch([...passingChange(), statement(TRY_MEMBERFUL_CONNECTION_CODE, userId, emailAddress, now, PASSWORD_RESET_CODE_TRIES)]);
+    const [row] = results.at(-1) as Array<{ code_digest: string; site: string; password_digest: string }>;
+    return row ? { codeDigest: row.code_digest, site: row.site, passwordDigest: row.password_digest } : null;
+  }
+
+  /** Spends `userId`'s code to connect a Memberful account whose digest is `codeDigest`, while it works at `now`, answering whether it did. */
+  async spendMemberfulConnectionCode(userId: UserId, codeDigest: string, now: string): Promise<boolean> {
+    return (await this.db.all(SPEND_MEMBERFUL_CONNECTION_CODE, userId, now, codeDigest)).length > 0;
   }
 
   /** Whether `userId` may sign in with a password while Memberful is members only, as an active administrator, or someone who joined with an invitation, may. */
@@ -4609,6 +5490,7 @@ export class WorkspaceStore {
       statement(`DELETE FROM sessions WHERE user_id = ?`, userId),
       statement(`DELETE FROM push_subscriptions WHERE user_id = ?`, userId),
       statement(`DELETE FROM pending_identities WHERE user_id = ?`, userId),
+      statement(`DELETE FROM memberful_connection_codes WHERE user_id = ?`, userId),
       statement(`DELETE FROM password_resets WHERE user_id = ?`, userId),
     ]);
     return queued!.length > 0;
@@ -4664,9 +5546,11 @@ export class WorkspaceStore {
       ...forgettingSearches(userId),
       statement(`DELETE FROM push_subscriptions WHERE user_id = ?`, userId),
       statement(`DELETE FROM favorites WHERE user_id = ?`, userId),
+      statement(`DELETE FROM thread_follows WHERE user_id = ?`, userId),
       statement(`DELETE FROM blocks WHERE user_id = ?1 OR blocked_id = ?1`, userId),
       statement(`DELETE FROM identities WHERE user_id = ?`, userId),
       statement(`DELETE FROM pending_identities WHERE user_id = ?`, userId),
+      statement(`DELETE FROM memberful_connection_codes WHERE user_id = ?`, userId),
       statement(`DELETE FROM password_resets WHERE user_id = ?`, userId),
       statement(`DELETE FROM app_sign_ins WHERE user_id = ?`, userId),
       statement(`DELETE FROM own_app_sign_ins WHERE user_id = ?`, userId),
@@ -4837,6 +5721,44 @@ export class WorkspaceStore {
     ]);
   }
 
+  /** Up to `limit` of the join lines due by `now`, those due longest first. */
+  async dueJoinLines(now: number, limit: number): Promise<PendingJoinLine[]> {
+    const rows = await this.db.all<JoinLineRow>(DUE_JOIN_LINES, now, limit);
+    return rows.map(({ id, roomId, userId, name, joinedAt }) => ({ id, roomId, user: { id: userId, name }, joinedAt }));
+  }
+
+  /** Those of room `roomId`'s join lines `lines` that it's still to show (`STANDING_JOIN_LINES`). */
+  async standingJoinLines(roomId: RoomId, lines: PendingJoinLine[]): Promise<PendingJoinLine[]> {
+    const listed = JSON.stringify(lines.map(({ user, joinedAt }) => [user.id, joinedAt]));
+    const rows = await this.db.all<{ userId: UserId; joinedAt: string }>(STANDING_JOIN_LINES, roomId, listed);
+    const standing = new Set(rows.map(({ userId, joinedAt }) => `${userId} ${joinedAt}`));
+    return lines.filter(({ user, joinedAt }) => standing.has(`${user.id} ${joinedAt}`));
+  }
+
+  /**
+   * Forgets the join lines `delivered` names, and puts off the ones `failed` names, each for twice as long
+   * as the time before, up to the longest wait, as a revocation's.
+   */
+  async settleJoinLines(delivered: number[], failed: number[], now: number): Promise<void> {
+    await this.db.batch([
+      statement(`DELETE FROM pending_join_lines WHERE id IN (SELECT value FROM json_each(?))`, JSON.stringify(delivered)),
+      statement(
+        `UPDATE pending_join_lines SET attempts = attempts + 1, due_at = ? + min(?, ? << min(attempts, ?)) WHERE id IN (SELECT value FROM json_each(?))`,
+        now,
+        LONGEST_RETRY_MS,
+        FIRST_RETRY_MS,
+        RETRY_DOUBLINGS,
+        JSON.stringify(failed),
+      ),
+    ]);
+  }
+
+  /** When `userId` joined room `roomId`, as the join line the outbox holds for them there says, or null when it holds none. */
+  async pendingJoinLine(roomId: RoomId, userId: UserId): Promise<string | null> {
+    const [row] = await this.db.all<{ joined_at: string }>(`SELECT joined_at FROM pending_join_lines WHERE room_id = ? AND user_id = ? ORDER BY id DESC LIMIT 1`, roomId, userId);
+    return row?.joined_at ?? null;
+  }
+
   /** Up to `limit` of the rooms due by `now` to have the search index take all their messages, those due longest first. */
   async dueReindexes(now: number, limit: number): Promise<RoomId[]> {
     const rows = await this.db.all<{ room_id: RoomId }>(`SELECT room_id FROM pending_reindexes WHERE due_at <= ? ORDER BY due_at, room_id LIMIT ?`, now, limit);
@@ -4959,15 +5881,16 @@ export class WorkspaceStore {
   }
 
   /**
-   * When the outbox's next revocation, purge, reindex, change of who can read a room, picture deletion,
-   * membership check or refresh is due, if any is waiting, leaving out the purges waiting on their rooms'
-   * revocations, which are due no sooner.
+   * When the outbox's next revocation, purge, reindex, join line, change of who can read a room, picture
+   * deletion, membership check or refresh is due, if any is waiting, leaving out the purges waiting on
+   * their rooms' revocations, which are due no sooner.
    */
   async nextDeliveryDue(): Promise<number | null> {
     const [row] = await this.db.all<{
       revocation: number | null;
       purge: number | null;
       reindex: number | null;
+      joinLine: number | null;
       readers: number | null;
       picture: number | null;
       membership: number | null;
@@ -4975,10 +5898,10 @@ export class WorkspaceStore {
       refresh: number | null;
     }>(
       `SELECT (SELECT min(due_at) FROM pending_revocations) AS revocation, (${NEXT_PURGE_DUE}) AS purge, (SELECT min(due_at) FROM pending_reindexes) AS reindex,
-        (SELECT min(due_at) FROM pending_readers) AS readers, (SELECT min(due_at) FROM pending_picture_deletions) AS picture, (SELECT min(due_at) FROM membership_checks) AS membership,
+        (SELECT min(due_at) FROM pending_join_lines) AS joinLine, (SELECT min(due_at) FROM pending_readers) AS readers, (SELECT min(due_at) FROM pending_picture_deletions) AS picture, (SELECT min(due_at) FROM membership_checks) AS membership,
         (SELECT min(due_at) FROM membership_catch_ups) AS catchUp, (SELECT min(refresh_due_at) FROM identities) AS refresh`,
     );
-    const due = [row?.revocation, row?.purge, row?.reindex, row?.readers, row?.picture, row?.membership, row?.catchUp, row?.refresh].filter((time) => typeof time === "number");
+    const due = [row?.revocation, row?.purge, row?.reindex, row?.joinLine, row?.readers, row?.picture, row?.membership, row?.catchUp, row?.refresh].filter((time) => typeof time === "number");
     return due.length > 0 ? Math.min(...due) : null;
   }
 
@@ -5058,7 +5981,7 @@ export class WorkspaceStore {
    * an active administrator, or else the ones with a room of theirs.
    */
   async roomsFor(userId: UserId): Promise<SidebarRooms> {
-    const [rows, [original], starred, [user], members, blocked, [reports], sections] = (await this.db.batch([
+    const [rows, [original], starred, [user], members, blocked, [reports], sections, [threads]] = (await this.db.batch([
       statement(ROOMS_FOR_USER, userId),
       statement(ORIGINAL_ROOM),
       statement(FAVORITES_FOR_USER, userId),
@@ -5067,8 +5990,10 @@ export class WorkspaceStore {
       statement(BLOCKED_BY_USER, userId),
       statement(OPEN_REPORTS_OF_ADMINISTRATOR, userId),
       statement(SECTIONS),
-    ])) as [SidebarRow[], Array<{ id: RoomId }>, Array<{ room_id: RoomId }>, SidebarUserRow[], DirectMemberRow[], BlockedRow[], Array<{ open: number }>, Section[]];
+      statement(UNREAD_THREADS, JSON.stringify([userId])),
+    ])) as [SidebarRow[], Array<{ id: RoomId }>, Array<{ room_id: RoomId }>, SidebarUserRow[], DirectMemberRow[], BlockedRow[], Array<{ open: number }>, Section[], ThreadCountsRow[]];
     const membersByRoom = Map.groupBy(members, (member) => member.room_id);
+    const { unread: unreadThreads, mentions: threadMentions, badgeUnread: badgeUnreadThreads } = parseThreadCounts(threads?.counts);
     return {
       rooms: rows.map((row) => sidebarRoom(row, membersByRoom.get(row.id))),
       favorites: { rooms: starred.map((row) => row.room_id), version: user?.version ?? 0 },
@@ -5079,6 +6004,9 @@ export class WorkspaceStore {
       huddleSounds: user ? huddleSoundsOf(user) : ALL_HUDDLE_SOUNDS,
       invitationRoomId: user?.invited === 1 ? (original?.id ?? null) : null,
       openReports: reports?.open ?? null,
+      unreadThreads,
+      threadMentions,
+      badgeUnreadThreads,
     };
   }
 
@@ -5150,6 +6078,18 @@ export class WorkspaceStore {
     return invitationPushes(roomId, await this.db.all<InvitationPushRow>(INVITATION_PUSHES, roomId, by, JSON.stringify(userIds), guests ? 1 : 0, now));
   }
 
+  /**
+   * The notification of an invitation into room `roomId`'s huddle by `by`, as `invitationPushes` would
+   * push it, for the apps of those of `userIds` it reaches: none when it reaches nobody.
+   */
+  async invitationNotifications(roomId: RoomId, by: UserId, userIds: UserId[], guests: boolean): Promise<AppNotifications[]> {
+    const now = new Date().toISOString();
+    const rows = await this.db.all<InvitedRow>(INVITATION_NOTIFICATIONS, roomId, by, JSON.stringify(userIds), guests ? 1 : 0, now);
+    if (rows.length === 0) return [];
+    const [{ kind, name, inviter_name }] = rows as [InvitedRow];
+    return [{ id: `huddle:${roomId}:${crypto.randomUUID()}`, notification: invitationPayload(roomId, { kind, name }, inviter_name), userIds: userIdsOf(rows) }];
+  }
+
   /** The huddle going on in a room, or null when none is. */
   async liveHuddle(roomId: RoomId): Promise<LiveHuddle | null> {
     const [row] = await this.db.all<HuddleRow>(HUDDLE, roomId);
@@ -5192,6 +6132,15 @@ export class WorkspaceStore {
   async setHuddleSounds(userId: UserId, changes: HuddleSoundChanges): Promise<HuddleSounds | null> {
     const [row] = await this.db.all<HuddleSoundsRow>(SET_HUDDLE_SOUNDS, userId, turned(changes.music), turned(changes.chimes), turned(changes.ring));
     return row ? huddleSoundsOf(row) : null;
+  }
+
+  /**
+   * Keeps `theme` as the one someone chose, or null for the workspace's, answering it, or undefined for
+   * nobody, or someone who has deleted their account.
+   */
+  async setTheme(userId: UserId, theme: ThemeName | null): Promise<ThemeName | null | undefined> {
+    const [row] = await this.db.all<{ theme: string | null }>(SET_THEME_OF, userId, theme);
+    return row && (isThemeName(row.theme) ? row.theme : null);
   }
 
   /**
@@ -5360,29 +6309,46 @@ export class WorkspaceStore {
    * message that notifies the room going to everyone in it for @channel and @everyone, as a mention of
    * each of them, and to those of `activeIds` in it for @here. It answers the bots' webhooks each new
    * message is delivered to, but for a bot's reply to one, which reaches the room as any message does
-   * but goes to no webhook.
+   * but goes to no webhook. A message marks, counts and pushes for nobody who joined the room after it was
+   * written, as someone can before the room tells the Workspace of it. Whether or not it's pushing, it
+   * answers the notifications of each new message for the apps of those of `apps` it reaches as it
+   * would push them, apps that show notifications themselves.
    */
-  async applyRoomEvents(roomId: RoomId, events: RoomEvent[], viewerIds: UserId[], pushing = false, guests = false, activeIds: UserId[] = []): Promise<AppliedEvents> {
+  async applyRoomEvents(roomId: RoomId, events: RoomEvent[], viewerIds: UserId[], pushing = false, guests = false, activeIds: UserId[] = [], apps: UserId[] = []): Promise<AppliedEvents> {
     const viewers = JSON.stringify(viewerIds);
     const last = events.at(-1)!.seq;
     const message = events.findLast(isRoomMessage);
     // When the latest message came, which a clock behind can make earlier than one logged before it.
     const messageAt = message && events.reduce((latest, event) => (isRoomMessage(event) && event.at > latest ? event.at : latest), message.at);
     const now = new Date().toISOString();
+    const notifying = apps.length > 0 ? JSON.stringify(apps) : null;
     const statements: Statement[] = [];
     const applied = events.map((event) => {
       const { seq, kind, userId, at } = event;
       const seeing = event.viewerIds === undefined ? viewers : JSON.stringify(event.viewerIds);
-      const mark = isNewMessage(event) ? (event.threadOnly ? null : statement(MARK_UNREAD, at, roomId, userId, seeing, seq)) : statement(MARK_READ, roomId, userId, seq);
+      const mark = isNewMessage(event)
+        ? event.threadOnly
+          ? null
+          : statement(MARK_UNREAD, at, roomId, userId, seeing, seq)
+        : kind === "read"
+          ? statement(MARK_READ, roomId, userId, seq)
+          : null;
       const marks = mark && statements.push(mark) - 1;
+      const threadSeeing = event.threadViewerIds !== undefined ? JSON.stringify(event.threadViewerIds) : event.threadOnly ? seeing : "[]";
+      const threadMark = threadMarkOf(roomId, event, threadSeeing, seeing);
+      const followed = threadMark && statements.push(threadMark) - 1;
+      const trim = threadTrimOf(roomId, event);
+      if (trim) statements.push(trim);
       const counting = mentionCountsOf(roomId, event, seeing, activeIds);
       const mentioned = counting && statements.push(counting) - 1;
       const mentions = event.message ? JSON.stringify(event.message.mentionIds) : null;
       const pushes = pushing && event.message ? statements.push(messagePushesOf(roomId, { ...event, message: event.message }, seeing, guests, activeIds, now)) - 1 : null;
+      const notified =
+        notifying !== null && event.message ? statements.push(messageNotificationsOf(roomId, { ...event, message: event.message }, seeing, guests, activeIds, now, notifying)) - 1 : null;
       // A bot's reply is never delivered to webhooks, as Campfire posts one without delivering it, nor is
       // @ember's answer, which is a reply too.
       const bots = kind === "message" && mentions !== null ? statements.push(statement(MESSAGE_BOTS, roomId, userId, mentions, seq)) - 1 : null;
-      return { event, marks, mentioned, pushes, bots };
+      return { event, marks, mentioned, pushes, notified, bots, followed };
     });
     const told = statements.length;
     statements.push(...(message ? [statement(TOLD_OF_DIRECT_MESSAGE, roomId, message.seq), statement(APPLIED_WITH_MESSAGE, last, roomId, messageAt!)] : [statement(APPLIED, last, roomId)]));
@@ -5399,10 +6365,152 @@ export class WorkspaceStore {
       }
     }
     const pushes = applied.flatMap(({ event, pushes: at }) => (at === null ? [] : messagePushes(roomId, event, results[at] as PushRow[])));
+    const notifications = applied.flatMap(({ event, notified: at }) => (at === null ? [] : messageNotifications(roomId, event, results[at] as NotifiedRow[])));
     const deliveries = applied.flatMap(({ event, bots: at }) => (at === null ? [] : messageDeliveries(event, results[at] as MessageBotRow[])));
     const webhooks = deliveries.flatMap(({ answers, ...delivery }) => (answers ? [] : [delivery]));
     const asks = deliveries.flatMap(({ answers, ...ask }) => (answers ? [ask] : []));
-    return { marks, active: toldIds.length > 0 ? { at: messageAt!, userIds: toldIds } : null, pushes, webhooks, asks };
+    const recounted: UserId[] = [];
+    const nudged: UserId[] = [];
+    const followedByThread = new Map<string, Set<UserId>>();
+    for (const { event, followed: at } of applied) {
+      if (at === null) continue;
+      if (event.message?.parentId !== undefined) {
+        const threadId = event.message.parentId;
+        const mentioned = new Set(event.message.mentionIds);
+        for (const row of results[at] as Array<{ user_id: UserId; unread_count: number; following: number }>) {
+          if (row.unread_count <= 1 || mentioned.has(row.user_id)) recounted.push(row.user_id);
+          else if (row.following === 1) nudged.push(row.user_id);
+          if (row.following === 1 && (row.user_id === event.userId || mentioned.has(row.user_id))) {
+            let users = followedByThread.get(threadId);
+            if (!users) followedByThread.set(threadId, (users = new Set()));
+            users.add(row.user_id);
+          }
+        }
+      } else {
+        for (const row of results[at] as Array<{ user_id: UserId; recount: number; following: number }>) {
+          if (row.recount === 1) recounted.push(row.user_id);
+          else if (row.following === 1) nudged.push(row.user_id);
+        }
+      }
+    }
+    const counts = await this.unreadThreadsOf(recounted);
+    const nudgedUnique = [...new Set(nudged)].filter((id) => !counts.has(id));
+    const followed = [...followedByThread].map(([threadId, users]) => ({ threadId, userIds: [...users] }));
+    return {
+      marks,
+      active: toldIds.length > 0 ? { at: messageAt!, userIds: toldIds } : null,
+      pushes,
+      notifications,
+      webhooks,
+      asks,
+      threads: { counts, nudged: nudgedUnique, followed },
+    };
+  }
+
+  /** Unread thread counts for each of `userIds` (`UNREAD_THREADS`), each once, or empty map without any. */
+  async unreadThreadsOf(userIds: UserId[]): Promise<Map<UserId, ThreadCounts>> {
+    if (userIds.length === 0) return new Map();
+    const rows = await this.db.all<ThreadCountsRow>(UNREAD_THREADS, JSON.stringify([...new Set(userIds)]));
+    return new Map(rows.map((row) => [row.user_id, parseThreadCounts(row.counts)]));
+  }
+
+  /** Members who currently have an unread followed thread in room `roomId` (`UNREAD_THREAD_FOLLOWERS`). */
+  async unreadThreadFollowers(roomId: RoomId): Promise<UserId[]> {
+    return userIdsOf(await this.db.all<UserIdRow>(UNREAD_THREAD_FOLLOWERS, roomId));
+  }
+
+  /**
+   * One page of the threads `userId` follows in non-hidden rooms: unread threads pinned first, then read
+   * threads, newest reply first within each group, using zero-sort index scans and an opaque cursor.
+   */
+  async followedThreads(userId: UserId, cursor: ThreadCursor | null = null, limit = THREADS_PAGE_SIZE): Promise<{ threads: ThreadFollow[]; next: string | null }> {
+    let rows: ThreadFollow[];
+    if (cursor === null) {
+      const [unread, read] = (await this.db.batch([
+        statement(FOLLOWED_THREADS_UNREAD, userId, limit + 1),
+        statement(FOLLOWED_THREADS_READ, userId, limit + 1),
+      ])) as [ThreadFollow[], ThreadFollow[]];
+      rows = [...unread, ...read];
+    } else if (cursor.unread) {
+      const [unread, read] = (await this.db.batch([
+        statement(FOLLOWED_THREADS_UNREAD_AFTER, userId, cursor.repliedAt, cursor.threadId, limit + 1),
+        statement(FOLLOWED_THREADS_READ, userId, limit + 1),
+      ])) as [ThreadFollow[], ThreadFollow[]];
+      rows = [...unread, ...read];
+    } else {
+      rows = await this.db.all<ThreadFollow>(FOLLOWED_THREADS_READ_AFTER, userId, cursor.repliedAt, cursor.threadId, limit + 1);
+    }
+    const hasMore = rows.length > limit;
+    const threads = rows.slice(0, limit);
+    const last = threads.at(-1);
+    const next = hasMore && last ? encodeThreadCursor({ unread: last.unreadAt !== null, repliedAt: last.repliedAt, threadId: last.threadId }) : null;
+    return { threads, next };
+  }
+
+  /** Stored follow and unread state for `userId` on thread `threadId` in room `roomId`, plus 1:1 DM flag. */
+  async threadState(userId: UserId, roomId: RoomId, threadId: string): Promise<ThreadState> {
+    const [row] = await this.db.all<{ following: number | null; unreadAt: string | null; unreadMessageId: string | null; directPair: number }>(
+      THREAD_STATE,
+      userId,
+      roomId,
+      threadId,
+    );
+    if (!row) return { following: null, unreadAt: null, unreadMessageId: null, directPair: false };
+    return {
+      following: row.following === null ? null : row.following === 1,
+      unreadAt: row.unreadAt,
+      unreadMessageId: row.unreadMessageId,
+      directPair: row.directPair === 1,
+    };
+  }
+
+  /** All explicitly/auto followed and explicitly unfollowed thread ids for `userId` in `roomId`, or null if not a member. */
+  async roomThreadFollows(userId: UserId, roomId: RoomId): Promise<RoomThreadFollows | null> {
+    const [member, rows] = (await this.db.batch([
+      statement(MEMBERSHIP, roomId, userId),
+      statement(ROOM_THREAD_FOLLOWS, userId, roomId),
+    ])) as [unknown[], Array<{ thread_id: string; following: number }>];
+    if (member.length === 0) return null;
+    const following: string[] = [];
+    const unfollowed: string[] = [];
+    for (const row of rows) {
+      if (row.following === 1) following.push(row.thread_id);
+      else unfollowed.push(row.thread_id);
+    }
+    return { following, unfollowed };
+  }
+
+  /**
+   * Manually follows or unfollows `threadId` in `roomId` for `userId`, returning their updated unread
+   * thread counts, or null if they aren't a member of `roomId`.
+   */
+  async setThreadFollow(userId: UserId, roomId: RoomId, threadId: string, following: boolean, repliedAt: string | null): Promise<{ counts: ThreadCounts } | null> {
+    const [saved, [countsRow]] = (await this.db.batch([
+      following ? statement(FOLLOW_THREAD, userId, roomId, threadId, repliedAt) : statement(UNFOLLOW_THREAD, userId, roomId, threadId),
+      statement(UNREAD_THREADS, JSON.stringify([userId])),
+    ])) as [UserIdRow[], ThreadCountsRow[]];
+    if (saved.length === 0) return null;
+    return { counts: parseThreadCounts(countsRow?.counts) };
+  }
+
+  /**
+   * Marks `threadId` in `roomId` read for `userId` (optionally bounded by `replied_at <= upTo`), returning
+   * whether an unread mark was cleared along with updated counts, or null if they aren't a member.
+   */
+  async markThreadRead(userId: UserId, roomId: RoomId, threadId: string, upTo?: string): Promise<{ cleared: boolean; counts: ThreadCounts } | null> {
+    const [member, cleared, [countsRow]] = (await this.db.batch([
+      statement(MEMBERSHIP, roomId, userId),
+      upTo === undefined ? statement(MARK_THREAD_READ, userId, roomId, threadId) : statement(MARK_THREAD_READ_UP_TO, userId, roomId, threadId, upTo),
+      statement(UNREAD_THREADS, JSON.stringify([userId])),
+    ])) as [unknown[], UserIdRow[], ThreadCountsRow[]];
+    if (member.length === 0) return null;
+    return { cleared: cleared.length > 0, counts: parseThreadCounts(countsRow?.counts) };
+  }
+
+  /** Marks all unread followed threads in non-hidden rooms read for `userId`. Answers whether any were cleared. */
+  async markAllThreadsRead(userId: UserId): Promise<boolean> {
+    const cleared = await this.db.all<{ thread_id: string }>(MARK_ALL_THREADS_READ, userId);
+    return cleared.length > 0;
   }
 
   /** Whether push subscription `id` is still saved, for someone active whose notifications aren't paused (`PUSHABLE`). */
@@ -5441,6 +6549,11 @@ export class WorkspaceStore {
       statement(NOTIFIED_ACTIVE_MEMBERS, roomId, userId, JSON.stringify(activeIds)),
     ])) as [[{ people: number }], [{ people: number }]];
     return { everyone: everyone!.people, active: active!.people };
+  }
+
+  /** The ids of the first few people named `name`, ignoring the case of ASCII letters (`PEOPLE_NAMED`). */
+  async peopleNamed(name: string): Promise<UserId[]> {
+    return (await this.db.all<{ id: UserId }>(PEOPLE_NAMED, name)).map(({ id }) => id);
   }
 
   /** The kind of room `roomId`, a DM's too, or null when there's no such room. */
@@ -5764,13 +6877,14 @@ export class WorkspaceStore {
 
   /**
    * Deletes agent `agentId`, in one batch: forgets what made it an agent and the tools picked for it,
-   * takes it out of every room but its DMs, and deactivates it, recording when, as deleting a bot does.
-   * Its messages and avatar stay.
+   * and the rooms whose conversation picked it pick nobody, takes it out of every room but its DMs, and
+   * deactivates it, recording when, as deleting a bot does. Its messages and avatar stay.
    */
   async deleteAgent(agentId: UserId, now: string): Promise<void> {
     await this.db.batch([
       statement(`DELETE FROM agents WHERE user_id = ?`, agentId),
       statement(`DELETE FROM agent_tools WHERE agent_id = ?`, agentId),
+      statement(`UPDATE rooms SET listener_id = NULL WHERE listener_id = ?`, agentId),
       statement(LEAVE_SHARED_ROOMS, agentId),
       statement(`UPDATE users SET status = ${DEACTIVATED}, updated_at = ? WHERE id = ? AND status = ${ACTIVE}`, now, agentId),
     ]);
@@ -5984,7 +7098,7 @@ export class WorkspaceStore {
   /**
    * Keeps what was read from the server of the app `appId` again, with the agents' `picks` that
    * changes, in one batch, while it's still asked at `url` with `sealedToken`, signed in to when it
-   * was, if it was, changing nothing else of it.
+   * was, if it was, changing nothing else of it: whether it was kept.
    */
   async keepAppRead(
     appId: AppId,
@@ -5992,11 +7106,11 @@ export class WorkspaceStore {
     picks: ChangedPicks[],
     { url, sealedToken, signedInAt }: { url: string; sealedToken: string | null; signedInAt: string | null },
     now: string,
-  ): Promise<void> {
+  ): Promise<boolean> {
     const asked = [appId, url, sealedToken, signedInAt];
-    await this.db.batch([
+    const [kept] = await this.db.batch([
       statement(
-        `UPDATE apps SET server_name = ?, tools = ?, tools_left_out = ?, tools_read_at = ? WHERE id = ? AND url = ? AND token IS ? AND signed_in_at IS ?`,
+        `UPDATE apps SET server_name = ?, tools = ?, tools_left_out = ?, tools_read_at = ? WHERE id = ? AND url = ? AND token IS ? AND signed_in_at IS ? RETURNING id`,
         ...[serverName, JSON.stringify(tools), toolsLeftOut, now, ...asked],
       ),
       ...picks.map(({ agentId, stored, picks: changed }) =>
@@ -6006,6 +7120,7 @@ export class WorkspaceStore {
         ),
       ),
     ]);
+    return kept!.length > 0;
   }
 
   /**
@@ -6075,8 +7190,8 @@ export class WorkspaceStore {
    * they had one and keep an email address to sign in with (`UNLINK_ON_NEW_PASSWORD`). Answers whether it
    * queued any.
    */
-  async changeProfile(userId: UserId, { name, username, emailAddress, bio, passwordDigest }: ProfileChange, now: string, ended: EndedByPassword | null): Promise<boolean> {
-    const change = statement(CHANGE_PROFILE, name, username, emailAddress, bio, passwordDigest, now, userId);
+  async changeProfile(userId: UserId, { name, username, emailAddress, bio, website, passwordDigest }: ProfileChange, now: string, ended: EndedByPassword | null): Promise<boolean> {
+    const change = statement(CHANGE_PROFILE, name, username, emailAddress, bio, website, passwordDigest, now, userId);
     if (!ended) {
       await this.db.batch([change]);
       return false;
@@ -6088,6 +7203,7 @@ export class WorkspaceStore {
       statement(`UPDATE sessions SET transfers_since = ? WHERE id = ?`, ended.dueAt, ended.kept),
       statement(`DELETE FROM push_subscriptions WHERE user_id = ? AND endpoint IS NOT ?`, userId, ended.pushEndpoint),
       statement(`DELETE FROM pending_identities WHERE user_id = ?`, userId),
+      statement(`DELETE FROM memberful_connection_codes WHERE user_id = ?`, userId),
       statement(UNLINK_ON_NEW_PASSWORD, userId, emailAddress),
       change,
     ]);
@@ -6143,16 +7259,17 @@ export class WorkspaceStore {
 
   /**
    * Changes Ember AI while it's on to `assistant`, the most each of @ember's dials goes to for anyone's
-   * questions to `most`, what Ember adds to @ember's instructions to `instructions`, and what it adds
-   * around them to `promptTemplate`, null for its own, in one batch, without recording when, as no page's
-   * address goes by any of them.
+   * questions to `most`, what Ember adds to @ember's instructions to `instructions`, what it adds around
+   * them to `promptTemplate`, null for its own, and whether @ember welcomes the people who join to
+   * `welcomes`, in one batch, without recording when, as no page's address goes by any of them.
    */
-  async changeAssistant(assistant: SavedAssistant, most: AnswerLevels, instructions: string, promptTemplate: string | null): Promise<void> {
+  async changeAssistant(assistant: SavedAssistant, most: AnswerLevels, instructions: string, promptTemplate: string | null, welcomes: boolean): Promise<void> {
     await this.db.batch([
       statement(REMEMBER_ASSISTANT, assistantSetting(assistant)),
       statement(REMEMBER_ASSISTANT_LIMITS, JSON.stringify(most)),
       statement(REMEMBER_ASSISTANT_INSTRUCTIONS, JSON.stringify(instructions)),
       statement(REMEMBER_ASSISTANT_PROMPT_TEMPLATE, JSON.stringify(promptTemplate)),
+      statement(REMEMBER_ASSISTANT_WELCOMES, JSON.stringify(welcomes)),
     ]);
   }
 
@@ -6226,46 +7343,92 @@ export class WorkspaceStore {
 
   /**
    * Room `roomId`, unless it's a DM or someone isn't in it, whether they can change it, turn huddles on or
-   * off in it and allow @channel, @here and @everyone there or not, and its section.
+   * off in it, allow @channel, @here and @everyone there or not and pick the AI agent in its
+   * conversation, the one its settings picked, even while it can't be in it, or null, and its section.
    */
   async roomToChange(
     roomId: RoomId,
     userId: UserId,
-  ): Promise<{ room: SharedRoom; canAdminister: boolean; canChangeHuddles: boolean; canChangeChannelMentions: boolean; section: Section | null } | null> {
+  ): Promise<{
+    room: SharedRoom;
+    canAdminister: boolean;
+    canChangeHuddles: boolean;
+    canChangeChannelMentions: boolean;
+    canChangeListener: boolean;
+    listenerPicked: UserId | null;
+    section: Section | null;
+  } | null> {
     const [row] = await this.db.all<RoomToChangeRow>(ROOM_TO_CHANGE, roomId, userId);
     return row ? roomToChange(row) : null;
   }
 
   /**
-   * The same, with everyone active who can be put in a room and whether they're in it, and for whoever
-   * can change it, the sections to put it in, read together.
+   * The same, with everyone active who can be put in a room and whether they're in it, for whoever can
+   * change it, the sections to put it in, and for an administrator while Ember AI is on, the AI agents
+   * that can be in its conversation, read together.
    */
   async roomSettings(roomId: RoomId, userId: UserId): Promise<RoomSettings | null> {
-    const [[row], people, sections, rooms] = (await this.db.batch([
+    const [[row], people, sections, rooms, listeners, [picked], [assistant]] = (await this.db.batch([
       statement(ROOM_TO_CHANGE, roomId, userId),
       statement(ACTIVE_PEOPLE_IN_ROOM, roomId),
       statement(SECTIONS),
       statement(ROOM_SECTIONS_FOR_USER, userId),
-    ])) as [RoomToChangeRow[], Array<User & { member: number }>, Section[], RoomSectionRow[]];
+      statement(ROOM_LISTENERS, roomId),
+      statement(PICKED_LISTENER, roomId),
+      statement(ASSISTANT_ON),
+    ])) as [RoomToChangeRow[], Array<User & { member: number }>, Section[], RoomSectionRow[], User[], User[], [{ found: number }]];
     if (!row) return null;
-    const settings = roomToChange(row);
+    const { canChangeListener, listenerPicked: _, ...settings } = roomToChange(row);
+    // The agent picked that can't be in the conversation now, which the room leaves out.
+    const unavailable = picked && settings.room.listener === undefined ? { id: picked.id, name: picked.name } : null;
     return {
       ...settings,
+      ...(canChangeListener && assistant.found === 1 && { listeners, ...(unavailable && { unavailableListener: unavailable }) }),
       people: people.map((person) => ({ ...person, member: person.member === 1 })),
       sections: settings.canAdminister ? sectionOptionsOf(sections, rooms) : [],
     };
   }
 
+  /** Whether `agentId` can be the AI agent in the conversation of room `roomId` (`canListen`). */
+  async canListen(roomId: RoomId, agentId: UserId): Promise<boolean> {
+    return (await this.db.all<User>(ROOM_LISTENERS, roomId)).some(({ id }) => id === agentId);
+  }
+
+  /** Whether the bot `botId` is the AI agent in the conversation of room `roomId`, as its settings picked it, while it can be (`canListen`). */
+  async listensIn(roomId: RoomId, botId: UserId): Promise<boolean> {
+    return (await this.db.all(LISTENER_IN, roomId, botId)).length > 0;
+  }
+
+  /**
+   * The rooms whose settings picked `botId` for their conversation, or any AI agent for null, as everyone
+   * in them sees them now, with the agent in it while it can be (`LISTENER`), and who's in each.
+   */
+  async roomsListened(botId: UserId | null): Promise<Array<{ room: SharedRoom; memberIds: UserId[] }>> {
+    const rows = botId === null ? await this.db.all<SharedRoomRow>(ROOMS_LISTENED) : await this.db.all<SharedRoomRow>(ROOMS_LISTENED_BY, botId);
+    return Promise.all(rows.map(async (row) => ({ room: sharedRoomOf(row), memberIds: userIdsOf(await this.db.all<UserIdRow>(ROOM_MEMBERS, row.id)) })));
+  }
+
   /**
    * Makes `changes` to a room in one transaction: renames it, allows huddles, and @channel, @here and
-   * @everyone, in it or not, puts it in the section `section` chooses, making that first if it's new,
+   * @everyone, in it or not, picks the AI agent in its conversation, or none, puts it in the section
+   * `section` chooses, making that first if it's new,
    * and makes it open to everyone active, or private to just the people `memberIds` names, taking anyone
    * else out but those suspended in a room that was private already, whom its settings don't list, and
    * queueing closing their sockets there with `code`, due at `dueAt`, and telling the search index who
-   * can read it if its kind changes. Answers what it changed, who's in the room then, and whether the
+   * can read it if its kind changes. Whoever a private room's settings put in has a join line queued
+   * there, as Slack says who was added to a channel; nobody making a room open does, as converting a
+   * Slack channel to public adds nobody. Answers what it changed, who's in the room then, and whether the
    * shared order ranks it.
    */
-  async changeRoom(roomId: RoomId, changes: RoomChanges, section: ChosenSection | null, code: CloseCode, dueAt: number, now: string): Promise<SavedRoomChange> {
+  async changeRoom(
+    roomId: RoomId,
+    changes: RoomChanges,
+    section: ChosenSection | null,
+    code: CloseCode,
+    dueAt: number,
+    now: string,
+    joinLinesEverywhere: boolean,
+  ): Promise<SavedRoomChange> {
     const update = statement(
       UPDATE_ROOM,
       changes.name ?? null,
@@ -6275,9 +7438,12 @@ export class WorkspaceStore {
       roomId,
       changes.huddles === undefined ? null : Number(changes.huddles),
       changes.channelMentions === undefined ? null : Number(changes.channelMentions),
+      // "" for none, as for the icon.
+      changes.listener === undefined ? null : (changes.listener ?? ""),
     );
     const members = statement(ROOM_MEMBERS, roomId);
     const ranked = statement(ROOM_RANKED, roomId);
+    const listening = statement(ROOM_LISTENER, roomId);
     // After the rest, so each change reads its answers where it did before sections.
     const sectioning = [...makingSection(section, now), ...(section ? [statement(PUT_ROOM_IN_SECTION, roomId, section.section?.id ?? null)] : [])];
     const changing = async (statements: Statement[]) => {
@@ -6288,23 +7454,32 @@ export class WorkspaceStore {
       const queued = statement(QUEUE_READERS_OF_KIND, roomId, "open");
       const grant = statement(GRANT_ROOM_TO_ACTIVE_USERS, roomId, now, now);
       const {
-        answers: [, updated, added, after, rank],
+        answers: [, updated, added, after, rank, listener],
         sectionChanged,
-      } = await changing([queued, update, grant, members, ranked]);
-      return { roomChanged: updated!.length > 0, sectionChanged, memberIds: userIdsOf(after!), addedIds: userIdsOf(added!), removedIds: [], madePrivate: false, ranked: isRanked(rank!) };
+      } = await changing([queued, update, grant, members, ranked, listening]);
+      return {
+        roomChanged: updated!.length > 0,
+        sectionChanged,
+        memberIds: userIdsOf(after!),
+        addedIds: userIdsOf(added!),
+        removedIds: [],
+        madePrivate: false,
+        ranked: isRanked(rank!),
+        listener: listenerOf(listener!),
+      };
     }
     if (changes.kind !== "closed") {
       const {
-        answers: [updated, after],
+        answers: [updated, after, listener],
         sectionChanged,
-      } = await changing([update, members]);
+      } = await changing([update, members, listening]);
       // Nobody new is in it, so nobody's sidebar has left it out.
-      return { roomChanged: updated!.length > 0, sectionChanged, memberIds: userIdsOf(after!), addedIds: [], removedIds: [], madePrivate: false, ranked: false };
+      return { roomChanged: updated!.length > 0, sectionChanged, memberIds: userIdsOf(after!), addedIds: [], removedIds: [], madePrivate: false, ranked: false, listener: listenerOf(listener!) };
     }
     const memberIds = JSON.stringify(changes.memberIds);
     // Whether it was open, and whom it takes out, are read before the room's kind changes, which says whether anyone suspended stays.
     const {
-      answers: [madePrivate, , removed, , updated, added, after, rank],
+      answers: [madePrivate, , removed, , updated, added, , after, rank, listener],
       sectionChanged,
     } = await changing([
       statement(QUEUE_OPEN_ROOMS_ONLY_REVOCATION, OPEN_ROOMS_ONLY, code, dueAt, roomId),
@@ -6313,8 +7488,10 @@ export class WorkspaceStore {
       statement(QUEUE_READERS_OF_KIND, roomId, "closed"),
       update,
       statement(GRANT_ROOM_TO_USERS, roomId, now, now, memberIds),
+      queueingJoinLinesIn(roomId, memberIds, now, joinLinesEverywhere),
       members,
       ranked,
+      listening,
     ]);
     return {
       roomChanged: updated!.length > 0,
@@ -6324,6 +7501,45 @@ export class WorkspaceStore {
       removedIds: userIdsOf(removed!),
       madePrivate: madePrivate!.length > 0,
       ranked: isRanked(rank!),
+      listener: listenerOf(listener!),
+    };
+  }
+
+  /**
+   * Puts the people `addedIds` names in private room `roomId`, queueing their join lines there, and takes
+   * those `removedIds` names out, but anyone suspended whose membership it keeps, in one transaction,
+   * leaving everyone else as they are, and queues closing the sockets there of whoever it takes out with
+   * `code`, due at `dueAt`. Answers whom it changed, who's in the room then, and whether the shared order
+   * ranks it.
+   */
+  async changeMembers(
+    roomId: RoomId,
+    { addedIds, removedIds }: MembersChange,
+    code: CloseCode,
+    dueAt: number,
+    now: string,
+    joinLinesEverywhere: boolean,
+  ): Promise<SavedRoomChange> {
+    const removing = JSON.stringify(removedIds);
+    const adding = JSON.stringify(addedIds);
+    const [, removed, added, , after, rank, listener] = (await this.db.batch([
+      statement(QUEUE_REVOCATIONS_OF_MEMBERS, code, dueAt, roomId, removing),
+      statement(REVOKE_ROOM_FROM_USERS, roomId, removing),
+      statement(GRANT_ROOM_TO_USERS, roomId, now, now, adding),
+      queueingJoinLinesIn(roomId, adding, now, joinLinesEverywhere),
+      statement(ROOM_MEMBERS, roomId),
+      statement(ROOM_RANKED, roomId),
+      statement(ROOM_LISTENER, roomId),
+    ])) as UserIdRow[][];
+    return {
+      roomChanged: false,
+      sectionChanged: false,
+      memberIds: userIdsOf(after!),
+      addedIds: userIdsOf(added!),
+      removedIds: userIdsOf(removed!),
+      madePrivate: false,
+      ranked: isRanked(rank!),
+      listener: listenerOf(listener!),
     };
   }
 
@@ -6365,6 +7581,7 @@ export class WorkspaceStore {
       statement(`DELETE FROM pending_purges WHERE room_id = ?`, roomId),
       statement(`DELETE FROM pending_reindexes WHERE room_id = ?`, roomId),
       statement(`DELETE FROM pending_readers WHERE room_id = ?`, roomId),
+      statement(`DELETE FROM pending_join_lines WHERE room_id = ?`, roomId),
       statement(`DELETE FROM rooms WHERE id = ?`, roomId),
       statement(`INSERT INTO deleted_rooms (id, deleted_at) VALUES (?, ?) ON CONFLICT DO NOTHING`, roomId, now),
     ])) as UserIdRow[][];

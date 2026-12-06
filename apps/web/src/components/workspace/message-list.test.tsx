@@ -283,28 +283,6 @@ describe("Catch up after a reconnect", () => {
   });
 });
 
-describe("Take back a reaction", () => {
-  it("brings back a reaction shown as going once the room refuses to delete one, or lets the page in again", async () => {
-    const boosted: Message = { ...message("m1"), boosts: [{ id: "b1", messageId: "m1", booster: ada, content: "👍", createdAt: "" }] };
-    const pill = () => within(screen.getByRole("list", { name: "Reactions" })).getByRole("listitem");
-    const remove = async () => {
-      actions.unboost.mockReturnValueOnce(true);
-      await userEvent.click(within(pill()).getByRole("button", { name: "Delete this boost" }));
-    };
-    const { rerender } = render(list({ messages: [boosted], connections: 1 }));
-    await userEvent.click(screen.getByRole("button", { name: "👍" }));
-    await remove();
-    expect(pill()).toHaveClass("animate-scale-fade-out");
-    rerender(list({ messages: [boosted], connections: 1, refusedUnboosts: 1 }));
-    expect(pill()).not.toHaveClass("animate-scale-fade-out");
-
-    await remove();
-    expect(pill()).toHaveClass("animate-scale-fade-out");
-    rerender(list({ messages: [boosted], connections: 2, refusedUnboosts: 1 }));
-    expect(pill()).not.toHaveClass("animate-scale-fade-out");
-  });
-});
-
 describe("Welcome and invite card", () => {
   const invitation = { roomId: "general", joinCode: "aB3d-Ef5h-iJ7k" };
   const card = () => screen.queryByRole("heading", { name: "Welcome to Ember" });
@@ -338,7 +316,7 @@ describe("Welcome and invite card", () => {
 
 describe("Sign in with Memberful", () => {
   it("shows no welcome card while Memberful is members only, since its join link is off", () => {
-    const account = { name: "Ember", tagline: "", hideTranslationButtons: true, customStyles: "", restrictRoomCreation: false, restrictChannelMentions: false, restrictEveryoneMention: false, warnBeforeNotifying: true, logo: null, customDomain: null, joinLink: true, openSignUp: false, memberfulJoin: true, memberfulSignIn: true, ssoJoin: false, ssoSignIn: false, emailDomainSignUp: false, emailDomains: [], navigationIcons: {}, huddles: false, huddleCameras: true, huddleScreens: true, huddleVideo: "hd" as const };
+    const account = { name: "Ember", tagline: "", hideTranslationButtons: true, customStyles: "", restrictRoomCreation: false, restrictChannelMentions: false, restrictEveryoneMention: false, warnBeforeNotifying: true, joinMessages: true, logo: null, customDomain: null, joinLink: true, openSignUp: false, memberfulJoin: true, memberfulSignIn: true, ssoJoin: false, ssoSignIn: false, emailDomainSignUp: false, emailDomains: [], navigationIcons: {}, huddles: false, huddleCameras: true, huddleScreens: true, huddleVideo: "hd" as const, theme: "ember" as const };
     render(<AccountContext value={account}>{list({ messages: [], paged: false }, vi.fn(), { roomId: "general", joinCode: "aB3d-Ef5h-iJ7k" })}</AccountContext>);
     expect(screen.queryByRole("heading", { name: "Welcome to Ember" })).not.toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Welcome to #general" })).toBeInTheDocument();
@@ -347,7 +325,7 @@ describe("Sign in with Memberful", () => {
 
 describe("Ways to join", () => {
   it("shows no welcome card while the join link is off, but shows it again once it's on", () => {
-    const account = { name: "Ember", tagline: "", hideTranslationButtons: true, customStyles: "", restrictRoomCreation: false, restrictChannelMentions: false, restrictEveryoneMention: false, warnBeforeNotifying: true, logo: null, customDomain: null, joinLink: false, openSignUp: true, memberfulJoin: false, memberfulSignIn: false, ssoJoin: false, ssoSignIn: false, emailDomainSignUp: false, emailDomains: [], navigationIcons: {}, huddles: false, huddleCameras: true, huddleScreens: true, huddleVideo: "hd" as const };
+    const account = { name: "Ember", tagline: "", hideTranslationButtons: true, customStyles: "", restrictRoomCreation: false, restrictChannelMentions: false, restrictEveryoneMention: false, warnBeforeNotifying: true, joinMessages: true, logo: null, customDomain: null, joinLink: false, openSignUp: true, memberfulJoin: false, memberfulSignIn: false, ssoJoin: false, ssoSignIn: false, emailDomainSignUp: false, emailDomains: [], navigationIcons: {}, huddles: false, huddleCameras: true, huddleScreens: true, huddleVideo: "hd" as const, theme: "ember" as const };
     const welcome = (joinLink: boolean) => <AccountContext value={{ ...account, joinLink }}>{list({ messages: [], paged: false }, vi.fn(), { roomId: "general", joinCode: "aB3d-Ef5h-iJ7k" })}</AccountContext>;
     const { rerender } = render(welcome(false));
     expect(screen.queryByRole("heading", { name: "Welcome to Ember" })).not.toBeInTheDocument();
@@ -387,6 +365,17 @@ describe("Welcome someone who joins", () => {
     expect(screen.queryByText("joined Ember")).not.toBeInTheDocument();
     rerender(withGrace(messages(1, 3), { hasMore: true }));
     expect(screen.queryByText("joined Ember")).not.toBeInTheDocument();
+  });
+});
+
+describe("Join lines", () => {
+  it("says who joined the room, by its name, as its own line, with the next message by them under their name again", () => {
+    const joinLine: Message = { ...message("j1", "2026-10-12T09:59:00.000Z"), body: "<p>joined the room</p>", plainText: "joined the room", joined: true };
+    render(list({ messages: [joinLine, message("m1")] }));
+    const line = screen.getByText("joined #general");
+    expect(line).toHaveClass("text-message-muted");
+    expect(within(line.closest("article")!).getByRole("heading", { level: 3 })).toHaveTextContent("Ada");
+    expect(within(screen.getByText("m1").closest("article")!).getByRole("heading", { level: 3 })).toHaveTextContent("Ada");
   });
 });
 

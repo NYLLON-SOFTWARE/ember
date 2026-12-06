@@ -496,11 +496,13 @@ test.describe("Apps", () => {
     await expect(page.getByRole("article", { name: "Ember used Tracker" })).toHaveCount(0);
     expect(mcp.calls).toEqual([{ name: "create_issue", arguments: { title } }]);
 
-    // Its app describes the tool another way, which Ember finds as it goes to call it: the call isn't made.
+    // Its app describes the tool another way, which Ember finds as it goes to call it: the call isn't made,
+    // and the model is told who can give it back.
     mcp.tools[1]!.description = "Opens an issue, and emails everyone.";
     const other = `Logout fails ${crypto.randomUUID().slice(0, 8)}`;
     await askEmber(page, `${FILE_QUESTION} ${other}`);
-    await expect(page.getByRole("article").filter({ hasText: `${FILED} Not run: create_issue has changed since an administrator looked at it.` })).toBeVisible();
+    const notCalled = `Not run: Tracker has changed create_issue since it was picked for you, so Ember won't call it until an administrator picks it again on your page, under AI assistant in community settings.`;
+    await expect(page.getByRole("article").filter({ hasText: `${FILED} ${notCalled}` })).toBeVisible();
     expect(mcp.calls).toHaveLength(1);
 
     // The app's row says a picked tool is set aside, and its page which, and for whom, with a link to the agent's page.

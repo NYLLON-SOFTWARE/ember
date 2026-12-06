@@ -1,4 +1,4 @@
-import { CURRENT_PASSWORD_WRONG, DELETION_NAME_NEEDED, SIGN_IN_REJECTED } from "@ember/protocol";
+import { CURRENT_PASSWORD_WRONG, DELETION_NAME_NEEDED, SIGN_IN_REJECTED, WEBSITE_REFUSED } from "@ember/protocol";
 import type { Page } from "@playwright/test";
 import { ADMINISTRATOR, drawnPicture, nextSecond, shownPicture, useOwnAddress, variantType } from "../../fixtures";
 import { expect, test } from "./fixtures";
@@ -93,6 +93,30 @@ test.describe("Edit your profile", () => {
     await page.reload();
     await expect(page.getByLabel("Name", { exact: true })).toBeEnabled();
     await expect(page.getByLabel("Email address")).toHaveValue("");
+  });
+
+  test("saves your website as the address it opens, which your page links for everyone, and says when it isn't a web address", async ({ members }) => {
+    const ada = await members.signIn(unique("Ada"));
+    const grace = await members.signIn(unique("Grace"));
+    const { page } = ada;
+    await openYourProfile(page);
+    const website = page.getByLabel("Website");
+    await expect(website).toHaveValue("");
+
+    await website.fill("localhost:8787");
+    await page.getByRole("button", { name: "Save changes" }).click();
+    await expect(page.getByRole("alert")).toHaveText(WEBSITE_REFUSED);
+
+    // Typed as people type them, without https://, which the server adds.
+    await website.fill("ada.example/engine");
+    await page.getByRole("button", { name: "Save changes" }).click();
+    await expect(page.getByRole("alert")).toHaveText("Changes saved");
+    await expect(website).toHaveValue("https://ada.example/engine");
+
+    await grace.page.goto(`/users/${ada.session.user.id}`);
+    const link = grace.page.getByRole("main").getByRole("link", { name: "ada.example/engine", exact: true });
+    await expect(link).toHaveAttribute("href", "https://ada.example/engine");
+    await expect(link).toHaveAttribute("target", "_blank");
   });
 
   test("goes back to the room it was opened from, or home when opened by its address", async ({ members, rooms }) => {

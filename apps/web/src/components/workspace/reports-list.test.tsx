@@ -58,7 +58,7 @@ const ofPerson = (id: string, person: ReportedPerson, changes: Partial<Report> =
 const handledAs = (report: Report, outcome: NonNullable<Report["handled"]>["outcome"], by = "ada", at = "2026-11-17T11:00:00.000Z"): Report => ({ ...report, handled: { by, at, outcome } });
 
 const GRACES = ofMessage("r1", reportedMessage({ id: "grace", name: "Grace" }), { note: "Keeps posting this" });
-const KAYS = ofPerson("r2", { id: "kay", name: "Kay", bio: "Buy followers" });
+const KAYS = ofPerson("r2", { id: "kay", name: "Kay", bio: "Buy followers", website: "https://followers.example/cheap" });
 const CARDS: Card[] = [
   { source: "blocks", parts: [{ kind: "image", image: { url: "https://example.com/prize.png", alt: "A prize" } }] },
   {
@@ -133,6 +133,10 @@ describe("Reports", () => {
     expect(within(kays).getByRole("link", { name: "Kay" })).toHaveAttribute("href", "/users/kay");
     expect(kays).toHaveTextContent("Kay (now Kay Smith)");
     expect(kays).toHaveTextContent("Buy followers");
+    // Her website's whole address, as she gave it, opening in a new tab.
+    const website = within(kays).getByRole("link", { name: "https://followers.example/cheap" });
+    expect(website).toHaveAttribute("href", "https://followers.example/cheap");
+    expect(website).toHaveAttribute("target", "_blank");
   });
 
   it("shows a direct message's report without naming it, with its file by name, a bot's cards, which can't act here, and that it was edited", async () => {

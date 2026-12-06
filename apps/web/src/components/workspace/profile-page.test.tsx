@@ -6,6 +6,8 @@ import {
   AVATAR_TOO_LARGE,
   CURRENT_PASSWORD_WRONG,
   MAX_AVATAR_SIZE,
+  MEMBERFUL_CONNECTED_NOTICE,
+  MEMBERFUL_CONNECTION_CODES_PATH,
   MEMBERFUL_CONNECTIONS_PATH,
   MEMBERFUL_DISCONNECTED_NOTICE,
   type Account,
@@ -40,7 +42,7 @@ vi.mock("@/lib/previews", () => ({ avatarVariantOf: vi.fn(async () => new Blob([
 const ada = { id: "u1", name: "Ada Lovelace", administrator: false };
 /** Ada's avatar as the profile loads it: her initials, until she uploads one. */
 const INITIALS = "/users/t0k3n/avatar?v=1";
-const profile: Profile = { name: "Ada Lovelace", username: null, emailAddress: "ada@example.com", bio: "Wrote the first program", avatarUrl: INITIALS, avatar: false, password: true, membershipNeeded: true, memberful: null, sso: null, assistant: null, apps: [], outsideAi: null };
+const profile: Profile = { name: "Ada Lovelace", username: null, emailAddress: "ada@example.com", bio: "Wrote the first program", website: null, avatarUrl: INITIALS, avatar: false, password: true, membershipNeeded: true, memberful: null, sso: null, assistant: null, apps: [], outsideAi: null };
 /** Ada's levels of @ember's dials while Ember AI is on: where they start, up to Medium thinking, with the one model people can pick, which she leaves to administrators. */
 const LEVELS: YourAssistant = {
   levels: { thinking: "low", length: "medium" },
@@ -49,7 +51,7 @@ const LEVELS: YourAssistant = {
   defaultModel: "@cf/zai-org/glm-4.7-flash",
   models: [{ id: "@cf/zai-org/glm-4.7-flash", name: "GLM-4.7 Flash", format: "chat" }],
 };
-const account: Account = { name: "Analytical Engines", tagline: "", hideTranslationButtons: true, customStyles: "", restrictRoomCreation: false, restrictChannelMentions: false, restrictEveryoneMention: false, warnBeforeNotifying: true, logo: null, customDomain: null, joinLink: true, openSignUp: false, memberfulJoin: false, memberfulSignIn: false, ssoJoin: false, ssoSignIn: false, emailDomainSignUp: false, emailDomains: [], navigationIcons: {}, huddles: false, huddleCameras: true, huddleScreens: true, huddleVideo: "hd" };
+const account: Account = { name: "Analytical Engines", tagline: "", hideTranslationButtons: true, customStyles: "", restrictRoomCreation: false, restrictChannelMentions: false, restrictEveryoneMention: false, warnBeforeNotifying: true, joinMessages: true, logo: null, customDomain: null, joinLink: true, openSignUp: false, memberfulJoin: false, memberfulSignIn: false, ssoJoin: false, ssoSignIn: false, emailDomainSignUp: false, emailDomains: [], navigationIcons: {}, huddles: false, huddleCameras: true, huddleScreens: true, huddleVideo: "hd", theme: "ember" };
 /** The sign-in links loading and saving the profile give. */
 const [LOADED_LINK, SAVED_LINK] = ["u1.mgk3x2a9.loaded", "u1.mgk3x2b0.saved"];
 
@@ -64,6 +66,8 @@ interface Answers {
   leveled?: (changes: YourAssistantChanges) => Response | Promise<Response>;
   /** What disconnecting your Memberful account answers, rather than the profile with none connected. */
   disconnected?: () => Response | Promise<Response>;
+  /** What connecting your Memberful account with a code answers, rather than the profile with Ada's connected. */
+  connectedWithCode?: () => Response | Promise<Response>;
   /** What disconnecting your account at the single sign-on provider answers, rather than the profile with none connected. */
   ssoDisconnected?: () => Response | Promise<Response>;
 }
@@ -73,6 +77,8 @@ const ADAS_ACCOUNT = { name: "Ada Lovelace", emailAddress: "ada@example.com" };
 /** Where Ada stands with Memberful while it's members only: not connected, or connected to her account there. */
 const NOT_CONNECTED: MemberfulStatus = { membersOnly: true, connected: null };
 const CONNECTED: MemberfulStatus = { membersOnly: true, connected: ADAS_ACCOUNT };
+/** Not connected, while Ember can email a code to connect with. */
+const CODES: MemberfulStatus = { ...NOT_CONNECTED, codes: true };
 /** Where Ada stands with single sign-on while it's the only way in, likewise. */
 const SSO_NOT_CONNECTED: SsoStatus = { name: "Acme", ssoOnly: true, connected: null };
 const SSO_CONNECTED: SsoStatus = { name: "Acme", ssoOnly: true, connected: ADAS_ACCOUNT };
@@ -87,6 +93,7 @@ function serve({
   uploaded = () => Response.json({ profile: { ...profile, avatarUrl: UPLOADED, avatar: true }, transferId: SAVED_LINK } satisfies ProfileAnswer),
   leveled,
   disconnected = () => Response.json({ profile: { ...profile, memberful: NOT_CONNECTED }, transferId: SAVED_LINK } satisfies ProfileAnswer),
+  connectedWithCode = () => Response.json({ profile: { ...profile, memberful: CONNECTED }, transferId: SAVED_LINK } satisfies ProfileAnswer),
   ssoDisconnected = () => Response.json({ profile: { ...profile, sso: SSO_NOT_CONNECTED }, transferId: SAVED_LINK } satisfies ProfileAnswer),
 }: Answers = {}) {
   return vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
@@ -108,6 +115,10 @@ function serve({
         return Response.json({ profile: { ...profile, avatarUrl: "/users/t0k3n/avatar?v=3" }, transferId: SAVED_LINK } satisfies ProfileAnswer);
       case `DELETE ${MEMBERFUL_CONNECTIONS_PATH}`:
         return disconnected();
+      case `POST ${MEMBERFUL_CONNECTION_CODES_PATH}`:
+        return Response.json({}, { status: 202 });
+      case `PUT ${MEMBERFUL_CONNECTION_CODES_PATH}`:
+        return connectedWithCode();
       case `DELETE ${SSO_CONNECTIONS_PATH}`:
         return ssoDisconnected();
       default:
@@ -121,7 +132,7 @@ function serve({
  * and with the huddle sounds she hears as the list has them, or none while huddles are off.
  */
 function showPage(shown = account, rooms: SidebarRoom[] | null = null, platform: Platform = CHROME_MAC, huddleSounds: HuddleSounds | null = null) {
-  const [onSignOut, onFailed, answered, soundsAnswered, onPaused] = [vi.fn(), vi.fn(), vi.fn(), vi.fn(), vi.fn()];
+  const [onSignOut, onFailed, answered, soundsAnswered, onPaused, themeAnswered] = [vi.fn(), vi.fn(), vi.fn(), vi.fn(), vi.fn(), vi.fn()];
   const onDeleteAccount = vi.fn(async () => {});
   const setBlocked = vi.fn(async () => true);
   const page = (listed: SidebarRoom[] | null, people: People = new Map(), blocked: string[] = []) => (
@@ -138,6 +149,7 @@ function showPage(shown = account, rooms: SidebarRoom[] | null = null, platform:
                   huddleSounds={huddleSounds}
                   askForHuddleSounds={() => soundsAnswered}
                   askForPause={() => onPaused}
+                  askForTheme={() => themeAnswered}
                   onSignOut={onSignOut}
                   onDeleteAccount={onDeleteAccount}
                   onFailed={onFailed}
@@ -203,7 +215,7 @@ describe("Edit your profile", () => {
     showPage();
     const panel = screen.getByRole("heading", { level: 1 }).closest("section")!;
     expect(panel).toHaveAttribute("aria-busy", "true");
-    for (const label of ["Name", "Email address", "New password", "Bio"]) expect(field(label)).toBeDisabled();
+    for (const label of ["Name", "Email address", "New password", "Bio", "Website"]) expect(field(label)).toBeDisabled();
     expect(saveButton()).toBeDisabled();
 
     await loaded();
@@ -212,6 +224,7 @@ describe("Edit your profile", () => {
     expect(field("Email address")).toHaveValue("ada@example.com");
     expect(field("New password")).toHaveValue("");
     expect(field("Bio")).toHaveValue("Wrote the first program");
+    expect(field("Website")).toHaveValue("");
     expect(saveButton()).toBeEnabled();
     expect(document.body).toHaveFocus();
   });
@@ -252,6 +265,17 @@ describe("Edit your profile", () => {
     expect(bio).toHaveAttribute("rows", "3");
     expect(bio).toHaveAttribute("placeholder", "A few words about yourself…");
     expect(bio).toHaveAttribute("maxlength", "200");
+
+    // Text a phone's keyboard types addresses into, which takes one typed without https://, as a URL field wouldn't.
+    const website = field("Website");
+    expect(website).not.toHaveAttribute("type", "url");
+    expect(website).toHaveAttribute("inputmode", "url");
+    expect(website).toHaveAttribute("autocomplete", "url");
+    expect(website).toHaveAttribute("autocapitalize", "none");
+    expect(website).toHaveAttribute("spellcheck", "false");
+    expect(website).toHaveAttribute("placeholder", "Enter your website’s address");
+    expect(website).toHaveAttribute("maxlength", "200");
+    expect(website).not.toBeRequired();
   });
 
   it("saves what you changed with the notice ✓, and empties the new password", async () => {
@@ -270,6 +294,18 @@ describe("Edit your profile", () => {
     expect(field("Bio")).toHaveValue("");
     expect(field("New password")).toHaveValue("");
     expect(onFailed).not.toHaveBeenCalled();
+  });
+
+  it("saves your website, then shows it as the server keeps it, with https:// before one typed without", async () => {
+    serve({ saved: () => Response.json({ profile: { ...profile, website: "https://ada.example" }, transferId: SAVED_LINK } satisfies ProfileAnswer) });
+    const { user } = showPage();
+    await loaded();
+    await user.type(field("Website"), "ada.example");
+    await user.click(saveButton());
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("Changes saved");
+    expect(saved()).toEqual([{ website: "ada.example" }]);
+    expect(field("Website")).toHaveValue("https://ada.example");
   });
 
   it("saves your username as Ember keeps one, in lowercase without spaces or an @, which you can leave blank", async () => {
@@ -757,7 +793,106 @@ describe("Connect Memberful", () => {
     expect(onFailed).not.toHaveBeenCalled();
   });
 
-  it("keeps showing it disconnected when a save answers late with the account still connected, since only a reload connects one", async () => {
+  it("connects it with a code Ember emails to the address you saved, unless you give another, with the notice", async () => {
+    serve({ loaded: () => Response.json({ profile: { ...profile, memberful: CODES }, transferId: LOADED_LINK } satisfies ProfileAnswer) });
+    const { user, onFailed } = showPage();
+    await loaded();
+    // The profile's own field changing doesn't change the address the section offers.
+    await user.type(screen.getByLabelText("Email address"), "x");
+    const section = within(memberful()!);
+    expect(section.getByLabelText("Memberful email address")).toHaveValue("ada@example.com");
+    await user.type(section.getByLabelText("Password"), "analytical engine");
+    await user.click(section.getByRole("button", { name: "Email me a code" }));
+    await user.type(await section.findByLabelText("Code"), "12345678");
+    await user.click(section.getByRole("button", { name: "Connect Memberful" }));
+    await waitFor(() => expect(memberful()).toHaveTextContent("Connected as Ada Lovelace (ada@example.com). You sign in with Memberful."));
+    expect(await screen.findByRole("alert")).toHaveTextContent(MEMBERFUL_CONNECTED_NOTICE);
+    expect(passwordHelp()).toHaveTextContent("Changing it disconnects Memberful.");
+    expect(screen.getByRole("textbox", { name: "Use this link to login automatically on another device" })).toHaveValue(`http://localhost:3000/session/transfers#token=${SAVED_LINK}`);
+    expect(onFailed).not.toHaveBeenCalled();
+  });
+
+  it("shows it connected once a code connects it again after disconnecting it here", async () => {
+    serve({
+      loaded: () => Response.json({ profile: { ...profile, memberful: CONNECTED }, transferId: LOADED_LINK } satisfies ProfileAnswer),
+      disconnected: () => Response.json({ profile: { ...profile, memberful: CODES }, transferId: SAVED_LINK } satisfies ProfileAnswer),
+    });
+    const { user } = showPage();
+    await loaded();
+    await user.type(within(memberful()!).getByLabelText("Password"), "analytical engine");
+    await user.click(within(memberful()!).getByRole("button", { name: "Disconnect Memberful" }));
+    const section = within(memberful()!);
+    await user.type(await section.findByLabelText("Password"), "analytical engine");
+    await user.click(section.getByRole("button", { name: "Email me a code" }));
+    await user.type(await section.findByLabelText("Code"), "12345678");
+    await user.click(section.getByRole("button", { name: "Connect Memberful" }));
+    await waitFor(() => expect(memberful()).toHaveTextContent("Connected as Ada Lovelace (ada@example.com). You sign in with Memberful."));
+    expect(within(memberful()!).getByRole("button", { name: "Disconnect Memberful" })).toBeEnabled();
+  });
+
+  it("shows the account a code connects in place of the one disconnected here, when a photo answers late with that one", async () => {
+    // A photo picked while Ada's account was connected can answer after another account is connected in its place.
+    const photos: Array<(response: Response) => void> = [];
+    const countess: MemberfulStatus = { membersOnly: true, connected: { name: "Ada King", emailAddress: "countess@example.com" } };
+    serve({
+      loaded: () => Response.json({ profile: { ...profile, memberful: CONNECTED }, transferId: LOADED_LINK } satisfies ProfileAnswer),
+      uploaded: () => new Promise<Response>((resolve) => photos.push(resolve)),
+      disconnected: () => Response.json({ profile: { ...profile, memberful: CODES }, transferId: SAVED_LINK } satisfies ProfileAnswer),
+      connectedWithCode: () => Response.json({ profile: { ...profile, memberful: countess }, transferId: SAVED_LINK } satisfies ProfileAnswer),
+    });
+    vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:moon");
+    vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+    const { user } = showPage();
+    await loaded();
+    await user.upload(screen.getByLabelText("Upload avatar", { exact: false }), new File(["moon"], "moon.jpg", { type: "image/jpeg" }));
+    await waitFor(() => expect(photos).toHaveLength(1));
+    await user.type(within(memberful()!).getByLabelText("Password"), "analytical engine");
+    await user.click(within(memberful()!).getByRole("button", { name: "Disconnect Memberful" }));
+    const section = within(memberful()!);
+    await user.clear(await section.findByLabelText("Memberful email address"));
+    await user.type(section.getByLabelText("Memberful email address"), "countess@example.com");
+    await user.type(section.getByLabelText("Password"), "analytical engine");
+    await user.click(section.getByRole("button", { name: "Email me a code" }));
+    await user.type(await section.findByLabelText("Code"), "12345678");
+    await user.click(section.getByRole("button", { name: "Connect Memberful" }));
+    await waitFor(() => expect(memberful()).toHaveTextContent("Connected as Ada King (countess@example.com). You sign in with Memberful."));
+
+    await act(async () => photos[0]!(Response.json({ profile: { ...profile, avatarUrl: UPLOADED, avatar: true, memberful: CONNECTED }, transferId: SAVED_LINK } satisfies ProfileAnswer)));
+    await waitFor(() => expect(screen.getByRole("img", { name: "Your avatar" })).toHaveAttribute("src", UPLOADED));
+    expect(memberful()).toHaveTextContent("Connected as Ada King (countess@example.com). You sign in with Memberful.");
+  });
+
+  it("keeps showing it connected once a code connects it, when a photo or a save answers late without it", async () => {
+    // A photo picked, or a save sent, before the code can answer after it, as the profile was before.
+    const photos: Array<(response: Response) => void> = [];
+    serve({
+      loaded: () => Response.json({ profile: { ...profile, memberful: CODES }, transferId: LOADED_LINK } satisfies ProfileAnswer),
+      saved: () => Response.json({ profile: { ...profile, name: "Ada King", memberful: CODES }, transferId: SAVED_LINK } satisfies ProfileAnswer),
+      uploaded: () => new Promise<Response>((resolve) => photos.push(resolve)),
+    });
+    vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:moon");
+    vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+    const { user } = showPage();
+    await loaded();
+    await user.upload(screen.getByLabelText("Upload avatar", { exact: false }), new File(["moon"], "moon.jpg", { type: "image/jpeg" }));
+    await waitFor(() => expect(photos).toHaveLength(1));
+    const section = within(memberful()!);
+    await user.type(section.getByLabelText("Password"), "analytical engine");
+    await user.click(section.getByRole("button", { name: "Email me a code" }));
+    await user.type(await section.findByLabelText("Code"), "12345678");
+    await user.click(section.getByRole("button", { name: "Connect Memberful" }));
+    await waitFor(() => expect(memberful()).toHaveTextContent("Connected as Ada Lovelace (ada@example.com). You sign in with Memberful."));
+    await act(async () => photos[0]!(Response.json({ profile: { ...profile, avatarUrl: UPLOADED, avatar: true, memberful: CODES }, transferId: SAVED_LINK } satisfies ProfileAnswer)));
+    await waitFor(() => expect(screen.getByRole("img", { name: "Your avatar" })).toHaveAttribute("src", UPLOADED));
+    expect(memberful()).toHaveTextContent("Connected as Ada Lovelace (ada@example.com). You sign in with Memberful.");
+    await user.type(field("Name"), " King");
+    await user.click(saveButton());
+    await waitFor(() => expect(field("Name")).toHaveValue("Ada King"));
+    expect(memberful()).toHaveTextContent("Connected as Ada Lovelace (ada@example.com). You sign in with Memberful.");
+    expect(within(memberful()!).getByRole("button", { name: "Disconnect Memberful" })).toBeEnabled();
+  });
+
+  it("keeps showing it disconnected when a save answers late with the account still connected, since only a reload or a code connects one", async () => {
     // A save, or a photo, sent before Disconnect can answer after it, as the profile was before.
     serve({
       loaded: () => Response.json({ profile: { ...profile, memberful: CONNECTED }, transferId: LOADED_LINK } satisfies ProfileAnswer),

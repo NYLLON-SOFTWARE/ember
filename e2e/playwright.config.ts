@@ -66,7 +66,7 @@ export default defineConfig<MobileOptions>({
     },
     // The same build again, over HTTPS, for the workspace-settings projects, with the address of the
     // Resend API the email specs fake, which Ember sends email with once they give it the API key it
-    // takes, as an administrator does in Set up email, the address of the siteverify the Turnstile spec
+    // takes, as an administrator does under Email in Admin, the address of the siteverify the Turnstile spec
     // fakes, which Ember asks about checks once it's given a widget's keys in Set up Turnstile, the
     // address of the AI Gateway the Ember AI spec fakes, which Ember asks models through once it's
     // given an account in Set up Ember AI, and which serves the models file too, in place of the one on

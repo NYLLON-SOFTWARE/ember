@@ -68,7 +68,9 @@ export type WorkspacePage =
   /** Search, at `/searches`, whose query string holds what's searched for. */
   | { page: "search" }
   /** Huddles, at `/huddles`: the huddles going on in someone's rooms, and the recent ones. */
-  | { page: "huddles" };
+  | { page: "huddles" }
+  /** Threads, at `/threads`: the threads someone follows, unread first, then the latest reply first. */
+  | { page: "threads" };
 
 /** Rails' names for each kind of room's controller. */
 export const KIND_SEGMENTS = { open: "opens", closed: "closeds", direct: "directs" } as const satisfies Record<RoomKind, string>;
@@ -87,6 +89,7 @@ export const PROFILE_PATH = "/users/me/profile";
 export const PUSH_SUBSCRIPTIONS_PATH = "/users/me/push_subscriptions";
 export const SEARCHES_PATH = "/searches";
 export const HUDDLES_PATH = "/huddles";
+export const THREADS_PATH = "/threads";
 
 /**
  * A message's thread, which opens beside its room, or a reply's permalink there, which opens the thread at
@@ -133,6 +136,7 @@ export function workspacePageOf(pathname: string): WorkspacePage | null {
   if (appId) return { page: "app-settings", appId };
   if (pathname === SEARCHES_PATH) return { page: "search" };
   if (pathname === HUDDLES_PATH) return { page: "huddles" };
+  if (pathname === THREADS_PATH) return { page: "threads" };
   if (/^\/users\/[^/]+\/profile$/.test(pathname)) return { page: "profile" };
   if (/^\/users\/[^/]+\/push_subscriptions$/.test(pathname)) return { page: "push-subscriptions" };
   const person = pathname.match(/^\/users\/([^/]+)$/);
@@ -275,9 +279,9 @@ export const emailSignUpLink = (token: string) => `${EMAIL_SIGN_UP_PATH}#token=$
 export const PASSWORD_RESET_PATH = "/passwords/new";
 
 /**
- * The page Set up Turnstile draws a widget's check in, in a frame of its own: the Worker answers it
- * itself, with a policy that lets Turnstile's script load there, where the app's pages let it load only
- * where people sign up or ask Ember to email them. The fragment names the site key.
+ * The page Set up Turnstile and the sign-in page draw a widget's check in, in a frame of their own: the
+ * Worker answers it itself, with a policy that lets Turnstile's script load there, where the app's pages
+ * let it load only where people sign up or ask Ember to email them. The fragment names the site key.
  */
 export const TURNSTILE_CHECK_PATH = "/account/turnstile_check";
 
