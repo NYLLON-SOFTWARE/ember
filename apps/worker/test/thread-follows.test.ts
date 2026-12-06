@@ -1087,7 +1087,7 @@ describe("EXPLAIN QUERY PLAN — zero full-table SCAN and zero TEMP B-TREE on bo
   const TEMP_BTREE = /TEMP B-TREE/;
 
   const explainSteps = async (rows: Promise<unknown[]>) => (await rows).map((row) => (row as { detail: string }).detail);
-  const tableScans = (steps: string[]) => steps.filter((step) => step.startsWith("SCAN ") && !step.includes("VIRTUAL TABLE") && !/^SCAN \(?subquery-/.test(step));
+  const tableScans = (steps: string[]) => steps.filter((step) => step.startsWith("SCAN ") && step !== "SCAN CONSTANT ROW" && !step.includes("VIRTUAL TABLE") && !/^SCAN \(?subquery-/.test(step));
 
   it("uses indexes with zero full-table SCAN and zero TEMP B-TREE for every workspace and room thread statement", async () => {
     const room = await freshRoom("plans");
