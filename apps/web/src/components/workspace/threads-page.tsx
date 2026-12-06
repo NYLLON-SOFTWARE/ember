@@ -34,11 +34,12 @@ const threadKey = (roomId: RoomId, threadId: string) => `${roomId}:${threadId}`;
 
 /**
  * An inline reply sent without Ember answering, as a lost connection leaves one, which the room may have
- * posted. Its composer keeps its text as a draft until Ember answers, but not whether it was also sent to
- * the room, which a reload forgets, so the same text sent again is the same reply.
+ * posted. Sent again the same way, it's the same reply; sent to the room too, or no longer, it's another,
+ * which the room posts as asked.
  */
 interface UnconfirmedReply {
   body: string;
+  alsoSend: boolean;
   clientMessageId: string;
 }
 
@@ -48,31 +49,42 @@ interface UnconfirmedReply {
  */
 const unconfirmedKey = (userId: string, roomId: RoomId, threadId: string) => `composer-unconfirmed-${userId}-${roomId}/threads/${threadId}`;
 
-/** The unanswered replies this page sent, by their `unconfirmedKey`, which storage can't always keep. */
+/** Unanswered replies by their `unconfirmedKey`, where this browser can't keep them, for as long as the page is open. */
 const unconfirmedReplies = new Map<string, UnconfirmedReply>();
 
 const isUnconfirmedReply = (value: unknown): value is UnconfirmedReply => {
   const reply = value as Partial<UnconfirmedReply> | null;
-  return typeof reply === "object" && reply !== null && typeof reply.body === "string" && typeof reply.clientMessageId === "string";
+  return (
+    typeof reply === "object" &&
+    reply !== null &&
+    typeof reply.body === "string" &&
+    typeof reply.alsoSend === "boolean" &&
+    typeof reply.clientMessageId === "string"
+  );
 };
 
-/** The unanswered reply kept under `key` in this browser, as a page before a reload may have left it. */
-function keptReply(key: string): UnconfirmedReply | undefined {
+/** `userId`'s unanswered reply in thread `threadId` of room `roomId`, as this page, or one before it here, sent it. */
+function unconfirmedReply(userId: string, roomId: RoomId, threadId: string): UnconfirmedReply | undefined {
+  const key = unconfirmedKey(userId, roomId, threadId);
   try {
     const kept: unknown = JSON.parse(localStorage.getItem(key) ?? "null");
-    return isUnconfirmedReply(kept) ? kept : undefined;
+    return isUnconfirmedReply(kept) ? kept : unconfirmedReplies.get(key);
   } catch {
-    return undefined;
+    return unconfirmedReplies.get(key);
   }
 }
 
-/** Keeps `reply` under `key` in this browser, or forgets the one kept there once it's null. */
-function keepReply(key: string, reply: UnconfirmedReply | null): void {
+/** Keeps `reply` as `userId`'s unanswered reply in thread `threadId` of room `roomId`, or none once it's null. */
+function keepUnconfirmedReply(userId: string, roomId: RoomId, threadId: string, reply: UnconfirmedReply | null): void {
+  const key = unconfirmedKey(userId, roomId, threadId);
   try {
     if (reply) localStorage.setItem(key, JSON.stringify(reply));
     else localStorage.removeItem(key);
+    unconfirmedReplies.delete(key);
   } catch {
     // Storage can be unavailable, as in some private windows, which only means a reload forgets the reply.
+    if (reply) unconfirmedReplies.set(key, reply);
+    else unconfirmedReplies.delete(key);
   }
 }
 
@@ -80,21 +92,17 @@ function keepReply(key: string, reply: UnconfirmedReply | null): void {
  * The client id to send `body` with, as `userId`'s reply in thread `threadId` of room `roomId`: the one it
  * went with before, when the same reply went unanswered, for the room to find it rather than post it twice.
  */
-function replyIdFor(userId: string, roomId: RoomId, threadId: string, body: string): string {
-  const key = unconfirmedKey(userId, roomId, threadId);
-  const unconfirmed = unconfirmedReplies.get(key) ?? keptReply(key);
-  if (unconfirmed?.body === body) return unconfirmed.clientMessageId;
-  const reply = { body, clientMessageId: crypto.randomUUID() };
-  unconfirmedReplies.set(key, reply);
-  keepReply(key, reply);
-  return reply.clientMessageId;
+function replyIdFor(userId: string, roomId: RoomId, threadId: string, body: string, alsoSend: boolean): string {
+  const unconfirmed = unconfirmedReply(userId, roomId, threadId);
+  if (unconfirmed?.body === body && unconfirmed.alsoSend === alsoSend) return unconfirmed.clientMessageId;
+  const clientMessageId = crypto.randomUUID();
+  keepUnconfirmedReply(userId, roomId, threadId, { body, alsoSend, clientMessageId });
+  return clientMessageId;
 }
 
 /** Forgets the unanswered reply that went as `clientMessageId`, once the room has said it has it. */
 function confirmReply(userId: string, roomId: RoomId, threadId: string, clientMessageId: string): void {
-  const key = unconfirmedKey(userId, roomId, threadId);
-  if (unconfirmedReplies.get(key)?.clientMessageId === clientMessageId) unconfirmedReplies.delete(key);
-  if (keptReply(key)?.clientMessageId === clientMessageId) keepReply(key, null);
+  if (unconfirmedReply(userId, roomId, threadId)?.clientMessageId === clientMessageId) keepUnconfirmedReply(userId, roomId, threadId, null);
 }
 
 /** `replies` with `reply` in place of the copy they have of it, or else before the first that came after it. */
@@ -686,6 +694,7 @@ function ThreadCard({
 
   const readMarkerRef = useRef<HTMLDivElement>(null);
   const [composerOpen, setComposerOpen] = useState(false);
+  const [alsoSendAtOpen, setAlsoSendAtOpen] = useState(false);
   const [hasDraft, setHasDraft] = useState(() => hasThreadDraft(me.id, room.id, parent.id));
   const [loadingEarlier, setLoadingEarlier] = useState(false);
   const [pendingReplies, setPendingReplies] = useState<PendingMessage[]>([]);
@@ -782,6 +791,8 @@ function ThreadCard({
   };
 
   const openComposer = () => {
+    // As the reply that went unanswered went, which a reload forgets, for it to go the same way again.
+    setAlsoSendAtOpen(unconfirmedReply(me.id, room.id, parent.id)?.alsoSend ?? false);
     setComposerOpen(true);
     onComposerOpened(room.id, parent.id);
   };
@@ -790,7 +801,7 @@ function ThreadCard({
   const sendReply = async (body: string, alsoSend: boolean): Promise<boolean | string> => {
     const { plainText } = writtenBody(body);
     if (isTooLong(body, plainText)) return MESSAGE_TOO_LONG;
-    const clientMessageId = replyIdFor(me.id, room.id, parent.id, body);
+    const clientMessageId = replyIdFor(me.id, room.id, parent.id, body, alsoSend);
     try {
       const created = await postThreadReply(room.id, parent.id, { clientMessageId, body, alsoSend });
       confirmReply(me.id, room.id, parent.id, clientMessageId);
@@ -968,6 +979,7 @@ function ThreadCard({
           typing={NO_TYPISTS}
           disabled={false}
           threadId={parent.id}
+          defaultAlsoSend={alsoSendAtOpen}
           autoFocus
           onSend={sendReply}
           onSendFiles={(files, alsoSend) => void sendFiles(files, alsoSend)}

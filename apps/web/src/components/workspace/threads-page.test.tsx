@@ -720,16 +720,47 @@ describe("ThreadsPage", () => {
     await waitFor(() => expect(within(card).getByRole("alert")).toHaveTextContent("Couldn't reach Ember."));
     first.unmount();
 
-    // Loaded again, the page has only what this browser kept: the draft, but not that it went to the room too.
+    // Loaded again, the page has only what this browser kept: the draft, and how it went, to the room too.
     const { user } = showPage({}, await reloadedModules());
     const reloaded = await screen.findByRole("listitem");
     await user.click(within(reloaded).getByRole("button", { name: /Reply…/ }));
     const box = await within(reloaded).findByRole("textbox", { name: "Write a reply" });
     expect(box).toHaveValue("On it");
+    expect(within(reloaded).getByRole("checkbox", { name: "Also send to #Design" })).toBeChecked();
     await user.type(box, "{Enter}");
     await waitFor(() => expect(box).toHaveValue(""));
-    expect(sent.map(({ clientMessageId }) => clientMessageId)).toEqual([sent[0]!.clientMessageId, sent[0]!.clientMessageId]);
+    expect(sent.map(({ clientMessageId, alsoSend }) => [clientMessageId, alsoSend])).toEqual([
+      [sent[0]!.clientMessageId, true],
+      [sent[0]!.clientMessageId, true],
+    ]);
     expect(localStorage.length).toBe(0);
+  });
+
+  it("sends an unanswered inline reply as another once Also send is ticked, so the room posts it there as asked", async () => {
+    const sent: ThreadReplyBody[] = [];
+    serve({
+      "GET /api/threads": () => Response.json({ threads: [readThread], next: null } satisfies FollowedThreads),
+      "POST /api/rooms/design/threads/m2/replies": async (_path, init) => {
+        const reply = JSON.parse(String(init?.body)) as ThreadReplyBody;
+        sent.push(reply);
+        if (sent.length === 1) throw new TypeError("Failed to fetch");
+        const created = msg("r-1", "Reply", { roomId: "design", clientMessageId: reply.clientMessageId, body: reply.body, parentId: "m2", alsoSent: reply.alsoSend, createdAt: "2026-11-17T10:10:00.000Z" });
+        return Response.json({ message: created, parent: readThread.parent } satisfies ThreadReplyCreated, { status: 201 });
+      },
+    });
+
+    const { user } = showPage();
+    const card = await screen.findByRole("listitem");
+    await user.click(within(card).getByRole("button", { name: /Reply…/ }));
+    const box = await within(card).findByRole("textbox", { name: "Write a reply" });
+    await user.type(box, "On it{Enter}");
+    await waitFor(() => expect(within(card).getByRole("alert")).toHaveTextContent("Couldn't reach Ember."));
+
+    await user.click(within(card).getByRole("checkbox", { name: "Also send to #Design" }));
+    await user.type(box, "{Enter}");
+    await waitFor(() => expect(box).toHaveValue(""));
+    expect(sent.map(({ alsoSend }) => alsoSend)).toEqual([false, true]);
+    expect(sent[1]!.clientMessageId).not.toBe(sent[0]!.clientMessageId);
   });
 
   it("keeps a newer reply unread when a refresh brings it before the card's own reply is answered", async () => {
