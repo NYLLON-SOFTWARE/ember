@@ -131,11 +131,12 @@ file**, then **Create new file**, with what
 [Ember's](https://github.com/NYLLON-SOFTWARE/ember-cloudflare/blob/main/.github/workflows/update-ember.yml)
 has.
 
-For an existing copy upgrading to release verification, first copy `update-ember.ts` and `jsonc.ts`
-from `apps/worker/scripts/` on the official repository's reviewed `main` commit into the same directory in your copy. If the copy has
-a beta workflow, replace `.github/workflows/update-ember-beta.yml` with the template at
-`apps/worker/scripts/update-ember-beta.yml` from that same commit. Review any update branches already
-open before merging them. Compare the recorded commit to the official release commit. Recreate\nolder branches that have no source commit after saving any local conflict resolutions.
+To upgrade an existing copy to release verification, copy `update-ember.ts` and `jsonc.ts` from
+`apps/worker/scripts/` on the official repository's reviewed `main` commit into the same directory in
+your copy. If you use a beta workflow, replace `.github/workflows/update-ember-beta.yml` with
+`apps/worker/scripts/update-ember-beta.yml` from that same commit. For each open update, compare its
+recorded commit to the official release commit. Save any local conflict resolutions before recreating
+an older update branch that has no source commit.
 
 The workflow looks for a newer release every Monday, or when you run it from the Actions tab (Update
 Ember, then Run workflow), and opens a pull request, "Update Ember to v1.2.3", that links to what's
