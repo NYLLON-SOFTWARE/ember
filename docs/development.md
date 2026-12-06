@@ -134,6 +134,10 @@ which an install prompt shows: a few people chatting, on a phone. `pnpm screensh
 
 ## Releasing
 
+The copy updater trusts the first-parent history of this repository's `main` branch. Require review
+for changes to `main`, and restrict creation, movement and deletion of release tags (`v*`) to the
+release workflow and trusted maintainers.
+
 Ember's version is `version` in `apps/worker/package.json`, which the Worker reports in its
 `X-Version` header. A pull request that raises it is a release: once it's merged, the Release workflow
 (`.github/workflows/release.yml`) tags the commit `v<version>` and publishes the release, with notes

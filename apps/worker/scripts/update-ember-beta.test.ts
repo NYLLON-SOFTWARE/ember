@@ -62,6 +62,7 @@ function emberWith(...versions: string[]): string {
   if (!existsSync(path.join(ember, ".git"))) git(ember, "init", "--quiet");
   for (const version of versions) {
     writeFileSync(path.join(ember, UPDATE_SCRIPT), `// ${version}\n`);
+    writeFileSync(path.join(ember, "apps/worker/package.json"), `${JSON.stringify({ version: version.slice(1) })}\n`);
     writeFileSync(path.join(ember, "apps/web/index.html"), `<!-- ${version} -->\n`);
     git(ember, "add", ".");
     git(ember, "commit", "--quiet", "-m", version);
@@ -85,19 +86,18 @@ function fetchFrom(ember: string): string {
 }
 
 describe("Update Ember to its newest beta", () => {
-  it("fetches the update script from Ember's newest tag, a release's or a beta's, with each beta before its release", () => {
-    const ember = emberWith("v0.4.2", "v0.5.0-beta.9", "v0.5.0-beta.10");
-    const checkout = fetchFrom(ember);
-    expect(readFileSync(path.join(checkout, UPDATE_SCRIPT), "utf8")).toBe("// v0.5.0-beta.10\n");
-    // Ember's scripts alone, since they're all it runs.
-    expect(existsSync(path.join(checkout, "apps/web"))).toBe(false);
+  it("takes the bootstrap script only from canonical main, including when a newer tag exists elsewhere", () => {
+    const ember = emberWith("v0.4.2", "v0.5.0-beta.1");
+    git(ember, "switch", "--quiet", "--create", "next");
+    emberWith("v9.0.0");
+    git(ember, "switch", "--quiet", "main");
+    writeFileSync(path.join(ember, UPDATE_SCRIPT), "// current updater on main\n");
+    git(ember, "commit", "-qam", "Update the bootstrap script");
 
-    const newest = () => readFileSync(path.join(fetchFrom(ember), UPDATE_SCRIPT), "utf8");
-    emberWith("v0.5.0");
-    expect(newest()).toBe("// v0.5.0\n");
-    // By version, whichever was tagged last.
-    emberWith("v0.10.0-beta.1", "v0.9.1");
-    expect(newest()).toBe("// v0.10.0-beta.1\n");
+    const checkout = fetchFrom(ember);
+    expect(readFileSync(path.join(checkout, UPDATE_SCRIPT), "utf8")).toBe("// current updater on main\n");
+    expect(existsSync(path.join(checkout, "apps/web"))).toBe(false);
+    expect(git(checkout, "rev-parse", "HEAD")).toBe(git(ember, "rev-parse", "refs/heads/main"));
   });
 
   it("publishes the newest beta with that script in the copy's checkout, only when asked, and never beside Update Ember", () => {
