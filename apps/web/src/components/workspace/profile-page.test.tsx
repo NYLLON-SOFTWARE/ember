@@ -42,7 +42,7 @@ vi.mock("@/lib/previews", () => ({ avatarVariantOf: vi.fn(async () => new Blob([
 const ada = { id: "u1", name: "Ada Lovelace", administrator: false };
 /** Ada's avatar as the profile loads it: her initials, until she uploads one. */
 const INITIALS = "/users/t0k3n/avatar?v=1";
-const profile: Profile = { name: "Ada Lovelace", username: null, emailAddress: "ada@example.com", bio: "Wrote the first program", avatarUrl: INITIALS, avatar: false, password: true, membershipNeeded: true, memberful: null, sso: null, assistant: null, apps: [], outsideAi: null };
+const profile: Profile = { name: "Ada Lovelace", username: null, emailAddress: "ada@example.com", bio: "Wrote the first program", website: null, avatarUrl: INITIALS, avatar: false, password: true, membershipNeeded: true, memberful: null, sso: null, assistant: null, apps: [], outsideAi: null };
 /** Ada's levels of @ember's dials while Ember AI is on: where they start, up to Medium thinking, with the one model people can pick, which she leaves to administrators. */
 const LEVELS: YourAssistant = {
   levels: { thinking: "low", length: "medium" },
@@ -215,7 +215,7 @@ describe("Edit your profile", () => {
     showPage();
     const panel = screen.getByRole("heading", { level: 1 }).closest("section")!;
     expect(panel).toHaveAttribute("aria-busy", "true");
-    for (const label of ["Name", "Email address", "New password", "Bio"]) expect(field(label)).toBeDisabled();
+    for (const label of ["Name", "Email address", "New password", "Bio", "Website"]) expect(field(label)).toBeDisabled();
     expect(saveButton()).toBeDisabled();
 
     await loaded();
@@ -224,6 +224,7 @@ describe("Edit your profile", () => {
     expect(field("Email address")).toHaveValue("ada@example.com");
     expect(field("New password")).toHaveValue("");
     expect(field("Bio")).toHaveValue("Wrote the first program");
+    expect(field("Website")).toHaveValue("");
     expect(saveButton()).toBeEnabled();
     expect(document.body).toHaveFocus();
   });
@@ -264,6 +265,17 @@ describe("Edit your profile", () => {
     expect(bio).toHaveAttribute("rows", "3");
     expect(bio).toHaveAttribute("placeholder", "A few words about yourself…");
     expect(bio).toHaveAttribute("maxlength", "200");
+
+    // Text a phone's keyboard types addresses into, which takes one typed without https://, as a URL field wouldn't.
+    const website = field("Website");
+    expect(website).not.toHaveAttribute("type", "url");
+    expect(website).toHaveAttribute("inputmode", "url");
+    expect(website).toHaveAttribute("autocomplete", "url");
+    expect(website).toHaveAttribute("autocapitalize", "none");
+    expect(website).toHaveAttribute("spellcheck", "false");
+    expect(website).toHaveAttribute("placeholder", "Enter your website’s address");
+    expect(website).toHaveAttribute("maxlength", "200");
+    expect(website).not.toBeRequired();
   });
 
   it("saves what you changed with the notice ✓, and empties the new password", async () => {
@@ -282,6 +294,18 @@ describe("Edit your profile", () => {
     expect(field("Bio")).toHaveValue("");
     expect(field("New password")).toHaveValue("");
     expect(onFailed).not.toHaveBeenCalled();
+  });
+
+  it("saves your website, then shows it as the server keeps it, with https:// before one typed without", async () => {
+    serve({ saved: () => Response.json({ profile: { ...profile, website: "https://ada.example" }, transferId: SAVED_LINK } satisfies ProfileAnswer) });
+    const { user } = showPage();
+    await loaded();
+    await user.type(field("Website"), "ada.example");
+    await user.click(saveButton());
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("Changes saved");
+    expect(saved()).toEqual([{ website: "ada.example" }]);
+    expect(field("Website")).toHaveValue("https://ada.example");
   });
 
   it("saves your username as Ember keeps one, in lowercase without spaces or an @, which you can leave blank", async () => {

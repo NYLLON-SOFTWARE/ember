@@ -25,7 +25,9 @@ and the installed app's, are the light square cut to a rounded square (a superel
 width, as the manifest's icons that aren't maskable are shown as they are, and
 `logos/app-icon-maskable.png` and `logos/apple-touch-icon.png` (180px) are the whole light square, for
 Android and iOS to cut to their own shapes. No browser switches an installed app's icon or a home
-screen's with the system yet, so those stay light.
+screen's with the system yet, so those stay light. `logos/stock-logo.png` (512px) is the light square's
+flame alone on transparent, shown in workspace settings while the workspace has no logo, so it sits
+cleanly inside the picker's circle without a box around it.
 The favicon is `logos/app-icon.svg`: the light square cut to a rounded square, or the dark one under
 `prefers-color-scheme: dark`, which Chrome, Edge and Firefox follow (Safari shows it light), and
 `logos/app-icon-48.png` is its light look for browsers that can't read an SVG icon.

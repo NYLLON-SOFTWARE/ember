@@ -8,9 +8,11 @@ import {
   SIGN_IN_LIMITED,
   USERNAME_REFUSED,
   USERNAME_TAKEN,
+  WEBSITE_REFUSED,
   type Directory,
   type DirectoryUser,
   type NewWorkspace,
+  type PersonAnswer,
   type Profile,
   type ProfileAnswer,
   type UserId,
@@ -127,9 +129,9 @@ describe("Edit your profile", () => {
     const response = await api("/api/users/me/profile", { headers: as(administrator) });
     expect(response.status).toBe(200);
     expect(response.headers.get("Cache-Control")).toBe("no-store");
-    const profile = { name: "Ada Lovelace", username: null, emailAddress: "ada@example.com", bio: null, ...(await initialsOf(administrator)), password: true, membershipNeeded: false, memberful: null, sso: null, assistant: null, apps: [], outsideAi: null };
+    const profile = { name: "Ada Lovelace", username: null, emailAddress: "ada@example.com", bio: null, website: null, ...(await initialsOf(administrator)), password: true, membershipNeeded: false, memberful: null, sso: null, assistant: null, apps: [], outsideAi: null };
     expect(await response.json()).toEqual({ profile, transferId: expect.any(String) } satisfies ProfileAnswer);
-    expect(await profileOf(grace)).toEqual({ name: "Grace Hopper", username: null, emailAddress: null, bio: "Rear admiral", ...(await initialsOf(grace)), password: false, membershipNeeded: true, memberful: null, sso: null, assistant: null, apps: [], outsideAi: null } satisfies Profile);
+    expect(await profileOf(grace)).toEqual({ name: "Grace Hopper", username: null, emailAddress: null, bio: "Rear admiral", website: null, ...(await initialsOf(grace)), password: false, membershipNeeded: true, memberful: null, sso: null, assistant: null, apps: [], outsideAi: null } satisfies Profile);
   });
 
   it("saves your name, email address and bio, answering your profile as it is then", async () => {
@@ -139,7 +141,7 @@ describe("Edit your profile", () => {
 
     const response = await save(grace, changed);
     expect(response.status).toBe(200);
-    const profile: Profile = { ...changed, username: null, ...(await initialsOf(grace)), password: false, membershipNeeded: true, memberful: null, sso: null, assistant: null, apps: [], outsideAi: null };
+    const profile: Profile = { ...changed, username: null, website: null, ...(await initialsOf(grace)), password: false, membershipNeeded: true, memberful: null, sso: null, assistant: null, apps: [], outsideAi: null };
     expect(await response.json()).toEqual({ profile, transferId: expect.any(String) } satisfies ProfileAnswer);
     expect(await profileOf(grace)).toEqual(profile);
     expect(await (await me(grace)).json()).toEqual({ user: { id: grace.user.id, name: "Grace Brewster Hopper", administrator: false } });
@@ -154,14 +156,14 @@ describe("Edit your profile", () => {
     for (const body of [{}, { name: "Grace Hopper" }, { bio: "Rear admiral", password: "" }]) {
       const response = await save(grace, body);
       expect(response.status, JSON.stringify(body)).toBe(200);
-      expect(await response.json()).toEqual({ profile: { name: "Grace Hopper", username: null, emailAddress: null, bio: "Rear admiral", ...initials, password: false, membershipNeeded: true, memberful: null, sso: null, assistant: null, apps: [], outsideAi: null }, transferId: expect.any(String) });
+      expect(await response.json()).toEqual({ profile: { name: "Grace Hopper", username: null, emailAddress: null, bio: "Rear admiral", website: null, ...initials, password: false, membershipNeeded: true, memberful: null, sso: null, assistant: null, apps: [], outsideAi: null }, transferId: expect.any(String) });
       expect((await stored(grace.user.id)).updated_at).toBe(LONG_AGO);
     }
 
     const answer = await (await save(grace, { bio: "Admiral" })).json();
     expect((await stored(grace.user.id)).updated_at > LONG_AGO).toBe(true);
     // The avatar's address changes with it, as it's versioned by when they last changed.
-    expect(answer).toEqual({ profile: { name: "Grace Hopper", username: null, emailAddress: null, bio: "Admiral", ...(await initialsOf(grace)), password: false, membershipNeeded: true, memberful: null, sso: null, assistant: null, apps: [], outsideAi: null }, transferId: expect.any(String) });
+    expect(answer).toEqual({ profile: { name: "Grace Hopper", username: null, emailAddress: null, bio: "Admiral", website: null, ...(await initialsOf(grace)), password: false, membershipNeeded: true, memberful: null, sso: null, assistant: null, apps: [], outsideAi: null }, transferId: expect.any(String) });
     expect((await initialsOf(grace)).avatarUrl).not.toBe(initials.avatarUrl);
   });
 
@@ -506,5 +508,48 @@ describe("Usernames", () => {
     // Your own is yours to keep as you change the rest.
     expect((await save(administrator, { username: "ada", bio: "Countess" })).status).toBe(200);
     expect(await stored(administrator.user.id)).toMatchObject({ bio: "Countess" });
+  });
+});
+
+describe("Websites", () => {
+  it("saves yours with https:// before one typed without, which the directory and your page list and everyone's workspace sockets hear of", async () => {
+    const administrator = await setUp();
+    const grace = await signIn("Grace Hopper");
+    const workspace = await openWorkspaceSocket(administrator);
+
+    const response = await save(grace, { website: " grace.example/navy " });
+    expect(response.status, await response.clone().text()).toBe(200);
+    expect(((await response.json()) as ProfileAnswer).profile.website).toBe("https://grace.example/navy");
+    expect(await profileOf(grace)).toMatchObject({ name: "Grace Hopper", website: "https://grace.example/navy" });
+    const listing = await listed(administrator, grace.user.id);
+    expect(listing).toMatchObject({ name: "Grace Hopper", website: "https://grace.example/navy" });
+    expect(await workspace.next()).toEqual({ type: "user.updated", user: listing });
+    const page = (await (await api(`/api/users/${grace.user.id}`, { headers: as(administrator) })).json()) as PersonAnswer;
+    expect(page.person).toMatchObject({ website: "https://grace.example/navy" });
+  });
+
+  it("leaves it out of the directory for someone without one, and takes yours away when it's blank", async () => {
+    const administrator = await setUp();
+    expect(await profileOf(administrator)).toMatchObject({ website: null });
+    expect(await listed(administrator, administrator.user.id)).not.toHaveProperty("website");
+    expect((await save(administrator, { website: "ada.example" })).status).toBe(200);
+
+    const response = await save(administrator, { website: " " });
+    expect(((await response.json()) as ProfileAnswer).profile.website).toBeNull();
+    expect(await listed(administrator, administrator.user.id)).not.toHaveProperty("website");
+    expect(await workspaceSql("SELECT website FROM users WHERE id = ?", administrator.user.id)).toEqual([{ website: null }]);
+  });
+
+  it.each([
+    ["a script", "javascript:alert(1)"],
+    ["an address at a device's IP address", "http://10.0.0.1/admin"],
+    ["an address that signs in somewhere", "https://grace:secret@grace.example"],
+  ])("refuses %s, saving nothing", async (_, website) => {
+    const grace = await signIn("Grace Hopper");
+    const response = await save(grace, { name: "Amazing Grace", website });
+    expect(response.status).toBe(422);
+    expect(await response.json()).toEqual({ error: WEBSITE_REFUSED });
+    expect((await stored(grace.user.id)).name).toBe("Grace Hopper");
+    expect(await workspaceSql("SELECT website FROM users WHERE id = ?", grace.user.id)).toEqual([{ website: null }]);
   });
 });

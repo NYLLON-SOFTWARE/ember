@@ -29,6 +29,14 @@ export function opensShortcuts(event: KeyboardEvent): boolean {
 }
 
 /**
+ * Cmd+Shift+T on a Mac, iPad or iPhone, or Ctrl+Shift+T elsewhere, which opens Threads, as Slack's does.
+ */
+export function opensThreads(event: KeyboardEvent): boolean {
+  if (event.code !== "KeyT" && event.key.toLowerCase() !== "t") return false;
+  return event.shiftKey && !event.altKey && !event.isComposing && commandHeld(event);
+}
+
+/**
  * Cmd+Option+Shift+H on a Mac, iPad or iPhone, or Ctrl+Alt+Shift+H elsewhere, which starts or joins the
  * huddle of the room shown, or leaves the one the tab is in. Slack's app takes the keys without Option or
  * Alt, which browsers keep for their home page or their history. Option changes the letter a Mac's key
@@ -67,6 +75,10 @@ export interface Shortcut {
   keys: string[];
   aria: string;
 }
+
+/** The keys `opensThreads` takes on this keyboard. */
+export const threadsShortcut = (apple = appleKeyboard()): Shortcut =>
+  apple ? { keys: ["⌘", "⇧", "T"], aria: "Meta+Shift+T" } : { keys: ["Ctrl", "Shift", "T"], aria: "Control+Shift+T" };
 
 /** The keys `uploadsFiles` takes on this keyboard. */
 export const uploadShortcut = (apple = appleKeyboard()): Shortcut => (apple ? { keys: ["⌘", "O"], aria: "Meta+O" } : { keys: ["Ctrl", "O"], aria: "Control+O" });
@@ -211,6 +223,7 @@ export const SHORTCUTS: { group: string; rows: ShortcutRow[] }[] = [
       { action: "Go back", keys: (apple) => backShortcut(apple).keys },
       { action: "Go forward", keys: (apple) => forwardShortcut(apple).keys },
       { action: "Search", keys: (apple) => [command(apple), "F"] },
+      { action: "Open Threads", keys: (apple) => threadsShortcut(apple).keys },
       { action: "Move a starred room up or down", keys: (apple) => [option(apple), "↑ ↓"] },
       { action: "Show keyboard shortcuts", keys: (apple) => [command(apple), "/"] },
     ],

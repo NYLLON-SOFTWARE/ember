@@ -874,9 +874,12 @@ test.describe("Buttons under the text", () => {
     await ada.composer().pressSequentially("Two snippets");
     await ada.composer().press("Enter");
     await expect(grace.message("Two snippets")).toBeVisible();
+    // Each snippet's text shows above its card once it has loaded, moving the card, so a link clicked
+    // before then can move out from under the pointer.
+    await expect(grace.message("deploy.sh")).toContainText("echo deployed");
+    await expect(grace.message("Untitled.txt")).toContainText("SELECT 1;");
     const [download] = await Promise.all([grace.page.waitForEvent("download"), grace.message("deploy.sh").getByRole("link", { name: "Download deploy.sh" }).click()]);
     expect(await readFile(await download.path(), "utf8")).toBe("#!/bin/sh\necho deployed");
-    await expect(grace.message("Untitled.txt")).toBeVisible();
   });
 
   test("picks from every emoji, by search too, from Ember itself, writing it where the cursor is", async ({ members }) => {

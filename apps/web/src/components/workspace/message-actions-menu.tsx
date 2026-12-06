@@ -1,4 +1,5 @@
 import {
+  useCallback,
   useContext,
   useEffect,
   useEffectEvent,
@@ -7,6 +8,7 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  useSyncExternalStore,
   type ComponentProps,
   type MouseEvent,
   type ReactElement,
@@ -15,7 +17,7 @@ import {
 } from "react";
 import { QUICK_REACTION_COUNT, REACTIONS, type Message, type StoredFile } from "@ember/protocol";
 import type { DisplayNode } from "@ember/richtext/dom";
-import { ChatPlusIn, Copy, Download, Edit, Emoji, Mail, MessageText, MoreHoriz, QuoteMessage, ShareAndroid, Trash, TriangleFlag, UserXmark } from "@/components/icons/iconoir";
+import { Bell, BellOff, ChatPlusIn, Copy, Download, Edit, Emoji, Mail, MessageText, MoreHoriz, QuoteMessage, ShareAndroid, Trash, TriangleFlag, UserXmark } from "@/components/icons/iconoir";
 import { PageLink } from "@/components/page-link";
 import { ShareButton } from "@/components/share-button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -23,6 +25,7 @@ import { mentionedPerson, PeopleContext, useNameOf } from "@/hooks/use-directory
 import { useMediaQuery } from "@/hooks/use-media-query";
 import { RoomsContext } from "@/hooks/use-rooms";
 import { permalinkOf } from "@/hooks/use-route";
+import { ThreadFollowContext, threadFollowLabel } from "@/hooks/use-thread-follows";
 import { copyWithSuccess } from "@/lib/clipboard";
 import { replyQuote } from "@/lib/messages";
 import { canShare } from "@/lib/share";
@@ -111,14 +114,36 @@ export interface MessageActionsHandle {
  * its color.
  *
  * With a mouse, Message options then opens More actions under the bar, as Slack's does: Quote, Copy text,
- * Copy link, Mark unread on a message in the room, Block or Unblock its author and Report message on
- * someone else's message, and on messages you can change, Edit message and Delete message.
+ * Copy link, Mark unread on a message in the room, Get notified about new replies / Turn off notifications
+ * for replies on top-level messages, Block or Unblock its author and Report message on someone else's
+ * message, and on messages you can change, Edit message and Delete message.
  */
 export function MessageActionsMenu({ message, nodes, row, threaded, editable, threadPath, onReact, onQuote, onEdit, onDelete, onNewBoost, block, onReport, onMarkUnread, ref }: Props) {
   const [open, setOpen] = useState(false);
   const [trayOpen, setTrayOpen] = useState(false);
   const [actionsOpen, setActionsOpen] = useState(false);
   const [rendered, setRendered] = useState(false);
+  const threadFollows = useContext(ThreadFollowContext);
+  const canFollow = threadFollows !== null && message.parentId === undefined && !message.deleted;
+  const subscribeFollow = useCallback(
+    (onChange: () => void) => (actionsOpen && canFollow && threadFollows.subscribe ? threadFollows.subscribe(onChange) : () => {}),
+    [actionsOpen, canFollow, threadFollows],
+  );
+  const following = useSyncExternalStore(
+    subscribeFollow,
+    () => (canFollow && threadFollows ? threadFollows.isFollowing(message) : false),
+  );
+  // Until the thread's state has loaded, the toggle waits, as its label may be the default's.
+  const followKnown = useSyncExternalStore(subscribeFollow, () => !canFollow || !threadFollows?.isKnown || threadFollows.isKnown(message));
+  const threadFollow = canFollow
+    ? {
+        following,
+        known: followKnown,
+        onChange: () => {
+          void threadFollows.setFollowing(message.id, !following);
+        },
+      }
+    : undefined;
   // Whether hovering opened the bar, which leaving then closes, unless Message options pinned it.
   const hoverOpened = useRef(false);
   const leaveTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
@@ -141,6 +166,10 @@ export function MessageActionsMenu({ message, nodes, row, threaded, editable, th
   // What Copy text copies: the message's plain text, which holds a bot's cards' too. A file message has none
   // but its file's name, and a huddle's message and a join line none that they show.
   const text = message.attachment || message.huddle || message.joined ? null : message.plainText;
+
+  useEffect(() => {
+    if (actionsOpen && canFollow) threadFollows.ensureLoaded?.(message);
+  }, [actionsOpen, canFollow, threadFollows, message]);
 
   const show = (byHovering: boolean) => {
     hoverOpened.current = byHovering;
@@ -194,6 +223,11 @@ export function MessageActionsMenu({ message, nodes, row, threaded, editable, th
   const report = () => {
     close();
     onReport?.();
+  };
+  const toggleFollow = () => {
+    close();
+    threadFollow?.onChange();
+    trigger.current?.focus({ preventScroll: true });
   };
 
   // Mark unread closes the bar too, as the room's mark is the answer.
@@ -546,6 +580,12 @@ export function MessageActionsMenu({ message, nodes, row, threaded, editable, th
               <button type="button" className={ITEM} onClick={markUnread}>
                 <Mail />
                 Mark unread
+              </button>
+            )}
+            {threadFollow && (
+              <button type="button" className={cn(ITEM, "disabled:cursor-default disabled:opacity-50 disabled:hover:bg-transparent")} disabled={!threadFollow.known} onClick={toggleFollow}>
+                {threadFollow.following ? <BellOff /> : <Bell />}
+                {threadFollowLabel(threadFollow.following)}
               </button>
             )}
             {(block || onReport) && <hr className="my-1 border-message-border" />}

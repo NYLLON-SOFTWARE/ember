@@ -464,6 +464,32 @@ describe("A huddle's message in its room", () => {
     expect(failures()).toBe(1);
   });
 
+  it("has whoever opened its thread before it could be written viewing the thread once it is, so they read its replies there", async () => {
+    const { ada } = await huddlesOn();
+    const linus = await signIn("Linus");
+    const room = await freshRoom("standup");
+    const watching = await connect(room, linus);
+    const failures = countFailures();
+    vi.spyOn(MessageStore.prototype, "createHuddle").mockRejectedValueOnce(unreachable());
+
+    const adas = await joinHuddle(room, ada);
+    const messageId = (await adas.next("huddle.welcome")).messageId!;
+    // Ada's tab shows the huddle's thread beside the people in it, before the room has its message.
+    const thread = await connect(room, ada, { visible: true, apart: true });
+    thread.send({ type: "thread.open", parentId: messageId });
+    expect(await thread.next("thread.opened")).toMatchObject({ parentId: messageId, parent: null });
+    await ring(room);
+    expect((await watching.next("message.created")).message.id).toBe(messageId);
+
+    watching.send({ type: "message.create", clientMessageId: crypto.randomUUID(), body: "<p>Notes from today</p>", parentId: messageId, alsoSend: false });
+    expect((await watching.next("message.created")).message).toMatchObject({ parentId: messageId, plainText: "Notes from today" });
+    await vi.waitFor(async () => expect(await roomSql(room, "SELECT seq FROM room_events WHERE room_id = ?", room)).toEqual([]), { timeout: 5_000 });
+    expect(await workspaceSql("SELECT unread_count FROM thread_follows WHERE user_id = ? AND room_id = ? AND thread_id = ?", ada.user.id, room, messageId)).toEqual([
+      { unread_count: 0 },
+    ]);
+    expect(failures()).toBe(1);
+  });
+
   it("tells the room of a message whose write failed and was saved all the same, and writes no second one", async () => {
     const { ada } = await huddlesOn();
     const linus = await signIn("Linus");

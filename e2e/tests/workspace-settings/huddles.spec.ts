@@ -1628,6 +1628,56 @@ test.describe("A huddle", () => {
     await context.close();
   });
 
+  test("someone starts a huddle with a person from their card, in the direct message with them, from its preview over the page they're on", async ({ page, browser, baseURL, request }) => {
+    const administrator = await administratorSession(request);
+    const headers = { Cookie: cookieHeader(administrator), ...SAME_ORIGIN };
+    const room = await roomOfItsOwn(request);
+    const saved = await request.put("/api/account/huddles", { data: SFU_APP, headers });
+    expect(saved.status(), await saved.text()).toBe(200);
+
+    // Grace, who joins Ember with the join link, says hello in the room.
+    const { user: her, context } = await newcomer(browser, baseURL, request, "Grace");
+    const graces = await context.newPage();
+    await useOwnAddress(graces);
+    await graces.goto(`/rooms/${room.id}`);
+    const composer = editorField(graces, "Write a message");
+    await composer.fill("Hello from Grace");
+    await composer.press("Enter");
+    await expect(graces.getByRole("article").filter({ hasText: "Hello from Grace" })).not.toHaveAttribute("aria-busy");
+
+    // Ada rests the mouse on her name there, and picks Start huddle from her card's Huddle, which shows
+    // the preview of the huddle in their direct message over the room.
+    await useOwnAddress(page);
+    await page.goto(`/rooms/${room.id}`);
+    await signInAsAdministrator(page);
+    const hello = page.getByRole("article").filter({ hasText: "Hello from Grace" });
+    await hello.getByRole("heading", { level: 3 }).getByRole("link", { name: her.name, exact: true }).hover();
+    const card = page.getByRole("dialog", { name: her.name, exact: true });
+    await card.getByRole("button", { name: `Huddle with ${her.name}` }).click();
+    await page.getByRole("menuitem", { name: "Start huddle" }).click();
+    await expect(card).toHaveCount(0);
+    const starting = page.getByRole("dialog", { name: `Start a huddle with ${her.name}` });
+    await expect(starting).toContainText("Grace is invited once it starts.");
+    await expect(page).toHaveURL(`${baseURL}/rooms/${room.id}`);
+    await starting.getByRole("button", { name: "Start Huddle" }).click();
+    const huddle = directHuddle(page, her.name);
+    await expect(huddle).toContainText("1 person");
+    await expect(invitationFrom(graces, administrator.user.name)).toBeVisible();
+
+    // She minimizes it to its bar, which shows the room again, where her card's Huddle leaves it now, as
+    // the direct message's headphones would.
+    await huddle.getByRole("button", { name: "Minimize huddle" }).filter({ visible: true }).click();
+    const bar = page.getByRole("region", { name: `Huddle with ${her.name}` }).and(page.locator(":not(#huddle)"));
+    await expect(bar).toContainText("Just you in the huddle");
+    await hello.getByRole("heading", { level: 3 }).getByRole("link", { name: her.name, exact: true }).hover();
+    await card.getByRole("button", { name: `Huddle with ${her.name}` }).click();
+    await page.getByRole("menuitem", { name: "Leave huddle" }).click();
+    await expect(bar).toHaveCount(0);
+    await expect(card).toHaveCount(0);
+    await expect.poll(sessionsLeftOpen).toEqual([]);
+    await context.close();
+  });
+
   test("someone in a room's huddle invites others of the room from Invite people, which rings those who keep its notifications on, to decline or join by, and lists whoever isn't in the huddle yet", async ({ page, browser, baseURL, request }) => {
     const administrator = await administratorSession(request);
     const headers = { Cookie: cookieHeader(administrator), ...SAME_ORIGIN };

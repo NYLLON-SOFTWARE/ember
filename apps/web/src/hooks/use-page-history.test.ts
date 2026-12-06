@@ -28,6 +28,7 @@ describe("The pages History keeps", () => {
     expect(historyAddressOf({ page: "room", roomId: "r1", huddle: true }, "")).toBe("/rooms/r1");
     expect(historyAddressOf({ page: "person", userId: "u2" }, "")).toBe("/users/u2");
     expect(historyAddressOf({ page: "huddles" }, "")).toBe("/huddles");
+    expect(historyAddressOf({ page: "threads" }, "")).toBe("/threads");
     expect(historyAddressOf({ page: "search" }, "?q=++release++notes&sort=oldest&cursor=40")).toBe("/searches?q=release+notes");
     expect(historyAddressOf({ page: "search" }, "?q=&in=r1")).toBe("/searches?q=&in=r1");
   });

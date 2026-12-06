@@ -3,6 +3,7 @@ import path from "node:path";
 import { pageAddress } from "./app-pages.ts";
 import { contextMenuOf } from "./context-menu.ts";
 import { destinationOf, mayBeMoving, mayBeSigningIn, onwardPassageOf, passageOf } from "./navigation.ts";
+import { SERVER_BAR, serverBarOf } from "./server-bar.ts";
 import { OPEN } from "./site-bridge.ts";
 import { checkSite, signsInAt } from "./site-check.ts";
 import { fetchFollowing, redirectOf } from "./site-fetch.ts";
@@ -249,6 +250,12 @@ export class SiteWindows {
     });
     contents.on("did-navigate", (_event, url) => {
       if (URL.parse(url)?.origin === address()) passingThrough = null;
+    });
+    // The server bar on the site's signed-out pages, as each page is ready and as it moves within itself.
+    const showServerBar = (url: string) => contents.send(SERVER_BAR, serverBarOf(url, address()));
+    contents.on("dom-ready", () => showServerBar(contents.getURL()));
+    contents.on("did-navigate-in-page", (_event, url, isMainFrame) => {
+      if (isMainFrame) showServerBar(url);
     });
     contents.setWindowOpenHandler(({ url }) => {
       const destination = destinationOf(url, address());

@@ -83,10 +83,10 @@ Objects, D1 or speed call for something else.
   through (`huddles`, the app's secret sealed) and those of the Memberful site whose members sign in
   (`memberful_keys`, its custom app's secret and API key and its webhook's secret sealed together).
   The words and phrases Blocked words keeps out are one more (`blocked_words`), saved without
-  touching `updated_at`, since no page shows them: the Workspace checks names, bios and rooms' names
-  against them, and each room keeps them in memory to check its messages and files' names against,
-  asking again once a message it saves comes back from the Workspace with another version of them, or
-  once they're a minute old.
+  touching `updated_at`, since no page shows them: the Workspace checks names, bios, websites and
+  rooms' names against them, and each room keeps them in memory to check its messages and files'
+  names against, asking again once a message it saves comes back from the Workspace with another
+  version of them, or once they're a minute old.
 - **Unread marks are a column of the membership.** `memberships.unread_at` is when a room was marked
   unread for someone, null while it isn't, and one `UPDATE` marks every member a message should. We
   skip Campfire's `connections` and `connected_at` columns: each room's object knows from its
@@ -324,6 +324,11 @@ Objects, D1 or speed call for something else.
   after every character a username can have). The @ prompt finds the active people whose names
   contain what's typed, or whose usernames start with it, in the scan it makes anyway, since no
   index serves the middle of a name.
+- **A website is a column of the person.** `users.website` (workspace migration 0096) keeps the
+  address someone gives on their profile, or null while they have none, which the people directory
+  lists, so that their card and page link it. The Worker keeps only an http or https address at a
+  domain, not an IP address, with https:// before one typed without, and the domain of a look-alike
+  in the ASCII form browsers give it.
 - **Sessions are kept in memory.** Campfire looks up each request's session in its database. Ours
   live in the Workspace, which every request and socket upgrade calls, and on D1 the lookup would
   add a round trip to each. So the Workspace keeps the 10,000 sessions used most recently
@@ -398,10 +403,10 @@ Objects, D1 or speed call for something else.
   already on its way, queues a purge in every room they could have written in, as a ban does, takes
   them out of every shared room, forgets their stars, recent searches, push subscriptions, sign-ins
   and connected apps, queues deleting their photo, and empties their row: named "Deleted person",
-  with no email address, password, bio or photo, deactivated, and `users.deleted_at` (workspace
-  migration 0068) saying why, which no ban or lifted ban can change. The row stays, since what's
-  left in rooms keeps their id, such as a thread's first message, kept for its replies. Their purge
-  deletes all their messages, 100 at a time, then their boosts on others' messages, through
+  with no email address, password, bio, website or photo, deactivated, and `users.deleted_at`
+  (workspace migration 0068) saying why, which no ban or lifted ban can change. The row stays, since
+  what's left in rooms keeps their id, such as a thread's first message, kept for its replies. Their
+  purge deletes all their messages, 100 at a time, then their boosts on others' messages, through
   `index_boosts_on_room_id_and_booster_id` (room migration 0069), then renames them on what's left
   in one `UPDATE` through the index by creator.
 - **Granting rooms is one statement.** Campfire's `grant_to` binds the ids of everyone a room takes
@@ -902,7 +907,10 @@ Objects, D1 or speed call for something else.
   through a partial index on `(parent_id, id)`, which holds only replies, and so is the summary under
   a message with replies, read with the message: how many there are, when the newest came, and the
   `THREAD_FACES` people who wrote the newest, so nothing has to keep it up to date as replies come and
-  go. A message deleted while its thread has replies stays, emptied, with `deleted` set, until its
+  go. When a thread's replies change, the room logs when its newest reply came, for the Workspace to
+  trim its follows to, as the latest `created_at`, since replies sent at once can take their ids in
+  another order than their times, through a partial index on `(parent_id, created_at)` (room migration
+  0099). A message deleted while its thread has replies stays, emptied, with `deleted` set, until its
   last reply goes too. `room_events.in_room` is 0 for a reply sent only to its thread, which marks
   the room unread for nobody and isn't its latest activity, and an upload's row in `blobs` keeps the
   thread it goes to in `parent_id`, and in `also_sent` whether it goes to the room too.

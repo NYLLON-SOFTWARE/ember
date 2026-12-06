@@ -109,7 +109,7 @@ test("shows a site's notifications once however many of its windows hand them ov
   await expect(page).toHaveURL(`${fernwood.origin}/rooms/1`);
 
   // With another site added, each notification says which site it's from, and each site's are its own.
-  await app.clickMenu("Sites", "Add Site…");
+  await app.clickMenu("Servers", "Add Server…");
   const atBirchwood = await app.add(await app.electron.waitForEvent("window"), birchwood.origin);
   await notify(atBirchwood, lunch);
   await expect.poll(async () => (await shown(app)).at(-1)).toEqual({ title: "Ada in #general · Birchwood", body: "Lunch?" });
@@ -140,7 +140,7 @@ test("takes nothing from a page the site's window passes through to sign in", as
 test("counts what every site has unread on the app's icon, each site's as the most any of its pages says", async ({ app }) => {
   const [fernwood, birchwood] = [await fakeEmber("Fernwood"), await fakeEmber("Birchwood")];
   const atFernwood = await app.add(await app.electron.firstWindow(), fernwood.origin);
-  await app.clickMenu("Sites", "Add Site…");
+  await app.clickMenu("Servers", "Add Server…");
   const atBirchwood = await app.add(await app.electron.waitForEvent("window"), birchwood.origin);
   await keepBadge(app);
   const [opened] = await Promise.all([app.electron.waitForEvent("window"), atFernwood.evaluate(() => window.open("/rooms/3"))]);
@@ -208,10 +208,10 @@ test("keeps an icon in the tray on Windows and Linux, which shows the app, its m
   });
   const [fernwood, birchwood] = [await fakeEmber("Fernwood"), await fakeEmber("Birchwood")];
   await app.add(await app.electron.firstWindow(), fernwood.origin);
-  await app.clickMenu("Sites", "Add Site…");
+  await app.clickMenu("Servers", "Add Server…");
   await app.add(await app.electron.waitForEvent("window"), birchwood.origin);
   const menu = await app.electron.evaluate(() => (globalThis as unknown as Kept).tray.menu.items.map(({ label, type }) => (type === "separator" ? "—" : label)));
-  expect(menu).toEqual(["Fernwood", "Birchwood", "—", "Add Site…", "—", "Quit Ember"]);
+  expect(menu).toEqual(["Fernwood", "Birchwood", "—", "Add Server…", "—", "Quit Ember"]);
   const clickItem = (label: string) => app.electron.evaluate((_electron, label) => (globalThis as unknown as Kept).tray.menu.items.find((item) => item.label === label)?.click(), label);
 
   // Clicking the icon, once every window's closed, shows the one in front last, Birchwood's, as it was
@@ -225,6 +225,6 @@ test("keeps an icon in the tray on Windows and Linux, which shows the app, its m
   // Its menu shows a site's window, or Add Site.
   await clickItem("Fernwood");
   await expect.poll(() => app.titles("showing")).toEqual(["general · Birchwood", "general · Fernwood"]);
-  const [addSite] = await Promise.all([app.electron.waitForEvent("window"), clickItem("Add Site…")]);
-  await expect(addSite).toHaveTitle("Add a Site");
+  const [addSite] = await Promise.all([app.electron.waitForEvent("window"), clickItem("Add Server…")]);
+  await expect(addSite).toHaveTitle("Add a Server");
 });

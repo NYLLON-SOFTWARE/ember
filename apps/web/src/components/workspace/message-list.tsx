@@ -88,10 +88,10 @@ function DaySeparator({ at }: { at: string }) {
 }
 
 /**
- * The New line, over the first message that came while the room was marked unread: in the negative red,
- * with its word at the end.
+ * The New line, over the first message that came while the room or thread was marked unread: in the
+ * negative red, with its word at the end.
  */
-function NewSeparator() {
+export function NewSeparator() {
   return (
     <div
       role="separator"
@@ -101,6 +101,30 @@ function NewSeparator() {
       <span aria-hidden="true">New</span>
     </div>
   );
+}
+
+/**
+ * The message the New line goes over among `messages`, given an exact `unreadMessageId` (preferred when
+ * present in `messages`) and a fallback `unreadAt` timestamp. Returns null while older unloaded messages
+ * may precede the first unread message.
+ */
+export function firstUnreadMessage<T extends { id: string; createdAt: string; creator: { id: string } }>(
+  messages: readonly T[],
+  hasMore: boolean,
+  meId: string,
+  unreadMessageId: string | null,
+  unreadAt: string | null,
+): T | null {
+  if (unreadMessageId !== null) {
+    const exact = messages.find((message) => message.id === unreadMessageId);
+    if (exact) return exact;
+    // Older than the loaded slice: wait for earlier replies to be loaded.
+    if (hasMore && messages[0] && unreadMessageId < messages[0].id) return null;
+  }
+  if (unreadAt === null) return null;
+  const first = messages.find((message) => message.createdAt >= unreadAt && message.creator.id !== meId);
+  // A page that doesn't reach back before `unreadAt` may have older unread messages before it.
+  return !first || (hasMore && messages[0] !== undefined && messages[0].createdAt >= unreadAt) ? null : first;
 }
 
 interface Props {
@@ -133,8 +157,8 @@ interface Props {
   /** The message whose thread is open beside the room. */
   openThread?: string;
   /**
-   * When the room was marked unread as of, as it was opened: the first message from someone else that came
-   * since gets the New line, unless the messages loaded may not reach back to it.
+   * When the room or thread was marked unread as of, as it was opened: the first message from someone else
+   * that came since gets the New line, unless the messages loaded may not reach back to it.
    */
   newSince?: string | null;
   /**
@@ -142,6 +166,8 @@ interface Props {
    * may be their own, as Mark unread from it in this view does too.
    */
   newFrom?: string | null;
+  /** Exact id of the first unread message when known (e.g. from `thread.opened`), taking precedence over `newSince`. */
+  newMessageId?: string | null;
   /** Who joined the workspace, and when, for a DM started as they did, which opens with their having joined. */
   joined?: { user: User; at: string } | null;
 }
@@ -169,6 +195,7 @@ export function MessageList({
   openThread,
   newSince = null,
   newFrom = null,
+  newMessageId = null,
   joined = null,
 }: Props) {
   const scroller = useRef<HTMLDivElement>(null);
@@ -196,15 +223,10 @@ export function MessageList({
   // Mark unread names the message, here or before the room was opened, whose line is drawn even when it's your
   // own and even when older messages aren't loaded. Otherwise the line is the first message someone else wrote
   // since the room was marked unread: since the message Mark unread here named was sent, once it's deleted, or
-  // else since the mark the room was opened with.
-  const unreadFrom = state.unreadFrom ?? newFrom;
-  const explicit = unreadFrom ? items.findIndex(({ message, ephemeral }) => !ephemeral && message.id === unreadFrom) : -1;
+  // else since the mark the room was opened with. A thread's opening names its first unread reply instead.
+  const unreadFrom = state.unreadFrom ?? newFrom ?? newMessageId;
   const since = (state.unreadFrom !== undefined && state.unreadSince) || newSince;
-  const firstNew =
-    explicit !== -1 ? explicit : since === null ? -1 : items.findIndex(({ message, ephemeral }) => !ephemeral && message.createdAt >= since && message.creator.id !== me.id);
-  // A page that doesn't reach back before `since` may have older new messages before it that aren't loaded yet,
-  // whoever wrote its first one. A message Mark unread named is loaded, so its line is drawn anyway.
-  const newLineAt = firstNew === -1 || (explicit === -1 && state.hasMore && state.messages[0]!.createdAt >= since!) ? null : items[firstNew]!.message;
+  const newLineAt = firstUnreadMessage(state.messages, state.hasMore, me.id, unreadFrom, since);
 
   const nearEnd = (el: HTMLElement) => !state.hasNewer && el.scrollHeight - el.scrollTop - el.clientHeight <= AT_END_PX;
 

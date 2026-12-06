@@ -175,9 +175,9 @@ The desktop app (`apps/desktop`) isn't part of Ember's releases. It has a versio
 the Label workflow (`.github/workflows/label.yml`) labels a pull request that changes it alone
 `desktop`, which keeps it out of Ember's release notes: label one that changes it and a guide about
 it by hand. Its Mac app, signed and notarized, is published only to Ember's downloads, NYLLON LLC's R2
-bucket, when the Desktop workflow is run to publish it, and updates itself from there
-([Publishing the Mac app](../apps/desktop/README.md#publishing-the-mac-app)). Windows' and Linux's
-aren't signed yet, so nothing offers a download of them, and their only builds are the Desktop
+bucket, when the Desktop workflow is run to publish it and the run is approved, and updates itself
+from there ([Publishing the Mac app](../apps/desktop/README.md#publishing-the-mac-app)). Windows' and
+Linux's aren't signed yet, so nothing offers a download of them, and their only builds are the Desktop
 workflow's, kept a week to try. It's never released on this repository's Releases page, nor are its
 builds attached to one of Ember's: General settings takes the latest release there for Ember's, and
 GitHub makes a newly published release the latest. Its tags, once it has releases,

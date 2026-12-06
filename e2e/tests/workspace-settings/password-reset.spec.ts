@@ -2,7 +2,7 @@ import { PASSWORD_RESET_CODE_WRONG, type AccountChanges, type WorkspaceSettings 
 import type { APIRequestContext, Browser, Page } from "@playwright/test";
 import { expect, test } from "../../fixtures";
 import { administratorSession, cookieHeader, newAddress, SAME_ORIGIN, sentFrom, useOwnAddress } from "../../fixtures";
-import { forgetResendKey, giveResendKey, startFakeResend, type FakeResend } from "./fake-resend";
+import { forgetResendKey, giveResendKey, startFakeResend, type FakeResend, type SentEmail } from "./fake-resend";
 
 // Resetting a forgotten password with a code Ember emails, on the second test server, which sends email
 // with the Resend API the email specs fake once it's given the key that API takes. Each test leaves the
@@ -48,6 +48,9 @@ async function signedOut(browser: Browser, baseURL: string): Promise<Page> {
   return page;
 }
 
+/** The code in an email, formatted in two groups of four digits. */
+const codeIn = (email: SentEmail) => /^\s*([0-9]{4}) ([0-9]{4})\s*$/m.exec(email.text)!.slice(1).join("");
+
 /** Asks for a code on the page `page` shows, for the address its field holds, answering the code Ember emailed. */
 async function askForCode(page: Page, emailAddress: string): Promise<string> {
   const sent = resend.sent.length;
@@ -56,7 +59,7 @@ async function askForCode(page: Page, emailAddress: string): Promise<string> {
   await expect.poll(() => resend.sent.length).toBe(sent + 1);
   const email = resend.sent.at(-1)!;
   expect(email).toEqual(expect.objectContaining({ from: await sentFrom(page.request, FROM), to: [emailAddress], subject: expect.stringMatching(/^Reset your password at /) as unknown }));
-  return /Your code: ([0-9]{8})/.exec(email.text)![1]!;
+  return codeIn(email);
 }
 
 /** Signs in through the API with `emailAddress` and `password`, answering the status. */

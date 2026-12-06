@@ -20,6 +20,7 @@ import { digits } from "./ids";
 import { memberfulFor } from "./memberful";
 import { memberfulApiOf } from "./memberful-api";
 import { formAnswer } from "./pages";
+import { urlOf } from "./request-url";
 import { passedTurnstile, turnstileKeysFor } from "./turnstile";
 import { workspace, type NewResetCode } from "./workspace";
 
@@ -77,7 +78,14 @@ export async function askForMemberfulCode(request: Request, env: Env): Promise<R
   }
   // Turnstile's check stops the scripts the network's limit guards against, so it holds only without its keys.
   const code = await newMemberfulCode(env);
-  const outcome = await workspace(env).askForMemberfulCode(client.ip ?? "unknown", asked.emailAddress.trim(), code, await memberfulApiFor(env), turnstile === null);
+  const outcome = await workspace(env).askForMemberfulCode(
+    client.ip ?? "unknown",
+    asked.emailAddress.trim(),
+    code,
+    await memberfulApiFor(env),
+    turnstile === null,
+    urlOf(request).origin,
+  );
   if (outcome === "unsendable") return formAnswer({ error: CANT_EMAIL_CODES }, 503);
   if (outcome === "off") return formAnswer({ error: MEMBERFUL_CODES_OFF }, 403);
   if (outcome === "limited") return formAnswer({ error: PASSWORD_RESETS_LIMITED }, 429);
