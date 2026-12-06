@@ -312,6 +312,19 @@ afterEach(async () => {
 });
 
 describe("createNodeServer", () => {
+  it("keeps first-run setup closed without an installer credential on loopback", async () => {
+    const server = trackServer(await createNodeServer({ port: 0 }));
+    const bootstrap = await fetch(`${server.url}/api/bootstrap`);
+    expect(await bootstrap.json()).toMatchObject({ setup: "pending", setupAccess: "closed" });
+
+    for (const endpoint of ["/api/first_run/check", "/api/first_run"]) {
+      const res = await fetch(`${server.url}${endpoint}`, { method: "POST" });
+      expect(res.status).toBe(403);
+      expect(res.headers.get("Set-Cookie")).toBeNull();
+      await res.json();
+    }
+  });
+
   it("binds ephemeral port 0, serves HTTP routes, preserves multi-Set-Cookie, blocks // host hijack, and supports IPv6", async () => {
     const server = trackServer(
       await createNodeServer({
@@ -1795,6 +1808,8 @@ describe("cli", () => {
           SEARCH_DB_URL: pathToFileURL(path.join(dir, "search.db")).href,
           SESSION_SECRET: "cli-test-secret",
           DISABLE_SSL: "1",
+          EMBER_SETUP_TOKEN: "",
+          EMBER_SETUP_PASSWORD: "",
         },
         stdio: ["ignore", "pipe", "pipe"],
       },
@@ -1834,6 +1849,14 @@ describe("cli", () => {
       const res = await fetch(`${listeningUrl}/up.json`);
       expect(res.status).toBe(200);
       expect(await res.json()).toMatchObject({ status: "up" });
+
+      const bootstrap = await fetch(`${listeningUrl}/api/bootstrap`);
+      expect(await bootstrap.json()).toMatchObject({
+        setup: "pending",
+        setupAccess: "closed",
+        host: { secretsLocation: "in the Node server's environment" },
+      });
+      expect(stdout).not.toContain("#token=");
 
       const exitCode = await new Promise<number | null>((resolve, reject) => {
         const timer = setTimeout(() => {

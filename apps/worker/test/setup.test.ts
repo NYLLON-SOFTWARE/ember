@@ -321,16 +321,17 @@ describe("Installer-protected setup link", () => {
     await nothingCreated();
   });
 
-  it("is open over loopback without either, where `wrangler dev` serves, and still asks for them there with one", async () => {
+  it("allows credential-free loopback setup in Worker development and requires a credential on Node", async () => {
     const local = "http://localhost:8787";
-    expect(await setupAccessAt(local, undefined)).toBe("open");
+    const open = (env as unknown as Env).REQUIRE_SETUP_CREDENTIAL !== true;
+    expect(await setupAccessAt(local, undefined)).toBe(open ? "open" : "closed");
     expect(await setupAccessAt(local, SETUP_TOKEN)).toBe("link");
     expect(await setupAccessAt(local, undefined, SETUP_PASSWORD)).toBe("password");
     expect((await firstRunAt(`${local}/api/first_run`, { secret: SETUP_TOKEN })).status).toBe(403);
     expect((await firstRunAt(`${local}/api/first_run`, { secret: undefined, password: SETUP_PASSWORD })).status).toBe(403);
-    const created = await firstRunAt(`${local}/api/first_run`, { secret: undefined });
-    expect(created.status).toBe(201);
-    expect(await workspaceSql("SELECT name FROM users")).toEqual([{ name: "Ada Lovelace" }]);
+    const result = await firstRunAt(`${local}/api/first_run`, { secret: undefined });
+    expect(result.status).toBe(open ? 201 : 403);
+    expect(await workspaceSql("SELECT name FROM users")).toEqual(open ? [{ name: "Ada Lovelace" }] : []);
   });
 });
 
