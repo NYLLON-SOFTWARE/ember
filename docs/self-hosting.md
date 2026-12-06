@@ -402,7 +402,7 @@ pnpm exec wrangler secret put TURNSTILE_SECRET_KEY
 ```
 
 `pnpm run deploy` uploads the two when its environment has them, as it does Memberful's keys, so the
-Preview workflow passes repository secrets of the same names through.
+Preview workflow passes the corresponding `DEPLOY_` secrets from the `preview` environment through.
 
 ### Memberful sign-in
 
@@ -451,7 +451,7 @@ pnpm exec wrangler secret put MEMBERFUL_API_KEY
 
 Or add them under the Worker's Settings, Variables and Secrets in the Cloudflare dashboard, as the type
 Secret, since a deploy takes away plain text ones. `pnpm run deploy` uploads them too when its
-environment has them, so the Preview workflow passes repository secrets of the same names through.
+environment has them, so the Preview workflow passes the corresponding `DEPLOY_` secrets from the `preview` environment through.
 
 While it's on, the sign-in page offers Member? Sign in with Memberful under its form. Someone with an
 active subscription, or the all access pass, signs in as the person their Memberful account is
@@ -569,8 +569,8 @@ Workspace settings:
 
 A deployment can give the issuer and app as the secrets `SSO_ISSUER`, `SSO_CLIENT_ID` and
 `SSO_CLIENT_SECRET` instead, which take the place of any the card set up. `pnpm run deploy` uploads
-them when its environment has them, and the Preview workflow passes repository secrets of the same
-names through.
+them when its environment has them, and the Preview workflow passes the corresponding `DEPLOY_` secrets from the `preview`
+environment through.
 
 Someone who signs in with the provider signs in as the person their account there is linked to, or
 else joins as a new member, in every open room, named as the provider names them, passing over a
@@ -711,8 +711,7 @@ the From address to edit under **Email** in Admin:
 pnpm exec wrangler secret put RESEND_API_KEY     # add --name <worker> for a Worker not named in wrangler.jsonc
 ```
 
-`pnpm run deploy` uploads it when its environment has it, so the Preview workflow passes a
-repository secret of the same name through.
+`pnpm run deploy` uploads it when its environment has it, so the Preview workflow passes `DEPLOY_RESEND_API_KEY` from the `preview` environment through.
 
 With Cloudflare Email Service, in beta since April 2026:
 
@@ -1751,17 +1750,25 @@ the TURN service when it's used with the Realtime SFU.
 ### A preview from GitHub Actions
 
 The Preview workflow (`.github/workflows/preview.yml`) deploys `main` to a Worker named
-`ember-production` on your workers.dev subdomain when run by hand from the Actions tab. It needs two
-repository secrets, and skips without them:
+`ember-production` on your workers.dev subdomain when run by hand from the Actions tab. Before deploying, open **Settings → Environments** in GitHub. Create `preview`
+and `demo`. For each, choose **Selected branches and tags** and add exactly one **Branch** rule for
+`main`. Keep the tag list empty. Require review for changes to `main`, including the code and scripts the workflows run.
 
-- `CLOUDFLARE_API_TOKEN`: a token made from the "Edit Cloudflare Workers" template.
-- `CLOUDFLARE_ACCOUNT_ID`: under Account details on the Workers & Pages overview.
+Create each environment's own `DEPLOY_CLOUDFLARE_API_TOKEN` and `DEPLOY_CLOUDFLARE_ACCOUNT_ID`.
+Use a Cloudflare token scoped to the intended account and deployment resources. Preview skips the
+deploy when either value is missing. Optional Worker secrets use the same prefix, for example
+`DEPLOY_MEMBERFUL_CLIENT_SECRET` in `preview` supplies the Worker's `MEMBERFUL_CLIENT_SECRET`.
+
+When migrating, restrict both environments first. Rotate previously shared deployment and application
+credentials at their providers, update the corresponding Worker bindings, and delete the old Actions
+repository secrets. For shared organization secrets, remove this repository from their access lists.
+Keep deployment credentials exclusively in the restricted environments, including the new names.
 
 The first deploy makes the Worker's `SESSION_SECRET` and VAPID key pair, and later ones keep them;
 they go up with the deploy, never in its logs, as the account's ID does, for Set up Ember AI to fill
 in. A public repository's Actions logs are public too, so
 the workflow prints no setup link and makes no setup token: the Worker takes its token from an
-`EMBER_SETUP_TOKEN` repository secret, if you add one (`openssl rand -hex 32`) before the first
+`DEPLOY_EMBER_SETUP_TOKEN` secret in `preview`, if you add one (`openssl rand -hex 32`) before the first
 deploy, and the run's log then says to open `<the preview>/first_run#token=<your token>` to set
 Ember up. Without the secret, the deploy check says nobody can set the preview up until you give it
 a setup password with `wrangler secret put EMBER_SETUP_PASSWORD --name ember-production`, which asks
@@ -1786,11 +1793,12 @@ run's summary and under the repository's Deployments.
 
 The Demo workflow (`.github/workflows/demo.yml`), run by hand from the Actions tab, deploys `main` to
 a Worker of its own, `ember-demo`, with its own R2 bucket, and has `pnpm seed`'s made-up team set it
-up and talk, for people to try Ember without touching the preview. It takes the same two repository
-secrets, and the bucket has to exist first: `pnpm exec wrangler r2 bucket create ember-demo`. Its
-first run takes a setup token (`openssl rand -hex 32`) and everyone's password, which the run masks
-in its log. Sign in as Maya Chen, its administrator, to find its join link in Membership, and pass that
-on to whoever's trying it. A run without them brings the demo up to `main`'s code.
+up and talk, for people to try Ember without touching the preview. Give the `demo` environment its own Cloudflare credentials as described above.
+Create its R2 bucket before the first run with `pnpm exec wrangler r2 bucket create ember-demo`.
+To populate a new demo, set `DEPLOY_EMBER_SETUP_TOKEN` (generate it with `openssl rand -hex 32`)
+and `DEPLOY_EMBER_SEED_PASSWORD` in that environment and select **Set up a new demo and populate its
+sample team** when running the workflow. Sign in as Maya Chen, its administrator, to find the join
+link in Membership. Leave the box unchecked to deploy an update to an existing demo.
 
 ### Resetting a password
 
