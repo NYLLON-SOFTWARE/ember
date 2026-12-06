@@ -123,10 +123,23 @@ touching storage.
 ### First-run setup on Node
 
 Build the web app with `pnpm --filter @ember/web build` and start the standalone server with
-`pnpm --filter @ember/node-host start`. While setup is pending, Ember prints a setup link in a
-private interactive terminal if no setup credential is configured. Open the link to create the
-workspace and choose the first administrator's password. The generated link is valid until setup
-completes or the Node process restarts.
+`pnpm --filter @ember/node-host start`. `ASSETS_DIR` gives it the build, from `apps/node-host`,
+without which no page opens. It keeps the workspace in memory, gone when it stops, unless `DB_URL`
+and `SEARCH_DB_URL` name database files in a folder that exists and `FILES_DIR` a folder for
+uploads, and it signs everyone out when it restarts unless `SESSION_SECRET` stays the same
+(`openssl rand -hex 32` makes one):
+
+```sh
+pnpm --filter @ember/web build
+mkdir -p /srv/ember
+ASSETS_DIR=../web/dist DB_URL=file:/srv/ember/ember.db SEARCH_DB_URL=file:/srv/ember/search.db \
+  FILES_DIR=/srv/ember/files SESSION_SECRET=<your secret> pnpm --filter @ember/node-host start
+```
+
+While setup is pending, Ember prints a setup link in a private interactive terminal if no setup
+credential is configured. Open the link to create the workspace and choose the first
+administrator's password. The generated link is valid until setup completes or the Node process
+restarts.
 
 For a background service, provide `EMBER_SETUP_PASSWORD` or `EMBER_SETUP_TOKEN` in the Node
 process environment. With a password, open `/first_run` and enter it. With a token of 64
