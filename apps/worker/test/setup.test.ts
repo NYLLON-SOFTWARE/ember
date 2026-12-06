@@ -366,8 +366,8 @@ describe("Setup password from the deploy form", () => {
     expect([none.status, await none.json()]).toEqual([403, { error: SETUP_PASSWORD_NEEDED }]);
     await nothingCreated();
 
-    // Open over loopback, with nothing to check.
-    expect((await firstRunAt("http://localhost:8787/api/first_run/check", { secret: undefined })).status).toBe(204);
+    const loopback = await firstRunAt("http://localhost:8787/api/first_run/check", { secret: undefined });
+    expect(loopback.status).toBe((env as unknown as Env).REQUIRE_SETUP_CREDENTIAL === true ? 403 : 204);
     // A setup link opens it as the form would.
     expect((await firstRunAt(`${origin}/api/first_run/check`, { secret: SETUP_TOKEN, token: SETUP_TOKEN })).status).toBe(204);
     expect((await firstRunAt(`${origin}/api/first_run/check`, { secret: SETUP_TOKEN, token: "0".repeat(64) })).status).toBe(403);
