@@ -4,9 +4,9 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { WebSocket as WsClient } from "ws";
-import { parseCliOptions } from "./cli.ts";
+import { parseCliOptions, printSetupInstructions } from "./cli.ts";
 import {
   DurableObject,
   WebSocketPair,
@@ -312,6 +312,19 @@ afterEach(async () => {
 });
 
 describe("createNodeServer", () => {
+  it("keeps first-run setup closed without an installer credential on loopback", async () => {
+    const server = trackServer(await createNodeServer({ port: 0 }));
+    const bootstrap = await fetch(`${server.url}/api/bootstrap`);
+    expect(await bootstrap.json()).toMatchObject({ setup: "pending", setupAccess: "closed" });
+
+    for (const endpoint of ["/api/first_run/check", "/api/first_run"]) {
+      const res = await fetch(`${server.url}${endpoint}`, { method: "POST" });
+      expect(res.status).toBe(403);
+      expect(res.headers.get("Set-Cookie")).toBeNull();
+      await res.json();
+    }
+  });
+
   it("binds ephemeral port 0, serves HTTP routes, preserves multi-Set-Cookie, blocks // host hijack, and supports IPv6", async () => {
     const server = trackServer(
       await createNodeServer({
@@ -1780,6 +1793,50 @@ describe("cli", () => {
     expect(() => parseCliOptions({ STORAGE_BACKEND: "postgres" })).toThrow(/STORAGE_BACKEND/i);
   });
 
+  it("prints a setup link that sets Ember up once, and nothing after, leaving where Ember is deployed as it was", async () => {
+    const token = "0123456789abcdef".repeat(4);
+    const server = trackServer(
+      await createNodeServer({ port: 0, hostOptions: { vars: { EMBER_SETUP_TOKEN: token } } }),
+    );
+    const printed = async (): Promise<string> => {
+      const chunks: string[] = [];
+      const write = vi.spyOn(process.stdout, "write").mockImplementation((chunk) => {
+        chunks.push(String(chunk));
+        return true;
+      });
+      try {
+        await printSetupInstructions(server, token);
+      } finally {
+        write.mockRestore();
+      }
+      return chunks.join("");
+    };
+
+    const link = new URL(/Set up Ember at (\S+)/.exec(await printed())?.[1] ?? "");
+    expect(link.hash).toBe(`#token=${token}`);
+    const setUp = (): Promise<Response> =>
+      fetch(new URL("/api/first_run", link), {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Sec-Fetch-Site": "same-origin",
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ name: "Ada Lovelace", emailAddress: "ada@example.com", password: "12345678" }),
+      });
+    const created = await setUp();
+    expect(created.status).toBe(201);
+    expect((await setUp()).status).toBe(409);
+
+    // A page at the server's own address tells Ember it's deployed there, which printing again, as a
+    // restart does, leaves as it is: `/api/bootstrap` would have saved "localhost" in its place.
+    await (await fetch(`${server.url}/api/bootstrap`)).json();
+    expect(await printed()).toBe("");
+    const cookie = created.headers.getSetCookie()[0]?.split(";")[0] ?? "";
+    const settings = await fetch(`${server.url}/api/account`, { headers: { Cookie: cookie } });
+    expect(await settings.json()).toMatchObject({ addresses: { deployed: new URL(server.url).host } });
+  });
+
   it("spawns cli.ts subprocess, serves /up.json, and exits 0 cleanly on SIGTERM", async () => {
     const dir = await createTempDir("ember-cli-test-");
     const cliPath = path.resolve(import.meta.dirname, "cli.ts");
@@ -1795,6 +1852,8 @@ describe("cli", () => {
           SEARCH_DB_URL: pathToFileURL(path.join(dir, "search.db")).href,
           SESSION_SECRET: "cli-test-secret",
           DISABLE_SSL: "1",
+          EMBER_SETUP_TOKEN: "",
+          EMBER_SETUP_PASSWORD: "",
         },
         stdio: ["ignore", "pipe", "pipe"],
       },
@@ -1834,6 +1893,14 @@ describe("cli", () => {
       const res = await fetch(`${listeningUrl}/up.json`);
       expect(res.status).toBe(200);
       expect(await res.json()).toMatchObject({ status: "up" });
+
+      const bootstrap = await fetch(`${listeningUrl}/api/bootstrap`);
+      expect(await bootstrap.json()).toMatchObject({
+        setup: "pending",
+        setupAccess: "closed",
+        host: { secretsLocation: "in the Node server's environment" },
+      });
+      expect(stdout).not.toContain("#token=");
 
       const exitCode = await new Promise<number | null>((resolve, reject) => {
         const timer = setTimeout(() => {

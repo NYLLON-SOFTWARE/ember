@@ -544,11 +544,17 @@ export async function createNodeHost(options: NodeHostOptions = {}): Promise<Nod
       FILES: defaultFiles,
       STORAGE_BACKEND: "d1",
       SESSION_SECRET: randomBytes(32).toString("hex"),
+      REQUIRE_SETUP_CREDENTIAL: true,
     };
 
     if (options.vars !== undefined) {
       for (const [key, value] of Object.entries(options.vars)) {
-        if (key === "__proto__" || key === "constructor" || key === "prototype") {
+        if (
+          key === "__proto__" ||
+          key === "constructor" ||
+          key === "prototype" ||
+          key === "REQUIRE_SETUP_CREDENTIAL"
+        ) {
           continue;
         }
         if (value === undefined) {

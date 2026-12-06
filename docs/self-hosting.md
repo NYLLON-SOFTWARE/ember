@@ -10,6 +10,7 @@ The button copies this repository to your GitHub or GitLab account and deploys i
 account, as [Deploying](#deploying) describes.
 
 - [Deploying](#deploying)
+  - [First-run setup on Node](#first-run-setup-on-node)
   - [Updating](#updating)
   - [Betas](#betas)
   - [The build's token](#the-builds-token)
@@ -118,6 +119,33 @@ names under it, which would be every name on a domain whose apex is Ember's cust
 plain HTTP anywhere else, such as `wrangler dev --ip 0.0.0.0` for a phone on your network, set the
 `DISABLE_SSL` variable to any value. `/up` answers 200 for uptime checks, as Rails' does, without
 touching storage.
+
+### First-run setup on Node
+
+Build the web app with `pnpm --filter @ember/web build` and start the standalone server with
+`pnpm --filter @ember/node-host start`. `ASSETS_DIR` gives it the build, from `apps/node-host`,
+without which no page opens. It keeps the workspace in memory, gone when it stops, unless `DB_URL`
+and `SEARCH_DB_URL` name database files in a folder that exists and `FILES_DIR` a folder for
+uploads, and it signs everyone out when it restarts unless `SESSION_SECRET` stays the same
+(`openssl rand -hex 32` makes one):
+
+```sh
+pnpm --filter @ember/web build
+mkdir -p /srv/ember
+ASSETS_DIR=../web/dist DB_URL=file:/srv/ember/ember.db SEARCH_DB_URL=file:/srv/ember/search.db \
+  FILES_DIR=/srv/ember/files SESSION_SECRET=<your secret> pnpm --filter @ember/node-host start
+```
+
+While setup is pending, Ember prints a setup link in a private interactive terminal if no setup
+credential is configured. Open the link to create the workspace and choose the first
+administrator's password. The generated link is valid until setup completes or the Node process
+restarts.
+
+For a background service, provide `EMBER_SETUP_PASSWORD` or `EMBER_SETUP_TOKEN` in the Node
+process environment. With a password, open `/first_run` and enter it. With a token of 64
+lowercase hexadecimal characters, open `/first_run#token=<your token>`. Use your public HTTPS
+address for setup through a reverse proxy. The Node server requires a setup credential even when
+it listens on loopback.
 
 ### Updating
 

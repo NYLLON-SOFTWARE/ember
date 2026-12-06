@@ -3,7 +3,7 @@ import { realpathSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createNodeServer } from "./server.ts";
-import type { NodeHostOptions, NodeServer, StorageBackend } from "./types.ts";
+import type { NodeDurableObjectNamespace, NodeHostOptions, NodeServer, StorageBackend } from "./types.ts";
 
 const WORKER_STRING_VARS = [
   "CLIENT_IP_HEADER",
@@ -109,6 +109,7 @@ export function parseCliOptions(env: NodeJS.ProcessEnv = process.env): CliConfig
     databaseUrl,
     storageBackend,
     vars,
+    host: { secretsLocation: "in the Node server's environment" },
     ...(searchDatabaseUrl !== undefined ? { searchDatabaseUrl } : {}),
     ...(filesDir !== undefined ? { filesDir } : {}),
     ...(assetsDir !== undefined ? { assetsDir } : {}),
@@ -123,8 +124,47 @@ export function parseCliOptions(env: NodeJS.ProcessEnv = process.env): CliConfig
   };
 }
 
+/** What the CLI asks the Worker's Workspace: the workspace's account, which is null until setup creates it. */
+interface WorkspaceAccount {
+  account(): Promise<object | null>;
+}
+
+/**
+ * Whether Ember is still to be set up, as its Workspace (which the Worker names "workspace") says.
+ * `/api/bootstrap` would say so too, but it saves the host it's asked at as where Ember is deployed.
+ */
+async function isSetupPending(server: NodeServer): Promise<boolean> {
+  const workspaces = server.host.env.WORKSPACE as NodeDurableObjectNamespace<WorkspaceAccount>;
+  return (await workspaces.getByName("workspace").account()) === null;
+}
+
+export async function printSetupInstructions(server: NodeServer, setupToken: string | undefined): Promise<void> {
+  if (!(await isSetupPending(server))) {
+    return;
+  }
+
+  if (setupToken === undefined) {
+    process.stderr.write(
+      "Ember setup is locked. Set EMBER_SETUP_TOKEN or EMBER_SETUP_PASSWORD and restart to open setup.\n",
+    );
+    return;
+  }
+
+  const link = new URL("/first_run", server.url);
+  if (link.hostname === "0.0.0.0") {
+    link.hostname = "127.0.0.1";
+  } else if (link.hostname === "[::]") {
+    link.hostname = "[::1]";
+  }
+  link.hash = `token=${setupToken}`;
+  process.stdout.write(`Set up Ember at ${link.href}\n`);
+}
+
 export async function runCli(env: NodeJS.ProcessEnv = process.env): Promise<NodeServer> {
-  const config = parseCliOptions(env);
+  const needsSetupCredential = !env["EMBER_SETUP_TOKEN"]?.trim() && !env["EMBER_SETUP_PASSWORD"]?.trim();
+  const interactive = process.stdin.isTTY && process.stdout.isTTY && !env["CI"];
+  const setupToken = needsSetupCredential && interactive ? randomBytes(32).toString("hex") : undefined;
+  const config = parseCliOptions(setupToken === undefined ? env : { ...env, EMBER_SETUP_TOKEN: setupToken });
   if (config.ephemeralSessionSecret) {
     process.stderr.write(
       "Notice: SESSION_SECRET is unset; generated an ephemeral secret for this local session.\n",
@@ -163,6 +203,13 @@ export async function runCli(env: NodeJS.ProcessEnv = process.env): Promise<Node
   process.on("SIGINT", shutdown);
 
   process.stdout.write(`Ember listening on ${server.url}\n`);
+  if (needsSetupCredential) {
+    await printSetupInstructions(server, setupToken).catch(() => {
+      process.stderr.write(
+        "Could not read Ember's setup status. Set EMBER_SETUP_TOKEN or EMBER_SETUP_PASSWORD if setup is needed.\n",
+      );
+    });
+  }
 
   return server;
 }

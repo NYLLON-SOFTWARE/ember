@@ -588,6 +588,7 @@ export interface NodeHostEnv {
   EMBER_GUEST_SIGN_IN?: string;
   EMBER_SETUP_NAME_PLACEHOLDER?: string;
   EMBER_SETUP_EMAIL_PLACEHOLDER?: string;
+  REQUIRE_SETUP_CREDENTIAL: true;
   EMBER_SETUP_PASSWORD?: string;
   EMBER_SETUP_TOKEN?: string;
   EMBER_RECOVERY_TOKEN?: string;
