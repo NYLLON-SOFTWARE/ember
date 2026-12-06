@@ -1,0 +1,188 @@
+import { randomBytes } from "node:crypto";
+import { realpathSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { createNodeServer } from "./server.ts";
+import type { NodeHostOptions, NodeServer, StorageBackend } from "./types.ts";
+
+const WORKER_STRING_VARS = [
+  "CLIENT_IP_HEADER",
+  "LEGACY_ROOMS",
+  "DISABLE_SSL",
+  "EMBER_GUEST_SIGN_IN",
+  "EMBER_SETUP_NAME_PLACEHOLDER",
+  "EMBER_SETUP_EMAIL_PLACEHOLDER",
+  "EMBER_SETUP_PASSWORD",
+  "EMBER_SETUP_TOKEN",
+  "EMBER_RECOVERY_TOKEN",
+  "MEMBERFUL_URL",
+  "MEMBERFUL_CLIENT_ID",
+  "MEMBERFUL_CLIENT_SECRET",
+  "MEMBERFUL_API_KEY",
+  "MEMBERFUL_WEBHOOK_SECRET",
+  "SSO_ISSUER",
+  "SSO_CLIENT_ID",
+  "SSO_CLIENT_SECRET",
+  "TURNSTILE_SITE_KEY",
+  "TURNSTILE_SECRET_KEY",
+  "TURNSTILE_SITEVERIFY_URL",
+  "RESEND_API_KEY",
+  "RESEND_API_URL",
+  "CLOUDFLARE_ACCOUNT_ID",
+  "AI_GATEWAY_URL",
+  "EMBER_MODELS_URL",
+  "REALTIME_SFU_URL",
+  "VAPID_PUBLIC_KEY",
+  "VAPID_PRIVATE_KEY",
+  "VAPID_SUBJECT",
+  "APP_VERSION",
+  "GIT_REVISION",
+  "GITHUB_REPOSITORY",
+  "GIT_BRANCH",
+  "UPDATE_WORKFLOW",
+  "BETA_WORKFLOW",
+] as const;
+
+export interface CliConfig {
+  readonly hostname: string;
+  readonly port: number;
+  readonly assetsDir?: string;
+  readonly hostOptions: NodeHostOptions;
+  readonly ephemeralSessionSecret: boolean;
+}
+
+function parsePort(raw: string | undefined): number {
+  if (raw === undefined || raw.trim() === "") {
+    return 8787;
+  }
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) {
+    throw new Error(`Invalid PORT ${JSON.stringify(raw)}: expected an integer between 0 and 65535.`);
+  }
+  const parsed = Number.parseInt(trimmed, 10);
+  if (!Number.isSafeInteger(parsed) || parsed < 0 || parsed > 65535) {
+    throw new Error(`Invalid PORT ${JSON.stringify(raw)}: expected an integer between 0 and 65535.`);
+  }
+  return parsed;
+}
+
+function parseStorageBackend(raw: string | undefined): StorageBackend {
+  if (raw === undefined || raw.trim() === "") {
+    return "d1";
+  }
+  const trimmed = raw.trim();
+  if (trimmed === "d1" || trimmed === "do-sqlite") {
+    return trimmed;
+  }
+  throw new Error(
+    `Invalid STORAGE_BACKEND ${JSON.stringify(raw)}: expected "d1" or "do-sqlite".`,
+  );
+}
+
+export function parseCliOptions(env: NodeJS.ProcessEnv = process.env): CliConfig {
+  const port = parsePort(env["PORT"]);
+  const hostname = env["HOST"]?.trim() || "127.0.0.1";
+  const storageBackend = parseStorageBackend(env["STORAGE_BACKEND"]);
+  const databaseUrl = env["DB_URL"]?.trim() || ":memory:";
+  const searchDatabaseUrl = env["SEARCH_DB_URL"]?.trim() || undefined;
+  const filesDir = env["FILES_DIR"]?.trim() || undefined;
+  const assetsDir = env["ASSETS_DIR"]?.trim() || undefined;
+
+  const vars: Record<string, unknown> = {};
+  const providedSecret = env["SESSION_SECRET"];
+  let ephemeralSessionSecret = false;
+  if (providedSecret !== undefined && providedSecret.trim().length > 0) {
+    vars["SESSION_SECRET"] = providedSecret;
+  } else {
+    vars["SESSION_SECRET"] = randomBytes(32).toString("hex");
+    ephemeralSessionSecret = true;
+  }
+
+  for (const key of WORKER_STRING_VARS) {
+    const value = env[key];
+    if (value !== undefined) {
+      vars[key] = value;
+    }
+  }
+
+  const hostOptions: NodeHostOptions = {
+    databaseUrl,
+    storageBackend,
+    vars,
+    ...(searchDatabaseUrl !== undefined ? { searchDatabaseUrl } : {}),
+    ...(filesDir !== undefined ? { filesDir } : {}),
+    ...(assetsDir !== undefined ? { assetsDir } : {}),
+  };
+
+  return {
+    hostname,
+    port,
+    hostOptions,
+    ephemeralSessionSecret,
+    ...(assetsDir !== undefined ? { assetsDir } : {}),
+  };
+}
+
+export async function runCli(env: NodeJS.ProcessEnv = process.env): Promise<NodeServer> {
+  const config = parseCliOptions(env);
+  if (config.ephemeralSessionSecret) {
+    process.stderr.write(
+      "Notice: SESSION_SECRET is unset; generated an ephemeral secret for this local session.\n",
+    );
+  }
+
+  const server = await createNodeServer({
+    hostname: config.hostname,
+    port: config.port,
+    hostOptions: config.hostOptions,
+    handleSignals: false,
+    ...(config.assetsDir !== undefined ? { assetsDir: config.assetsDir } : {}),
+  });
+
+  let shuttingDown = false;
+  const shutdown = (): void => {
+    if (shuttingDown) {
+      return;
+    }
+    shuttingDown = true;
+    let exitCode = 0;
+    void server
+      .close()
+      .catch((error: unknown) => {
+        exitCode = 1;
+        console.error("Failed to shut down cleanly:", error);
+      })
+      .finally(() => {
+        process.off("SIGTERM", shutdown);
+        process.off("SIGINT", shutdown);
+        process.exit(exitCode);
+      });
+  };
+
+  process.on("SIGTERM", shutdown);
+  process.on("SIGINT", shutdown);
+
+  process.stdout.write(`Ember listening on ${server.url}\n`);
+
+  return server;
+}
+
+function isDirectExecution(): boolean {
+  const entry = process.argv[1];
+  if (!entry) {
+    return false;
+  }
+  const currentFile = fileURLToPath(import.meta.url);
+  try {
+    return realpathSync(entry) === realpathSync(currentFile);
+  } catch {
+    return path.resolve(entry) === currentFile;
+  }
+}
+
+if (isDirectExecution()) {
+  void runCli().catch((error: unknown) => {
+    console.error("Failed to start Ember Node server:", error);
+    process.exit(1);
+  });
+}
