@@ -1,6 +1,6 @@
 import { avatarSvg, type DirectoryUser, type User } from "@ember/protocol";
 import { displayBody, OPENGRAPH_EMBED_CONTENT_TYPE, previewContent, ROOM_MENTION_CONTENT_TYPE } from "@ember/richtext/dom";
-import { render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -315,43 +315,59 @@ function preview(details: Parameters<typeof previewContent>[0]): string {
 describe("Link previews in messages", () => {
   const basecamp = { href: "https://basecamp.com/", url: "https://basecamp.com/og.png", filename: "Basecamp", description: "Calm, at https://basecamp.com/calm" };
 
-  it("shows a preview as a card: its title linking to the page in a new tab, its description, and its image, loaded without a referrer", () => {
+  /** The image of the page a card in `content` is of, or of the site it's on, by its address. */
+  const image = (content: HTMLElement, src: string) => content.querySelector<HTMLImageElement>(`img[src="${src}"]`)!;
+
+  it("shows a preview as a card: its title linking to the page in a new tab, its description, its site, and its image, loaded without a referrer", () => {
     const content = show(`<p>Look</p>${preview(basecamp)}`);
     const title = within(content).getByRole("link", { name: "Basecamp" });
     expect(title).toHaveAttribute("href", "https://basecamp.com/");
     expect(title).toHaveAttribute("target", "_blank");
     expect(within(content).getByRole("link", { name: "https://basecamp.com/calm" })).toHaveAttribute("href", "https://basecamp.com/calm");
-    const image = content.querySelector("img")!;
-    expect(image).toHaveAttribute("src", "https://basecamp.com/og.png");
-    expect(image).toHaveAttribute("alt", "");
-    expect(image).toHaveAttribute("loading", "lazy");
-    // So the page's site doesn't learn which Ember shows it.
-    expect(image).toHaveAttribute("referrerpolicy", "no-referrer");
+    expect(content).toHaveTextContent("basecamp.com");
+    for (const src of ["https://basecamp.com/og.png", "https://basecamp.com/favicon.ico"]) {
+      const shown = image(content, src);
+      expect(shown).toHaveAttribute("alt", "");
+      expect(shown).toHaveAttribute("loading", "lazy");
+      // So the page's site doesn't learn which Ember shows it.
+      expect(shown).toHaveAttribute("referrerpolicy", "no-referrer");
+    }
   });
 
-  it("links the image to the page in a new tab too, for a pointer only, as the title is the link a keyboard or screen reader reaches", () => {
+  it("names the page's site by its host without www., and by its icon until the site turns out to have none", () => {
+    const content = show(preview({ ...basecamp, href: "https://www.basecamp.com/pricing" }));
+    expect(content).toHaveTextContent(/^BasecampCalm, at https:\/\/basecamp.com\/calmbasecamp.com$/);
+    const icon = image(content, "https://www.basecamp.com/favicon.ico");
+    fireEvent.error(icon);
+    expect(icon).not.toBeInTheDocument();
+    expect(content).toHaveTextContent(/basecamp.com$/);
+  });
+
+  it("opens the page from anywhere on the card, for a pointer only, as the title is the link a keyboard or screen reader reaches", () => {
     const content = show(preview(basecamp));
-    const link = content.querySelector("img")!.parentElement!;
-    expect(link.tagName).toBe("A");
-    expect(link).toHaveAttribute("href", "https://basecamp.com/");
-    expect(link).toHaveAttribute("target", "_blank");
-    expect(link).toHaveAttribute("tabindex", "-1");
-    expect(link).toHaveAttribute("aria-hidden", "true");
-    expect(within(content).getAllByRole("link", { name: "Basecamp" })).toHaveLength(1);
+    const title = within(content).getByRole("link", { name: "Basecamp" });
+    // The title's link stretches over the card, under the description's links.
+    expect(title).toHaveClass("after:absolute", "after:inset-0");
+    expect(title.closest(".relative")).toHaveClass("@container", "rounded-[12px]");
+    expect(within(content).getAllByRole("link").map((link) => link.getAttribute("href"))).toEqual(["https://basecamp.com/", "https://basecamp.com/calm"]);
+    expect(image(content, "https://basecamp.com/og.png").closest("a")).toBeNull();
   });
 
-  it("shows an X avatar small and round", () => {
-    const content = show(preview({ href: "https://twitter.com/dhh/status/1", url: "https://pbs.twimg.com/profile_images/1/dhh.jpg", filename: "DHH" }));
-    expect(content.querySelector("img")!.parentElement).toHaveClass("size-[2lh]", "rounded-full");
+  it("shows a card without a description shorter, and its image as tall", () => {
+    const content = show(preview({ ...basecamp, description: "" }));
+    const pageImage = image(content, "https://basecamp.com/og.png");
+    expect(pageImage).toHaveClass("size-20");
+    expect(pageImage.parentElement).toHaveClass("h-[82px]");
+    expect(content).toHaveTextContent(/^Basecampbasecamp.com$/);
   });
 
   it("shows the title and image unlinked when the preview has no link, or is in one", () => {
     const content = show(`${preview({ filename: "Free cookies", url: "https://example.com/cookies.png" })}<a href="https://example.com/">${preview(basecamp)}</a>`);
     expect(content).toHaveTextContent("Free cookies");
     expect(within(content).getAllByRole("link").map((link) => link.getAttribute("href"))).toEqual(["https://example.com/", "https://basecamp.com/calm"]);
-    const [cookies, inLink] = content.querySelectorAll("img");
-    expect(cookies!.closest("a")).toBeNull();
-    expect(inLink!.closest("a")).toHaveAttribute("href", "https://example.com/");
+    expect(image(content, "https://example.com/cookies.png").closest("a")).toBeNull();
+    expect(image(content, "https://basecamp.com/og.png").closest("a")).toHaveAttribute("href", "https://example.com/");
+    expect(within(content).getByText("Basecamp").closest("a")).toHaveAttribute("href", "https://example.com/");
   });
 
   it("shows only the preview of a message that's only its link", () => {
