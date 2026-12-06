@@ -1,4 +1,4 @@
-import type { DirectoryUser, FollowedThread, FollowedThreads, Me, Message, SidebarRoom, ThreadRepliesPage, ThreadReplyCreated, User } from "@ember/protocol";
+import type { DirectoryUser, FollowedThread, FollowedThreads, Me, Message, SidebarRoom, ThreadRepliesPage, ThreadReplyBody, ThreadReplyCreated, User } from "@ember/protocol";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -291,6 +291,27 @@ describe("ThreadsPage", () => {
     expect(within(cards[0]!).getByText("3 replies")).toBeInTheDocument();
   });
 
+  it("keeps a card whose unfollow was answered after a newer follow of its thread was heard", async () => {
+    let answer!: (response: Response) => void;
+    serve({
+      "GET /api/threads": () => Response.json({ threads: [readThread], next: null } satisfies FollowedThreads),
+      "PUT /api/rooms/design/threads/m2/follow": () => new Promise<Response>((resolve) => (answer = resolve)),
+    });
+
+    const { user, bus } = showPage();
+    const card = await screen.findByRole("listitem");
+    const heard = vi.fn();
+    bus.listen(heard);
+    await user.click(within(card).getByRole("button", { name: "Thread options" }));
+    await user.click(await screen.findByRole("menuitem", { name: UNFOLLOW_THREAD_LABEL }));
+    // Another tab follows it again, which the workspace's socket tells of before this answer comes.
+    act(() => bus.hear({ roomId: "design", threadId: "m2", following: true }));
+    await act(async () => answer(Response.json({ following: false })));
+
+    expect(screen.getByRole("listitem")).toHaveAttribute("data-thread-card", "m2");
+    expect(heard).toHaveBeenCalledExactlyOnceWith({ roomId: "design", threadId: "m2", following: true });
+  });
+
   it("loads earlier replies when Show earlier replies is clicked and preserves them across refreshes", async () => {
     const truncated: FollowedThread = {
       ...readThread,
@@ -466,6 +487,19 @@ describe("ThreadsPage", () => {
     expect(screen.queryByRole("button", { name: "Mark all read" })).not.toBeInTheDocument();
   });
 
+  it("offers Load more, not the empty state, when a page shows no cards but more pages follow", async () => {
+    serve({
+      "GET /api/threads": () => Response.json({ threads: [hiddenThread], next: "cursor-2" } satisfies FollowedThreads),
+      "GET /api/threads?cursor=cursor-2": () => Response.json({ threads: [readThread], next: null } satisfies FollowedThreads),
+    });
+
+    const { user } = showPage();
+    await user.click(await screen.findByRole("button", { name: "Load more" }));
+    expect(await screen.findByText("New icon set")).toBeInTheDocument();
+    expect(screen.queryByText(/No threads yet/)).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Load more" })).not.toBeInTheDocument();
+  });
+
   it("keeps an older unread card at index 0 with its NewSeparator and open inline Composer intact after auto-mark-read reorders page 1", async () => {
     const newerRead: FollowedThread = {
       ...readThread,
@@ -615,6 +649,78 @@ describe("ThreadsPage", () => {
     act(() => resolvePost(Response.json({ error: "Server busy" }, { status: 503 })));
     await waitFor(() => expect(onFailed).toHaveBeenCalledTimes(1));
     expect(localStorage.getItem(draftKey)).toBe("<p>Important reply</p>");
+  });
+
+  it("sends an inline reply again with the client id it went with when Ember didn't answer, so the room posts it once", async () => {
+    const sent: string[] = [];
+    serve({
+      "GET /api/threads": () => Response.json({ threads: [readThread], next: null } satisfies FollowedThreads),
+      "POST /api/rooms/design/threads/m2/replies": async (_path, init) => {
+        const { clientMessageId, body, alsoSend } = JSON.parse(String(init?.body)) as ThreadReplyBody;
+        sent.push(clientMessageId);
+        // The first goes without an answer, as when the connection drops after the room posted it.
+        if (sent.length === 1) throw new TypeError("Failed to fetch");
+        const created = msg(`r-${sent.length}`, "Reply", { roomId: "design", clientMessageId, body, parentId: "m2", alsoSent: alsoSend, createdAt: "2026-11-17T10:10:00.000Z" });
+        return Response.json({ message: created, parent: readThread.parent } satisfies ThreadReplyCreated, { status: 201 });
+      },
+    });
+
+    const { user } = showPage();
+    const card = await screen.findByRole("listitem");
+    await user.click(within(card).getByRole("button", { name: /Reply…/ }));
+    const box = await within(card).findByRole("textbox", { name: "Write a reply" });
+    await user.type(box, "On it{Enter}");
+    await waitFor(() => expect(within(card).getByRole("alert")).toHaveTextContent("Couldn't reach Ember."));
+
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(box).toHaveValue(""));
+    expect(sent).toEqual([sent[0], sent[0]]);
+
+    // The next reply is a new one, with an id of its own.
+    await user.type(box, "On it{Enter}");
+    await waitFor(() => expect(sent).toHaveLength(3));
+    expect(sent[2]).not.toBe(sent[0]);
+  });
+
+  it("keeps a newer reply unread when a refresh brings it before the card's own reply is answered", async () => {
+    const mine = msg("r-mine", "Mine", { creator: ada, parentId: "m1", alsoSent: false, createdAt: "2026-11-17T10:10:00.000Z" });
+    const newer = msg("r-newer", "Newer from Grace", { creator: grace, parentId: "m1", alsoSent: false, createdAt: "2026-11-17T10:12:00.000Z" });
+    let page: FollowedThreads = { threads: [{ ...unreadThread, unread: 0, unreadAt: null, unreadMessageId: null }], next: null };
+    let answer!: (response: Response) => void;
+    serve({
+      "GET /api/threads": () => Response.json(page),
+      "POST /api/rooms/general/threads/m1/replies": () => new Promise<Response>((resolve) => (answer = resolve)),
+    });
+
+    const { user, show } = showPage();
+    const card = await screen.findByRole("listitem");
+    await user.click(within(card).getByRole("button", { name: /Reply…/ }));
+    const box = await within(card).findByRole("textbox", { name: "Write a reply" });
+    await user.type(box, "Mine{Enter}");
+
+    // While it goes, a refresh brings it with Grace's newer reply, unread.
+    page = {
+      threads: [
+        {
+          ...unreadThread,
+          parent: { ...unreadThread.parent, thread: { count: 4, latestAt: newer.createdAt, people: [grace, ada] } },
+          replies: [...unreadThread.replies, mine, newer],
+          unreadAt: newer.createdAt,
+          unreadMessageId: newer.id,
+          repliedAt: newer.createdAt,
+        },
+      ],
+      next: null,
+    };
+    show({ changes: 1 });
+    await within(card).findByText("Newer from Grace");
+    expect(screen.getByRole("button", { name: "Mark all read" })).toBeInTheDocument();
+
+    const parent = { ...unreadThread.parent, thread: { count: 3, latestAt: mine.createdAt, people: [grace, ada] } };
+    act(() => answer(Response.json({ message: mine, parent } satisfies ThreadReplyCreated, { status: 201 })));
+    await waitFor(() => expect(box).toHaveValue(""));
+    expect(screen.getByRole("button", { name: "Mark all read" })).toBeInTheDocument();
+    expect([...card.querySelectorAll("[data-message-id]")].map((reply) => reply.getAttribute("data-message-id"))).toEqual(["r1", "r2", "r-mine", "r-newer"]);
   });
 
   it("refreshes the full paginated range and cursor after Load more, leaving no gaps and dropping deleted cards", async () => {

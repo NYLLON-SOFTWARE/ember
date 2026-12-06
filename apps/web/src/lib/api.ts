@@ -1163,6 +1163,11 @@ export async function fetchRoomThreadFollows(roomId: RoomId): Promise<RoomThread
   return request<RoomThreadFollows>(`/api/rooms/${encodeURIComponent(roomId)}/thread-follows`);
 }
 
+/** Whether this person follows `threadId` in room `roomId`, as Ember has it whether or not a follow of theirs names it. */
+export async function fetchThreadFollow(roomId: RoomId, threadId: string): Promise<boolean> {
+  return (await request<ThreadFollowBody>(`/api/rooms/${encodeURIComponent(roomId)}/threads/${encodeURIComponent(threadId)}/follow`)).following;
+}
+
 /** Follows or unfollows `threadId` in room `roomId`, answering the saved follow state. */
 export async function setThreadFollow(roomId: RoomId, threadId: string, following: boolean): Promise<boolean> {
   return (

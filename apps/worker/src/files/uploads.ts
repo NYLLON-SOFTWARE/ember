@@ -65,7 +65,11 @@ export interface DirectUploadPlanner {
 
   /**
    * Produces a direct-to-storage upload plan for `objectKey` (and optionally `previewKey`), or returns
-   * `null` to fall back to the standard server-proxied part upload path for this file.
+   * `null` to fall back to the standard server-proxied part upload path for this file. The targets it
+   * hands out must take no writes once the upload is completed: completion checks the stored file and
+   * preview once, and they're served as checked from then on, so a target still open after it, or
+   * between a completion and a retry of it, would let the uploader put in their place what no check has
+   * seen, such as a preview past the size and dimensions previews keep to.
    */
   plan(input: {
     key: string;

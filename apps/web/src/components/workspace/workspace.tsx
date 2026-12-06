@@ -411,12 +411,19 @@ export function Workspace({ me, workspaceName, onAccountChanged, onSignOut, onDe
   const camerasAllowed = useCamerasAllowed();
   const screensAllowed = useScreensAllowed();
   const [huddlePreview, setHuddlePreview] = useState<RoomId | null>(null);
+  // Counting the huddles asked for, however each was, lets the last one win over a slower answer to one
+  // before it, as Huddle on someone's card waits for.
+  const huddlesAskedFor = useRef(0);
+  const previewHuddle = useCallback((roomId: RoomId) => {
+    huddlesAskedFor.current++;
+    setHuddlePreview(roomId);
+  }, []);
   // Whether the keyboard shortcuts dialog is open.
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const openShortcuts = useCallback(() => setShortcutsOpen(true), []);
   const closeHuddlePreview = useCallback(() => setHuddlePreview(null), []);
   const liveHuddles = list?.huddles ?? NO_HUDDLES;
-  const huddles = useMemo<Huddles>(() => ({ live: liveHuddles, preview: setHuddlePreview }), [liveHuddles]);
+  const huddles = useMemo<Huddles>(() => ({ live: liveHuddles, preview: previewHuddle }), [liveHuddles, previewHuddle]);
   // Whether a room has huddles, once they're on: a shared room whose settings allow them, and a direct message with someone to huddle with.
   const offersHuddle = (r: Room) => huddlesOn && hasHuddles(r, me.id, (user) => joinsNoHuddle(user, directory.people.get(user.id)));
   // Only a room that's still this person's, and only while it has huddles, has a preview to show.
@@ -528,14 +535,15 @@ export function Workspace({ me, workspaceName, onAccountChanged, onSignOut, onDe
   );
   // Joining goes by the huddle's preview, as it does from the room, so a click on an invitation that
   // has just come opens no microphone. A room the list doesn't have, as one made while this tab wasn't
-  // connected, has its preview once the list asked for again has come.
+  // connected, has its preview once the list asked for again has come, unless another was asked for since.
   const joinInvited = useCallback(
     (roomId: RoomId) => {
       answerInvitation(roomId);
-      if (roomIds?.has(roomId) ?? true) return setHuddlePreview(roomId);
-      refresh().then(() => mounted.current && setHuddlePreview(roomId), failed);
+      if (roomIds?.has(roomId) ?? true) return previewHuddle(roomId);
+      const asked = ++huddlesAskedFor.current;
+      refresh().then(() => mounted.current && huddlesAskedFor.current === asked && setHuddlePreview(roomId), failed);
     },
-    [answerInvitation, roomIds, refresh, failed, mounted],
+    [answerInvitation, roomIds, previewHuddle, refresh, failed, mounted],
   );
   const agentsListFailed = useCallback(
     (error: unknown) => {
@@ -708,8 +716,6 @@ export function Workspace({ me, workspaceName, onAccountChanged, onSignOut, onDe
   };
   // Huddle on someone's card opens the preview of the huddle in the DM with them, which starts it or
   // joins the one going on, starting the DM where they have none, as Slack's does, and listing it.
-  // Counting the huddles asked for lets the last one win over a slower answer to one before it.
-  const huddlesAskedFor = useRef(0);
   const huddleWith = async (person: User) => {
     const answered = askForRoom();
     const mark = pageMark();
@@ -784,7 +790,7 @@ export function Workspace({ me, workspaceName, onAccountChanged, onSignOut, onDe
     if (!togglesHuddle(event) || (event.target instanceof Element && event.target.closest("[role=dialog]"))) return;
     if (huddle) return pressed(leaveHuddle);
     if (!room || !offersHuddle(room) || goneRoom) return;
-    pressed(() => setHuddlePreview(room.id));
+    pressed(() => previewHuddle(room.id));
   });
   // Cmd+/ or Ctrl+/ opens the keyboard shortcuts: from the composer too, which has no
   // key of its own there, but not over another dialog, a native <dialog> like Notification setup included.
@@ -816,7 +822,7 @@ export function Workspace({ me, workspaceName, onAccountChanged, onSignOut, onDe
   const followHuddleLink = useEffectEvent((room: Room) => {
     if (!huddlesOn) flash("alert", "Huddles are turned off.");
     else if (room.kind !== "direct" && room.huddles === false) flash("alert", "Huddles are turned off in this room.");
-    else if (offersHuddle(room) && huddle?.roomId !== room.id) setHuddlePreview(room.id);
+    else if (offersHuddle(room) && huddle?.roomId !== room.id) previewHuddle(room.id);
     navigate(roomPath(room.id), { replace: true });
     if (huddle?.roomId === room.id) opensHuddle.current = pageMark();
   });

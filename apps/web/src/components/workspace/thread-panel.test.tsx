@@ -3,6 +3,7 @@ import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { RoomFrames } from "@/hooks/use-room";
+import { ThreadFollowBusContext, threadFollowBus } from "@/hooks/use-thread-follows";
 import { PageGrid } from "./page-grid";
 import { ThreadPanel } from "./thread-panel";
 
@@ -248,6 +249,34 @@ describe("Threads", () => {
     receive({ type: "message.created", seq: 1, message: message("Back in", { id: "r-back", creator: ada, parentId: "m1", alsoSent: false }) });
     await user.click(options);
     expect(await screen.findByRole("menuitem", { name: "Turn off notifications for replies" })).toBeInTheDocument();
+    vi.restoreAllMocks();
+  });
+
+  it("keeps a follow change heard while its own toggle was saved, which is newer than the toggle's answer", async () => {
+    let answer!: (response: Response) => void;
+    vi.spyOn(globalThis, "fetch").mockImplementation(() => new Promise((resolve) => (answer = resolve)));
+    const bus = threadFollowBus();
+    const heard = vi.fn();
+    bus.listen(heard);
+    const room = roomFrames();
+    render(
+      <ThreadFollowBusContext value={bus}>
+        <ThreadPanel room={general} name="general" me={ada} parentId="m1" frames={room.frames} status="open" offline={false} deleted={false} roomNotice={null} onDismissRoomNotice={() => {}} />
+      </ThreadFollowBusContext>,
+    );
+    const user = userEvent.setup();
+    room.receive({ type: "thread.opened", parentId: "m1", parent, messages: [reply("I do")], hasMore: false, following: true });
+
+    const options = screen.getByRole("button", { name: "Thread options" });
+    await user.click(options);
+    await user.click(await screen.findByRole("menuitem", { name: "Turn off notifications for replies" }));
+    // Another tab follows it again, which the workspace's socket tells of before this answer comes.
+    act(() => bus.hear({ roomId: "general", threadId: "m1", following: true }));
+    await act(async () => answer(Response.json({ following: false })));
+
+    await user.click(options);
+    expect(await screen.findByRole("menuitem", { name: "Turn off notifications for replies" })).toBeInTheDocument();
+    expect(heard).toHaveBeenCalledExactlyOnceWith({ roomId: "general", threadId: "m1", following: true });
     vi.restoreAllMocks();
   });
 });

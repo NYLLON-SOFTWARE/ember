@@ -8,9 +8,9 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { useNameOf } from "@/hooks/use-directory";
 import { isTooLong, pendingMessage } from "@/hooks/use-room";
 import { roomPath, threadPath } from "@/hooks/use-route";
-import { ThreadFollowBusContext, UNFOLLOW_THREAD_LABEL } from "@/hooks/use-thread-follows";
+import { saveThreadFollow, ThreadFollowBusContext, UNFOLLOW_THREAD_LABEL } from "@/hooks/use-thread-follows";
 import { useTitle } from "@/hooks/use-title";
-import { ApiError, fetchThreadReplies, fetchThreads, isSignedOut, markAllThreadsRead, markThreadRead, postThreadReply, setThreadFollow } from "@/lib/api";
+import { ApiError, fetchThreadReplies, fetchThreads, isSignedOut, markAllThreadsRead, markThreadRead, postThreadReply } from "@/lib/api";
 import { roomName } from "@/lib/directs";
 import { isHidden } from "@/lib/involvement";
 import { timeline } from "@/lib/messages";
@@ -31,6 +31,42 @@ const NO_TYPISTS: Typist[] = [];
 
 /** Stable key for a thread across rooms. */
 const threadKey = (roomId: RoomId, threadId: string) => `${roomId}:${threadId}`;
+
+/** An inline reply sent without Ember answering, as a lost connection leaves one, which the room may have posted. */
+interface UnconfirmedReply {
+  body: string;
+  alsoSend: boolean;
+  clientMessageId: string;
+}
+
+/** By who wrote it and its thread's `threadKey`, for as long as the page is open. */
+const unconfirmedReplies = new Map<string, UnconfirmedReply>();
+
+/**
+ * The client id to send `body` with, as `userId`'s reply in thread `threadId` of room `roomId`: the one it
+ * went with before, when the same reply went unanswered, for the room to find it rather than post it twice.
+ */
+function replyIdFor(userId: string, roomId: RoomId, threadId: string, body: string, alsoSend: boolean): string {
+  const key = `${userId}:${threadKey(roomId, threadId)}`;
+  const unconfirmed = unconfirmedReplies.get(key);
+  if (unconfirmed?.body === body && unconfirmed.alsoSend === alsoSend) return unconfirmed.clientMessageId;
+  const clientMessageId = crypto.randomUUID();
+  unconfirmedReplies.set(key, { body, alsoSend, clientMessageId });
+  return clientMessageId;
+}
+
+/** Forgets the unanswered reply that went as `clientMessageId`, once the room has said it has it. */
+function confirmReply(userId: string, roomId: RoomId, threadId: string, clientMessageId: string): void {
+  const key = `${userId}:${threadKey(roomId, threadId)}`;
+  if (unconfirmedReplies.get(key)?.clientMessageId === clientMessageId) unconfirmedReplies.delete(key);
+}
+
+/** `replies` with `reply` in place of the copy they have of it, or else before the first that came after it. */
+function withReply(replies: readonly Message[], reply: Message): Message[] {
+  if (replies.some((existing) => existing.id === reply.id)) return replies.map((existing) => (existing.id === reply.id ? reply : existing));
+  const after = replies.findIndex((existing) => existing.createdAt > reply.createdAt);
+  return after === -1 ? [...replies, reply] : [...replies.slice(0, after), reply, ...replies.slice(after)];
+}
 
 /** The unread boundary remembered for a card during this visit so the red New line stays as a bookmark. */
 interface UnreadBookmark {
@@ -491,17 +527,10 @@ export function ThreadsPage({ me, rooms, unreadThreads = 0, changes, onFailed }:
       current
         ? current.map((thread) => {
             if (thread.roomId !== roomId || thread.parent.id !== threadId) return thread;
-            const hasReply = thread.replies.some((existing) => existing.id === reply.id);
-            const replies = hasReply ? thread.replies.map((existing) => (existing.id === reply.id ? reply : existing)) : [...thread.replies, reply];
-            const repliedAt = reply.createdAt > thread.repliedAt ? reply.createdAt : thread.repliedAt;
-            return {
-              ...thread,
-              parent: updatedParent ?? thread.parent,
-              replies,
-              repliedAt,
-              unread: 0,
-              mentions: 0,
-            };
+            const replies = withReply(thread.replies, reply);
+            // A refresh while it was sent can have brought a newer reply, which stays unread, as its parent stays newer.
+            if (thread.repliedAt > reply.createdAt) return { ...thread, replies };
+            return { ...thread, parent: updatedParent ?? thread.parent, replies, repliedAt: reply.createdAt, unread: 0, mentions: 0 };
           })
         : current,
     );
@@ -533,48 +562,45 @@ export function ThreadsPage({ me, rooms, unreadThreads = 0, changes, onFailed }:
           className="min-h-0 flex-1 basis-0 overflow-x-hidden overflow-y-auto overscroll-contain px-[22px] pt-4 pb-[max(18px,env(safe-area-inset-bottom))] [scrollbar-gutter:stable] max-md:px-3 max-md:pt-3"
         >
           <div className="mx-auto flex w-full max-w-[840px] flex-col gap-4">
-            {listed && listed.length > 0 ? (
-              <>
-                <ul aria-label="Followed threads" className="flex flex-col gap-4">
-                  {listed.map(({ room, thread }) => {
-                    const key = threadKey(room.id, thread.parent.id);
-                    return (
-                      <ThreadCard
-                        key={key}
-                        room={room}
-                        thread={thread}
-                        me={me}
-                        bookmark={bookmarks.get(key) ?? null}
-                        scrollerRef={scrollerRef}
-                        onMarkedRead={handleMarkedRead}
-                        onUnfollowed={handleUnfollowed}
-                        onEarlierLoaded={handleEarlierLoaded}
-                        onComposerOpened={handleComposerOpened}
-                        onReplyAdded={handleReplyAdded}
-                        onFailed={onFailed}
-                      />
-                    );
-                  })}
-                </ul>
-                {next !== null && (
-                  <div className="flex justify-center pt-1 pb-2">
-                    <button
-                      type="button"
-                      disabled={loadingMore}
-                      onClick={() => void handleLoadMore()}
-                      className="inline-flex cursor-pointer items-center justify-center rounded-[9px] border bg-background px-4 py-2 text-sm font-medium text-foreground hover:bg-hover disabled:opacity-50 touch:min-h-11"
-                    >
-                      {loadingMore ? "Loading…" : "Load more"}
-                    </button>
-                  </div>
-                )}
-              </>
-            ) : (
-              listed && (
-                <p className="py-6 text-[15px] leading-[22px] text-muted-foreground">
-                  No threads yet. Threads you start, reply to, or follow show up here.
-                </p>
-              )
+            {listed && listed.length > 0 && (
+              <ul aria-label="Followed threads" className="flex flex-col gap-4">
+                {listed.map(({ room, thread }) => {
+                  const key = threadKey(room.id, thread.parent.id);
+                  return (
+                    <ThreadCard
+                      key={key}
+                      room={room}
+                      thread={thread}
+                      me={me}
+                      bookmark={bookmarks.get(key) ?? null}
+                      scrollerRef={scrollerRef}
+                      onMarkedRead={handleMarkedRead}
+                      onUnfollowed={handleUnfollowed}
+                      onEarlierLoaded={handleEarlierLoaded}
+                      onComposerOpened={handleComposerOpened}
+                      onReplyAdded={handleReplyAdded}
+                      onFailed={onFailed}
+                    />
+                  );
+                })}
+              </ul>
+            )}
+            {listed && next !== null && (
+              <div className="flex justify-center pt-1 pb-2">
+                <button
+                  type="button"
+                  disabled={loadingMore}
+                  onClick={() => void handleLoadMore()}
+                  className="inline-flex cursor-pointer items-center justify-center rounded-[9px] border bg-background px-4 py-2 text-sm font-medium text-foreground hover:bg-hover disabled:opacity-50 touch:min-h-11"
+                >
+                  {loadingMore ? "Loading…" : "Load more"}
+                </button>
+              </div>
+            )}
+            {listed && listed.length === 0 && next === null && (
+              <p className="py-6 text-[15px] leading-[22px] text-muted-foreground">
+                No threads yet. Threads you start, reply to, or follow show up here.
+              </p>
             )}
           </div>
         </div>
@@ -616,6 +642,7 @@ function ThreadCard({
   onFailed,
 }: CardProps) {
   const nameOf = useNameOf();
+  const followBus = useContext(ThreadFollowBusContext);
   const name = roomName(room, me.id, nameOf);
   const direct = room.kind === "direct";
   const place: ThreadPlace = { roomName: name, direct };
@@ -698,8 +725,8 @@ function ThreadCard({
 
   const handleUnfollow = async () => {
     try {
-      await setThreadFollow(room.id, parent.id, false);
-      if (!unmounted.current) onUnfollowed(room.id, parent.id);
+      const saved = await saveThreadFollow(followBus, room.id, parent.id, false);
+      if (saved !== null && !unmounted.current) onUnfollowed(room.id, parent.id);
     } catch (error) {
       if (!unmounted.current) onFailed(error);
     }
@@ -727,9 +754,10 @@ function ThreadCard({
   const sendReply = async (body: string, alsoSend: boolean): Promise<boolean | string> => {
     const { plainText } = writtenBody(body);
     if (isTooLong(body, plainText)) return MESSAGE_TOO_LONG;
-    const clientMessageId = crypto.randomUUID();
+    const clientMessageId = replyIdFor(me.id, room.id, parent.id, body, alsoSend);
     try {
       const created = await postThreadReply(room.id, parent.id, { clientMessageId, body, alsoSend });
+      confirmReply(me.id, room.id, parent.id, clientMessageId);
       if (!unmounted.current) {
         lastMarkedRef.current = created.message.createdAt > repliedAt ? created.message.createdAt : repliedAt;
         onReplyAdded(room.id, parent.id, created.message, created.parent);

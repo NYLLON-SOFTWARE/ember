@@ -1359,6 +1359,20 @@ async function setThreadFollow(request: Request, env: Env, roomId: RoomId, threa
   return json({ following: saved });
 }
 
+/** `GET /api/rooms/:id/threads/:threadId/follow`: whether you follow a thread's replies, whether or not a follow of yours names it. */
+async function threadFollowing(request: Request, env: Env, roomId: RoomId, threadId: string): Promise<Response> {
+  if (!isThreadId(threadId)) return problem(404, "Message not found");
+  const credentials = await credentialsOf(request, env);
+  if (!credentials) return problem(401, "Not signed in");
+  const access = await workspace(env).roomAccess(credentials, roomId);
+  if (!access) return problem(401, "Not signed in");
+  if (!access.member) return problem(404, ROOM_NOT_FOUND);
+  const state = await workspace(env).threadState(access.user.id, roomId, threadId);
+  const following = state.following ?? (await env.CHAT_ROOM.getByName(roomId).followsByDefault(roomId, threadId, access.user.id, state.directPair));
+  if (following === null) return problem(404, "Message not found");
+  return json({ following }, { headers: { "Cache-Control": "no-store" } });
+}
+
 /** `POST /api/rooms/:id/threads/:threadId/read`: marks one thread read (optionally bounded by `upTo`). */
 async function markThreadRead(request: Request, env: Env, roomId: RoomId, threadId: string): Promise<Response> {
   if (!isThreadId(threadId)) return problem(404, "Message not found");
@@ -2022,6 +2036,8 @@ function apiAction(request: Request, env: Env, pathname: string): (() => Respons
   const threadFollow = pathname.match(/^\/api\/rooms\/([^/]+)\/threads\/([^/]+)\/follow$/);
   if (threadFollow && request.method === "PUT")
     return () => (isRoomId(threadFollow[1]!) ? setThreadFollow(request, env, threadFollow[1]!, segmentText(threadFollow[2]!)) : problem(404, ROOM_NOT_FOUND));
+  if (threadFollow && request.method === "GET")
+    return () => (isRoomId(threadFollow[1]!) ? threadFollowing(request, env, threadFollow[1]!, segmentText(threadFollow[2]!)) : problem(404, ROOM_NOT_FOUND));
   const threadRead = pathname.match(/^\/api\/rooms\/([^/]+)\/threads\/([^/]+)\/read$/);
   if (threadRead && request.method === "POST")
     return () => (isRoomId(threadRead[1]!) ? markThreadRead(request, env, threadRead[1]!, segmentText(threadRead[2]!)) : problem(404, ROOM_NOT_FOUND));
