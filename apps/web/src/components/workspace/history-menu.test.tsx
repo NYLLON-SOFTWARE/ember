@@ -1,5 +1,5 @@
 import { searchPath, type DirectoryUser, type Me, type Room, type User } from "@ember/protocol";
-import { act, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PeopleContext, type People } from "@/hooks/use-directory";
@@ -74,6 +74,18 @@ describe("History", () => {
     expect(screen.queryByRole("menu")).not.toBeInTheDocument();
     vi.setSystemTime(NOW.getTime() + 2 * 60 * MINUTE);
     expect((await opened(shown)).listed).toEqual([["Huddles", "2 hr"]]);
+  });
+
+  it("keeps its tooltip shut while it's open, so a press quicker than the tooltip leaves Escape to the menu", async () => {
+    const { clock, user } = showClock();
+    // The pointer reaches the clock and presses it before the tooltip's delay is up, which then ends.
+    fireEvent.pointerMove(clock, { pointerType: "mouse" });
+    fireEvent.pointerDown(clock, { pointerType: "mouse", button: 0 });
+    const menu = await screen.findByRole("menu", { name: "History" });
+    await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+    expect(screen.queryByRole("tooltip", { hidden: true })).not.toBeInTheDocument();
+    await user.keyboard("{Escape}");
+    expect(menu).not.toBeInTheDocument();
   });
 
   it("names a thread by its room or the people in its DM, a search by its filters and words, someone by their name, and Threads", async () => {

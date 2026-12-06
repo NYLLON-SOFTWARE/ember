@@ -256,6 +256,9 @@ describe("Auto-follow triggers & stateful survival", () => {
     // Keep a second reply so deleting Grace's reply doesn't empty the thread.
     await reply(ada, parent, "<p>Sounds good</p>");
     await delivered(room);
+    // A room sends a reply's pushes in the background as it empties its log, so they can come after
+    // `delivered`: Lin's for Grace's reply, and Grace's and Lin's for Ada's.
+    await vi.waitFor(() => expect(pushed.map(({ endpoint }) => endpoint.split("/").pop()).sort()).toEqual(["grace", "lin", "lin"]), { timeout: 5_000 });
     pushed.length = 0;
 
     // Edit out Lin's mention, then delete Grace's only reply.
