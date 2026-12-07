@@ -44,7 +44,7 @@ import { vapidKeys } from "./vapid-keys.ts";
 const ROOT = fileURLToPath(new URL("../../..", import.meta.url));
 
 /** Ember's repository, where its releases come from. */
-const EMBER = "https://github.com/NYLLON-SOFTWARE/ember-cloudflare";
+const EMBER = "https://github.com/NYLLON-SOFTWARE/ember";
 /** The workflow that offers a copy Ember's releases (docs/self-hosting.md#updating), and Ember's, kept beside this script. */
 const UPDATE_WORKFLOW = ".github/workflows/update-ember.yml";
 /** And the beta workflow, which brings a copy Ember's newest beta when it's run (docs/self-hosting.md#betas). */

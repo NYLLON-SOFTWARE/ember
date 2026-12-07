@@ -1,6 +1,6 @@
 # Self-hosting Ember
 
-[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/NYLLON-SOFTWARE/ember-cloudflare)
+[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/NYLLON-SOFTWARE/ember)
 
 Everything about running your own Ember: deploying it, the settings an administrator turns on, what it
 costs, and where it keeps messages. The [README](../README.md) has the short version, and
@@ -149,14 +149,14 @@ it listens on loopback.
 
 ### Updating
 
-Ember publishes [releases](https://github.com/NYLLON-SOFTWARE/ember-cloudflare/releases), and a copy
+Ember publishes [releases](https://github.com/NYLLON-SOFTWARE/ember/releases), and a copy
 made with Deploy to Cloudflare comes up to each with a pull request from its Update Ember workflow,
 `.github/workflows/update-ember.yml`, once you add it. Cloudflare's copy leaves out Ember's `.github`
 folder, so every deploy without the workflow ends its build log by saying so, and where git tells the
 build which GitHub repository it's from, with a link that opens GitHub's editor on your copy with
 Ember's workflow filled in: commit it there. Or create the file in your copy, on GitHub with **Add
 file**, then **Create new file**, with what
-[Ember's](https://github.com/NYLLON-SOFTWARE/ember-cloudflare/blob/main/.github/workflows/update-ember.yml)
+[Ember's](https://github.com/NYLLON-SOFTWARE/ember/blob/main/.github/workflows/update-ember.yml)
 has.
 
 To upgrade an existing copy to release verification, copy `update-ember.ts` and `jsonc.ts` from
@@ -227,7 +227,7 @@ script, which merges from where yours and Ember's part.
 ### Betas
 
 Before a release with big changes, Ember may publish betas of it, such as `v0.5.0-beta.1`, on its
-[releases page](https://github.com/NYLLON-SOFTWARE/ember-cloudflare/releases), marked as
+[releases page](https://github.com/NYLLON-SOFTWARE/ember/releases), marked as
 pre-releases, for trying what's coming. Nobody gets one without asking: Update Ember brings a copy
 releases alone, and a copy whose update script predates betas, as Ember 0.4.2's and earlier do,
 doesn't see them at all. While a beta is out ahead of the newest release, General offers it to any
@@ -259,7 +259,7 @@ To try a beta:
   script in a clone of the copy, and push the branch it makes:
 
   ```sh
-  git fetch https://github.com/NYLLON-SOFTWARE/ember-cloudflare.git refs/heads/main
+  git fetch https://github.com/NYLLON-SOFTWARE/ember.git refs/heads/main
   mkdir ../ember-beta && git archive FETCH_HEAD apps/worker/scripts | tar -x -C ../ember-beta
   node ../ember-beta/apps/worker/scripts/update-ember.ts --beta   # makes update-ember/v0.5.0-beta.1
   git push -u origin update-ember/v0.5.0-beta.1                   # then merge it into main

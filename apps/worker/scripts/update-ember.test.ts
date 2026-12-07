@@ -582,9 +582,9 @@ describe("publishing an update, as the Update Ember workflow does", () => {
     // The workflow's token can't push a change to a workflow.
     expect(show(origin, "update-ember/v0.2.0", WORKFLOW)).toBe("on: schedule");
     expect(calls()).toContain("pr create --base main --head update-ember/v0.2.0 --title Update Ember to v0.2.0 --body-file -");
-    expect(body("pr")).toContain("This brings your copy of Ember up to [v0.2.0](https://github.com/NYLLON-SOFTWARE/ember-cloudflare/releases/tag/v0.2.0)");
-    expect(body("pr")).toContain(`Release commit: [\`${release}\`](https://github.com/NYLLON-SOFTWARE/ember-cloudflare/commit/${release}).`);
-    expect(body("pr")).toContain(`copy [Ember's](https://github.com/NYLLON-SOFTWARE/ember-cloudflare/blob/${release}/${WORKFLOW}) over \`${WORKFLOW}\``);
+    expect(body("pr")).toContain("This brings your copy of Ember up to [v0.2.0](https://github.com/NYLLON-SOFTWARE/ember/releases/tag/v0.2.0)");
+    expect(body("pr")).toContain(`Release commit: [\`${release}\`](https://github.com/NYLLON-SOFTWARE/ember/commit/${release}).`);
+    expect(body("pr")).toContain(`copy [Ember's](https://github.com/NYLLON-SOFTWARE/ember/blob/${release}/${WORKFLOW}) over \`${WORKFLOW}\``);
   });
 
   it("opens a draft when the update needs a hand", () => {
@@ -790,7 +790,7 @@ describe("publishing an update, as the Update Ember workflow does", () => {
     releaseBeta(repo);
     expect(update(copy, repo, ["--publish"], { ...env, EMBER_BETA: "true" }).status).toBe(0);
     expect(calls()).toContain("pr create --base main --head update-ember/v0.3.0-beta.1 --title Update Ember to v0.3.0-beta.1 --body-file -");
-    expect(body("pr")).toContain("What's new: [v0.2.0](https://github.com/NYLLON-SOFTWARE/ember-cloudflare/releases/tag/v0.2.0), [v0.3.0-beta.1](https://github.com/NYLLON-SOFTWARE/ember-cloudflare/releases/tag/v0.3.0-beta.1), and");
+    expect(body("pr")).toContain("What's new: [v0.2.0](https://github.com/NYLLON-SOFTWARE/ember/releases/tag/v0.2.0), [v0.3.0-beta.1](https://github.com/NYLLON-SOFTWARE/ember/releases/tag/v0.3.0-beta.1), and");
     expect(body("pr")).toContain("**This is a beta** of Ember's next release, which a copy is offered only when it asks for one or runs one already");
   });
 
@@ -799,7 +799,7 @@ describe("publishing an update, as the Update Ember workflow does", () => {
     releaseBeta(repo);
     releaseNext(repo);
     expect(update(copy, repo, ["--publish"], env).status).toBe(0);
-    expect(body("pr")).toContain("What's new: [v0.2.0](https://github.com/NYLLON-SOFTWARE/ember-cloudflare/releases/tag/v0.2.0), [v0.3.0](https://github.com/NYLLON-SOFTWARE/ember-cloudflare/releases/tag/v0.3.0), and");
+    expect(body("pr")).toContain("What's new: [v0.2.0](https://github.com/NYLLON-SOFTWARE/ember/releases/tag/v0.2.0), [v0.3.0](https://github.com/NYLLON-SOFTWARE/ember/releases/tag/v0.3.0), and");
     expect(body("pr")).not.toContain("beta");
   });
 

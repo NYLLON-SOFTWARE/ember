@@ -42,7 +42,7 @@ concurrency:
 jobs:
   # Only in Ember's own repository and on pull requests to it, as CI's jobs.
   desktop:
-    if: github.repository == 'NYLLON-SOFTWARE/ember-cloudflare'
+    if: (github.repository == 'NYLLON-SOFTWARE/ember' || github.repository == 'NYLLON-SOFTWARE/ember-cloudflare')
     strategy:
       fail-fast: false
       matrix:
@@ -125,7 +125,7 @@ jobs:
   # them (apps/desktop/README.md#signing-the-mac-app). It's one job, so that a run asks for one approval.
   mac-signed:
     needs: desktop
-    if: github.repository == 'NYLLON-SOFTWARE/ember-cloudflare' && github.event_name == 'workflow_dispatch'
+    if: (github.repository == 'NYLLON-SOFTWARE/ember' || github.repository == 'NYLLON-SOFTWARE/ember-cloudflare') && github.event_name == 'workflow_dispatch'
     runs-on: macos-latest
     # Notarizing waits on Apple, usually for minutes.
     timeout-minutes: 60

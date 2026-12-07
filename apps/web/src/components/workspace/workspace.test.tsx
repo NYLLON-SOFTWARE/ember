@@ -1057,7 +1057,7 @@ describe("Rail", () => {
 });
 
 describe("New releases", () => {
-  const NOTES = "https://github.com/NYLLON-SOFTWARE/ember-cloudflare/releases/tag/v0.2.0";
+  const NOTES = "https://github.com/NYLLON-SOFTWARE/ember/releases/tag/v0.2.0";
   const asAdministrator = { ...ada, administrator: true };
   /** How many times the release check was asked for, and afresh, as opening Admin asks for it. */
   const releaseChecks = () => vi.mocked(fetch).mock.calls.filter(([input]) => String(input) === "/api/account/release").length;
@@ -1160,7 +1160,7 @@ describe("New releases", () => {
   });
 
   it("marks Admin for the beta after a beta's own, which Update Ember brings, but not for a beta a release could try", async () => {
-    const betaNotes = "https://github.com/NYLLON-SOFTWARE/ember-cloudflare/releases/tag/v0.2.0-beta.2";
+    const betaNotes = "https://github.com/NYLLON-SOFTWARE/ember/releases/tag/v0.2.0-beta.2";
     const newestBeta = { release: "0.2 beta 2", version: "0.2.0-beta.2", notes: betaNotes, newer: true };
     for (const [check, card, mark] of [
       [{ release: "0.2 beta 1", beta: true, newest: { release: "0.1", version: "0.1.0", notes: NOTES, newer: false }, newestBeta, copy: null }, "Ember 0.2 beta 2 is available", "Ember 0.2 beta 2 is available"],
