@@ -11,7 +11,24 @@ import {
 } from "./protocol.ts";
 
 const STREAM_MAXLEN = 20_000;
-const GATEWAY_OUT_TTL_SEC = 3_600;
+const GATEWAY_OUT_TTL_SEC = 86_400;
+
+/**
+ * Compares two Redis Stream IDs (`"<ms>-<seq>"`) numerically.
+ * Returns `< 0` if `a < b`, `0` if equal, `> 0` if `a > b`.
+ */
+export function compareStreamId(a: string, b: string): number {
+  if (a === b) return 0;
+  const aDash = a.indexOf("-");
+  const bDash = b.indexOf("-");
+  const aMs = Number(aDash === -1 ? a : a.slice(0, aDash));
+  const bMs = Number(bDash === -1 ? b : b.slice(0, bDash));
+  if (aMs !== bMs) return aMs < bMs ? -1 : 1;
+  const aSeq = aDash === -1 ? 0 : Number(a.slice(aDash + 1));
+  const bSeq = bDash === -1 ? 0 : Number(b.slice(bDash + 1));
+  if (aSeq === bSeq) return 0;
+  return aSeq < bSeq ? -1 : 1;
+}
 
 /**
  * Atomically appends to the durable Redis Stream with a monotonic sequence number AND
@@ -329,10 +346,12 @@ export class RedisRelay implements EmberRelay {
               for (const [, entries] of reply) {
                 for (const [id, fields] of entries) {
                   readCount += 1;
+                  if (compareStreamId(id, cursor) <= 0) continue;
                   cursor = id;
                   const parsed = parseStreamEntry<T>(fields);
                   if (!parsed) continue;
-                  if (parsed.seq > 0 && parsed.seq < expectedSeq) continue;
+                  // XREAD only yields entries with id > cursor; always resync expectedSeq so
+                  // a sequence key that expired after an idle period and restarted at 1 never drops replies.
                   if (parsed.seq > 0) expectedSeq = parsed.seq + 1;
                   try {
                     await onMessage(parsed.payload, id);
@@ -367,8 +386,11 @@ export class RedisRelay implements EmberRelay {
       }
       enqueueDelivery(async () => {
         if (signal.aborted) return;
-        if (frame.seq < expectedSeq) return;
-        if (frame.seq === expectedSeq && !drainRunning) {
+        // Strictly ignore already-delivered or older stream entries.
+        if (compareStreamId(frame.id, cursor) <= 0) return;
+        // Fast path: exact expected next seq, OR clean seq=1 restart after idle key expiry
+        // (guaranteed newer than cursor by the check above).
+        if ((frame.seq === expectedSeq || frame.seq === 1) && !drainRunning) {
           cursor = frame.id;
           expectedSeq = frame.seq + 1;
           try {
@@ -383,7 +405,7 @@ export class RedisRelay implements EmberRelay {
           }
           return;
         }
-        // Sequence gap or concurrent drain — catch up strictly from the durable Stream.
+        // Sequence gap, expiry-reset gap (seq > 1), or concurrent drain — catch up strictly from Stream.
         drainStream();
       });
     });

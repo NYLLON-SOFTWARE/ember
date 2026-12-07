@@ -43,6 +43,7 @@ server.on("upgrade", (req, socket, head) => {
   try {
     void getGateway().handleUpgrade(req, socket, head);
   } catch {
+    socket.on("error", () => {});
     if (!socket.destroyed) {
       socket.write("HTTP/1.1 500 Internal Server Error\r\nConnection: close\r\n\r\n");
       socket.destroy();

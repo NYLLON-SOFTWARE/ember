@@ -1,4 +1,5 @@
 import http, { type IncomingMessage } from "node:http";
+import net from "node:net";
 import { WebSocket } from "ws";
 import { afterEach, describe, expect, it } from "vitest";
 import {
@@ -15,7 +16,7 @@ import {
   MAX_WORKSPACE_FRAME_BYTES,
   classifyWsPath,
 } from "./ws-gateway.ts";
-import { InMemoryRelay } from "../relay/redis-relay.ts";
+import { InMemoryRelay, type EmberRelay } from "../relay/redis-relay.ts";
 import { RELAY_CHUNK_BYTES, type RelayInEnvelope } from "../relay/protocol.ts";
 
 interface RunningServer {
@@ -602,5 +603,388 @@ describe("gateway/EmberWsGateway", () => {
       ws.on("close", (code, reason) => resolve({ code, reason: reason.toString("utf8") }));
     });
     expect(failoverClosed).toEqual({ code: 1012, reason: "Service Restart" });
+  });
+
+  it("handles HTTP Redis outage timeouts, clean chunked 413, early-reply handoff ordering, superseded stream teardown, and close() cleanup", async () => {
+    // 1. Cold-start Redis outage (consumeOut/subscribeControl never call onReady) returns 503 within requestTimeoutMs.
+    const hungRelay: EmberRelay = {
+      publishIn: () => new Promise<string>(() => {}),
+      publishOut: () => new Promise<string>(() => {}),
+      publishControl: () => new Promise<void>(() => {}),
+      consumeIn: () => new Promise<void>(() => {}),
+      consumeOut: () => new Promise<void>(() => {}),
+      subscribeControl: () => new Promise<void>(() => {}),
+      close: async () => {},
+    };
+    const hungGw = new EmberHttpGateway({
+      relay: hungRelay,
+      requestTimeoutMs: 60,
+      defaultProto: "http",
+    });
+    const hungSrv = await startServer((req, res) => void hungGw.handleRequest(req, res));
+    cleanups.push(async () => {
+      await hungGw.close();
+      await hungSrv.close();
+    });
+
+    const outageRes = await fetch(`http://127.0.0.1:${hungSrv.port}/api/health`);
+    expect(outageRes.status).toBe(503);
+    expect(outageRes.headers.get("retry-after")).toBe("2");
+    expect(hungGw.pendingCount).toBe(0);
+
+    // 2. Oversized chunked POST (no Content-Length) returns clean HTTP 413 without ECONNRESET.
+    const relay = new InMemoryRelay();
+    const abort = new AbortController();
+    const seenGets: Array<{ reqId: string; url: string; gatewayId: string }> = [];
+    await new Promise<void>((resolve) => {
+      void relay.consumeIn(
+        abort.signal,
+        async (msg) => {
+          if (msg.type === "http.req") {
+            seenGets.push({ reqId: msg.reqId, url: msg.url, gatewayId: msg.gatewayId });
+            if (msg.url.includes("/early-new-daemon")) {
+              // Reply from leaseGen 2 BEFORE host.started(2) arrives!
+              await relay.publishOut(msg.gatewayId, {
+                type: "http.res",
+                reqId: msg.reqId,
+                leaseGen: 2,
+                status: 200,
+                headers: [["Content-Type", "text/plain"]],
+                bodyB64: Buffer.from("from-gen-2").toString("base64"),
+              });
+            } else if (msg.url.includes("/slow-stream-gen1")) {
+              await relay.publishOut(msg.gatewayId, {
+                type: "http.res.start",
+                reqId: msg.reqId,
+                leaseGen: 1,
+                status: 200,
+                headers: [["Content-Type", "text/event-stream"]],
+              });
+              await relay.publishOut(msg.gatewayId, {
+                type: "http.res.chunk",
+                reqId: msg.reqId,
+                leaseGen: 1,
+                seq: 0,
+                dataB64: Buffer.from("data: first\n\n").toString("base64"),
+              });
+            } else if (msg.url.includes("/retry-me")) {
+              // First attempt (gen 1) is dropped; retry after host.started(2) succeeds!
+              const attempts = seenGets.filter((g) => g.url.includes("/retry-me"));
+              if (attempts.length >= 2) {
+                await relay.publishOut(msg.gatewayId, {
+                  type: "http.res",
+                  reqId: msg.reqId,
+                  leaseGen: 2,
+                  status: 200,
+                  headers: [["Content-Type", "text/plain"]],
+                  bodyB64: Buffer.from("retried-ok").toString("base64"),
+                });
+              }
+            } else if (msg.url.includes("/blob-close")) {
+              await relay.publishOut(msg.gatewayId, {
+                type: "http.res.blob",
+                reqId: msg.reqId,
+                leaseGen: 2,
+                status: 200,
+                headers: [["Content-Type", "application/octet-stream"]],
+                blobUrl: "https://store.blob.vercel-storage.com/slow.bin",
+                contentLength: 100,
+              });
+            }
+          }
+        },
+        { onReady: resolve },
+      );
+    });
+
+    let blobSignalAborted = false;
+    let blobFetchStarted!: () => void;
+    const blobFetchStartedP = new Promise<void>((r) => {
+      blobFetchStarted = r;
+    });
+    const gw = new EmberHttpGateway({
+      relay,
+      maxBodyBytes: 1024,
+      requestTimeoutMs: 2_000,
+      defaultProto: "http",
+      fetchBlob: (_input, init) =>
+        new Promise<Response>((_resolve, reject) => {
+          blobFetchStarted();
+          init?.signal?.addEventListener("abort", () => {
+            blobSignalAborted = true;
+            reject(new Error("aborted"));
+          });
+        }),
+    });
+    const srv = await startServer((req, res) => void gw.handleRequest(req, res));
+    cleanups.push(async () => {
+      abort.abort();
+      await gw.close();
+      await srv.close();
+      await relay.close();
+    });
+
+    const chunked413Status = await new Promise<number>((resolve, reject) => {
+      const req = http.request(
+        {
+          host: "127.0.0.1",
+          port: srv.port,
+          method: "POST",
+          path: "/upload",
+          headers: { "Transfer-Encoding": "chunked" },
+        },
+        (res) => {
+          res.resume();
+          res.on("end", () => resolve(res.statusCode ?? 0));
+        },
+      );
+      req.on("error", reject);
+      req.write(Buffer.alloc(600, 0x61));
+      req.write(Buffer.alloc(600, 0x62));
+      req.end();
+    });
+    expect(chunked413Status).toBe(413);
+
+    // 3. Start an SSE stream on gen 1 AND a pending GET on gen 1; then a reply from gen 2 arrives
+    //    BEFORE host.started(2): the gen-1 stream must be torn down AND host.started(2) must STILL
+    //    fast-retry the pending GET!
+    let sseEnded = false;
+    const ssePromise = new Promise<string>((resolve) => {
+      const req = http.get(`http://127.0.0.1:${srv.port}/slow-stream-gen1`, (res) => {
+        let data = "";
+        res.on("data", (chunk: Buffer) => {
+          data += chunk.toString("utf8");
+        });
+        res.on("close", () => {
+          sseEnded = true;
+          resolve(data);
+        });
+        res.on("error", () => {
+          sseEnded = true;
+          resolve(data);
+        });
+      });
+      req.on("error", () => {
+        sseEnded = true;
+        resolve("");
+      });
+    });
+
+    const retryReqPromise = fetch(`http://127.0.0.1:${srv.port}/retry-me`);
+    await new Promise((r) => setTimeout(r, 30));
+
+    // New daemon replies to a different request with leaseGen=2 BEFORE host.started(2) arrives!
+    const earlyGen2 = await fetch(`http://127.0.0.1:${srv.port}/early-new-daemon`);
+    expect(earlyGen2.status).toBe(200);
+    expect(await earlyGen2.text()).toBe("from-gen-2");
+
+    // The gen-1 SSE stream is torn down promptly (not left hanging).
+    const sseData = await ssePromise;
+    expect(sseEnded).toBe(true);
+    expect(sseData).toContain("data: first");
+
+    // Now host.started(2) arrives — it MUST NOT be skipped even though highestLeaseGen is already 2!
+    await relay.publishControl({
+      type: "host.started",
+      holder: "daemon-2",
+      leaseGen: 2,
+      deploymentId: "dpl-2",
+      startedAt: Date.now(),
+    });
+    const retriedRes = await retryReqPromise;
+    expect(retriedRes.status).toBe(200);
+    expect(await retriedRes.text()).toBe("retried-ok");
+
+    // 4. close() aborts in-flight blobAbort cleanly.
+    const blobReq = fetch(`http://127.0.0.1:${srv.port}/blob-close`).catch(() => null);
+    await blobFetchStartedP;
+    await gw.close();
+    await blobReq;
+    expect(blobSignalAborted).toBe(true);
+  });
+
+  it("handles WS Redis outage timeout, pre-upgrade socket ECONNRESET, early-reply handoff ordering, stale ws.opened rejection, slow-consumer disconnect, and batched ws.heartbeat", async () => {
+    // 1. Cold-start Redis outage returns 503 within openTimeoutMs.
+    const hungRelay: EmberRelay = {
+      publishIn: () => new Promise<string>(() => {}),
+      publishOut: () => new Promise<string>(() => {}),
+      publishControl: () => new Promise<void>(() => {}),
+      consumeIn: () => new Promise<void>(() => {}),
+      consumeOut: () => new Promise<void>(() => {}),
+      subscribeControl: () => new Promise<void>(() => {}),
+      close: async () => {},
+    };
+    const hungWsGw = new EmberWsGateway({
+      relay: hungRelay,
+      openTimeoutMs: 60,
+      defaultProto: "http",
+    });
+    const hungSrv = await startServer((_req, res) => {
+      res.writeHead(426);
+      res.end();
+    });
+    hungWsGw.attachToServer(hungSrv.server);
+    cleanups.push(async () => {
+      await hungWsGw.close();
+      await hungSrv.close();
+    });
+
+    const wsOutageStatus = await new Promise<number>((resolve) => {
+      const ws = new WebSocket(`ws://127.0.0.1:${hungSrv.port}/api/socket`);
+      ws.on("unexpected-response", (_req, res) => resolve(res.statusCode ?? 0));
+      ws.on("error", () => {});
+    });
+    expect(wsOutageStatus).toBe(503);
+
+    // 2. Raw TCP socket RST mid-upgrade does not throw an uncaught error.
+    await new Promise<void>((resolve) => {
+      const raw = net.connect(hungSrv.port, "127.0.0.1", () => {
+        raw.write(
+          "GET /api/socket HTTP/1.1\r\n" +
+            "Host: 127.0.0.1\r\n" +
+            "Upgrade: websocket\r\n" +
+            "Connection: Upgrade\r\n" +
+            "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n" +
+            "Sec-WebSocket-Version: 13\r\n\r\n",
+        );
+        setTimeout(() => {
+          raw.resetAndDestroy();
+          resolve();
+        }, 15);
+      });
+      raw.on("error", () => resolve());
+    });
+    await new Promise((r) => setTimeout(r, 30));
+
+    // 3. Full WS hardening checks on live InMemoryRelay.
+    const relay = new InMemoryRelay();
+    const abort = new AbortController();
+    const heartbeats: string[][] = [];
+    const daemonCloses: Array<{ socketId: string; code: number; reason: string }> = [];
+    const openedSocketIds: string[] = [];
+
+    await new Promise<void>((resolve) => {
+      void relay.consumeIn(
+        abort.signal,
+        async (msg) => {
+          if (msg.type === "ws.open") {
+            openedSocketIds.push(msg.socketId);
+            if (msg.url.includes("mode=gen2-early")) {
+              await relay.publishOut(msg.gatewayId, {
+                type: "ws.opened",
+                socketId: msg.socketId,
+                leaseGen: 2,
+              });
+            } else if (msg.url.includes("mode=stale-open")) {
+              // Wait briefly until lease advances to 2, then send stale ws.opened with leaseGen=1.
+              setTimeout(() => {
+                void relay.publishOut(msg.gatewayId, {
+                  type: "ws.opened",
+                  socketId: msg.socketId,
+                  leaseGen: 1,
+                });
+              }, 30);
+            } else if (msg.url.includes("mode=slow")) {
+              await relay.publishOut(msg.gatewayId, {
+                type: "ws.opened",
+                socketId: msg.socketId,
+                leaseGen: 2,
+              });
+              // Exceed maxBufferedBytes (2048) deterministically on outbound delivery.
+              await relay.publishOut(msg.gatewayId, {
+                type: "ws.frame",
+                socketId: msg.socketId,
+                leaseGen: 2,
+                encoding: "utf8",
+                data: "z".repeat(3_000),
+              });
+            } else {
+              await relay.publishOut(msg.gatewayId, {
+                type: "ws.opened",
+                socketId: msg.socketId,
+                leaseGen: 1,
+              });
+            }
+          } else if (msg.type === "ws.heartbeat") {
+            heartbeats.push([...msg.socketIds]);
+          } else if (msg.type === "ws.close") {
+            daemonCloses.push({ socketId: msg.socketId, code: msg.code, reason: msg.reason });
+          }
+        },
+        { onReady: resolve },
+      );
+    });
+
+    const gw = new EmberWsGateway({
+      relay,
+      cutoffMinMs: 60_000,
+      cutoffMaxMs: 60_000,
+      failoverStaggerMinMs: 10,
+      failoverStaggerMaxMs: 20,
+      maxBufferedBytes: 2_048,
+      heartbeatFlushMs: 50,
+      openTimeoutMs: 150,
+      defaultProto: "http",
+      random: () => 0,
+    });
+    const srv = await startServer((_req, res) => {
+      res.writeHead(426);
+      res.end();
+    });
+    gw.attachToServer(srv.server);
+    cleanups.push(async () => {
+      abort.abort();
+      await gw.close();
+      await srv.close();
+      await relay.close();
+    });
+
+    // 3a. Open gen-1 socket, send local ping -> immediate pong + batched ws.heartbeat flushed!
+    const gen1Ws = new WebSocket(`ws://127.0.0.1:${srv.port}/api/rooms/r1/socket`);
+    const gen1Closed = new Promise<{ code: number; reason: string }>((resolve) => {
+      gen1Ws.on("close", (code, reason) => resolve({ code, reason: reason.toString("utf8") }));
+    });
+    const pongReceived = new Promise<string>((resolve) => {
+      gen1Ws.on("message", (d) => resolve(d.toString("utf8")));
+    });
+    await new Promise<void>((resolve) => gen1Ws.once("open", resolve));
+    gen1Ws.send(LOCAL_PING_PAYLOAD);
+    expect(await pongReceived).toBe(LOCAL_PONG_PAYLOAD);
+    await new Promise((r) => setTimeout(r, 90));
+    expect(heartbeats.flat()).toContain(openedSocketIds[0]);
+
+    // 3b. A new socket opens on leaseGen=2 BEFORE host.started(2) arrives; then host.started(2)
+    //     arrives and MUST STILL rotate the existing leaseGen=1 socket with 1012!
+    const gen2Ws = new WebSocket(`ws://127.0.0.1:${srv.port}/api/rooms/r1/socket?mode=gen2-early`);
+    await new Promise<void>((resolve) => gen2Ws.once("open", resolve));
+    expect(gw.highestLeaseGen).toBe(2);
+
+    await relay.publishControl({
+      type: "host.started",
+      holder: "daemon-2",
+      leaseGen: 2,
+      deploymentId: "dpl-2",
+      startedAt: Date.now(),
+    });
+    expect(await gen1Closed).toEqual({ code: 1012, reason: "Service Restart" });
+    expect(gen2Ws.readyState).toBe(WebSocket.OPEN);
+    gen2Ws.close();
+
+    // 3c. Stale ws.opened(leaseGen=1) arriving when highestLeaseGen is already 2 is rejected (503).
+    const staleStatus = await new Promise<number>((resolve) => {
+      const ws = new WebSocket(`ws://127.0.0.1:${srv.port}/api/socket?mode=stale-open`);
+      ws.on("unexpected-response", (_req, res) => resolve(res.statusCode ?? 0));
+      ws.on("error", () => {});
+    });
+    expect(staleStatus).toBe(503);
+
+    // 3d. Exceeding maxBufferedBytes disconnects the slow consumer and reports slow_consumer to Daemon.
+    await new Promise<void>((resolve) => {
+      const ws = new WebSocket(`ws://127.0.0.1:${srv.port}/api/rooms/r1/socket?mode=slow`);
+      ws.on("close", () => resolve());
+      ws.on("error", () => resolve());
+    });
+    await new Promise((r) => setTimeout(r, 30));
+    expect(daemonCloses.some((c) => c.reason === "slow_consumer")).toBe(true);
   });
 });

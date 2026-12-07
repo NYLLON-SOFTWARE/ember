@@ -88,6 +88,7 @@ export {
 export {
   InMemoryRelay,
   RedisRelay,
+  compareStreamId,
   parsePubSubFrame,
   parseStreamEntry,
   type ConsumeOptions,
@@ -110,6 +111,8 @@ export {
 } from "./gateway/http-gateway.ts";
 
 export {
+  DEFAULT_HEARTBEAT_FLUSH_MS,
+  DEFAULT_MAX_WS_BUFFERED_BYTES,
   DEFAULT_WS_CUTOFF_MAX_MS,
   DEFAULT_WS_CUTOFF_MIN_MS,
   EmberWsGateway,

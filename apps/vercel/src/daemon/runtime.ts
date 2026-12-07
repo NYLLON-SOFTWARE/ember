@@ -75,7 +75,7 @@ export function collectPassthroughEnvVars(
   };
   for (const name of PASSTHROUGH_ENV_VARS) {
     const value = env[name];
-    if (value !== undefined && value !== "") {
+    if (value !== undefined && (value !== "" || name === "EMBER_MODELS_URL")) {
       vars[name] = value;
     }
   }
@@ -261,23 +261,31 @@ export async function startDaemonProcess(
     await doStateStore.preload();
 
     const blobToken = env["BLOB_READ_WRITE_TOKEN"]?.trim();
+    const blobStoreId = env["BLOB_STORE_ID"]?.trim();
+    const oidcToken = env["VERCEL_OIDC_TOKEN"]?.trim();
+    const oidcTokenUrl = env["VERCEL_OIDC_TOKEN_URL"]?.trim();
     const blobApiUrl = env["VERCEL_BLOB_API_URL"]?.trim();
-    let files: VercelBlobFileStore | undefined;
-    let directUploads: VercelBlobDirectUploadPlanner | undefined;
-    if (blobToken) {
-      const backend = options.createBlobBackend
-        ? options.createBlobBackend(blobToken, blobApiUrl)
-        : createSdkBlobBackend({
-            token: blobToken,
-            ...(blobApiUrl ? { apiUrl: blobApiUrl } : {}),
-          });
-      files = new VercelBlobFileStore({
-        backend,
-        client: mainClient,
-        leaseManager,
-      });
-      directUploads = new VercelBlobDirectUploadPlanner({ fileStore: files });
+    const hasOidcBlob = Boolean(blobStoreId && (oidcToken || oidcTokenUrl));
+    if (!blobToken && !hasOidcBlob && !options.createBlobBackend) {
+      throw new Error(
+        "Missing required Blob credentials: set BLOB_READ_WRITE_TOKEN (or BLOB_STORE_ID with Vercel OIDC).",
+      );
     }
+
+    const backend = options.createBlobBackend
+      ? options.createBlobBackend(blobToken ?? "", blobApiUrl)
+      : createSdkBlobBackend({
+          ...(blobToken ? { token: blobToken } : {}),
+          ...(blobStoreId ? { storeId: blobStoreId } : {}),
+          ...(oidcToken ? { oidcToken } : {}),
+          ...(blobApiUrl ? { apiUrl: blobApiUrl } : {}),
+        });
+    const files = new VercelBlobFileStore({
+      backend,
+      client: mainClient,
+      leaseManager,
+    });
+    const directUploads = new VercelBlobDirectUploadPlanner({ fileStore: files });
 
     const assets = createAssetFetcher({ dir: webDistDir });
     const vars = collectPassthroughEnvVars(env, sessionSecret);
@@ -287,8 +295,8 @@ export async function startDaemonProcess(
       workerModule: options.workerModule,
       dbDriver,
       doStateStore,
-      ...(files ? { files } : {}),
-      ...(directUploads ? { directUploads } : {}),
+      files,
+      directUploads,
       assets,
       host: hostInfo,
       vars,

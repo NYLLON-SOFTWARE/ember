@@ -1,0 +1,364 @@
+import http from "node:http";
+import { mkdtempSync, rmSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+import { createClient } from "@libsql/client";
+import {
+  WebSocketPair,
+  NodeWebSocketRequestResponsePair,
+  createNodeHost,
+  type NodeDurableObjectState,
+  type WorkerModule,
+} from "@ember/node-host";
+import { afterEach, describe, expect, it } from "vitest";
+import { EmberHttpGateway } from "../gateway/http-gateway.ts";
+import { EmberWsGateway, LOCAL_PING_PAYLOAD, LOCAL_PONG_PAYLOAD } from "../gateway/ws-gateway.ts";
+import { InMemoryRelay } from "../relay/redis-relay.ts";
+import type { RelayOutEnvelope } from "../relay/protocol.ts";
+import { LeaseManager } from "../turso/lease.ts";
+import { EmberVercelDaemon } from "./host.ts";
+import { collectPassthroughEnvVars, startDaemonProcess } from "./runtime.ts";
+import { WebSocket } from "ws";
+
+const cleanups: Array<() => Promise<void> | void> = [];
+
+afterEach(async () => {
+  while (cleanups.length > 0) {
+    const fn = cleanups.pop()!;
+    try {
+      await fn();
+    } catch {
+      // Ignore secondary cleanup errors.
+    }
+  }
+});
+
+describe("EmberVercelDaemon & runtime hardening", () => {
+  it("preserves EMBER_MODELS_URL='' opt-out and refuses to start without Blob credentials", async () => {
+    const vars = collectPassthroughEnvVars(
+      {
+        EMBER_MODELS_URL: "",
+        RESEND_API_KEY: "",
+        APP_VERSION: "1.2.3",
+      },
+      "secret-value",
+    );
+    expect(vars["EMBER_MODELS_URL"]).toBe("");
+    expect(vars["RESEND_API_KEY"]).toBeUndefined();
+    expect(vars["APP_VERSION"]).toBe("1.2.3");
+
+    const tmpDir = mkdtempSync(path.join(os.tmpdir(), "ember-vercel-no-blob-"));
+    cleanups.push(() => rmSync(tmpDir, { recursive: true, force: true }));
+    const dbUrl = pathToFileURL(path.join(tmpDir, "db.sqlite")).href;
+
+    class EmptyDo {
+      fetch(): Response {
+        return new Response("ok");
+      }
+    }
+    const stubWorker: WorkerModule = {
+      default: { fetch: () => new Response("ok") },
+      ChatRoom: EmptyDo as unknown as WorkerModule["ChatRoom"],
+      Workspace: EmptyDo as unknown as WorkerModule["Workspace"],
+      SearchIndex: EmptyDo as unknown as WorkerModule["SearchIndex"],
+      PasswordHasher: EmptyDo as unknown as WorkerModule["PasswordHasher"],
+      Unfurler: EmptyDo as unknown as WorkerModule["Unfurler"],
+      AppConnector: EmptyDo as unknown as WorkerModule["AppConnector"],
+      OutsideAi: EmptyDo as unknown as WorkerModule["OutsideAi"],
+    };
+
+    await expect(
+      startDaemonProcess({
+        workerModule: stubWorker,
+        migrations: [],
+        searchMigrations: [],
+        healthPort: 0,
+        webDistDir: tmpDir,
+        attachSignalHandlers: false,
+        createDbClient: (cfg) => createClient(cfg),
+        createRelay: () => new InMemoryRelay(),
+        env: {
+          TURSO_DATABASE_URL: dbUrl,
+          REDIS_URL: "redis://localhost:6379",
+          SESSION_SECRET: "session-secret-test",
+        },
+      }),
+    ).rejects.toThrow(/Missing required Blob credentials/i);
+  });
+
+  it("handles TRACE/TRACK 405 cleanly, aborts active SSE streams on shutdown, drains host waitUntil, and refreshes DO autoResponseTimestamp via ws.heartbeat", async () => {
+    const tmpDir = mkdtempSync(path.join(os.tmpdir(), "ember-vercel-daemon-hardening-"));
+    cleanups.push(() => rmSync(tmpDir, { recursive: true, force: true }));
+    const dbClient = createClient({ url: pathToFileURL(path.join(tmpDir, "lease.db")).href });
+    cleanups.push(() => dbClient.close());
+
+    const leaseManager = new LeaseManager({
+      client: dbClient,
+      holder: "daemon-hardening",
+      ttlMs: 30_000,
+      renewIntervalMs: 60_000,
+    });
+    await leaseManager.start();
+    cleanups.push(() => leaseManager.shutdown());
+
+    let doBgCompleted = false;
+    let releaseDoBg!: () => void;
+    const doBgGate = new Promise<void>((r) => {
+      releaseDoBg = r;
+    });
+    let lastAutoResponseTs: number | null = null;
+    let doReceivedMessages: string[] = [];
+
+    class HardeningDo {
+      readonly #ctx: NodeDurableObjectState;
+      constructor(ctx: NodeDurableObjectState) {
+        this.#ctx = ctx;
+        this.#ctx.setWebSocketAutoResponse(
+          new NodeWebSocketRequestResponsePair(LOCAL_PING_PAYLOAD, LOCAL_PONG_PAYLOAD),
+        );
+      }
+      fetch(req: Request): Response {
+        const url = new URL(req.url);
+        if (url.pathname === "/api/rooms/r1/socket") {
+          const pair = new WebSocketPair();
+          this.#ctx.acceptWebSocket(pair[1]);
+          return new Response(null, { status: 101, webSocket: pair[0] } as ResponseInit);
+        }
+        if (url.pathname === "/ts") {
+          const sockets = this.#ctx.getWebSockets();
+          const ts = sockets[0] ? this.#ctx.getWebSocketAutoResponseTimestamp(sockets[0]) : null;
+          lastAutoResponseTs = ts ? ts.getTime() : null;
+          return new Response(JSON.stringify({ ts: lastAutoResponseTs }));
+        }
+        if (url.pathname === "/bg") {
+          this.#ctx.waitUntil(
+            doBgGate.then(() => {
+              doBgCompleted = true;
+            }),
+          );
+          return new Response("scheduled");
+        }
+        return new Response("ok");
+      }
+      webSocketMessage(_ws: unknown, msg: string | ArrayBuffer): void {
+        doReceivedMessages.push(String(msg));
+      }
+    }
+    class EmptyDo {
+      fetch(): Response {
+        return new Response("ok");
+      }
+    }
+
+    const workerModule: WorkerModule = {
+      default: {
+        async fetch(req, env) {
+          const url = new URL(req.url);
+          if (url.pathname === "/sse") {
+            const stream = new ReadableStream<Uint8Array>({
+              start(controller) {
+                controller.enqueue(new TextEncoder().encode("data: open\n\n"));
+              },
+            });
+            return new Response(stream, {
+              status: 200,
+              headers: { "Content-Type": "text/event-stream" },
+            });
+          }
+          if (url.pathname === "/api/rooms/r1/socket" || url.pathname === "/ts" || url.pathname === "/bg") {
+            return await env.CHAT_ROOM.getByName("r1").fetch(req);
+          }
+          return new Response("hello");
+        },
+      },
+      ChatRoom: HardeningDo as unknown as WorkerModule["ChatRoom"],
+      Workspace: EmptyDo as unknown as WorkerModule["Workspace"],
+      SearchIndex: EmptyDo as unknown as WorkerModule["SearchIndex"],
+      PasswordHasher: EmptyDo as unknown as WorkerModule["PasswordHasher"],
+      Unfurler: EmptyDo as unknown as WorkerModule["Unfurler"],
+      AppConnector: EmptyDo as unknown as WorkerModule["AppConnector"],
+      OutsideAi: EmptyDo as unknown as WorkerModule["OutsideAi"],
+    };
+
+    const host = await createNodeHost({ workerModule, autoMigrate: false });
+    const relay = new InMemoryRelay();
+    const publishedOut: RelayOutEnvelope[] = [];
+    const origPublishOut = relay.publishOut.bind(relay);
+    relay.publishOut = async (gwId, msg) => {
+      publishedOut.push(msg);
+      return await origPublishOut(gwId, msg);
+    };
+    cleanups.push(() => relay.close());
+
+    const daemon = new EmberVercelDaemon({
+      host,
+      relay,
+      leaseManager,
+      deploymentId: "dpl-hardening",
+      drainTimeoutMs: 1_000,
+    });
+    await daemon.start();
+
+    const httpGw = new EmberHttpGateway({
+      relay,
+      requestTimeoutMs: 2_000,
+      defaultProto: "http",
+    });
+    const wsGw = new EmberWsGateway({
+      relay,
+      heartbeatFlushMs: 50,
+      cutoffMinMs: 60_000,
+      cutoffMaxMs: 60_000,
+      defaultProto: "http",
+    });
+
+    const server = http.createServer((req, res) => void httpGw.handleRequest(req, res));
+    wsGw.attachToServer(server);
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const addr = server.address();
+    const port = typeof addr === "object" && addr ? addr.port : 0;
+    cleanups.push(async () => {
+      await httpGw.close();
+      await wsGw.close();
+      await new Promise<void>((r) => server.close(() => r()));
+    });
+
+    // 1. TRACE method returns clean 405 without leaking or timing out.
+    const traceStatus = await new Promise<number>((resolve, reject) => {
+      const req = http.request({ host: "127.0.0.1", port, method: "TRACE", path: "/" }, (res) => {
+        res.resume();
+        res.on("end", () => resolve(res.statusCode ?? 0));
+      });
+      req.on("error", reject);
+      req.end();
+    });
+    expect(traceStatus).toBe(405);
+
+    // 2. Local WS ping replies immediately AND batched ws.heartbeat updates DO's autoResponseTimestamp
+    //    without publishing any outbound `ws.frame` pong over Redis!
+    const ws = new WebSocket(`ws://127.0.0.1:${port}/api/rooms/r1/socket`);
+    await new Promise<void>((resolve) => ws.once("open", resolve));
+    const pongP = new Promise<string>((resolve) => ws.once("message", (d) => resolve(d.toString("utf8"))));
+    ws.send(LOCAL_PING_PAYLOAD);
+    expect(await pongP).toBe(LOCAL_PONG_PAYLOAD);
+
+    // Wait for heartbeat flush interval (50ms) to deliver ws.heartbeat -> Daemon -> DO.
+    await new Promise((r) => setTimeout(r, 110));
+    const tsRes = await fetch(`http://127.0.0.1:${port}/ts`);
+    const tsBody = (await tsRes.json()) as { ts: number | null };
+    expect(tsBody.ts).not.toBeNull();
+    expect(tsBody.ts!).toBeGreaterThan(0);
+    // Zero synthetic pong frames were sent back over Redis!
+    const outboundPongFrames = publishedOut.filter(
+      (m) => m.type === "ws.frame" && m.data === LOCAL_PONG_PAYLOAD,
+    );
+    expect(outboundPongFrames).toHaveLength(0);
+    expect(doReceivedMessages).toEqual([]);
+    ws.close();
+
+    // 3. Schedule DO waitUntil background work AND open an active SSE stream.
+    expect((await fetch(`http://127.0.0.1:${port}/bg`)).status).toBe(200);
+
+    let sseHeadersReceived!: () => void;
+    const sseHeadersP = new Promise<void>((r) => {
+      sseHeadersReceived = r;
+    });
+    const sseClosedP = new Promise<void>((resolve) => {
+      const req = http.get(`http://127.0.0.1:${port}/sse`, (res) => {
+        res.once("data", () => sseHeadersReceived());
+        res.on("close", () => resolve());
+        res.on("error", () => resolve());
+      });
+      req.on("error", () => resolve());
+    });
+    await sseHeadersP;
+
+    // 4. Shutdown Daemon: active SSE stream receives terminal http.res.abort (closing gateway
+    //    stream immediately) AND shutdown waits for the DO's waitUntil task before disposing!
+    let shutdownResolved = false;
+    const shutdownP = daemon.shutdown("test_restart").then((r) => {
+      shutdownResolved = true;
+      return r;
+    });
+
+    // SSE stream closes promptly during shutdown even while waitUntil is still draining.
+    await sseClosedP;
+    expect(publishedOut.some((m) => m.type === "http.res.abort")).toBe(true);
+
+    // Shutdown MUST still be waiting for the DO's waitUntil task!
+    await new Promise((r) => setTimeout(r, 40));
+    expect(shutdownResolved).toBe(false);
+    expect(doBgCompleted).toBe(false);
+
+    releaseDoBg();
+    await shutdownP;
+    expect(doBgCompleted).toBe(true);
+    expect(shutdownResolved).toBe(true);
+  });
+
+  it("never leaks unhandled rejections when relay.publishOut fails inside a tracked daemon task", async () => {
+    const tmpDir = mkdtempSync(path.join(os.tmpdir(), "ember-vercel-unhandled-"));
+    cleanups.push(() => rmSync(tmpDir, { recursive: true, force: true }));
+    const dbClient = createClient({ url: pathToFileURL(path.join(tmpDir, "lease.db")).href });
+    cleanups.push(() => dbClient.close());
+    const leaseManager = new LeaseManager({
+      client: dbClient,
+      holder: "daemon-unhandled",
+      ttlMs: 30_000,
+      renewIntervalMs: 60_000,
+    });
+    await leaseManager.start();
+    cleanups.push(() => leaseManager.shutdown());
+
+    class EmptyDo {
+      fetch(): Response {
+        return new Response("ok");
+      }
+    }
+    const mod: WorkerModule = {
+      default: { fetch: () => new Response("forbidden", { status: 403 }) },
+      ChatRoom: EmptyDo as unknown as WorkerModule["ChatRoom"],
+      Workspace: EmptyDo as unknown as WorkerModule["Workspace"],
+      SearchIndex: EmptyDo as unknown as WorkerModule["SearchIndex"],
+      PasswordHasher: EmptyDo as unknown as WorkerModule["PasswordHasher"],
+      Unfurler: EmptyDo as unknown as WorkerModule["Unfurler"],
+      AppConnector: EmptyDo as unknown as WorkerModule["AppConnector"],
+      OutsideAi: EmptyDo as unknown as WorkerModule["OutsideAi"],
+    };
+    const host = await createNodeHost({ workerModule: mod, autoMigrate: false });
+    const relay = new InMemoryRelay();
+    relay.publishOut = async () => {
+      throw new Error("simulated redis publishOut outage");
+    };
+    cleanups.push(() => relay.close());
+
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => unhandled.push(reason);
+    process.on("unhandledRejection", onUnhandled);
+    cleanups.push(() => {
+      process.off("unhandledRejection", onUnhandled);
+    });
+
+    const daemon = new EmberVercelDaemon({
+      host,
+      relay,
+      leaseManager,
+      deploymentId: "dpl-unhandled",
+      drainTimeoutMs: 500,
+    });
+    await daemon.start();
+
+    await relay.publishIn({
+      type: "ws.open",
+      socketId: "s-fail",
+      gatewayId: "gw-fail",
+      url: "https://example.test/api/socket",
+      headers: [],
+      sentAt: Date.now(),
+    });
+    await new Promise((r) => setTimeout(r, 40));
+    await daemon.shutdown("done");
+    expect(unhandled).toHaveLength(0);
+  });
+});

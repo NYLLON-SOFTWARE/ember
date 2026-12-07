@@ -11,7 +11,12 @@ import {
   type RelayInEnvelope,
   type RelayOutEnvelope,
 } from "./protocol.ts";
-import { InMemoryRelay, parsePubSubFrame, parseStreamEntry } from "./redis-relay.ts";
+import {
+  InMemoryRelay,
+  compareStreamId,
+  parsePubSubFrame,
+  parseStreamEntry,
+} from "./redis-relay.ts";
 
 describe("relay/protocol", () => {
   it("preserves multiple Set-Cookie headers across round-trip serialization", () => {
@@ -181,5 +186,12 @@ describe("relay/InMemoryRelay", () => {
     expect(receivedOut.map((m) => ("reqId" in m ? m.reqId : ""))).toEqual(["early-reply"]);
     expect(receivedControl).toHaveLength(1);
     expect(receivedControl[0]?.leaseGen).toBe(2);
+  });
+
+  it("compares Redis stream IDs numerically so idle sequence-key expiries resync without dropping replies", () => {
+    expect(compareStreamId("0-0", "1700000000000-0")).toBeLessThan(0);
+    expect(compareStreamId("1700000000000-2", "1700000000000-10")).toBeLessThan(0);
+    expect(compareStreamId("1700003600000-0", "1700000000000-99")).toBeGreaterThan(0);
+    expect(compareStreamId("1700000000000-5", "1700000000000-5")).toBe(0);
   });
 });

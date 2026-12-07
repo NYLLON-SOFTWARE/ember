@@ -1,7 +1,6 @@
 import type { HostInfo } from "@ember/protocol";
 import {
   attachWebSocketBridge,
-  drainWaitUntil,
   type NodeHost,
   type NodeResponseLike,
   type NodeWebSocketLike,
@@ -14,6 +13,7 @@ import {
   headersToPairs,
   isBodylessStatus,
   pairsToHeaders,
+  type HeaderPair,
   type RelayInEnvelope,
 } from "../relay/protocol.ts";
 import type { EmberRelay } from "../relay/redis-relay.ts";
@@ -21,6 +21,8 @@ import { StaleLeaseError, type LeaseManager, type LeaseState } from "../turso/le
 
 const DEFAULT_DRAIN_TIMEOUT_MS = 20_000;
 const SERVER_CLOSE_SWEEP_MS = 5_000;
+const LOCAL_PING_PAYLOAD = '{"type":"ping"}';
+const LOCAL_PONG_PAYLOAD = '{"type":"pong"}';
 
 export function createVercelHostInfo(dashboardUrl?: string): HostInfo {
   const trimmed = dashboardUrl?.trim();
@@ -49,6 +51,10 @@ interface ActiveHttpRequest {
   readonly abort: AbortController;
   bodyController: ReadableStreamDefaultController<Uint8Array> | null;
   bodyClosed: boolean;
+  headersSent: boolean;
+  streamEnded: boolean;
+  abortSent: boolean;
+  leaseGen: number;
 }
 
 interface ActiveWsBridge {
@@ -59,6 +65,7 @@ interface ActiveWsBridge {
   sendChain: Promise<void>;
   serverClosed: boolean;
   abortedBeforeOpen: boolean;
+  pendingSyntheticPongs: number;
   sweepTimer: ReturnType<typeof setTimeout> | null;
 }
 
@@ -177,7 +184,12 @@ export class EmberVercelDaemon {
     this.#consumeAbort.abort();
 
     this.#shutdownPromise = (async () => {
+      const leaseGen = this.#leaseManager.currentLease?.generation ?? 0;
+
       // Abort active HTTP request/SSE streams and close active incoming body streams.
+      // Any response that already sent headers will publish a terminal `http.res.abort`
+      // so gateways immediately close SSE/chunked downloads instead of hanging.
+      const streamAbortPromises: Promise<void>[] = [];
       for (const req of this.#activeRequests.values()) {
         req.abort.abort();
         if (req.bodyController && !req.bodyClosed) {
@@ -188,10 +200,26 @@ export class EmberVercelDaemon {
             // Stream already closed.
           }
         }
+        if (req.headersSent && !req.streamEnded && !req.abortSent) {
+          const gen = req.leaseGen > 0 ? req.leaseGen : leaseGen;
+          if (gen > 0) {
+            req.abortSent = true;
+            streamAbortPromises.push(
+              this.#relay
+                .publishOut(req.gatewayId, {
+                  type: "http.res.abort",
+                  reqId: req.reqId,
+                  leaseGen: gen,
+                  reason: "daemon_shutdown",
+                })
+                .then(() => {})
+                .catch(() => {}),
+            );
+          }
+        }
       }
 
       // Close active WebSockets cleanly: send 1012 to browsers and 1001 to DOs.
-      const leaseGen = this.#leaseManager.currentLease?.generation ?? 0;
       const socketDrainPromises: Promise<void>[] = [];
       for (const entry of [...this.#activeSockets.values()]) {
         if (entry.sweepTimer !== null) {
@@ -223,8 +251,12 @@ export class EmberVercelDaemon {
         socketDrainPromises.push(entry.sendChain);
       }
 
-      // Wait for in-flight HTTP/WS handlers and socket send chains within drain budget.
-      const pendingWork = Promise.allSettled([...this.#inFlight, ...socketDrainPromises]);
+      // Wait for in-flight HTTP/WS handlers, stream aborts, and socket send chains within drain budget.
+      const pendingWork = Promise.allSettled([
+        ...this.#inFlight,
+        ...streamAbortPromises,
+        ...socketDrainPromises,
+      ]);
       await Promise.race([
         pendingWork,
         new Promise<void>((resolve) => {
@@ -233,9 +265,9 @@ export class EmberVercelDaemon {
         }),
       ]);
 
-      // Settle Worker waitUntil tasks and dispose NodeHost BEFORE releasing the Turso lease
-      // so final DO KV/alarm writes commit cleanly under the active lease fence.
-      await drainWaitUntil({ timeoutMs: 5_000 }).catch(() => {});
+      // Drain this NodeHost's actual Worker + Durable Object waitUntil tasks BEFORE disposing
+      // NodeHost and releasing the Turso lease so final emails/webhooks/DO KV writes commit.
+      await this.#host.drainWaitUntil({ timeoutMs: 5_000 }).catch(() => {});
       await this.#host.dispose().catch(() => {});
       await this.#leaseManager.shutdown().catch(() => {});
 
@@ -246,10 +278,19 @@ export class EmberVercelDaemon {
   }
 
   #trackTask(task: Promise<void>): void {
-    this.#inFlight.add(task);
-    void task.finally(() => {
-      this.#inFlight.delete(task);
-    });
+    const safeTask = task
+      .catch((error) => {
+        if (!this.#stopping) {
+          console.error(
+            "[ember:daemon] task error:",
+            error instanceof Error ? error.message : String(error),
+          );
+        }
+      })
+      .finally(() => {
+        this.#inFlight.delete(safeTask);
+      });
+    this.#inFlight.add(safeTask);
   }
 
   #onRelayIn(msg: RelayInEnvelope): void {
@@ -281,6 +322,9 @@ export class EmberVercelDaemon {
       case "ws.close":
         this.#handleWsClose(msg);
         return;
+      case "ws.heartbeat":
+        this.#handleWsHeartbeat(msg);
+        return;
     }
   }
 
@@ -292,6 +336,10 @@ export class EmberVercelDaemon {
       abort,
       bodyController: null,
       bodyClosed: true,
+      headersSent: false,
+      streamEnded: false,
+      abortSent: false,
+      leaseGen: 0,
     };
     this.#activeRequests.set(msg.reqId, active);
 
@@ -301,14 +349,14 @@ export class EmberVercelDaemon {
       msg.method !== "GET" &&
       msg.method !== "HEAD";
 
-    const request = new Request(msg.url, {
-      method: msg.method,
-      headers: pairsToHeaders(msg.headers),
-      ...(hasBody ? { body: Buffer.from(msg.bodyB64!, "base64") } : {}),
-      signal: abort.signal,
-    });
-
-    this.#trackTask(this.#executeHttpRequest(active, request));
+    this.#trackTask(
+      this.#buildAndExecuteHttpRequest(active, {
+        url: msg.url,
+        method: msg.method,
+        headers: msg.headers,
+        ...(hasBody ? { body: Buffer.from(msg.bodyB64!, "base64") } : {}),
+      }),
+    );
   }
 
   #handleChunkedHttpReqStart(msg: Extract<RelayInEnvelope, { type: "http.req.start" }>): void {
@@ -329,18 +377,22 @@ export class EmberVercelDaemon {
       abort,
       bodyController: controllerRef,
       bodyClosed: false,
+      headersSent: false,
+      streamEnded: false,
+      abortSent: false,
+      leaseGen: 0,
     };
     this.#activeRequests.set(msg.reqId, active);
 
-    const init: RequestInit & { duplex: "half" } = {
-      method: msg.method,
-      headers: pairsToHeaders(msg.headers),
-      body: bodyStream,
-      duplex: "half",
-      signal: abort.signal,
-    };
-    const request = new Request(msg.url, init);
-    this.#trackTask(this.#executeHttpRequest(active, request));
+    this.#trackTask(
+      this.#buildAndExecuteHttpRequest(active, {
+        url: msg.url,
+        method: msg.method,
+        headers: msg.headers,
+        body: bodyStream,
+        duplex: "half",
+      }),
+    );
   }
 
   #handleChunkedHttpReqChunk(msg: Extract<RelayInEnvelope, { type: "http.req.chunk" }>): void {
@@ -379,6 +431,69 @@ export class EmberVercelDaemon {
     }
   }
 
+  async #publishStreamAbort(active: ActiveHttpRequest, leaseGen: number, reason: string): Promise<void> {
+    if (active.streamEnded || active.abortSent || leaseGen <= 0) return;
+    active.abortSent = true;
+    await this.#relay
+      .publishOut(active.gatewayId, {
+        type: "http.res.abort",
+        reqId: active.reqId,
+        leaseGen,
+        reason,
+      })
+      .catch(() => {});
+  }
+
+  async #buildAndExecuteHttpRequest(
+    active: ActiveHttpRequest,
+    spec: {
+      url: string;
+      method: string;
+      headers: readonly HeaderPair[];
+      body?: Buffer | ReadableStream<Uint8Array>;
+      duplex?: "half";
+    },
+  ): Promise<void> {
+    let request: Request;
+    try {
+      const init: RequestInit & { duplex?: "half" } = {
+        method: spec.method,
+        headers: pairsToHeaders(spec.headers),
+        ...(spec.body !== undefined ? { body: spec.body } : {}),
+        ...(spec.duplex !== undefined ? { duplex: spec.duplex } : {}),
+        signal: active.abort.signal,
+      };
+      request = new Request(spec.url, init);
+    } catch (error) {
+      if (active.bodyController && !active.bodyClosed) {
+        active.bodyClosed = true;
+        try {
+          active.bodyController.error(error);
+        } catch {
+          // Ignore already-closed stream.
+        }
+      }
+      this.#activeRequests.delete(active.reqId);
+      const lease = this.#leaseManager.currentLease;
+      if (lease !== null && this.#leaseManager.isHealthy && !active.abort.signal.aborted) {
+        await this.#relay
+          .publishOut(active.gatewayId, {
+            type: "http.res",
+            reqId: active.reqId,
+            leaseGen: lease.generation,
+            status: 405,
+            statusText: "Method Not Allowed",
+            headers: [["Content-Type", "text/plain; charset=utf-8"]],
+            bodyB64: Buffer.from("Method Not Allowed").toString("base64"),
+          })
+          .catch(() => {});
+      }
+      return;
+    }
+
+    await this.#executeHttpRequest(active, request);
+  }
+
   async #executeHttpRequest(active: ActiveHttpRequest, request: Request): Promise<void> {
     try {
       const lease = this.#leaseManager.currentLease;
@@ -398,6 +513,7 @@ export class EmberVercelDaemon {
         return;
       }
       const leaseGen = currentLease.generation;
+      active.leaseGen = leaseGen;
       const responseHeaders = headersToPairs(response.headers);
 
       // 1. Zero-copy Private Vercel Blob handoff (0 file bytes through Redis or Daemon RAM).
@@ -477,6 +593,9 @@ export class EmberVercelDaemon {
         while (true) {
           if (active.abort.signal.aborted) {
             await reader.cancel().catch(() => {});
+            if (startedChunked) {
+              await this.#publishStreamAbort(active, leaseGen, "request_aborted");
+            }
             return;
           }
           const { done, value } = await reader.read();
@@ -492,6 +611,7 @@ export class EmberVercelDaemon {
 
           if (!startedChunked) {
             startedChunked = true;
+            active.headersSent = true;
             await this.#relay.publishOut(active.gatewayId, {
               type: "http.res.start",
               reqId: active.reqId,
@@ -512,7 +632,12 @@ export class EmberVercelDaemon {
         reader.releaseLock();
       }
 
-      if (active.abort.signal.aborted) return;
+      if (active.abort.signal.aborted) {
+        if (startedChunked) {
+          await this.#publishStreamAbort(active, leaseGen, "request_aborted");
+        }
+        return;
+      }
 
       if (!startedChunked) {
         const body = bufferedLen > 0 ? Buffer.concat(buffered, bufferedLen) : null;
@@ -526,6 +651,7 @@ export class EmberVercelDaemon {
           ...(body !== null && body.byteLength > 0 ? { bodyB64: body.toString("base64") } : {}),
         });
       } else {
+        active.streamEnded = true;
         await this.#relay.publishOut(active.gatewayId, {
           type: "http.res.end",
           reqId: active.reqId,
@@ -534,19 +660,32 @@ export class EmberVercelDaemon {
         });
       }
     } catch (error) {
-      if (active.abort.signal.aborted || error instanceof StaleLeaseError) {
+      if (error instanceof StaleLeaseError) {
         return;
       }
       const lease = this.#leaseManager.currentLease;
+      const gen = active.leaseGen > 0 ? active.leaseGen : (lease?.generation ?? 0);
+      if (active.headersSent && !active.streamEnded && gen > 0) {
+        await this.#publishStreamAbort(
+          active,
+          gen,
+          active.abort.signal.aborted
+            ? "request_aborted"
+            : error instanceof Error
+              ? error.message
+              : "stream_error",
+        );
+        return;
+      }
+      if (active.abort.signal.aborted) {
+        return;
+      }
       if (lease !== null && this.#leaseManager.isHealthy) {
-        await this.#relay
-          .publishOut(active.gatewayId, {
-            type: "http.res.abort",
-            reqId: active.reqId,
-            leaseGen: lease.generation,
-            reason: error instanceof Error ? error.message : "Internal error",
-          })
-          .catch(() => {});
+        await this.#publishStreamAbort(
+          active,
+          lease.generation,
+          error instanceof Error ? error.message : "Internal error",
+        );
       }
     } finally {
       this.#activeRequests.delete(active.reqId);
@@ -561,6 +700,7 @@ export class EmberVercelDaemon {
     headers: ReturnType<typeof headersToPairs>,
     body: ReadableStream<Uint8Array>,
   ): Promise<void> {
+    active.headersSent = true;
     await this.#relay.publishOut(active.gatewayId, {
       type: "http.res.start",
       reqId: active.reqId,
@@ -581,6 +721,7 @@ export class EmberVercelDaemon {
       while (true) {
         if (active.abort.signal.aborted) {
           await reader.cancel().catch(() => {});
+          await this.#publishStreamAbort(active, leaseGen, "stream_aborted");
           return;
         }
         const { done, value } = await reader.read();
@@ -590,7 +731,11 @@ export class EmberVercelDaemon {
         const buf = Buffer.from(value.buffer, value.byteOffset, value.byteLength);
         let offset = 0;
         while (offset < buf.byteLength) {
-          if (active.abort.signal.aborted) return;
+          if (active.abort.signal.aborted) {
+            await reader.cancel().catch(() => {});
+            await this.#publishStreamAbort(active, leaseGen, "stream_aborted");
+            return;
+          }
           const end = Math.min(offset + RELAY_CHUNK_BYTES, buf.byteLength);
           await this.#relay.publishOut(active.gatewayId, {
             type: "http.res.chunk",
@@ -603,14 +748,18 @@ export class EmberVercelDaemon {
         }
       }
 
-      if (!active.abort.signal.aborted) {
-        await this.#relay.publishOut(active.gatewayId, {
-          type: "http.res.end",
-          reqId: active.reqId,
-          leaseGen,
-          seq: nextSeq,
-        });
+      if (active.abort.signal.aborted) {
+        await this.#publishStreamAbort(active, leaseGen, "stream_aborted");
+        return;
       }
+
+      active.streamEnded = true;
+      await this.#relay.publishOut(active.gatewayId, {
+        type: "http.res.end",
+        reqId: active.reqId,
+        leaseGen,
+        seq: nextSeq,
+      });
     } finally {
       active.abort.signal.removeEventListener("abort", onAbort);
       reader.releaseLock();
@@ -632,6 +781,7 @@ export class EmberVercelDaemon {
         sendChain: Promise.resolve(),
         serverClosed: false,
         abortedBeforeOpen: false,
+        pendingSyntheticPongs: 0,
         sweepTimer: null,
       };
       this.#activeSockets.set(msg.socketId, entry);
@@ -702,15 +852,17 @@ export class EmberVercelDaemon {
             bodyB64 = buf.toString("base64");
           }
         }
-        await this.#relay.publishOut(msg.gatewayId, {
-          type: "ws.rejected",
-          socketId: msg.socketId,
-          leaseGen: activeLease.generation,
-          status: response.status,
-          statusText: response.statusText,
-          headers: headersToPairs(response.headers),
-          ...(bodyB64 !== undefined ? { bodyB64 } : {}),
-        });
+        await this.#relay
+          .publishOut(msg.gatewayId, {
+            type: "ws.rejected",
+            socketId: msg.socketId,
+            leaseGen: activeLease.generation,
+            status: response.status,
+            statusText: response.statusText,
+            headers: headersToPairs(response.headers),
+            ...(bodyB64 !== undefined ? { bodyB64 } : {}),
+          })
+          .catch(() => {});
         return;
       }
 
@@ -733,6 +885,10 @@ export class EmberVercelDaemon {
         send: (data: string | ArrayBuffer) => {
           if (entry.serverClosed || this.#stopping) return;
           const isString = typeof data === "string";
+          if (isString && data === LOCAL_PONG_PAYLOAD && entry.pendingSyntheticPongs > 0) {
+            entry.pendingSyntheticPongs -= 1;
+            return;
+          }
           const encoding = isString ? "utf8" : "base64";
           const payload = isString ? data : Buffer.from(data).toString("base64");
           entry.sendChain = entry.sendChain
@@ -819,6 +975,19 @@ export class EmberVercelDaemon {
       }
     } catch {
       // Ignore frames arriving on a socket closing concurrently.
+    }
+  }
+
+  #handleWsHeartbeat(msg: Extract<RelayInEnvelope, { type: "ws.heartbeat" }>): void {
+    for (const socketId of msg.socketIds) {
+      const entry = this.#activeSockets.get(socketId);
+      if (!entry || !entry.handle || entry.serverClosed) continue;
+      entry.pendingSyntheticPongs += 1;
+      try {
+        entry.handle.deliverMessage(LOCAL_PING_PAYLOAD);
+      } catch {
+        entry.pendingSyntheticPongs = Math.max(0, entry.pendingSyntheticPongs - 1);
+      }
     }
   }
 

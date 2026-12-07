@@ -33,6 +33,10 @@ const DEFAULT_FAILOVER_STAGGER_MIN_MS = 250;
 const DEFAULT_FAILOVER_STAGGER_MAX_MS = 4_000;
 const DEFAULT_FAILOVER_STAGGER_LARGE_MAX_MS = 8_000;
 const LARGE_STAGGER_SOCKET_THRESHOLD = 25;
+/** Default per-socket outbound buffer cap (4 MiB) before disconnecting a stalled client. */
+export const DEFAULT_MAX_WS_BUFFERED_BYTES = 4 * 1024 * 1024;
+/** Default interval (20 s) for flushing batched `ws.heartbeat` liveness updates to the Daemon. */
+export const DEFAULT_HEARTBEAT_FLUSH_MS = 20_000;
 
 const ROOM_SOCKET_RE = /^\/api\/rooms\/[^/]+\/socket$/;
 const ROOM_HUDDLE_RE = /^\/api\/rooms\/[^/]+\/huddle$/;
@@ -82,6 +86,10 @@ export interface EmberWsGatewayOptions {
   readonly failoverStaggerMaxMs?: number;
   /** Maximum stagger delay on `host.started` failover with >= 25 sockets (default 8,000 ms). */
   readonly failoverStaggerLargeMaxMs?: number;
+  /** Maximum outbound buffered bytes per client before disconnecting a slow consumer (default 4 MiB). */
+  readonly maxBufferedBytes?: number;
+  /** Interval for flushing batched `ws.heartbeat` updates to refresh Daemon autoResponseTimestamp (default 20 s). */
+  readonly heartbeatFlushMs?: number;
   readonly defaultProto?: "http" | "https";
   readonly trustSocketRemoteAddress?: boolean;
   /** Optional random source `[0, 1)` for deterministic jitter testing. */
@@ -104,9 +112,11 @@ interface ManagedSocket {
   readonly kind: WsRouteKind;
   readonly maxFrameBytes: number;
   readonly rawSocket: Duplex;
+  readonly openAbort: AbortController;
   state: "opening" | "upgrading" | "open" | "closed";
   leaseGen: number;
   ws: WsWebSocket | null;
+  publishedOpen: boolean;
   openTimer: ReturnType<typeof setTimeout> | null;
   cutoffTimer: ReturnType<typeof setTimeout> | null;
   failoverTimer: ReturnType<typeof setTimeout> | null;
@@ -114,9 +124,41 @@ interface ManagedSocket {
   closedByFailover: boolean;
   publishChain: Promise<void>;
   readonly bufferedFrames: BufferedFrame[];
+  bufferedBytes: number;
   bufferedClose: BufferedClose | null;
   resolveOpen: ((result: OpenOutcome) => void) | null;
   readonly onRawSocketClosed: () => void;
+  readonly onRawSocketError: () => void;
+}
+
+class WsOpenAbortedError extends Error {
+  constructor() {
+    super("WebSocket upgrade aborted.");
+    this.name = "WsOpenAbortedError";
+  }
+}
+
+function raceWsAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) {
+    promise.catch(() => {});
+    return Promise.reject(new WsOpenAbortedError());
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => {
+      reject(new WsOpenAbortedError());
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      (error) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(error);
+      },
+    );
+  });
 }
 
 type OpenOutcome =
@@ -259,6 +301,8 @@ export class EmberWsGateway {
   readonly #failoverStaggerMinMs: number;
   readonly #failoverStaggerMaxMs: number;
   readonly #failoverStaggerLargeMaxMs: number;
+  readonly #maxBufferedBytes: number;
+  readonly #heartbeatFlushMs: number;
   readonly #defaultProto: "http" | "https";
   readonly #trustSocketRemoteAddress: boolean;
   readonly #random: () => number;
@@ -267,9 +311,12 @@ export class EmberWsGateway {
   readonly #extraUpgradeHeaders = new WeakMap<IncomingMessage, readonly string[]>();
   readonly #abort = new AbortController();
   readonly #sockets = new Map<string, ManagedSocket>();
+  readonly #pendingHeartbeats = new Set<string>();
+  #heartbeatTimer: ReturnType<typeof setInterval> | null = null;
   #startPromise: Promise<void> | null = null;
   #closed = false;
   #highestLeaseGen = 0;
+  #lastHandledHostStartedGen = 0;
 
   constructor(options: EmberWsGatewayOptions) {
     this.#relay = options.relay;
@@ -285,6 +332,14 @@ export class EmberWsGateway {
     this.#failoverStaggerLargeMaxMs = Math.max(
       this.#failoverStaggerMaxMs,
       options.failoverStaggerLargeMaxMs ?? DEFAULT_FAILOVER_STAGGER_LARGE_MAX_MS,
+    );
+    this.#maxBufferedBytes = Math.max(
+      1024,
+      options.maxBufferedBytes ?? DEFAULT_MAX_WS_BUFFERED_BYTES,
+    );
+    this.#heartbeatFlushMs = Math.max(
+      50,
+      options.heartbeatFlushMs ?? DEFAULT_HEARTBEAT_FLUSH_MS,
     );
     this.#defaultProto = options.defaultProto ?? "https";
     this.#trustSocketRemoteAddress = options.trustSocketRemoteAddress ?? false;
@@ -325,6 +380,8 @@ export class EmberWsGateway {
       return this.#startPromise;
     }
 
+    this.#startHeartbeatLoop();
+
     this.#startPromise = new Promise<void>((resolve) => {
       let remaining = 2;
       const markReady = () => {
@@ -348,12 +405,39 @@ export class EmberWsGateway {
     return this.#startPromise;
   }
 
+  #startHeartbeatLoop(): void {
+    if (this.#heartbeatTimer !== null) return;
+    this.#heartbeatTimer = setInterval(() => {
+      this.#flushHeartbeats();
+    }, this.#heartbeatFlushMs);
+    this.#heartbeatTimer.unref?.();
+  }
+
+  #flushHeartbeats(): void {
+    if (this.#closed || this.#pendingHeartbeats.size === 0) return;
+    const socketIds = [...this.#pendingHeartbeats];
+    this.#pendingHeartbeats.clear();
+    void this.#relay
+      .publishIn({
+        type: "ws.heartbeat",
+        gatewayId: this.gatewayId,
+        socketIds,
+      })
+      .catch(() => {});
+  }
+
   async close(): Promise<void> {
     if (this.#closed) return;
     this.#closed = true;
     this.#abort.abort();
+    if (this.#heartbeatTimer !== null) {
+      clearInterval(this.#heartbeatTimer);
+      this.#heartbeatTimer = null;
+    }
+    this.#pendingHeartbeats.clear();
 
     for (const entry of [...this.#sockets.values()]) {
+      entry.openAbort.abort();
       this.#clearTimers(entry);
       entry.rawSocket.off("close", entry.onRawSocketClosed);
       if (entry.resolveOpen) {
@@ -378,6 +462,19 @@ export class EmberWsGateway {
   }
 
   async handleUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer): Promise<void> {
+    // Always install a socket error handler synchronously before any async work or response
+    // writes so a TCP reset (`ECONNRESET`) during pre-upgrade waits never crashes the process.
+    let activeEntry: ManagedSocket | null = null;
+    const onPreUpgradeSocketError = () => {
+      if (activeEntry && (activeEntry.state === "opening" || activeEntry.state === "upgrading")) {
+        this.#abortOpeningSocket(activeEntry, "socket_error");
+      }
+      if (!socket.destroyed) {
+        socket.destroy();
+      }
+    };
+    socket.on("error", onPreUpgradeSocketError);
+
     if (this.#closed) {
       writeRawHttpResponse(
         socket,
@@ -416,11 +513,6 @@ export class EmberWsGateway {
       return;
     }
 
-    await this.start();
-    if (socket.destroyed || this.#closed) {
-      return;
-    }
-
     const headers = buildForwardHeaders(req, {
       defaultProto: this.#defaultProto,
       trustSocketRemoteAddress: this.#trustSocketRemoteAddress,
@@ -428,6 +520,7 @@ export class EmberWsGateway {
     });
 
     const socketId = randomUUID();
+    const openAbort = new AbortController();
     let resolveOpen!: (outcome: OpenOutcome) => void;
     const openPromise = new Promise<OpenOutcome>((resolve) => {
       resolveOpen = resolve;
@@ -438,9 +531,11 @@ export class EmberWsGateway {
       kind: route.kind,
       maxFrameBytes: route.maxFrameBytes,
       rawSocket: socket,
+      openAbort,
       state: "opening",
       leaseGen: this.#highestLeaseGen,
       ws: null,
+      publishedOpen: false,
       openTimer: null,
       cutoffTimer: null,
       failoverTimer: null,
@@ -448,6 +543,7 @@ export class EmberWsGateway {
       closedByFailover: false,
       publishChain: Promise.resolve(),
       bufferedFrames: [],
+      bufferedBytes: 0,
       bufferedClose: null,
       resolveOpen,
       onRawSocketClosed: () => {
@@ -455,13 +551,19 @@ export class EmberWsGateway {
           this.#abortOpeningSocket(entry, "upgrade_aborted");
         }
       },
+      onRawSocketError: onPreUpgradeSocketError,
     };
+    activeEntry = entry;
 
     socket.once("close", entry.onRawSocketClosed);
     this.#sockets.set(socketId, entry);
 
+    // Arm the open deadline BEFORE `start()` and `publishIn(ws.open)` so a Redis outage
+    // cleanly returns `503 Retry-After: 2` instead of hanging until platform timeout.
     entry.openTimer = setTimeout(() => {
       if (entry.state !== "opening") return;
+      entry.openAbort.abort();
+      const shouldNotifyDaemon = entry.publishedOpen;
       const resolve = entry.resolveOpen;
       entry.resolveOpen = null;
       resolve?.({
@@ -474,42 +576,74 @@ export class EmberWsGateway {
         ],
         bodyB64: Buffer.from("Service Unavailable").toString("base64"),
       });
-      void this.#relay
-        .publishIn({
-          type: "ws.close",
-          socketId,
-          gatewayId: this.gatewayId,
-          code: 1006,
-          reason: "open_timeout",
-          wasClean: false,
-        })
-        .catch(() => {});
+      if (shouldNotifyDaemon) {
+        void this.#relay
+          .publishIn({
+            type: "ws.close",
+            socketId,
+            gatewayId: this.gatewayId,
+            code: 1006,
+            reason: "open_timeout",
+            wasClean: false,
+          })
+          .catch(() => {});
+      }
     }, this.#openTimeoutMs);
     entry.openTimer.unref?.();
 
     try {
-      await this.#relay.publishIn({
-        type: "ws.open",
-        socketId,
-        gatewayId: this.gatewayId,
-        url: parsedUrl.href,
-        headers,
-        sentAt: Date.now(),
-      });
-    } catch {
+      await raceWsAbort(this.start(), openAbort.signal);
+      if (entry.state === "closed" || socket.destroyed || this.#closed) {
+        this.#cleanupSocket(entry);
+        return;
+      }
+
+      entry.publishedOpen = true;
+      await raceWsAbort(
+        this.#relay.publishIn({
+          type: "ws.open",
+          socketId,
+          gatewayId: this.gatewayId,
+          url: parsedUrl.href,
+          headers,
+          sentAt: Date.now(),
+        }),
+        openAbort.signal,
+      );
+    } catch (error) {
+      if (error instanceof WsOpenAbortedError) {
+        // Deadline timer, socket close/error, or gateway shutdown already settled openPromise.
+        const outcome = await openPromise;
+        if (entry.state !== "closed") {
+          this.#cleanupSocket(entry);
+        }
+        if (!outcome.ok && !socket.destroyed && outcome.status !== 499) {
+          writeRawHttpResponse(
+            socket,
+            outcome.status,
+            outcome.statusText,
+            outcome.headers,
+            outcome.bodyB64 ? Buffer.from(outcome.bodyB64, "base64") : undefined,
+          );
+        }
+        return;
+      }
       this.#cleanupSocket(entry);
       writeRawHttpResponse(
         socket,
         503,
         "Service Unavailable",
-        [["Retry-After", "2"]],
+        [
+          ["Content-Type", "text/plain; charset=utf-8"],
+          ["Retry-After", "2"],
+        ],
         Buffer.from("Service Unavailable"),
       );
       return;
     }
 
     const outcome = await openPromise;
-    if (entry.state === "closed" || socket.destroyed) {
+    if ((entry.state as ManagedSocket["state"]) === "closed" || socket.destroyed) {
       this.#cleanupSocket(entry);
       return;
     }
@@ -522,6 +656,22 @@ export class EmberWsGateway {
         outcome.statusText,
         outcome.headers,
         outcome.bodyB64 ? Buffer.from(outcome.bodyB64, "base64") : undefined,
+      );
+      return;
+    }
+
+    // Reject stale `ws.opened` if a newer Daemon took over while awaiting openPromise.
+    if (outcome.leaseGen < this.#highestLeaseGen) {
+      this.#cleanupSocket(entry);
+      writeRawHttpResponse(
+        socket,
+        503,
+        "Service Unavailable",
+        [
+          ["Content-Type", "text/plain; charset=utf-8"],
+          ["Retry-After", "2"],
+        ],
+        Buffer.from("Service Unavailable"),
       );
       return;
     }
@@ -547,26 +697,47 @@ export class EmberWsGateway {
   }
 
   #abortOpeningSocket(entry: ManagedSocket, reason: string): void {
+    entry.openAbort.abort();
+    const shouldNotifyDaemon = entry.publishedOpen;
     const resolve = entry.resolveOpen;
     entry.resolveOpen = null;
     this.#cleanupSocket(entry);
     resolve?.({ ok: false, status: 499, headers: [] });
-    void this.#relay
-      .publishIn({
-        type: "ws.close",
-        socketId: entry.socketId,
-        gatewayId: this.gatewayId,
-        code: 1006,
-        reason,
-        wasClean: false,
-      })
-      .catch(() => {});
+    if (shouldNotifyDaemon) {
+      void this.#relay
+        .publishIn({
+          type: "ws.close",
+          socketId: entry.socketId,
+          gatewayId: this.gatewayId,
+          code: 1006,
+          reason,
+          wasClean: false,
+        })
+        .catch(() => {});
+    }
   }
 
   #onUpgraded(entry: ManagedSocket, ws: WsWebSocket): void {
     entry.rawSocket.off("close", entry.onRawSocketClosed);
+    // Attach ws error listener before removing our pre-upgrade raw-socket error guard.
+    ws.on("error", () => {
+      // `ws` always emits `close` after `error`; ensure cleanup happens defensively.
+      if (entry.state === "open" && ws.readyState === WsWebSocket.CLOSED) {
+        this.#cleanupSocket(entry);
+      }
+    });
+    entry.rawSocket.off("error", entry.onRawSocketError);
+
     if (entry.state === "closed" || this.#closed) {
       ws.terminate();
+      return;
+    }
+
+    // If a newer Daemon started during the async `wss.handleUpgrade` handshake, rotate cleanly.
+    if (entry.leaseGen < this.#highestLeaseGen) {
+      entry.closedByFailover = true;
+      this.#cleanupSocket(entry);
+      safeCloseWs(ws, 1012, "Service Restart", true);
       return;
     }
 
@@ -598,6 +769,9 @@ export class EmberWsGateway {
       if (!isBinary) {
         const text = rawDataToBuffer(data).toString("utf8");
         if (text === LOCAL_PING_PAYLOAD) {
+          // Answer immediately at the edge (0 ms) and batch a lightweight liveness heartbeat
+          // to the Daemon so `getWebSocketAutoResponseTimestamp()` stays fresh for presence/huddles.
+          this.#pendingHeartbeats.add(entry.socketId);
           if (ws.readyState === WsWebSocket.OPEN) {
             try {
               ws.send(LOCAL_PONG_PAYLOAD);
@@ -649,20 +823,15 @@ export class EmberWsGateway {
       }
     });
 
-    ws.on("error", () => {
-      // `ws` always emits `close` after `error`; ensure cleanup happens defensively.
-      if (entry.state === "open" && ws.readyState === WsWebSocket.CLOSED) {
-        this.#cleanupSocket(entry);
-      }
-    });
-
     // Replay any Daemon frames or `closedAtOnce` close buffered during `wss.handleUpgrade`.
-    for (const frame of entry.bufferedFrames) {
-      this.#deliverFrameToWs(ws, frame.encoding, frame.data);
+    const queuedFrames = entry.bufferedFrames.splice(0);
+    entry.bufferedBytes = 0;
+    for (const frame of queuedFrames) {
+      if (entry.state !== "open") break;
+      this.#deliverFrameToWs(entry, frame.encoding, frame.data);
     }
-    entry.bufferedFrames.length = 0;
 
-    if (entry.bufferedClose !== null) {
+    if (entry.state === "open" && entry.bufferedClose !== null) {
       const pendingClose = entry.bufferedClose;
       entry.bufferedClose = null;
       entry.closedByDaemon = true;
@@ -702,13 +871,49 @@ export class EmberWsGateway {
       .catch(() => {});
   }
 
-  #deliverFrameToWs(ws: WsWebSocket, encoding: "utf8" | "base64", data: string): void {
-    if (ws.readyState !== WsWebSocket.OPEN) return;
+  #disconnectSlowConsumer(entry: ManagedSocket): void {
+    entry.openAbort.abort();
+    const resolve = entry.resolveOpen;
+    entry.resolveOpen = null;
+    const ws = entry.ws;
+    entry.closedByDaemon = true;
+    this.#cleanupSocket(entry);
+    resolve?.({ ok: false, status: 499, headers: [] });
+    if (ws) {
+      try {
+        ws.terminate();
+      } catch {
+        // Ignore teardown errors.
+      }
+    } else if (!entry.rawSocket.destroyed) {
+      entry.rawSocket.destroy();
+    }
+    this.#enqueuePublish(entry, () =>
+      this.#relay.publishIn({
+        type: "ws.close",
+        socketId: entry.socketId,
+        gatewayId: this.gatewayId,
+        code: 1008,
+        reason: "slow_consumer",
+        wasClean: false,
+      }),
+    );
+  }
+
+  #deliverFrameToWs(entry: ManagedSocket, encoding: "utf8" | "base64", data: string): void {
+    const ws = entry.ws;
+    if (!ws || ws.readyState !== WsWebSocket.OPEN) return;
+    const payload = encoding === "utf8" ? data : Buffer.from(data, "base64");
+    const payloadBytes = typeof payload === "string" ? Buffer.byteLength(payload, "utf8") : payload.byteLength;
+    if (ws.bufferedAmount + payloadBytes > this.#maxBufferedBytes) {
+      this.#disconnectSlowConsumer(entry);
+      return;
+    }
     try {
-      if (encoding === "utf8") {
-        ws.send(data);
+      if (typeof payload === "string") {
+        ws.send(payload);
       } else {
-        ws.send(Buffer.from(data, "base64"), { binary: true });
+        ws.send(payload, { binary: true });
       }
     } catch {
       // Transport errors are handled by ws's error/close lifecycle.
@@ -735,13 +940,19 @@ export class EmberWsGateway {
     entry.state = "closed";
     this.#clearTimers(entry);
     entry.rawSocket.off("close", entry.onRawSocketClosed);
+    this.#pendingHeartbeats.delete(entry.socketId);
     this.#sockets.delete(entry.socketId);
   }
 
   #onControl(msg: ControlEnvelope): void {
     if (msg.type !== "host.started") return;
-    if (msg.leaseGen <= this.#highestLeaseGen) return;
-    this.#highestLeaseGen = msg.leaseGen;
+    // Track handled handoffs separately from `#highestLeaseGen` so a newer `ws.opened`
+    // or `ws.rejected` arriving before `host.started` never skips failover rotation.
+    if (msg.leaseGen <= this.#lastHandledHostStartedGen) return;
+    this.#lastHandledHostStartedGen = msg.leaseGen;
+    if (msg.leaseGen > this.#highestLeaseGen) {
+      this.#highestLeaseGen = msg.leaseGen;
+    }
 
     const stale = [...this.#sockets.values()].filter(
       (s) => (s.state === "open" || s.state === "upgrading") && s.leaseGen < msg.leaseGen,
@@ -827,11 +1038,20 @@ export class EmberWsGateway {
       case "ws.frame": {
         if (msg.leaseGen < entry.leaseGen) return;
         if (entry.state === "opening" || entry.state === "upgrading") {
+          const frameBytes =
+            msg.encoding === "utf8"
+              ? Buffer.byteLength(msg.data, "utf8")
+              : Math.ceil((msg.data.length * 3) / 4);
+          if (entry.bufferedBytes + frameBytes > this.#maxBufferedBytes) {
+            this.#disconnectSlowConsumer(entry);
+            return;
+          }
+          entry.bufferedBytes += frameBytes;
           entry.bufferedFrames.push({ encoding: msg.encoding, data: msg.data });
           return;
         }
         if (entry.ws) {
-          this.#deliverFrameToWs(entry.ws, msg.encoding, msg.data);
+          this.#deliverFrameToWs(entry, msg.encoding, msg.data);
         }
         return;
       }

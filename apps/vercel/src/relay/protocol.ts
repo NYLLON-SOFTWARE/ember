@@ -87,6 +87,11 @@ export type RelayInEnvelope =
       readonly code: number;
       readonly reason: string;
       readonly wasClean: boolean;
+    }
+  | {
+      readonly type: "ws.heartbeat";
+      readonly gatewayId: string;
+      readonly socketIds: readonly string[];
     };
 
 export type RelayOutEnvelope =

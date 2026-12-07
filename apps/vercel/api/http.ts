@@ -29,14 +29,19 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
   try {
     await getGateway().handleRequest(req, res);
   } catch (error) {
+    console.error(
+      "[ember:http-gateway] unhandled error:",
+      error instanceof Error ? error.message : String(error),
+    );
+    if (res.destroyed || res.writableEnded) return;
     if (!res.headersSent) {
       res.writeHead(500, {
         "Content-Type": "text/plain; charset=utf-8",
         "Cache-Control": "no-store",
       });
-    }
-    if (!res.writableEnded) {
-      res.end(error instanceof Error ? error.message : "Gateway error");
+      res.end("Internal Server Error");
+    } else {
+      res.destroy();
     }
   }
 }
