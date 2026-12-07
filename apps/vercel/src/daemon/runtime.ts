@@ -34,7 +34,7 @@ import { EmberVercelDaemon, createVercelHostInfo } from "./host.ts";
 
 /** Private Vercel Blob pathname for an auto-bootstrapped `SESSION_SECRET` (kept outside Turso). */
 export const SESSION_SECRET_BLOB_KEY = `${SYSTEM_BLOB_PREFIX}session-secret`;
-const MIN_SESSION_SECRET_LENGTH = 32;
+const BOOTSTRAPPED_SESSION_SECRET_RE = /^[0-9a-f]{64}$/;
 const MAX_SESSION_SECRET_BLOB_BYTES = 4_096;
 
 /** Ember Worker environment variables forwarded untouched from Daemon process.env. */
@@ -181,7 +181,7 @@ export async function resolveOrBootstrapSessionSecret(
       options.leaseManager.signal,
     );
     const raw = (await readBoundedStreamText(stream, MAX_SESSION_SECRET_BLOB_BYTES)).trim();
-    if (raw.length < MIN_SESSION_SECRET_LENGTH) {
+    if (!BOOTSTRAPPED_SESSION_SECRET_RE.test(raw)) {
       throw new Error(
         `Persisted SESSION_SECRET at "${SESSION_SECRET_BLOB_KEY}" is invalid or truncated; set SESSION_SECRET explicitly.`,
       );
@@ -196,8 +196,8 @@ export async function resolveOrBootstrapSessionSecret(
 
   await options.leaseManager.assertLeaseHeld(options.client);
   const generated = (options.generateSecret?.() ?? randomBytes(32).toString("hex")).trim();
-  if (generated.length < MIN_SESSION_SECRET_LENGTH) {
-    throw new Error("Generated SESSION_SECRET is shorter than the minimum required length.");
+  if (!BOOTSTRAPPED_SESSION_SECRET_RE.test(generated)) {
+    throw new Error("Generated SESSION_SECRET must be 64 lowercase hex characters.");
   }
 
   try {

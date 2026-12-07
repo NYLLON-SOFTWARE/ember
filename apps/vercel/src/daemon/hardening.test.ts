@@ -673,7 +673,7 @@ describe("EmberVercelDaemon & runtime hardening", () => {
         putCalls += 1;
         if (simulateAlreadyExistsRace) {
           simulateAlreadyExistsRace = false;
-          store.set(pathname, new TextEncoder().encode("r".repeat(64)));
+          store.set(pathname, new TextEncoder().encode("a".repeat(64)));
           throw new Error("Vercel Blob: blob already exists (412 Precondition Failed)");
         }
         if (!opts.allowOverwrite && store.has(pathname)) {
@@ -750,18 +750,20 @@ describe("EmberVercelDaemon & runtime hardening", () => {
       client,
       leaseManager: lease,
     });
-    expect(raced).toBe("r".repeat(64));
+    expect(raced).toBe("a".repeat(64));
 
-    // 3. Corrupt / truncated persisted secret fails loudly rather than silently overwriting.
-    store.set(SESSION_SECRET_BLOB_KEY, new TextEncoder().encode("too-short"));
-    await expect(
-      resolveOrBootstrapSessionSecret({
-        env: {},
-        backend,
-        client,
-        leaseManager: lease,
-      }),
-    ).rejects.toThrow(/invalid or truncated/i);
+    // 3. Corrupt / truncated persisted secrets (including >32-char truncations like 48 hex chars) fail loudly.
+    for (const badSecret of ["too-short", "a".repeat(48), "z".repeat(64)]) {
+      store.set(SESSION_SECRET_BLOB_KEY, new TextEncoder().encode(badSecret));
+      await expect(
+        resolveOrBootstrapSessionSecret({
+          env: {},
+          backend,
+          client,
+          leaseManager: lease,
+        }),
+      ).rejects.toThrow(/invalid or truncated/i);
+    }
 
     // 4. Clean first boot via startDaemonProcess with KV_URL (no REDIS_URL, no SESSION_SECRET)
     //    auto-generates a 64-char hex secret, persists it in Private Blob, and reuses it after restart.
