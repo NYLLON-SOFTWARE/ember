@@ -90,6 +90,9 @@ function show(
     blocked = [] as string[],
     rooms = null as Rooms | null,
     roomName = undefined as string | undefined,
+    failedReason = undefined as string | undefined,
+    onRetry = undefined as (() => void) | undefined,
+    onDiscard = undefined as (() => void) | undefined,
   } = {},
 ) {
   const actions = { boost: vi.fn(() => sent), unboost: vi.fn(() => sent), edit: vi.fn(() => sent), remove: vi.fn(() => sent), click: vi.fn(() => Promise.resolve(sent)) };
@@ -112,7 +115,20 @@ function show(
         <BlockingContext value={blocking}>
           <ReportingContext value={openReport}>
             <RoomsContext value={rooms}>
-              <MessageItem message={shown} me={{ ...me, administrator }} threaded={threaded} editing={editing} actions={actions} editors={editors} thread={thread} open={open} roomName={roomName} />
+              <MessageItem
+                message={shown}
+                me={{ ...me, administrator }}
+                threaded={threaded}
+                editing={editing}
+                actions={actions}
+                editors={editors}
+                thread={thread}
+                open={open}
+                roomName={roomName}
+                failedReason={failedReason}
+                onRetry={onRetry}
+                onDiscard={onDiscard}
+              />
             </RoomsContext>
           </ReportingContext>
         </BlockingContext>
@@ -388,13 +404,48 @@ describe("See your message before it's saved", () => {
   it("shows an unconfirmed message as busy, without actions", () => {
     const { article } = show({ ...message(), pending: true });
     expect(article).toHaveAttribute("aria-busy", "true");
+    expect(article).toHaveClass("opacity-60");
     expect(screen.queryByRole("group", { name: "Message actions" })).not.toBeInTheDocument();
     expect(screen.queryByText("Not sent")).not.toBeInTheDocument();
   });
 
   it("says when a message couldn't be sent", () => {
-    show({ ...message(), pending: true, failed: true });
+    const { article } = show({ ...message(), pending: true, failed: true });
+    expect(article).not.toHaveAttribute("aria-busy");
+    expect(article).not.toHaveClass("opacity-60");
     expect(screen.getByText("Not sent")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Discard" })).not.toBeInTheDocument();
+  });
+
+  it("shows a custom failure reason with Retry and Discard actions when provided, including on threaded messages", async () => {
+    for (const threaded of [false, true]) {
+      const onRetry = vi.fn();
+      const onDiscard = vi.fn();
+      const { article, user } = show(
+        { ...message(), pending: true, failed: true, failedReason: "Couldn't reach Ember." },
+        { threaded, onRetry, onDiscard },
+      );
+      expect(article).not.toHaveAttribute("aria-busy");
+      expect(within(article).getByRole("alert")).toHaveTextContent("Couldn't reach Ember.");
+      const retry = within(article).getByRole("button", { name: "Retry" });
+      const discard = within(article).getByRole("button", { name: "Discard" });
+      expect(retry).toHaveClass("touch:min-h-11", "touch:min-w-11");
+      expect(discard).toHaveClass("touch:min-h-11", "touch:min-w-11");
+      await user.click(retry);
+      await user.click(discard);
+      expect(onRetry).toHaveBeenCalledTimes(1);
+      expect(onDiscard).toHaveBeenCalledTimes(1);
+      cleanup();
+    }
+
+    // Non-retryable refusal: reason from prop + Discard only, no Retry button.
+    const onDiscard = vi.fn();
+    const { article, user } = show({ ...message(), pending: true, failed: true }, { failedReason: "Thread deleted", onDiscard });
+    expect(within(article).getByRole("alert")).toHaveTextContent("Thread deleted");
+    expect(within(article).queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+    await user.click(within(article).getByRole("button", { name: "Discard" }));
+    expect(onDiscard).toHaveBeenCalledTimes(1);
   });
 });
 

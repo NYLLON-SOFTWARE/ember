@@ -2480,4 +2480,25 @@ describe("Async onSend", () => {
     expect(box).toHaveValue("");
     expect(localStorage.getItem(key)).toBe("<p>Newer draft from another composer</p>");
   });
+
+  it("shows a synchronous refusal string above the card without clearing the editor, draft, or alsoSend", async () => {
+    const onSend = vi.fn(() => "Message is too long");
+    const user = userEvent.setup();
+    render(
+      <Composer roomId="r1" roomName="general" userId="u1" typing={[]} disabled={false} threadId="m1" onSend={onSend} onSendFiles={vi.fn()} />,
+    );
+    const box = await screen.findByRole("textbox", { name: "Write a reply" });
+    const alsoSend = screen.getByRole("checkbox", { name: "Also send to #general" });
+    const key = "composer-draft-u1-r1/threads/m1";
+
+    await user.click(alsoSend);
+    await user.type(box, "Too long{Enter}");
+
+    expect(onSend).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("alert")).toHaveTextContent("Message is too long");
+    expect(box).toHaveValue("Too long");
+    expect(box).toHaveFocus();
+    expect(alsoSend).toBeChecked();
+    expect(localStorage.getItem(key)).toBe("<p>Too long</p>");
+  });
 });

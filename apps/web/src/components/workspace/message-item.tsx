@@ -77,6 +77,12 @@ interface Props {
   open?: boolean;
   /** The name of the room the message is in, which a join line says its author joined, unless `thread` names it. */
   roomName?: string;
+  /** Why a failed pending message couldn't be sent, overriding `message.failedReason` or "Not sent". */
+  failedReason?: string;
+  /** Retries sending a failed pending message. */
+  onRetry?: () => void;
+  /** Discards a failed pending message. */
+  onDiscard?: () => void;
 }
 
 /**
@@ -304,12 +310,28 @@ function JoinedRoom({ roomName, className }: { roomName: string | undefined; cla
  * where its author and its text would be (./huddle-message.tsx), and a join line says that its author
  * joined the room in place of its text.
  */
-export const MessageItem = memo(function MessageItem({ message, me, threaded: follows, editing: editorOpen, actions, editors, thread, open, roomName }: Props) {
+export const MessageItem = memo(function MessageItem({
+  message,
+  me,
+  threaded: follows,
+  editing: editorOpen,
+  actions,
+  editors,
+  thread,
+  open,
+  roomName,
+  failedReason,
+  onRetry,
+  onDiscard,
+}: Props) {
   const article = useRef<HTMLElement>(null);
   const menu = useRef<MessageActionsHandle>(null);
   const attachEditor = useCallback((editor: MessageEditorHandle | null) => editors.attach(message.id, editor), [editors, message.id]);
   const pending = isPending(message);
   const upload = isPending(message) ? message.upload : undefined;
+  const explicitFailure = pending ? (failedReason ?? message.failedReason) : undefined;
+  const failureReason = explicitFailure || "Not sent";
+  const hasFailureDetail = explicitFailure !== undefined || onRetry !== undefined || onDiscard !== undefined;
   // The editor shows only while the message can still be changed.
   const editing = editorOpen && actions !== null && !pending;
   const [customizing, setCustomizing] = useState(false);
@@ -371,8 +393,8 @@ export const MessageItem = memo(function MessageItem({ message, me, threaded: fo
   return (
     <article
       ref={article}
-      // An upload stays busy until it's failed, so screen readers say why it failed but not every step it takes.
-      aria-busy={(pending && !upload?.error) || undefined}
+      // Pending messages and uploads stay busy until they fail, so screen readers say why they failed rather than every step they take.
+      aria-busy={(pending && !message.failed && !upload?.error) || undefined}
       className={cn(
         "group/message relative grid grid-cols-[36px_minmax(0,1fr)] gap-x-2 px-5 hover:bg-message-hover max-md:grid-cols-[30px_minmax(0,1fr)] max-md:gap-x-2.5 max-md:px-3",
         // A message that starts a run has 4px more above it, so a new author starts 12px below the
@@ -381,7 +403,7 @@ export const MessageItem = memo(function MessageItem({ message, me, threaded: fo
         // Where Message options is 44px, each message is at least as tall as it, so the buttons of short
         // messages in a row don't overlap.
         "touch:min-h-11",
-        pending && !upload && "opacity-60",
+        pending && !upload && !message.failed && "opacity-60",
         // A huddle that's going on tints its message green, as Slack's does, unless its thread is open beside the room.
         message.huddle && isLive(message.huddle) && !open && "bg-positive/8 hover:bg-positive/8",
         open && "bg-hover",
@@ -471,7 +493,31 @@ export const MessageItem = memo(function MessageItem({ message, me, threaded: fo
             <BotCards cards={message.cards} className={threaded ? "col-start-1" : "touch:pr-8"} onAction={actions && !pending ? (action) => actions.click(message.id, action) : undefined} />
           )}
 
-          {pending && message.failed && <p className="col-span-full text-xs text-destructive">Not sent</p>}
+          {pending && message.failed && !upload && (
+            <div className="col-span-full mt-0.5 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs leading-[18px]">
+              <p role={hasFailureDetail ? "alert" : undefined} className="text-destructive wrap-anywhere">
+                {failureReason}
+              </p>
+              {onRetry && (
+                <button
+                  type="button"
+                  onClick={onRetry}
+                  className="inline-flex cursor-pointer items-center justify-center rounded-[4px] font-semibold text-link hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-foreground touch:min-h-11 touch:min-w-11 touch:px-1.5"
+                >
+                  Retry
+                </button>
+              )}
+              {onDiscard && (
+                <button
+                  type="button"
+                  onClick={onDiscard}
+                  className="inline-flex cursor-pointer items-center justify-center rounded-[4px] font-medium text-muted-foreground hover:text-foreground hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-foreground touch:min-h-11 touch:min-w-11 touch:px-1.5"
+                >
+                  Discard
+                </button>
+              )}
+            </div>
+          )}
 
           {(message.boosts.length > 0 || customizing) && (
             <MessageBoosts
