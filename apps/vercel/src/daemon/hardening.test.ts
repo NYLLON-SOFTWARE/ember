@@ -12,14 +12,19 @@ import {
   type WorkerModule,
 } from "@ember/node-host";
 import { afterEach, describe, expect, it } from "vitest";
-import { createSdkBlobBackend } from "../blob/file-store.ts";
+import { createSdkBlobBackend, type VercelBlobBackend } from "../blob/file-store.ts";
 import { EmberHttpGateway } from "../gateway/http-gateway.ts";
 import { EmberWsGateway, LOCAL_PING_PAYLOAD, LOCAL_PONG_PAYLOAD } from "../gateway/ws-gateway.ts";
 import { InMemoryRelay } from "../relay/redis-relay.ts";
 import type { RelayOutEnvelope } from "../relay/protocol.ts";
 import { LeaseManager } from "../turso/lease.ts";
 import { EmberVercelDaemon } from "./host.ts";
-import { collectPassthroughEnvVars, startDaemonProcess } from "./runtime.ts";
+import {
+  SESSION_SECRET_BLOB_KEY,
+  collectPassthroughEnvVars,
+  resolveOrBootstrapSessionSecret,
+  startDaemonProcess,
+} from "./runtime.ts";
 import { WebSocket } from "ws";
 
 const cleanups: Array<() => Promise<void> | void> = [];
@@ -640,5 +645,212 @@ describe("EmberVercelDaemon & runtime hardening", () => {
     expect(sentWsFrames.length).toBeLessThanOrEqual(2);
 
     await daemon.shutdown("done");
+  });
+
+  it("bootstraps and persists SESSION_SECRET in Private Blob, handles 412 races, rejects corrupt secrets, and boots with KV_URL", async () => {
+    const tmpDir = mkdtempSync(path.join(os.tmpdir(), "ember-vercel-secret-"));
+    cleanups.push(() => rmSync(tmpDir, { recursive: true, force: true }));
+    const dbUrl = pathToFileURL(path.join(tmpDir, "secret.db")).href;
+    const client = createClient({ url: dbUrl });
+    cleanups.push(() => client.close());
+
+    const lease = new LeaseManager({
+      client,
+      holder: "daemon-secret-1",
+      ttlMs: 30_000,
+      renewIntervalMs: 60_000,
+    });
+    await lease.start();
+    cleanups.push(() => lease.shutdown());
+
+    const store = new Map<string, Uint8Array>();
+    let putCalls = 0;
+    let simulateAlreadyExistsRace = false;
+
+    const makeBackend = (): VercelBlobBackend => ({
+      connectOrigins: ["https://*.blob.vercel-storage.com"],
+      async put(pathname, body, opts) {
+        putCalls += 1;
+        if (simulateAlreadyExistsRace) {
+          simulateAlreadyExistsRace = false;
+          store.set(pathname, new TextEncoder().encode("a".repeat(64)));
+          throw new Error("Vercel Blob: blob already exists (412 Precondition Failed)");
+        }
+        if (!opts.allowOverwrite && store.has(pathname)) {
+          throw new Error("Vercel Blob: blob already exists (412 Precondition Failed)");
+        }
+        store.set(pathname, new Uint8Array(body));
+        return {
+          url: `https://store_test.private.blob.vercel-storage.com/${pathname}`,
+          pathname,
+          contentType: opts.contentType ?? "application/octet-stream",
+        };
+      },
+      async head(urlOrPathname) {
+        const pathname = urlOrPathname.startsWith("https://")
+          ? new URL(urlOrPathname).pathname.replace(/^\/+/, "")
+          : urlOrPathname;
+        const bytes = store.get(pathname);
+        if (!bytes) return null;
+        return {
+          url: `https://store_test.private.blob.vercel-storage.com/${pathname}`,
+          pathname,
+          size: bytes.byteLength,
+          contentType: "text/plain; charset=utf-8",
+          uploadedAt: new Date(),
+        };
+      },
+      async openStream(url) {
+        const pathname = new URL(url).pathname.replace(/^\/+/, "");
+        const bytes = store.get(pathname);
+        if (!bytes) throw new Error("Not found");
+        return new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(new Uint8Array(bytes));
+            controller.close();
+          },
+        });
+      },
+      async del() {},
+      async list() {
+        return { blobs: [], hasMore: false };
+      },
+      async createMultipartUpload() {
+        throw new Error("unused");
+      },
+      async uploadPart() {
+        throw new Error("unused");
+      },
+      async completeMultipartUpload() {
+        throw new Error("unused");
+      },
+      async presignPut() {
+        throw new Error("unused");
+      },
+    });
+
+    const backend = makeBackend();
+
+    // 1. Explicit SESSION_SECRET wins without touching Blob.
+    const explicit = await resolveOrBootstrapSessionSecret({
+      env: { SESSION_SECRET: "explicit-env-secret" },
+      backend,
+      client,
+      leaseManager: lease,
+    });
+    expect(explicit).toBe("explicit-env-secret");
+    expect(putCalls).toBe(0);
+    expect(store.size).toBe(0);
+
+    // 2. Concurrent 412 creation race re-reads the winning secret instead of rotating.
+    simulateAlreadyExistsRace = true;
+    const raced = await resolveOrBootstrapSessionSecret({
+      env: {},
+      backend,
+      client,
+      leaseManager: lease,
+    });
+    expect(raced).toBe("a".repeat(64));
+
+    // 3. Corrupt / truncated persisted secrets (including >32-char truncations like 48 hex chars) fail loudly.
+    for (const badSecret of ["too-short", "a".repeat(48), "z".repeat(64)]) {
+      store.set(SESSION_SECRET_BLOB_KEY, new TextEncoder().encode(badSecret));
+      await expect(
+        resolveOrBootstrapSessionSecret({
+          env: {},
+          backend,
+          client,
+          leaseManager: lease,
+        }),
+      ).rejects.toThrow(/invalid or truncated/i);
+    }
+
+    // 4. Clean first boot via startDaemonProcess with KV_URL (no REDIS_URL, no SESSION_SECRET)
+    //    auto-generates a 64-char hex secret, persists it in Private Blob, and reuses it after restart.
+    store.clear();
+    await lease.shutdown();
+
+    const observedSecrets: string[] = [];
+    const seenRedisUrls: string[] = [];
+    class EmptyDo {}
+    const minimalModule: WorkerModule = {
+      default: {
+        fetch(_req, env) {
+          const rec = env as Record<string, unknown>;
+          if (typeof rec["SESSION_SECRET"] === "string") {
+            observedSecrets.push(rec["SESSION_SECRET"]);
+          }
+          return new Response("ok");
+        },
+      },
+      ChatRoom: EmptyDo as unknown as WorkerModule["ChatRoom"],
+      Workspace: EmptyDo as unknown as WorkerModule["Workspace"],
+      SearchIndex: EmptyDo as unknown as WorkerModule["SearchIndex"],
+      PasswordHasher: EmptyDo as unknown as WorkerModule["PasswordHasher"],
+      Unfurler: EmptyDo as unknown as WorkerModule["Unfurler"],
+      AppConnector: EmptyDo as unknown as WorkerModule["AppConnector"],
+      OutsideAi: EmptyDo as unknown as WorkerModule["OutsideAi"],
+    };
+
+    const bootOnce = async () => {
+      const relay = new InMemoryRelay();
+      const proc = await startDaemonProcess({
+        workerModule: minimalModule,
+        migrations: [],
+        searchMigrations: [],
+        healthPort: 0,
+        webDistDir: tmpDir,
+        attachSignalHandlers: false,
+        createDbClient: (cfg) => createClient(cfg),
+        createRelay: (url) => {
+          seenRedisUrls.push(url);
+          return relay;
+        },
+        createBlobBackend: () => backend,
+        env: {
+          TURSO_DATABASE_URL: dbUrl,
+          KV_URL: "rediss://upstash-kv-fallback.upstash.io:6379",
+        },
+      });
+      // Send one request through the relay to verify the worker received the bootstrapped secret.
+      const outAbort = new AbortController();
+      const replyP = new Promise<void>((resolve) => {
+        void relay.consumeOut(
+          "gw-boot",
+          outAbort.signal,
+          (msg) => {
+            if (msg.type === "http.res") resolve();
+          },
+          {
+            onReady: () => {
+              void relay.publishIn({
+                type: "http.req",
+                reqId: "req-boot",
+                gatewayId: "gw-boot",
+                method: "GET",
+                url: "https://example.test/up",
+                headers: [],
+                sentAt: Date.now(),
+              });
+            },
+          },
+        );
+      });
+      await replyP;
+      outAbort.abort();
+      await proc.shutdown("restart");
+    };
+
+    await bootOnce();
+    await bootOnce();
+
+    expect(seenRedisUrls).toEqual([
+      "rediss://upstash-kv-fallback.upstash.io:6379",
+      "rediss://upstash-kv-fallback.upstash.io:6379",
+    ]);
+    expect(observedSecrets).toHaveLength(2);
+    expect(observedSecrets[0]).toMatch(/^[0-9a-f]{64}$/);
+    expect(observedSecrets[1]).toBe(observedSecrets[0]);
+    expect(store.has(SESSION_SECRET_BLOB_KEY)).toBe(true);
   });
 });

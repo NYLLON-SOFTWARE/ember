@@ -53,6 +53,7 @@ describe("gateway/client-ip", () => {
         "x-vercel-forwarded-for": "::ffff:203.0.113.42, 198.51.100.1",
         "x-ember-client-ip": "1.2.3.4",
         "cf-connecting-ip": "5.6.7.8",
+        "x-vercel-oidc-token": "secret-oidc-jwt",
         connection: "keep-alive, x-hop-secret",
         "x-hop-secret": "should-drop",
         cookie: "__Host-session_token=abc",
@@ -68,6 +69,8 @@ describe("gateway/client-ip", () => {
         "1.2.3.4",
         "CF-Connecting-IP",
         "5.6.7.8",
+        "X-Vercel-OIDC-Token",
+        "secret-oidc-jwt",
         "Connection",
         "keep-alive, x-hop-secret",
         "X-Hop-Secret",
@@ -84,6 +87,7 @@ describe("gateway/client-ip", () => {
     const map = new Map(headers.map(([k, v]) => [k.toLowerCase(), v]));
     expect(map.get(INTERNAL_CLIENT_IP_HEADER)).toBe("203.0.113.42");
     expect(map.has("cf-connecting-ip")).toBe(false);
+    expect(map.has("x-vercel-oidc-token")).toBe(false);
     expect(map.has("x-hop-secret")).toBe(false);
     expect(map.get("cookie")).toBe("__Host-session_token=abc");
     expect(headers.filter(([k]) => k.toLowerCase() === INTERNAL_CLIENT_IP_HEADER)).toHaveLength(1);
@@ -115,6 +119,77 @@ describe("gateway/client-ip", () => {
     expect(isAllowedBlobUrl("https://evil.example.com/files/1", allowed)).toBe(false);
     expect(isAllowedBlobUrl("http://abc.private.blob.vercel-storage.com/files/1", allowed)).toBe(false);
     expect(isAllowedBlobUrl("https://user:pass@vercel.com/files/1", allowed)).toBe(false);
+  });
+
+  it("captures per-request x-vercel-oidc-token for private blob downloads without forwarding it to Redis", async () => {
+    const relay = new InMemoryRelay();
+    const daemonAbort = new AbortController();
+    const forwardedHeaders: Array<readonly [string, string]> = [];
+    const seenAuthHeaders: string[] = [];
+
+    const gateway = new EmberHttpGateway({
+      relay,
+      allowedBlobOrigins: ["https://*.blob.vercel-storage.com"],
+      fetchBlob: (async (_url, init) => {
+        const hdrs = new Headers(init?.headers);
+        seenAuthHeaders.push(hdrs.get("authorization") ?? "");
+        return new Response("private-bytes", {
+          status: 200,
+          headers: { "content-type": "text/plain", "content-length": "13" },
+        });
+      }) as typeof fetch,
+      defaultProto: "http",
+      trustSocketRemoteAddress: true,
+    });
+
+    await new Promise<void>((resolve) => {
+      void relay.consumeIn(
+        daemonAbort.signal,
+        (msg) => {
+          if (msg.type === "http.req") {
+            forwardedHeaders.push(...msg.headers);
+            void relay.publishOut(msg.gatewayId, {
+              type: "http.res.blob",
+              reqId: msg.reqId,
+              leaseGen: 1,
+              status: 200,
+              statusText: "OK",
+              headers: [["content-type", "text/plain"]],
+              blobUrl: "https://store_abc.private.blob.vercel-storage.com/files/doc.txt",
+              contentLength: 13,
+            });
+          }
+        },
+        { onReady: resolve },
+      );
+    });
+    await gateway.start();
+
+    const srv = await startServer((req, res) => {
+      void gateway.handleRequest(req, res);
+    });
+
+    try {
+      const res1 = await fetch(`http://127.0.0.1:${srv.port}/api/files/doc.txt`, {
+        headers: { "x-vercel-oidc-token": "req-oidc-token-1" },
+      });
+      expect(res1.status).toBe(200);
+      expect(await res1.text()).toBe("private-bytes");
+
+      const res2 = await fetch(`http://127.0.0.1:${srv.port}/api/files/doc.txt`, {
+        headers: { "x-vercel-oidc-token": "req-oidc-token-2" },
+      });
+      expect(res2.status).toBe(200);
+      expect(await res2.text()).toBe("private-bytes");
+
+      expect(seenAuthHeaders).toEqual(["Bearer req-oidc-token-1", "Bearer req-oidc-token-2"]);
+      expect(forwardedHeaders.some(([k]) => k.toLowerCase() === "x-vercel-oidc-token")).toBe(false);
+    } finally {
+      daemonAbort.abort();
+      await gateway.close();
+      await srv.close();
+      await relay.close();
+    }
   });
 });
 

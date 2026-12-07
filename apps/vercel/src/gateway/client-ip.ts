@@ -21,9 +21,10 @@ const BASE_HOP_BY_HOP = new Set([
   "upgrade",
 ]);
 
-const STRIPPED_CLIENT_IP_HEADERS = new Set([
+const STRIPPED_INTERNAL_HEADERS = new Set([
   INTERNAL_CLIENT_IP_HEADER,
   "cf-connecting-ip",
+  "x-vercel-oidc-token",
 ]);
 
 export interface GatewayRequestOptions {
@@ -167,7 +168,7 @@ export function reconstructRequestUrl(
 /**
  * Builds sanitized `[name, value]` request headers for relay forwarding:
  * - strips hop-by-hop headers (plus any tokens listed in `Connection`)
- * - strips client-supplied `x-ember-client-ip` and `cf-connecting-ip`
+ * - strips client-supplied `x-ember-client-ip`, `cf-connecting-ip`, and platform `x-vercel-oidc-token`
  * - attaches verified `x-ember-client-ip` when available
  * - sets `Upgrade: websocket` cleanly for WebSocket upgrade requests.
  */
@@ -194,7 +195,7 @@ export function buildForwardHeaders(
       const name = rawHeaders[i]!;
       const value = rawHeaders[i + 1]!;
       const lower = name.toLowerCase();
-      if (STRIPPED_CLIENT_IP_HEADERS.has(lower)) continue;
+      if (STRIPPED_INTERNAL_HEADERS.has(lower)) continue;
       if (BASE_HOP_BY_HOP.has(lower)) continue;
       if (connectionTokens.has(lower) && !(isWs && lower === "upgrade")) continue;
       pairs.push([name, value]);
@@ -203,7 +204,7 @@ export function buildForwardHeaders(
     for (const [name, value] of Object.entries(req.headers)) {
       if (value === undefined) continue;
       const lower = name.toLowerCase();
-      if (STRIPPED_CLIENT_IP_HEADERS.has(lower)) continue;
+      if (STRIPPED_INTERNAL_HEADERS.has(lower)) continue;
       if (BASE_HOP_BY_HOP.has(lower)) continue;
       if (connectionTokens.has(lower) && !(isWs && lower === "upgrade")) continue;
       if (Array.isArray(value)) {

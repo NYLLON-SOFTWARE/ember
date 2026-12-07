@@ -18,6 +18,7 @@ import {
   compareStreamId,
   parsePubSubFrame,
   parseStreamEntry,
+  resolveRedisUrl,
 } from "./redis-relay.ts";
 
 describe("relay/protocol", () => {
@@ -237,5 +238,24 @@ describe("relay/InMemoryRelay", () => {
     await relay.close();
 
     expect(seen).toEqual([7]);
+  });
+
+  it("resolves REDIS_URL with Upstash Marketplace KV_URL fallback", () => {
+    expect(resolveRedisUrl({ REDIS_URL: "rediss://primary.upstash.io:6379" })).toBe(
+      "rediss://primary.upstash.io:6379",
+    );
+    expect(resolveRedisUrl({ KV_URL: "  rediss://kv.upstash.io:6379  " })).toBe(
+      "rediss://kv.upstash.io:6379",
+    );
+    expect(
+      resolveRedisUrl({
+        REDIS_URL: "rediss://primary.upstash.io:6379",
+        KV_URL: "rediss://kv.upstash.io:6379",
+      }),
+    ).toBe("rediss://primary.upstash.io:6379");
+    expect(resolveRedisUrl({ REDIS_URL: "   ", KV_URL: "rediss://fallback.upstash.io:6379" })).toBe(
+      "rediss://fallback.upstash.io:6379",
+    );
+    expect(() => resolveRedisUrl({})).toThrow(/REDIS_URL \(or KV_URL\)/);
   });
 });

@@ -44,11 +44,35 @@ export interface EmberHttpGatewayOptions {
   readonly trustSocketRemoteAddress?: boolean;
 }
 
+const VERCEL_REQUEST_CONTEXT_SYMBOL = Symbol.for("@vercel/request-context");
+
+function extractRequestOidcToken(req: IncomingMessage): string | undefined {
+  const reqCtx = (
+    globalThis as Record<
+      symbol,
+      { get?: () => { headers?: Record<string, string | undefined> } } | undefined
+    >
+  )[VERCEL_REQUEST_CONTEXT_SYMBOL]?.get?.();
+  const fromContext = reqCtx?.headers?.["x-vercel-oidc-token"];
+  if (typeof fromContext === "string" && fromContext.trim().length > 0) {
+    return fromContext.trim();
+  }
+  const fromHeader = req.headers["x-vercel-oidc-token"];
+  if (typeof fromHeader === "string" && fromHeader.trim().length > 0) {
+    return fromHeader.trim();
+  }
+  if (Array.isArray(fromHeader) && fromHeader[0]?.trim()) {
+    return fromHeader[0].trim();
+  }
+  return undefined;
+}
+
 interface PendingHttpRequest {
   reqId: string;
   readonly method: string;
   readonly url: string;
   readonly headers: readonly HeaderPair[];
+  readonly oidcToken: string | undefined;
   readonly res: ServerResponse;
   readonly canRetryOnFailover: boolean;
   readonly requestAbort: AbortController;
@@ -331,6 +355,7 @@ export class EmberHttpGateway {
       method,
       url: parsedUrl.href,
       headers,
+      oidcToken: extractRequestOidcToken(req),
       res,
       canRetryOnFailover,
       requestAbort,
@@ -895,6 +920,7 @@ export class EmberHttpGateway {
         const sdkResult = await getVercelBlob(msg.blobUrl, {
           access: "private",
           ...(msg.rangeHeader ? { headers: { Range: msg.rangeHeader } } : {}),
+          ...(pending.oidcToken ? { oidcToken: pending.oidcToken } : {}),
           abortSignal: abort.signal,
         });
         if (sdkResult === null) {
@@ -913,7 +939,8 @@ export class EmberHttpGateway {
         upstreamBody = sdkResult.stream;
       } else {
         const upstreamHeaders: Record<string, string> = {};
-        const bearer = this.#blobToken ?? process.env.VERCEL_OIDC_TOKEN?.trim();
+        const bearer =
+          this.#blobToken ?? pending.oidcToken ?? process.env.VERCEL_OIDC_TOKEN?.trim();
         if (bearer) {
           upstreamHeaders["Authorization"] = `Bearer ${bearer}`;
         }
