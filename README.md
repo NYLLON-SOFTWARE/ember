@@ -8,7 +8,7 @@
 </p>
 
 <p align="center">
-  <a href="https://deploy.workers.cloudflare.com/?url=https://github.com/NYLLON-SOFTWARE/ember-cloudflare"><img src="https://deploy.workers.cloudflare.com/button" alt="Deploy to Cloudflare"></a>
+  <a href="https://deploy.workers.cloudflare.com/?url=https://github.com/NYLLON-SOFTWARE/ember"><img src="https://deploy.workers.cloudflare.com/button" alt="Deploy to Cloudflare"></a>
 </p>
 
 <p align="center">
@@ -283,7 +283,7 @@ was made.
 4. Add the Update Ember workflow to your copy, which Cloudflare leaves out with the rest of Ember's
    `.github` folder: the build log says how, with a link to GitHub's editor with it filled in for you
    to commit, or create `.github/workflows/update-ember.yml` in your copy with what
-   [Ember's](https://github.com/NYLLON-SOFTWARE/ember-cloudflare/blob/main/.github/workflows/update-ember.yml)
+   [Ember's](https://github.com/NYLLON-SOFTWARE/ember/blob/main/.github/workflows/update-ember.yml)
    has.
 5. Trim the API token Cloudflare made for your copy's builds, `<your Worker> build token`, which may edit
    nearly everything in your account, every R2 bucket included, though Ember's builds need little of
@@ -330,7 +330,7 @@ pnpm seed       # in a second terminal: the made-up Fernwood team sets Ember up 
   outside AI, hangs and security.
 - [Slack-compatible webhooks](docs/slack-webhooks.md): what bots can post, and how it looks.
 - [The models file](docs/models.md): the models every copy of Ember offers, and how to change them.
-- [Releases](https://github.com/NYLLON-SOFTWARE/ember-cloudflare/releases): what each version of Ember
+- [Releases](https://github.com/NYLLON-SOFTWARE/ember/releases): what each version of Ember
   brought.
 - [Development](docs/development.md): the code's layout, running Ember locally, tests and performance.
 - [The database](docs/database.md): Ember's schema beside Campfire's.

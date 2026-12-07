@@ -23,7 +23,7 @@ concurrency:
 jobs:
   check:
     # Only Ember's own repository has the file every copy reads.
-    if: github.repository == 'NYLLON-SOFTWARE/ember-cloudflare'
+    if: (github.repository == 'NYLLON-SOFTWARE/ember' || github.repository == 'NYLLON-SOFTWARE/ember-cloudflare')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

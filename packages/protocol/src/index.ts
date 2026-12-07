@@ -1152,7 +1152,7 @@ export interface CustomStyles {
 }
 
 /** Ember's repository, which publishes its releases, and its docs on updating a deployment to one. */
-export const EMBER_REPOSITORY = "https://github.com/NYLLON-SOFTWARE/ember-cloudflare";
+export const EMBER_REPOSITORY = "https://github.com/NYLLON-SOFTWARE/ember";
 export const UPDATING_EMBER = `${EMBER_REPOSITORY}/blob/main/docs/self-hosting.md#updating`;
 /** Ember's docs on its betas, and on trying one. */
 export const TRYING_BETAS = `${EMBER_REPOSITORY}/blob/main/docs/self-hosting.md#betas`;

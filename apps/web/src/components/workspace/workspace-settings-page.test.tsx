@@ -542,7 +542,7 @@ describe("Community settings page", () => {
 
 describe("Version", () => {
   /** Ember 0.2's page on GitHub, with its notes. */
-  const NOTES = "https://github.com/NYLLON-SOFTWARE/ember-cloudflare/releases/tag/v0.2.0";
+  const NOTES = "https://github.com/NYLLON-SOFTWARE/ember/releases/tag/v0.2.0";
   /** The time the tests run at: noon, so that a minute before it or after it is the same day, whenever they're run. */
   const NOW = new Date("2026-10-12T12:00:00");
   /** When GitHub named the newest release to the Worker, just now, and what the card says of it. */
@@ -630,7 +630,7 @@ describe("Version", () => {
   });
 
   it("says a beta is one, ahead of the newest release, until its release is out", async () => {
-    const releaseNotes = "https://github.com/NYLLON-SOFTWARE/ember-cloudflare/releases/tag/v0.1.0";
+    const releaseNotes = "https://github.com/NYLLON-SOFTWARE/ember/releases/tag/v0.1.0";
     release = { release: "0.2 beta 1", beta: true, newest: { release: "0.1", version: "0.1.0", notes: releaseNotes, newer: false }, checkedAt: CHECKED_AT, newestBeta: null, copy: null };
     showPage();
     let shown = await card();
@@ -653,7 +653,7 @@ describe("Version", () => {
 
   describe("Betas", () => {
     /** Ember 0.3 beta 1's page on GitHub, with its notes. */
-    const BETA_NOTES = "https://github.com/NYLLON-SOFTWARE/ember-cloudflare/releases/tag/v0.3.0-beta.1";
+    const BETA_NOTES = "https://github.com/NYLLON-SOFTWARE/ember/releases/tag/v0.3.0-beta.1";
     /** What the Worker says of Ember 0.2, the newest release, while 0.3 beta 1 is out ahead of it, to a copy on GitHub if `copy` is given. */
     const betaOutFor = (copy: CopyOnGitHub | null = null): ReleaseCheck => ({
       release: "0.2",
@@ -740,7 +740,7 @@ describe("Version", () => {
     });
 
     it("tells a beta of the beta after it as of an update, which Update Ember brings", async () => {
-      const nextNotes = "https://github.com/NYLLON-SOFTWARE/ember-cloudflare/releases/tag/v0.3.0-beta.2";
+      const nextNotes = "https://github.com/NYLLON-SOFTWARE/ember/releases/tag/v0.3.0-beta.2";
       release = { ...betaOutFor({ repository: "someone/my-ember", branch: "main", workflow: true, betaWorkflow: true }), release: "0.3 beta 1", beta: true, newestBeta: { release: "0.3 beta 2", version: "0.3.0-beta.2", notes: nextNotes, newer: true } };
       showPage();
       const shown = await card();

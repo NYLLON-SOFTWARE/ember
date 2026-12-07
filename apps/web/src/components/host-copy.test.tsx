@@ -103,7 +103,7 @@ describe("Host-aware copy on non-Cloudflare deployments", () => {
         release: "0.8.0",
         version: "0.8.0",
         newer: true,
-        notes: "https://github.com/NYLLON-SOFTWARE/ember-cloudflare/releases/tag/v0.8.0",
+        notes: "https://github.com/NYLLON-SOFTWARE/ember/releases/tag/v0.8.0",
       },
       newestBeta: null,
       copy: null,

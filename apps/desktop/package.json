@@ -7,10 +7,10 @@
   "description": "Ember's desktop app for Mac, Windows and Linux, which opens each Ember site's own web app",
   "author": "NYLLON LLC",
   "license": "MIT",
-  "homepage": "https://github.com/NYLLON-SOFTWARE/ember-cloudflare/tree/main/apps/desktop",
+  "homepage": "https://github.com/NYLLON-SOFTWARE/ember/tree/main/apps/desktop",
   "repository": {
     "type": "git",
-    "url": "https://github.com/NYLLON-SOFTWARE/ember-cloudflare.git",
+    "url": "https://github.com/NYLLON-SOFTWARE/ember.git",
     "directory": "apps/desktop"
   },
   "type": "module",

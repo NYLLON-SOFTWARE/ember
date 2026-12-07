@@ -1,6 +1,6 @@
 name: Update Ember to its newest beta
 
-# Brings this copy of Ember up to Ember's newest beta, from github.com/NYLLON-SOFTWARE/ember-cloudflare,
+# Brings this copy of Ember up to Ember's newest beta, from github.com/NYLLON-SOFTWARE/ember,
 # whenever it's run from the Actions tab: it opens a pull request with the beta, and merging that deploys
 # it (docs/self-hosting.md#betas). Its updater comes directly from Ember's main branch. The updater
 # selects the newest verified release or beta for the copy.
@@ -21,7 +21,7 @@ concurrency:
 jobs:
   update:
     # Ember's own repository is where the betas come from, so it has nothing to update.
-    if: github.repository != 'NYLLON-SOFTWARE/ember-cloudflare' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    if: github.repository != 'NYLLON-SOFTWARE/ember' && github.repository != 'NYLLON-SOFTWARE/ember-cloudflare' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -36,7 +36,7 @@ jobs:
           node-version: 22
       - name: Fetch Ember's newest update script
         run: |
-          ember=https://github.com/NYLLON-SOFTWARE/ember-cloudflare.git
+          ember=https://github.com/NYLLON-SOFTWARE/ember.git
           checkout="$RUNNER_TEMP/ember"
           git init --quiet "$checkout"
           git -C "$checkout" remote add origin "$ember"

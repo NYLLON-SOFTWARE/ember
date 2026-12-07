@@ -711,9 +711,9 @@ describe("A call's card", () => {
 
   it("shows each field by its label, short ones a line each, then longer text quoted with its line breaks, and no JSON", () => {
     const body = "## What happened\nExport does nothing.\n\n## Steps to reproduce\n1. Open a room in Safari\n2. Click Export";
-    expect(shownWith({ method: "create", owner: "NYLLON-SOFTWARE", repo: "ember-cloudflare", title: "Export does nothing in Safari", body })).toEqual([
+    expect(shownWith({ method: "create", owner: "NYLLON-SOFTWARE", repo: "ember", title: "Export does nothing in Safari", body })).toEqual([
       "<p>issue_write, with:</p>",
-      "<p><strong>Method:</strong> create<br><strong>Owner:</strong> NYLLON-SOFTWARE<br><strong>Repo:</strong> ember-cloudflare<br><strong>Title:</strong> Export does nothing in Safari</p>",
+      "<p><strong>Method:</strong> create<br><strong>Owner:</strong> NYLLON-SOFTWARE<br><strong>Repo:</strong> ember<br><strong>Title:</strong> Export does nothing in Safari</p>",
       "<p><strong>Body:</strong></p><blockquote><p>## What happened<br>Export does nothing.<br><br>## Steps to reproduce<br>1. Open a room in Safari<br>2. Click Export</p></blockquote>",
     ]);
   });
