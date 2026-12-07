@@ -2806,18 +2806,33 @@ describe("reverse proxy HTTPS origin & client IP trust", () => {
     expect(laterForwardedElem["url"]).toBe("https://chat.example.com/echo");
     expect(laterForwardedElem["cfConnectingIp"]).toBe("203.0.113.9");
 
-    // 2-hop trusted chain ["127.0.0.0/8", "10.0.0.0/8"] trusts the rightmost 2 X-Forwarded-Proto/Host
-    // values (edge proxy + local proxy) while ignoring client-prepended spoofed values.
-    const twoHopChain = (await (
+    // 2-hop trusted chain ["127.0.0.0/8", "10.0.0.0/8"]:
+    // - RFC 7239 Forwarded binds `for` to `proto`/`host` per hop, so the verified outer edge element
+    //   resolves https://edge.example.com while ignoring any client-prepended 3rd element.
+    const twoHopForwarded = (await (
       await fetch(`${trustedCidr.url}/echo`, {
         headers: {
-          "X-Forwarded-For": "203.0.113.9, 10.0.0.5",
-          "X-Forwarded-Proto": "http, https, http",
-          "X-Forwarded-Host": "evil.example, edge.example.com, internal.local",
+          Forwarded:
+            "proto=http;host=evil.example, for=203.0.113.9;proto=https;host=edge.example.com, for=10.0.0.5;proto=http;host=internal.local",
         },
       })
     ).json()) as Record<string, string | null>;
-    expect(twoHopChain["url"]).toBe("https://edge.example.com/echo");
+    expect(twoHopForwarded["url"]).toBe("https://edge.example.com/echo");
+    expect(twoHopForwarded["cfConnectingIp"]).toBe("203.0.113.9");
+
+    // - X-Forwarded-Proto/Host do NOT infer provenance from X-Forwarded-For hop count; even with
+    //   2 XFF hops, a client-prepended X-Forwarded-Host cannot be selected over the direct peer's entry.
+    const twoHopXForwarded = (await (
+      await fetch(`${trustedCidr.url}/echo`, {
+        headers: {
+          "X-Forwarded-For": "203.0.113.9, 10.0.0.5",
+          "X-Forwarded-Proto": "https, http",
+          "X-Forwarded-Host": "evil.example, chat.example.com",
+        },
+      })
+    ).json()) as Record<string, string | null>;
+    expect(twoHopXForwarded["url"]).toBe("http://chat.example.com/echo");
+    expect(twoHopXForwarded["cfConnectingIp"]).toBe("203.0.113.9");
 
     // Single trusted loopback proxy appending forwarded values: client-prepended proto/host
     // cannot spoof https:// or hijack the host origin.
@@ -2860,5 +2875,62 @@ describe("reverse proxy HTTPS origin & client IP trust", () => {
       })
     ).json()) as Record<string, string | null>;
     expect(loopbackLaterElem["url"]).toBe("https://chat.example.com/echo");
+
+    // Unterminated quote in client-supplied Forwarded prefix is rejected with 400 (never merges
+    // proxy-appended element into client's forged host/proto/for).
+    const unbalancedQuote = await fetch(`${loopbackOnlyEcho.url}/echo`, {
+      headers: {
+        Forwarded:
+          'for=198.51.100.7;proto=https;host=evil.example;x=", for=203.0.113.9;proto=http;host=chat.example.com',
+      },
+    });
+    expect(unbalancedQuote.status).toBe(400);
+    await unbalancedQuote.body?.cancel();
+
+    // Conflicting Forwarded and X-Forwarded-Proto/Host headers are rejected with 400 in both
+    // directions, while matching headers succeed cleanly.
+    const conflictXOverFwd = await fetch(`${loopbackOnlyEcho.url}/echo`, {
+      headers: {
+        Forwarded: "for=203.0.113.9;proto=https;host=chat.example.com",
+        "X-Forwarded-Proto": "http",
+        "X-Forwarded-Host": "evil.example",
+      },
+    });
+    expect(conflictXOverFwd.status).toBe(400);
+    await conflictXOverFwd.body?.cancel();
+
+    const conflictFwdOverX = await fetch(`${loopbackOnlyEcho.url}/echo`, {
+      headers: {
+        Forwarded: "for=203.0.113.9;host=evil.example",
+        "X-Forwarded-Proto": "https",
+        "X-Forwarded-Host": "chat.example.com",
+      },
+    });
+    expect(conflictFwdOverX.status).toBe(400);
+    await conflictFwdOverX.body?.cancel();
+
+    const matchingBothFamilies = (await (
+      await fetch(`${loopbackOnlyEcho.url}/echo`, {
+        headers: {
+          Forwarded: "for=203.0.113.9;proto=https;host=chat.example.com",
+          "X-Forwarded-Proto": "https",
+          "X-Forwarded-Host": "chat.example.com",
+          "X-Forwarded-For": "203.0.113.9",
+        },
+      })
+    ).json()) as Record<string, string | null>;
+    expect(matchingBothFamilies["url"]).toBe("https://chat.example.com/echo");
+    expect(matchingBothFamilies["cfConnectingIp"]).toBe("203.0.113.9");
+
+    // Conflicting X-Forwarded-For and Forwarded `for` fail closed to peer IP 127.0.0.1.
+    const conflictIpFamilies = (await (
+      await fetch(`${loopbackOnlyEcho.url}/echo`, {
+        headers: {
+          Forwarded: "for=203.0.113.9",
+          "X-Forwarded-For": "198.51.100.7",
+        },
+      })
+    ).json()) as Record<string, string | null>;
+    expect(conflictIpFamilies["cfConnectingIp"]).toBe("127.0.0.1");
   });
 });

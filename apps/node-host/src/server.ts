@@ -426,7 +426,7 @@ function joinedHeaderValue(value: string | string[] | undefined): string | null 
   return typeof value === "string" ? value : null;
 }
 
-function splitQuotedHeaderList(raw: string, separator: "," | ";"): string[] {
+function splitQuotedHeaderList(raw: string, separator: "," | ";"): string[] | null {
   const parts: string[] = [];
   let start = 0;
   let inQuotes = false;
@@ -452,6 +452,9 @@ function splitQuotedHeaderList(raw: string, separator: "," | ";"): string[] {
       start = i + 1;
     }
   }
+  if (inQuotes || escaped) {
+    return null;
+  }
   parts.push(raw.slice(start));
   return parts;
 }
@@ -464,11 +467,19 @@ function unquoteForwardedValue(raw: string): string {
   return trimmed;
 }
 
-function parseForwardedElements(raw: string): Array<Map<string, string>> {
+function parseForwardedElements(raw: string): Array<Map<string, string>> | null {
+  const rawElements = splitQuotedHeaderList(raw, ",");
+  if (rawElements === null) {
+    return null;
+  }
   const elements: Array<Map<string, string>> = [];
-  for (const rawElem of splitQuotedHeaderList(raw, ",")) {
+  for (const rawElem of rawElements) {
+    const rawPairs = splitQuotedHeaderList(rawElem, ";");
+    if (rawPairs === null) {
+      return null;
+    }
     const params = new Map<string, string>();
-    for (const pair of splitQuotedHeaderList(rawElem, ";")) {
+    for (const pair of rawPairs) {
       const eq = pair.indexOf("=");
       if (eq === -1) {
         continue;
@@ -511,31 +522,6 @@ function parseForwardedForNode(rawNode: string): string | null {
   return null;
 }
 
-function countTrustedXForwardedHops(
-  req: IncomingMessage,
-  proxyMatcher: TrustedProxyMatcher,
-): number | "all" {
-  if (proxyMatcher.mode === "all") {
-    return "all";
-  }
-  // The direct TCP peer has already been verified against proxyMatcher (1 hop).
-  // Additional upstream hops are trusted only while rightmost X-Forwarded-For
-  // entries parse as valid IPs matching proxyMatcher.
-  let trustedHops = 1;
-  const rawXff = joinedHeaderValue(req.headers["x-forwarded-for"]);
-  if (rawXff !== null) {
-    const hops = rawXff.split(",");
-    for (let i = hops.length - 1; i >= 0; i -= 1) {
-      const ip = parseForwardedForNode(hops[i]!);
-      if (ip === null || !proxyMatcher.matches(ip)) {
-        break;
-      }
-      trustedHops += 1;
-    }
-  }
-  return trustedHops;
-}
-
 function selectTrustedForwardedElements(
   elements: ReadonlyArray<Map<string, string>>,
   proxyMatcher: TrustedProxyMatcher,
@@ -561,86 +547,101 @@ function selectTrustedForwardedElements(
   return elements.slice(earliestTrusted);
 }
 
-function resolveForwardedProto(
-  req: IncomingMessage,
+function selectNearestHeaderEntry(
+  raw: string,
   proxyMatcher: TrustedProxyMatcher,
-): { readonly ok: true; readonly proto: "http:" | "https:" | null } | { readonly ok: false } {
-  const rawXfp = joinedHeaderValue(req.headers["x-forwarded-proto"]);
-  if (rawXfp !== null) {
-    const entries = rawXfp.split(",").map((entry) => entry.trim().toLowerCase());
-    const trustedHops = countTrustedXForwardedHops(req, proxyMatcher);
-    const trustedEntries = trustedHops === "all" ? entries : entries.slice(-trustedHops);
-    for (const candidate of trustedEntries) {
-      if (candidate.length === 0) {
-        continue;
-      }
-      if (candidate === "http" || candidate === "https") {
-        return { ok: true, proto: `${candidate}:` };
-      }
-      return { ok: false };
-    }
+): string | null {
+  const entries = raw
+    .split(",")
+    .map((entry) => entry.trim())
+    .filter((entry) => entry.length > 0);
+  if (entries.length === 0) {
+    return null;
   }
-
-  const rawFwd = joinedHeaderValue(req.headers["forwarded"]);
-  if (rawFwd !== null) {
-    const trustedElements = selectTrustedForwardedElements(
-      parseForwardedElements(rawFwd),
-      proxyMatcher,
-    );
-    for (const elem of trustedElements) {
-      const proto = elem.get("proto")?.trim().toLowerCase();
-      if (proto === undefined || proto.length === 0) {
-        continue;
-      }
-      if (proto === "http" || proto === "https") {
-        return { ok: true, proto: `${proto}:` };
-      }
-      return { ok: false };
-    }
-  }
-
-  return { ok: true, proto: null };
+  // X-Forwarded-Proto and X-Forwarded-Host do not carry per-hop peer provenance;
+  // in rules mode, only the rightmost entry from the verified direct peer is trusted.
+  return proxyMatcher.mode === "all" ? entries[0]! : entries[entries.length - 1]!;
 }
 
-function resolveForwardedHost(
+function resolveForwardedOrigin(
   req: IncomingMessage,
   proxyMatcher: TrustedProxyMatcher,
-): { readonly ok: true; readonly host: string | null } | { readonly ok: false } {
+):
+  | { readonly ok: true; readonly proto: "http:" | "https:" | null; readonly host: string | null }
+  | { readonly ok: false } {
+  const rawXfp = joinedHeaderValue(req.headers["x-forwarded-proto"]);
   const rawXfh = joinedHeaderValue(req.headers["x-forwarded-host"]);
-  if (rawXfh !== null) {
-    const entries = rawXfh.split(",").map((entry) => entry.trim());
-    const trustedHops = countTrustedXForwardedHops(req, proxyMatcher);
-    const trustedEntries = trustedHops === "all" ? entries : entries.slice(-trustedHops);
-    for (const candidate of trustedEntries) {
-      if (candidate.length === 0) {
-        continue;
+  const rawFwd = joinedHeaderValue(req.headers["forwarded"]);
+
+  let xfpProto: "http:" | "https:" | null = null;
+  if (rawXfp !== null) {
+    const candidate = selectNearestHeaderEntry(rawXfp, proxyMatcher)?.toLowerCase() ?? null;
+    if (candidate !== null) {
+      if (candidate !== "http" && candidate !== "https") {
+        return { ok: false };
       }
+      xfpProto = `${candidate}:`;
+    }
+  }
+
+  let xfhHost: string | null = null;
+  if (rawXfh !== null) {
+    const candidate = selectNearestHeaderEntry(rawXfh, proxyMatcher);
+    if (candidate !== null) {
       if (INVALID_HOST_HEADER_RE.test(candidate)) {
         return { ok: false };
       }
-      return { ok: true, host: candidate };
+      xfhHost = candidate;
     }
   }
 
-  const rawFwd = joinedHeaderValue(req.headers["forwarded"]);
+  let fwdProto: "http:" | "https:" | null = null;
+  let fwdHost: string | null = null;
   if (rawFwd !== null) {
-    const trustedElements = selectTrustedForwardedElements(
-      parseForwardedElements(rawFwd),
-      proxyMatcher,
-    );
+    const parsedElements = parseForwardedElements(rawFwd);
+    if (parsedElements === null) {
+      return { ok: false };
+    }
+    const trustedElements = selectTrustedForwardedElements(parsedElements, proxyMatcher);
     for (const elem of trustedElements) {
-      const host = elem.get("host")?.trim();
-      if (host === undefined || host.length === 0) {
-        continue;
+      if (fwdProto === null) {
+        const proto = elem.get("proto")?.trim().toLowerCase();
+        if (proto !== undefined && proto.length > 0) {
+          if (proto !== "http" && proto !== "https") {
+            return { ok: false };
+          }
+          fwdProto = `${proto}:`;
+        }
       }
-      if (INVALID_HOST_HEADER_RE.test(host)) {
-        return { ok: false };
+      if (fwdHost === null) {
+        const host = elem.get("host")?.trim();
+        if (host !== undefined && host.length > 0) {
+          if (INVALID_HOST_HEADER_RE.test(host)) {
+            return { ok: false };
+          }
+          fwdHost = host;
+        }
       }
-      return { ok: true, host };
     }
   }
 
-  return { ok: true, host: null };
+  // If both RFC 7239 Forwarded and X-Forwarded-Proto/Host are present, require
+  // them to agree so an untouched client header from the unused family cannot
+  // override or inject origin metadata alongside the proxy's header family.
+  if (rawFwd !== null && (rawXfp !== null || rawXfh !== null)) {
+    if (
+      fwdProto !== xfpProto ||
+      (fwdHost?.toLowerCase() ?? null) !== (xfhHost?.toLowerCase() ?? null)
+    ) {
+      return { ok: false };
+    }
+  }
+
+  return {
+    ok: true,
+    proto: fwdProto ?? xfpProto,
+    host: fwdHost ?? xfhHost,
+  };
 }
 
 function selectTrustedForwardedIp(
@@ -766,17 +767,13 @@ function parseIncomingRequestUrl(
         return { ok: true, url: rewritten, rawPathname };
       }
       if (urlContext.trustedProxy) {
-        const fwdProto = resolveForwardedProto(req, urlContext.proxyMatcher);
-        if (!fwdProto.ok) {
+        const fwdOrigin = resolveForwardedOrigin(req, urlContext.proxyMatcher);
+        if (!fwdOrigin.ok) {
           return { ok: false };
         }
-        const fwdHost = resolveForwardedHost(req, urlContext.proxyMatcher);
-        if (!fwdHost.ok) {
-          return { ok: false };
-        }
-        if (fwdProto.proto !== null || fwdHost.host !== null) {
-          const scheme = fwdProto.proto ?? "http:";
-          const authority = fwdHost.host ?? parsedAbs.host;
+        if (fwdOrigin.proto !== null || fwdOrigin.host !== null) {
+          const scheme = fwdOrigin.proto ?? "http:";
+          const authority = fwdOrigin.host ?? parsedAbs.host;
           const rewritten = new URL(`${scheme}//${authority}${pathAndSearch}`);
           if (
             (rewritten.protocol !== "http:" && rewritten.protocol !== "https:") ||
@@ -837,19 +834,15 @@ function parseIncomingRequestUrl(
   let authority = hostAuthority ?? defaultAuthority;
 
   if (urlContext.trustedProxy) {
-    const fwdProto = resolveForwardedProto(req, urlContext.proxyMatcher);
-    if (!fwdProto.ok) {
+    const fwdOrigin = resolveForwardedOrigin(req, urlContext.proxyMatcher);
+    if (!fwdOrigin.ok) {
       return { ok: false };
     }
-    const fwdHost = resolveForwardedHost(req, urlContext.proxyMatcher);
-    if (!fwdHost.ok) {
-      return { ok: false };
+    if (fwdOrigin.proto !== null) {
+      scheme = fwdOrigin.proto;
     }
-    if (fwdProto.proto !== null) {
-      scheme = fwdProto.proto;
-    }
-    if (fwdHost.host !== null) {
-      authority = fwdHost.host;
+    if (fwdOrigin.host !== null) {
+      authority = fwdOrigin.host;
     }
   }
 
@@ -934,36 +927,46 @@ function buildHeadersFromIncoming(
   // Trusted proxy without explicit CLIENT_IP_HEADER: derive client IP from
   // X-Forwarded-For / Forwarded (right-to-left skipping trusted hops) first so
   // proxies that forward client-supplied CF-Connecting-IP cannot be spoofed.
-  // If a forwarded IP chain fails closed (e.g. `for=unknown`), fall back to the
-  // socket peer IP rather than trusting an unverified CF-Connecting-IP header.
-  let sawForwardedIpHeader = false;
+  // If a forwarded IP chain is malformed, fails closed (e.g. `for=unknown`), or
+  // disagrees across X-Forwarded-For and Forwarded, fall back to the socket peer IP.
   const rawXff = headers.get("x-forwarded-for");
-  if (rawXff !== null && rawXff.trim().length > 0) {
-    sawForwardedIpHeader = true;
-    const resolved = selectTrustedForwardedIp(rawXff.split(","), proxyMatcher);
-    if (resolved !== null) {
-      headers.set("CF-Connecting-IP", resolved);
-      return headers;
-    }
-  }
+  const hasXff = rawXff !== null && rawXff.trim().length > 0;
+  const xffIp = hasXff ? selectTrustedForwardedIp(rawXff.split(","), proxyMatcher) : null;
 
   const rawForwarded = headers.get("forwarded");
-  if (!sawForwardedIpHeader && rawForwarded !== null) {
+  let hasFwdFor = false;
+  let fwdIp: string | null = null;
+  if (rawForwarded !== null && rawForwarded.trim().length > 0) {
     const elements = parseForwardedElements(rawForwarded);
-    if (elements.some((elem) => elem.has("for"))) {
-      sawForwardedIpHeader = true;
+    if (elements === null) {
+      hasFwdFor = true;
+      fwdIp = null;
+    } else if (elements.some((elem) => elem.has("for"))) {
+      hasFwdFor = true;
       // Preserve one slot per element so a trailing element missing `for`
       // stops the right-to-left walk instead of crossing into earlier hops.
       const forValues = elements.map((elem) => elem.get("for") ?? "");
-      const resolved = selectTrustedForwardedIp(forValues, proxyMatcher);
-      if (resolved !== null) {
-        headers.set("CF-Connecting-IP", resolved);
-        return headers;
-      }
+      fwdIp = selectTrustedForwardedIp(forValues, proxyMatcher);
     }
   }
 
-  if (!sawForwardedIpHeader) {
+  const sawForwardedIpHeader = hasXff || hasFwdFor;
+  if (hasXff && hasFwdFor) {
+    if (xffIp !== null && fwdIp !== null && xffIp === fwdIp) {
+      headers.set("CF-Connecting-IP", xffIp);
+      return headers;
+    }
+  } else if (hasXff) {
+    if (xffIp !== null) {
+      headers.set("CF-Connecting-IP", xffIp);
+      return headers;
+    }
+  } else if (hasFwdFor) {
+    if (fwdIp !== null) {
+      headers.set("CF-Connecting-IP", fwdIp);
+      return headers;
+    }
+  } else {
     const existingCf = headers.get("cf-connecting-ip")?.trim() ?? "";
     if (existingCf.length > 0) {
       return headers;
