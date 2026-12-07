@@ -308,6 +308,14 @@ describe("createSyncSqlStorage cursor & query semantics", () => {
     sql.exec("CREATE TABLE IF NOT EXISTS b (v TEXT); INSERT INTO b VALUES (?)", "bound");
     expect(sql.exec<{ v: string }>("SELECT v FROM b").toArray()).toEqual([{ v: "bound" }]);
     expect(sql.exec("SELECT 1; SELECT ? AS x, ? AS y;", 1, 2).toArray()).toEqual([{ x: 1, y: 2 }]);
+    // and it refuses a parameter in any statement before the last, having run those before that one
+    const onlyLast = /single call, only the last statement can have parameters\.$/;
+    expect(() =>
+      sql.exec("UPDATE b SET v = 'first'; UPDATE b SET v = ?; SELECT ? AS n", 7),
+    ).toThrow(onlyLast);
+    expect(sql.exec<{ v: string }>("SELECT v FROM b").toArray()).toEqual([{ v: "first" }]);
+    expect(() => sql.exec("SELECT :named; SELECT 1")).toThrow(onlyLast);
+    expect(sql.exec("SELECT '?' AS q; SELECT ? AS n", 7).toArray()).toEqual([{ n: 7 }]);
 
     // Trigger with nested CASE ... END; and no trailing semicolon after END
     sql.exec("CREATE TABLE log (msg TEXT)");

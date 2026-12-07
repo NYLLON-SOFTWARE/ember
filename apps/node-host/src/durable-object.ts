@@ -255,7 +255,7 @@ function unrefTimer(timer: ReturnType<typeof setTimeout>): void {
 /** An error's message for a log line or an abort's reason, even from a hostile thrown value. */
 function describeError(error: unknown): string {
   try {
-    return error instanceof Error ? error.message : String(error);
+    return String(error instanceof Error ? error.message : error);
   } catch {
     return "unknown error";
   }
@@ -532,13 +532,19 @@ function cloneRpcContainerDeep(value: unknown, seen: WeakMap<object, unknown>): 
     return out;
   }
 
-  if (ArrayBuffer.isView(obj)) {
+  // A view over a buffer that can change length may track it, or lie outside it once it shrinks:
+  // structured clone keeps both, though the view then gets a buffer of its own.
+  if (ArrayBuffer.isView(obj) && !canChangeLength(obj.buffer)) {
     return cloneArrayBufferView(obj, seen);
   }
 
   const cloned = structuredClone(obj);
   seen.set(obj, cloned);
   return cloned;
+}
+
+function canChangeLength(buffer: ArrayBufferLike): boolean {
+  return types.isSharedArrayBuffer(buffer) ? buffer.growable : buffer.resizable;
 }
 
 // %TypedArray%.prototype's own Symbol.toStringTag names a view's kind: "Uint8Array" for a Buffer too.

@@ -45,6 +45,8 @@ describe("createAssetFetcher", () => {
 
     await fs.mkdir(path.join(assetDir, "sub"), { recursive: true });
     await fs.writeFile(path.join(assetDir, "sub", "index.html"), "<h1>Sub Index</h1>");
+    await fs.mkdir(path.join(assetDir, "日本 docs"), { recursive: true });
+    await fs.writeFile(path.join(assetDir, "日本 docs", "index.html"), "<h1>Docs</h1>");
 
     await fs.mkdir(path.join(assetDir, "no-index"), { recursive: true });
     await fs.writeFile(path.join(assetDir, "no-index", "data.txt"), "inside");
@@ -175,6 +177,10 @@ describe("createAssetFetcher", () => {
         // Never a Location starting "//", which a browser takes for another host's
         [new Request("https://ember.test//sub"), "/sub/"],
         ["https://ember.test///sub?x", "/sub/?x"],
+        // A header holds only bytes, so a path given raw is encoded as a URL would encode it
+        ["/日本 docs?q=é ok", "/%E6%97%A5%E6%9C%AC%20docs/?q=%C3%A9%20ok"],
+        ["/%E6%97%A5%E6%9C%AC%20docs", "/%E6%97%A5%E6%9C%AC%20docs/"],
+        [new Request("https://ember.test/日本 docs"), "/%E6%97%A5%E6%9C%AC%20docs/"],
       ] as const) {
         const res = await fetcher.fetch(target);
         expect(res.status).toBe(307);

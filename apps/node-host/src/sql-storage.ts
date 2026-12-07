@@ -344,12 +344,23 @@ function queryArrays(db: DatabaseSync, sql: string): SQLOutputValue[][] {
   return stmt.all() as unknown as SQLOutputValue[][];
 }
 
+/**
+ * Runs one statement. `params` is undefined for a statement before the last of several, which
+ * Cloudflare runs unbound and refuses if it has parameters: only those make its expanded SQL, with
+ * the values put in (NULL when unbound), differ from its source.
+ */
 function executeSingleStatement(
   db: DatabaseSync,
   sql: string,
-  params: readonly SQLInputValue[],
+  params?: readonly SQLInputValue[],
 ): { columnNames: string[]; rawRows: SqlStorageValue[][] } {
   const stmt = db.prepare(sql);
+  if (params === undefined && stmt.expandedSQL !== stmt.sourceSQL) {
+    throw new Error(
+      "When executing multiple SQL statements in a single call, only the last statement " +
+        "can have parameters.",
+    );
+  }
   const columnNames = stmt.columns().map((col) => col.name);
   if (columnNames.length > 0) {
     // Always call setReturnArrays(true) on the StatementSync directly: Node v22.23.5
@@ -358,12 +369,12 @@ function executeSingleStatement(
     // node:sqlite throws on an integer past Number's safe range unless it reads BigInts; Cloudflare
     // returns it as a number, possibly imprecise, which normalizeOutputCell() makes it.
     stmt.setReadBigInts(true);
-    const rows = stmt.all(...params) as unknown as SQLOutputValue[][];
+    const rows = stmt.all(...(params ?? [])) as unknown as SQLOutputValue[][];
     const rawRows = rows.map((row) => row.map(normalizeOutputCell));
     return { columnNames, rawRows };
   }
 
-  stmt.run(...params);
+  stmt.run(...(params ?? []));
   return { columnNames: [], rawRows: [] };
 }
 
@@ -445,7 +456,7 @@ export function createSyncSqlStorage(options?: SyncSqlStorageOptions): NodeSyncS
     } else {
       // Cloudflare applies a multi-statement query's bindings to its last statement.
       for (let i = 0; i < statements.length - 1; i++) {
-        executeSingleStatement(db, statements[i]!, []);
+        executeSingleStatement(db, statements[i]!);
       }
       ({ columnNames, rawRows } = executeSingleStatement(
         db,

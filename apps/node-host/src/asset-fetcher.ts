@@ -599,8 +599,10 @@ export function createAssetFetcher(options?: AssetFetcherOptions): AssetFetcher 
         if (indexResult.kind === "file") {
           // Cloudflare's default html_handling sends /folder to /folder/, so the index page's
           // relative links resolve inside the folder. One leading slash: "//folder/" would name a host.
+          // A header holds only bytes, so the URL parser encodes a path given raw, as "/日本".
           const folder = normalized.rawPathname.replace(/^\/+/, "");
-          return temporaryRedirect(`/${folder}/${normalized.search}`);
+          const location = new URL(`/${folder}/${normalized.search}`, "http://assets.invalid");
+          return temporaryRedirect(`${location.pathname}${location.search}`);
         }
         if (indexResult.kind === "forbidden") {
           return forbidden(method);

@@ -1552,6 +1552,17 @@ describe("blockConcurrencyWhile & ctx.waitUntil", () => {
       });
       expect(await stub.generation()).toBe(4);
 
+      // So does an error whose message can't be made text by a template string.
+      const textless = Object.defineProperty(new Error(), "message", { value: Symbol("textless") });
+      await runInDurableObject(stub, async (_inst, state) => {
+        await expect(
+          state.blockConcurrencyWhile(() => {
+            throw textless;
+          }),
+        ).rejects.toBe(textless);
+      });
+      expect(await stub.generation()).toBe(5);
+
       await new Promise<void>((resolve) => setImmediate(resolve));
       expect(unhandled).toEqual([]);
     } finally {
@@ -2233,6 +2244,30 @@ describe("Proxy stub, fetch, RPC serialization & runInDurableObject", () => {
     expect(Buffer.isBuffer(got.node)).toBe(false);
     expect(got.node).toBeInstanceOf(Uint8Array);
     expect(new TextDecoder().decode(got.node)).toBe("hi");
+  });
+
+  it("sends a view over a resizable buffer as structured clone does, still tracking its length", async () => {
+    class BufferEchoDO extends DurableObject<unknown> {
+      echo(value: unknown): unknown {
+        return value;
+      }
+    }
+
+    const stub = createTrackedNamespace({
+      name: "RESIZABLE_BUFFER_NS",
+      ctor: BufferEchoDO,
+      getEnv: () => ({}),
+    }).getByName("echo");
+    const growing = new Uint8Array(new ArrayBuffer(4, { maxByteLength: 8 }));
+    const tracking = (await stub.echo(growing)) as Uint8Array;
+    (tracking.buffer as ArrayBuffer).resize(8);
+    expect(tracking.length).toBe(8);
+
+    // and refusing one that the buffer has shrunk out from under
+    const shrunk = new ArrayBuffer(8, { maxByteLength: 8 });
+    const outside = new Uint8Array(shrunk, 4, 4);
+    shrunk.resize(2);
+    await expect(stub.echo(outside)).rejects.toMatchObject({ name: "DataCloneError" });
   });
 
   it("preserves own __proto__ keys without prototype mutation, shared Headers/URL identity, and returned Error custom properties across RPC", async () => {

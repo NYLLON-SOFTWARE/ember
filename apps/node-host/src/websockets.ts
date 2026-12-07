@@ -400,10 +400,13 @@ export class NodeWebSocket extends EventTarget implements NodeWebSocketLike {
     if (!listener) {
       return;
     }
+    // An aborted `signal` removes what was added, which is the guard itself.
     const guard = listenerGuards.get(listener)?.get(listenerKey(type, options));
-    if (guard !== undefined) {
-      super.removeEventListener(type, guard, options);
-    }
+    super.removeEventListener(
+      type,
+      guard ?? (listener as EventListener | EventListenerObject),
+      options,
+    );
   }
 
   accept(options?: WebSocketAcceptOptions): void {

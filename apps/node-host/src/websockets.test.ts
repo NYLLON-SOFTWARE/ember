@@ -616,6 +616,12 @@ describe("EventTarget listeners and on* handler properties", () => {
     const onMsg = (ev: MessageEvent) => removableSeen.push(String(ev.data));
     client.addEventListener("message", onMsg);
 
+    const signalled = new AbortController();
+    const signalledSeen: string[] = [];
+    client.addEventListener("message", (ev) => signalledSeen.push(String(ev.data)), {
+      signal: signalled.signal,
+    });
+
     const propSeen: string[] = [];
     const handler1 = (ev: MessageEvent) => propSeen.push(`h1:${String(ev.data)}`);
     const handler2 = (ev: MessageEvent) => propSeen.push(`h2:${String(ev.data)}`);
@@ -626,6 +632,7 @@ describe("EventTarget listeners and on* handler properties", () => {
     await flushMicrotasks();
 
     client.removeEventListener("message", onMsg);
+    signalled.abort();
     client.onmessage = handler2;
     expect(client.onmessage).toBe(handler2);
 
@@ -640,6 +647,7 @@ describe("EventTarget listeners and on* handler properties", () => {
 
     expect(onceSeen).toEqual(["m1"]);
     expect(removableSeen).toEqual(["m1"]);
+    expect(signalledSeen).toEqual(["m1"]);
     expect(propSeen).toEqual(["h1:m1", "h2:m2"]);
 
     const errors: unknown[] = [];

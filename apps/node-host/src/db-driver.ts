@@ -38,7 +38,6 @@ import type {
   SqlValue,
 } from "./types.ts";
 
-const IN_MEMORY_FILE_RE = /^file::memory:(?:[?#].*)?$/i;
 const FILE_SCHEME_RE = /^file:/i;
 const FILE_ABS_SCHEME_RE = /^file:\//i;
 const MEMORY_MODE_PARAM_RE = /(?:^|&)mode=memory(?:&|$)/i;
@@ -135,20 +134,21 @@ function cloneMigrations(
  * Returns true if the given libSQL URL targets an in-memory SQLite database.
  */
 export function isInMemoryLibsqlUrl(url: string): boolean {
-  if (url === ":memory:" || IN_MEMORY_FILE_RE.test(url)) {
+  if (url === ":memory:") {
     return true;
   }
   if (!FILE_SCHEME_RE.test(url)) {
     return false;
   }
-  return isEncodedMemoryPath(url.slice(5)) || hasMemoryModeQueryParam(url);
+  return isMemoryPath(url.slice(5)) || hasMemoryModeQueryParam(url);
 }
 
-// @libsql/client decodes a file: URL's path, so file:%3Amemory%3A is a database in memory too.
-function isEncodedMemoryPath(rest: string): boolean {
+// @libsql/client decodes a file: URL's path and matches it against ":memory:" exactly, so
+// file:%3Amemory%3A is a database in memory too, while file::MEMORY: is a file of that name.
+function isMemoryPath(rest: string): boolean {
   const end = rest.search(/[?#]/);
   try {
-    return decodeURIComponent(end === -1 ? rest : rest.slice(0, end)).toLowerCase() === ":memory:";
+    return decodeURIComponent(end === -1 ? rest : rest.slice(0, end)) === ":memory:";
   } catch {
     return false;
   }
@@ -235,13 +235,14 @@ function toDetailedResult(rs: ResultSet): DetailedSqlResult {
   };
 }
 
-// @libsql/client reports neither changes nor a row id for a statement that returns rows, so a write
-// with RETURNING is bracketed by queries that read them on its connection. total_changes() before it
-// tells whether it wrote at all: a SELECT that only mentions RETURNING mustn't take the last write's
-// changes().
+// @libsql/client reports neither changes nor a row id for a local statement that returns rows, so a
+// write with RETURNING is bracketed by queries that read them on its connection. total_changes()
+// before it tells whether it wrote at all: a SELECT that only mentions RETURNING mustn't take the
+// last write's changes(). The row id comes as text, as intMode "number" refuses one past 2^53. A
+// remote database counts each statement itself, and its next query may run on another connection.
 const MAY_RETURN_WRITES_RE = /\breturning\b/i;
 const TOTAL_CHANGES_SQL = "SELECT total_changes()";
-const WRITE_COUNTS_SQL = "SELECT changes(), last_insert_rowid(), total_changes()";
+const WRITE_COUNTS_SQL = "SELECT changes(), CAST(last_insert_rowid() AS TEXT), total_changes()";
 
 function withWriteCounts(
   result: DetailedSqlResult,
@@ -950,7 +951,7 @@ export class LibsqlDb implements NodeDb {
     return this.#enqueue(() =>
       this.#withExplainRecovery(isExplainQuery(query), async () => {
         this.#noteLockingModeSql(query);
-        const before = MAY_RETURN_WRITES_RE.test(query)
+        const before = this.#needsWriteCounts(query)
           ? await this.#client.execute(TOTAL_CHANGES_SQL)
           : null;
         const rs = await this.#client.execute({
@@ -966,6 +967,11 @@ export class LibsqlDb implements NodeDb {
     );
   }
 
+  /** Whether `query` needs its write counts read beside it: see WRITE_COUNTS_SQL. */
+  #needsWriteCounts(query: string): boolean {
+    return this.#isLocal && MAY_RETURN_WRITES_RE.test(query);
+  }
+
   async #batchDetailed(
     statements: ReadonlyArray<{ query: string; params: readonly D1BoundValue[] }>,
   ): Promise<DetailedSqlResult[]> {
@@ -978,7 +984,7 @@ export class LibsqlDb implements NodeDb {
         for (const stmt of statements) {
           this.#noteLockingModeSql(stmt.query);
         }
-        const counted = statements.map(({ query }) => MAY_RETURN_WRITES_RE.test(query));
+        const counted = statements.map(({ query }) => this.#needsWriteCounts(query));
         const results = await this.#client.batch(
           statements.flatMap(({ query, params }, i) => {
             const stmt = { sql: query, args: [...params] as InValue[] };

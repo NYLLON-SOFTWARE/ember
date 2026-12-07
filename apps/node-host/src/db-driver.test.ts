@@ -11,6 +11,8 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
+import http from "node:http";
+import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -199,6 +201,78 @@ function makeTempDir(label = "db"): string {
   return dir;
 }
 
+interface CannedHranaStmt {
+  readonly sql?: string;
+  readonly sql_id?: number;
+}
+
+/**
+ * A remote libSQL database as @libsql/client reaches one over HTTP (Hrana 2's JSON pipeline). A
+ * write with RETURNING reports the changes and row id the server counted for it, 1 and 7, and any
+ * other statement an empty result. `queries` lists the SQL it was sent.
+ */
+async function startCannedHranaServer(): Promise<{
+  url: string;
+  queries: string[];
+  close(): Promise<void>;
+}> {
+  const queries: string[] = [];
+  const storedSql = new Map<number, string>();
+  const answer = (stmt: CannedHranaStmt) => {
+    const sql = stmt.sql ?? storedSql.get(stmt.sql_id!) ?? "";
+    queries.push(sql);
+    return /\breturning\b/i.test(sql)
+      ? {
+          cols: [{ name: "id" }],
+          rows: [[{ type: "integer", value: "7" }]],
+          affected_row_count: 1,
+          last_insert_rowid: "7",
+        }
+      : { cols: [], rows: [], affected_row_count: 0, last_insert_rowid: null };
+  };
+  const respond = (request: {
+    type: string;
+    stmt?: CannedHranaStmt;
+    batch?: { steps: Array<{ stmt: CannedHranaStmt }> };
+    sql_id?: number;
+    sql?: string;
+  }) => {
+    if (request.type === "execute") return { type: "execute", result: answer(request.stmt!) };
+    if (request.type === "batch") {
+      const stepResults = request.batch!.steps.map((step) => answer(step.stmt));
+      return {
+        type: "batch",
+        result: { step_results: stepResults, step_errors: stepResults.map(() => null) },
+      };
+    }
+    if (request.type === "store_sql") storedSql.set(request.sql_id!, request.sql!);
+    return { type: request.type };
+  };
+  const server = http.createServer(async (req, res) => {
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    const { requests } = JSON.parse(body) as { requests: Parameters<typeof respond>[0][] };
+    res.setHeader("content-type", "application/json");
+    res.end(
+      JSON.stringify({
+        baton: null,
+        base_url: null,
+        results: requests.map((request) => ({ type: "ok", response: respond(request) })),
+      }),
+    );
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address() as AddressInfo;
+  return {
+    url: `http://127.0.0.1:${port}`,
+    queries,
+    close: () =>
+      new Promise((resolve, reject) => {
+        server.close((error) => (error ? reject(error) : resolve()));
+      }),
+  };
+}
+
 beforeAll(async () => {
   realMainMigrations = await readMigrationsFromDir(MAIN_MIGRATIONS_DIR);
   realSearchMigrations = await readMigrationsFromDir(SEARCH_MIGRATIONS_DIR);
@@ -374,6 +448,10 @@ describe("URL classification & path extraction", () => {
     // @libsql/client decodes the path, so these are in memory too.
     expect(isInMemoryLibsqlUrl("file:%3Amemory%3A")).toBe(true);
     expect(isInMemoryLibsqlUrl("file:%3amemory%3a?cache=shared")).toBe(true);
+    // libsql matches the decoded path against ":memory:" exactly, so these name files.
+    expect(isInMemoryLibsqlUrl("file::MEMORY:")).toBe(false);
+    expect(isInMemoryLibsqlUrl("file:%3AMEMORY%3A")).toBe(false);
+    expect(extractLocalFilePath("file:%3AMEMORY%3A")).toBe(path.resolve(":MEMORY:"));
     expect(isInMemoryLibsqlUrl("file:%E0%A4%A")).toBe(false);
     expect(isInMemoryLibsqlUrl("file:///tmp/test.db")).toBe(false);
     expect(isInMemoryLibsqlUrl("file:///tmp/a.db#?mode=memory")).toBe(false);
@@ -2272,6 +2350,38 @@ describe("createD1Shim parity (LibsqlDb & generic NodeDb)", () => {
     expect(untouched!.meta).toMatchObject({ changes: 0, changed_db: false });
     expect(selected!.results).toEqual([{ word: "returning" }]);
     expect(selected!.meta).toMatchObject({ changes: 0, changed_db: false });
+  });
+
+  it("reports a RETURNING write's row id past Number's safe range rather than failing the write", async () => {
+    const db = trackClosable(await LibsqlDb.open(":memory:"));
+    const d1 = createD1Shim(db);
+    await d1.exec("CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT)");
+    await d1.exec("INSERT INTO t VALUES (9007199254740993, 'a')");
+
+    const alone = await d1.prepare("INSERT INTO t (v) VALUES ('b') RETURNING v").run();
+    expect(alone.meta).toMatchObject({ changes: 1, last_row_id: 9007199254740994 });
+    const [batched] = await d1.batch([d1.prepare("INSERT INTO t (v) VALUES ('c') RETURNING v")]);
+    expect(batched!.results).toEqual([{ v: "c" }]);
+    expect(batched!.meta.changes).toBe(1);
+    expect(await d1.prepare("SELECT count(*) AS n FROM t").first("n")).toBe(3);
+  });
+
+  it("takes a remote database's own write counts for RETURNING, whose next query may reach another connection", async () => {
+    const remote = await startCannedHranaServer();
+    let db: LibsqlDb | undefined;
+    try {
+      db = await LibsqlDb.open(remote.url);
+      const d1 = createD1Shim(db);
+
+      const alone = await d1.prepare("INSERT INTO t (v) VALUES ('a') RETURNING id").run();
+      expect(alone.meta).toMatchObject({ changes: 1, last_row_id: 7, changed_db: true });
+      const [batched] = await d1.batch([d1.prepare("INSERT INTO t (v) VALUES ('b') RETURNING id")]);
+      expect(batched!.meta).toMatchObject({ changes: 1, last_row_id: 7, changed_db: true });
+      expect(remote.queries.filter((sql) => /changes\(\)/i.test(sql))).toEqual([]);
+    } finally {
+      await db?.close();
+      await remote.close();
+    }
   });
 
   it("falls back seamlessly on any generic NodeDb without DetailedSqlOps", async () => {
