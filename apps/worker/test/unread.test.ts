@@ -829,6 +829,54 @@ describe("Mark unread from a message", () => {
     expect(await mark(room, grace.session)).toEqual({ unread_at: null, unread_count: 0, mention_count: 0 });
   });
 
+  it("reads the room and clears the mark when a shown tab connects again after returning from being hidden", async () => {
+    const room = await freshRoom("reconnect-returned");
+    const ada = await connect(room, "Ada", { visible: true });
+    const grace = await connect(room, "Grace", { visible: true });
+    const gracesTab = await openWorkspaceSocket(grace.session);
+    await settle(ada, grace);
+    const first = await post(ada, "one");
+    await delivered(room);
+
+    grace.send({ type: "room.unread", messageId: first.id });
+    await settle(grace);
+    await heard(gracesTab, room);
+    grace.close();
+    await ada.next("presence.left");
+    await evictDurableObject(roomStub(room));
+
+    // A reconnect without returned, or a hidden one, keeps the mark standing.
+    const stayed = await reconnect(room, grace.session, grace.welcome.seq);
+    await settle(stayed);
+    expect(await heard(gracesTab, room)).toEqual([]);
+    expect(await mark(room, grace.session)).toEqual({ unread_at: first.createdAt, unread_count: 1, mention_count: 0 });
+    stayed.close();
+    await ada.next("presence.left");
+
+    const hidden = await reconnect(room, grace.session, grace.welcome.seq, { visible: false, returned: true });
+    await settle(hidden);
+    expect(await heard(gracesTab, room)).toEqual([]);
+    expect(await mark(room, grace.session)).toEqual({ unread_at: first.createdAt, unread_count: 1, mention_count: 0 });
+    hidden.close();
+    await ada.next("presence.left");
+
+    // Reconnecting shown with returned reads the room and clears the stored mark.
+    const returned = await reconnect(room, grace.session, grace.welcome.seq, { visible: true, returned: true });
+    await settle(returned);
+    expect(await heard(gracesTab, room)).toEqual([read(room)]);
+    expect(await mark(room, grace.session)).toEqual({ unread_at: null, unread_count: 0, mention_count: 0 });
+    expect(await markedFrom(room, grace.session)).toBeNull();
+    // The stored mark is gone too, so a later reconnect without returned keeps reading the room.
+    returned.close();
+    await ada.next("presence.left");
+    await evictDurableObject(roomStub(room));
+    const again = await reconnect(room, grace.session, grace.welcome.seq);
+    await settle(again);
+    await post(ada, "two");
+    expect(await heard(gracesTab, room)).toEqual([]);
+    expect(await mark(room, grace.session)).toEqual({ unread_at: null, unread_count: 0, mention_count: 0 });
+  });
+
   it("leaves them as they were when the mark can't be logged, with the error it failed with", async () => {
     const room = await freshRoom("failed-mark");
     const ada = await connect(room, "Ada", { visible: true });

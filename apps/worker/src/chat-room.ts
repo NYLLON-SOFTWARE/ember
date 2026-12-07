@@ -580,17 +580,18 @@ export class ChatRoom extends DurableObject<Env> {
       if (banned) return closedAtOnce(CloseCode.NotFound);
       return this.joinHuddle(user, roomId, tags, authorizedAt, parseHuddleSocketParams(urlOf(request).searchParams).muted);
     }
-    const { visible, since, around, apart, protocol } = parseRoomSocketParams(urlOf(request).searchParams);
+    const { visible, since, around, apart, returned, protocol } = parseRoomSocketParams(urlOf(request).searchParams);
 
     return this.serially(async () => {
       // Read side by side, so a room that has just woken waits on D1 once.
       // A tab that connects again, rather than opening the room, still isn't reading it while its person's
       // mark from a message stands: the mark lasts until they hide the tab and come back, or open the room.
+      // A shown tab that says it returned was hidden while away, so it reads the room instead.
       const [refused, opening, cards, marked] = await Promise.all([
         this.revocationsFor(roomId).refuse(tags, authorizedAt),
         this.opening(roomId, user.id, since, around),
         this.waitingCallsFor(roomId).cardsFor(user.id),
-        since !== undefined && !apart ? this.ctx.storage.get<true>(unreadMarkKey(user.id)) : undefined,
+        since !== undefined && !apart && !(visible && returned) ? this.ctx.storage.get<true>(unreadMarkKey(user.id)) : undefined,
       ]);
       if (refused) return closedAtOnce(CloseCode.Reconnect);
       const { 0: client, 1: server } = new WebSocketPair();

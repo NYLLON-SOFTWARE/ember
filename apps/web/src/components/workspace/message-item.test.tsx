@@ -1032,7 +1032,7 @@ describe("More actions on a message", () => {
     expect(onPending).not.toHaveBeenCalled();
   });
 
-  it("leaves an Option-click on a video's picture to the video, which plays it, and marks nothing", () => {
+  it("leaves an Option-click on a video's picture or a playback slider to the player, and marks nothing", () => {
     const markUnread = vi.fn(() => true);
     const play = vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue(undefined);
     const launch: StoredFile = { ...report, name: "launch.mp4", contentType: "video/mp4", width: 1280, height: 720, previewUrl: "/previews/k1/s1/launch.mp4" };
@@ -1040,12 +1040,22 @@ describe("More actions on a message", () => {
     const video = article.querySelector("video")!;
     fireEvent.click(video, { altKey: true });
     fireEvent.click(video.nextElementSibling!, { altKey: true });
+    fireEvent.click(within(article).getByRole("slider", { name: "Position" }), { altKey: true });
     expect(markUnread).not.toHaveBeenCalled();
     expect(play).toHaveBeenCalled();
     // The rest of the message still marks it.
     fireEvent.click(within(article).getByText("launch.mp4"), { altKey: true });
     expect(markUnread).toHaveBeenCalledExactlyOnceWith(fileMessage().id);
     play.mockRestore();
+    cleanup();
+
+    const onAudio = vi.fn(() => true);
+    const note: StoredFile = { ...report, name: "note.mp3", contentType: "audio/mpeg", url: "/files/k1/s1/note.mp3", downloadUrl: "/files/k1/s1/note.mp3?disposition=attachment" };
+    const audio = show(fileMessage({ plainText: note.name, attachment: note }), { markUnread: onAudio });
+    fireEvent.click(within(audio.article).getByRole("slider", { name: "Position" }), { altKey: true });
+    expect(onAudio).not.toHaveBeenCalled();
+    fireEvent.click(within(audio.article).getByText("note.mp3"), { altKey: true });
+    expect(onAudio).toHaveBeenCalledExactlyOnceWith(fileMessage().id);
   });
 
   it("names the author as the people directory lists them in Block", async () => {

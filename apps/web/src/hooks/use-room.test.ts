@@ -1891,4 +1891,50 @@ describe("Mark unread from a message", () => {
     socket().receive({ type: "error", failed: "room.unread", unreadFrom: "m2", message: "That message is from before you joined." });
     expect(result.current.state.unreadFrom).toBe("m1");
   });
+
+  it("says returned on reconnect after the tab was hidden and shown while offline, and clears the flag once connected", () => {
+    joinGeneral();
+    socket().drop();
+    visibility("hidden");
+    // The reconnect opened before the hide settled, so the hide could not be sent to the room.
+    wait(VISIBILITY_CHANGE_DELAY_MS);
+    expect(socket().url).toBe("ws://localhost:3000/api/rooms/general/socket?visible=1&protocol=5&since=0");
+    socket().drop();
+
+    visibility("visible");
+    // Showing probes early while visibility is still settled as hidden.
+    wait(200);
+    expect(socket().url).toBe("ws://localhost:3000/api/rooms/general/socket?visible=0&protocol=5&since=0");
+    wait(VISIBILITY_CHANGE_DELAY_MS - 200);
+    socket().drop();
+    wait(500);
+    expect(socket().url).toBe("ws://localhost:3000/api/rooms/general/socket?visible=1&protocol=5&since=0&returned=1");
+
+    // A failed reconnect keeps the flag until the room actually lets a socket in.
+    socket().drop();
+    wait(1_000);
+    expect(socket().url).toBe("ws://localhost:3000/api/rooms/general/socket?visible=1&protocol=5&since=0&returned=1");
+
+    socket().open();
+    socket().receive({ type: "resumed", you: ada, messages: [], deletedIds: [], present: [ada], seq: 0 });
+    socket().drop();
+    wait(500);
+    expect(socket().url).toBe("ws://localhost:3000/api/rooms/general/socket?visible=1&protocol=5&since=0");
+  });
+
+  it("says returned on reconnect when the tab hid while connected, then dropped and returned while offline", () => {
+    joinGeneral();
+    visibility("hidden");
+    wait(VISIBILITY_CHANGE_DELAY_MS);
+    expect(socket().sentOfType("presence.visible")).toEqual([{ type: "presence.visible", visible: false }]);
+
+    socket().drop();
+    visibility("visible");
+    wait(200);
+    expect(socket().url).toBe("ws://localhost:3000/api/rooms/general/socket?visible=0&protocol=5&since=0");
+    wait(VISIBILITY_CHANGE_DELAY_MS - 200);
+    socket().drop();
+    wait(500);
+    expect(socket().url).toBe("ws://localhost:3000/api/rooms/general/socket?visible=1&protocol=5&since=0&returned=1");
+  });
 });

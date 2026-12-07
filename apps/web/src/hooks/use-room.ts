@@ -290,10 +290,20 @@ export function useRoom(roomId: string, me: User, onSessionChanged: (me: Me | nu
     // Tells the room when the tab has been shown or hidden for a while, unless its socket's address or an
     // earlier frame said so already. Until the room lets the socket in, the welcome tells it.
     let told: boolean;
+    // Whether the tab has been hidden since the room last heard it was shown. A reconnect while shown again
+    // carries `returned`, so the room clears any mark made before the tab was hidden.
+    let wasHidden = false;
+    // Whether the socket now opening already tells the room the tab is shown without keeping an earlier mark.
+    let clearedOnOpen = false;
     const tellVisibility = (visible: boolean) => {
-      if (visible !== told && room.send({ type: "presence.visible", visible })) told = visible;
+      if (!visible) wasHidden = true;
+      if (visible !== told && room.send({ type: "presence.visible", visible })) {
+        told = visible;
+        if (visible) wasHidden = false;
+      }
     };
     const visibility = settledVisibility(tellVisibility);
+    wasHidden = !visibility.visible;
 
     // Asks who this browser is signed in as now and hands over to them, or to sign in, unless it's still
     // this person or it can't tell, when it does `then`. A session check that answers once this room
@@ -326,6 +336,7 @@ export function useRoom(roomId: string, me: User, onSessionChanged: (me: Me | nu
       if (frame.type !== "message.created" || isInRoom(frame.message)) dispatch({ type: "frame", frame, now: Date.now() });
       if (opening) {
         room.connected();
+        if (clearedOnOpen) wasHidden = false;
         tellVisibility(visibility.visible);
         checkUnconfirmed(room, frame.messages);
         sendQueued(room, frame);
@@ -368,9 +379,14 @@ export function useRoom(roomId: string, me: User, onSessionChanged: (me: Me | nu
         const ahead = aheadUrl(roomId, openingAround);
         if (seen === undefined && waitingAhead(ahead)) {
           told = false;
+          clearedOnOpen = false;
           return ahead;
         }
-        return roomSocketUrl(roomId, { visible: (told = visibility.visible), since: seen, around: openingAround });
+        const visible = visibility.visible;
+        const returned = seen !== undefined && visible && wasHidden;
+        told = visible;
+        clearedOnOpen = visible && (seen === undefined || returned);
+        return roomSocketUrl(roomId, { visible, since: seen, around: openingAround, ...(returned && { returned }) });
       },
       onMessage,
       onConnecting: (status) => dispatch({ type: "status", status }),

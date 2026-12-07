@@ -2549,14 +2549,20 @@ export interface RoomSocketParams {
    * there to see what's said in it.
    */
   apart?: true;
+  /**
+   * Set on a shown tab's reconnect when the tab was hidden since the room last heard it was shown, so the
+   * room treats it as coming back and reads the room rather than keeping a mark made before it was hidden.
+   */
+  returned?: true;
 }
 
 /** The query that carries `params` on a room socket's address, with the revision of the protocol the tab speaks. */
-export const roomSocketQuery = ({ visible, since, around, apart }: RoomSocketParams) =>
+export const roomSocketQuery = ({ visible, since, around, apart, returned }: RoomSocketParams) =>
   `?visible=${visible ? 1 : 0}&protocol=${ROOM_PROTOCOL}` +
   (since === undefined ? "" : `&since=${since}`) +
   (around === undefined ? "" : `&around=${encodeURIComponent(around)}`) +
-  (apart ? "&apart=1" : "");
+  (apart ? "&apart=1" : "") +
+  (returned ? "&returned=1" : "");
 
 /** The part of a `URLSearchParams` that reading a socket's address needs, which the protocol, made for every runtime, names itself. */
 interface SearchParams {
@@ -2579,6 +2585,7 @@ export const parseRoomSocketParams = (query: SearchParams): RoomSocketParams & {
   since: parseSeq(query.get("since")),
   around: messageIdOf(query.get("around")),
   apart: query.get("apart") === "1" || undefined,
+  returned: query.get("returned") === "1" || undefined,
   protocol: Number(query.get("protocol")) || 1,
 });
 
