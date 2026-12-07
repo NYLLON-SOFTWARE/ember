@@ -38,7 +38,6 @@ import type {
   SqlValue,
 } from "./types.ts";
 
-const IN_MEMORY_FILE_RE = /^file::memory:(?:[?#].*)?$/i;
 const FILE_SCHEME_RE = /^file:/i;
 const FILE_ABS_SCHEME_RE = /^file:\//i;
 const MEMORY_MODE_PARAM_RE = /(?:^|&)mode=memory(?:&|$)/i;
@@ -47,6 +46,10 @@ const EXPLAIN_QUERY_RE = /^explain\b/i;
 const LOCKING_MODE_PRAGMA_RE = /\blocking_mode\b/i;
 
 const kLibsqlDbToken = Symbol("@ember/node-host/libsql-db-token");
+
+// SQLite reserves names beginning "sqlite_", in any case. LIKE's `_` matches any character, which
+// would pass over a table of the user's such as sqliteCache, so it's escaped.
+const NOT_RESERVED_NAME = "name NOT LIKE 'sqlite\\_%' ESCAPE '\\'";
 
 function hasMemoryModeQueryParam(url: string): boolean {
   const withoutHash = url.split("#", 1)[0] ?? url;
@@ -131,10 +134,24 @@ function cloneMigrations(
  * Returns true if the given libSQL URL targets an in-memory SQLite database.
  */
 export function isInMemoryLibsqlUrl(url: string): boolean {
-  if (url === ":memory:" || IN_MEMORY_FILE_RE.test(url)) {
+  if (url === ":memory:") {
     return true;
   }
-  return FILE_SCHEME_RE.test(url) && hasMemoryModeQueryParam(url);
+  if (!FILE_SCHEME_RE.test(url)) {
+    return false;
+  }
+  return isMemoryPath(url.slice(5)) || hasMemoryModeQueryParam(url);
+}
+
+// @libsql/client decodes a file: URL's path and matches it against ":memory:" exactly, so
+// file:%3Amemory%3A is a database in memory too, while file::MEMORY: is a file of that name.
+function isMemoryPath(rest: string): boolean {
+  const end = rest.search(/[?#]/);
+  try {
+    return decodeURIComponent(end === -1 ? rest : rest.slice(0, end)) === ":memory:";
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -215,6 +232,29 @@ function toDetailedResult(rs: ResultSet): DetailedSqlResult {
     rows,
     rowsAffected: rs.rowsAffected,
     lastInsertRowid,
+  };
+}
+
+// @libsql/client reports neither changes nor a row id for a local statement that returns rows, so a
+// write with RETURNING is bracketed by queries that read them on its connection. total_changes()
+// before it tells whether it wrote at all: a SELECT that only mentions RETURNING mustn't take the
+// last write's changes(). The row id comes as text, as intMode "number" refuses one past 2^53. A
+// remote database counts each statement itself, and its next query may run on another connection.
+const MAY_RETURN_WRITES_RE = /\breturning\b/i;
+const TOTAL_CHANGES_SQL = "SELECT total_changes()";
+const WRITE_COUNTS_SQL = "SELECT changes(), CAST(last_insert_rowid() AS TEXT), total_changes()";
+
+function withWriteCounts(
+  result: DetailedSqlResult,
+  before: ResultSet,
+  after: ResultSet,
+): DetailedSqlResult {
+  const counts = after.rows[0];
+  const wrote = Number(counts?.[2] ?? 0) > Number(before.rows[0]?.[0] ?? 0);
+  return {
+    ...result,
+    rowsAffected: wrote ? Number(counts?.[0] ?? 0) : 0,
+    lastInsertRowid: Number(counts?.[1] ?? 0),
   };
 }
 
@@ -462,7 +502,7 @@ export class LibsqlDb implements NodeDb {
       }
 
       const objects = await this.#client.execute(
-        "SELECT type, name FROM main.sqlite_master WHERE name NOT LIKE 'sqlite_%'",
+        `SELECT type, name FROM main.sqlite_master WHERE ${NOT_RESERVED_NAME}`,
       );
 
       let hasMigrationsTable = false;
@@ -911,13 +951,25 @@ export class LibsqlDb implements NodeDb {
     return this.#enqueue(() =>
       this.#withExplainRecovery(isExplainQuery(query), async () => {
         this.#noteLockingModeSql(query);
+        const before = this.#needsWriteCounts(query)
+          ? await this.#client.execute(TOTAL_CHANGES_SQL)
+          : null;
         const rs = await this.#client.execute({
           sql: query,
           args: [...params] as InValue[],
         });
-        return toDetailedResult(rs);
+        const result = toDetailedResult(rs);
+        if (before === null || rs.columns.length === 0) {
+          return result;
+        }
+        return withWriteCounts(result, before, await this.#client.execute(WRITE_COUNTS_SQL));
       }),
     );
+  }
+
+  /** Whether `query` needs its write counts read beside it: see WRITE_COUNTS_SQL. */
+  #needsWriteCounts(query: string): boolean {
+    return this.#isLocal && MAY_RETURN_WRITES_RE.test(query);
   }
 
   async #batchDetailed(
@@ -932,14 +984,24 @@ export class LibsqlDb implements NodeDb {
         for (const stmt of statements) {
           this.#noteLockingModeSql(stmt.query);
         }
+        const counted = statements.map(({ query }) => this.#needsWriteCounts(query));
         const results = await this.#client.batch(
-          statements.map(({ query, params }) => ({
-            sql: query,
-            args: [...params] as InValue[],
-          })),
+          statements.flatMap(({ query, params }, i) => {
+            const stmt = { sql: query, args: [...params] as InValue[] };
+            return counted[i] ? [TOTAL_CHANGES_SQL, stmt, WRITE_COUNTS_SQL] : [stmt];
+          }),
           "write",
         );
-        return results.map(toDetailedResult);
+        let next = 0;
+        return counted.map((isCounted) => {
+          if (!isCounted) {
+            return toDetailedResult(results[next++]!);
+          }
+          const [before, rs, after] = [results[next]!, results[next + 1]!, results[next + 2]!];
+          next += 3;
+          const result = toDetailedResult(rs);
+          return rs.columns.length === 0 ? result : withWriteCounts(result, before, after);
+        });
       });
     });
   }
@@ -1081,7 +1143,7 @@ export class LibsqlDb implements NodeDb {
         }
         await this.#client.execute("PRAGMA foreign_keys = OFF");
         const objects = await this.#client.execute(
-          "SELECT type, name, sql FROM main.sqlite_master WHERE name NOT LIKE 'sqlite_%'",
+          `SELECT type, name, sql FROM main.sqlite_master WHERE ${NOT_RESERVED_NAME}`,
         );
 
         const views: string[] = [];
@@ -1113,7 +1175,7 @@ export class LibsqlDb implements NodeDb {
         }
 
         const remainingTables = await this.#client.execute(
-          "SELECT name FROM main.sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
+          `SELECT name FROM main.sqlite_master WHERE type = 'table' AND ${NOT_RESERVED_NAME}`,
         );
         for (const row of remainingTables.rows) {
           const name = String(row[0] ?? "");
@@ -1121,7 +1183,7 @@ export class LibsqlDb implements NodeDb {
         }
 
         const remainingIndexes = await this.#client.execute(
-          "SELECT name FROM main.sqlite_master WHERE type = 'index' AND name NOT LIKE 'sqlite_%' AND sql IS NOT NULL",
+          `SELECT name FROM main.sqlite_master WHERE type = 'index' AND ${NOT_RESERVED_NAME} AND sql IS NOT NULL`,
         );
         for (const row of remainingIndexes.rows) {
           const name = String(row[0] ?? "");
@@ -1364,6 +1426,11 @@ export interface LibsqlDbDriverInternalOptions {
   ephemeralSearchSyncOff?: boolean;
 }
 
+async function isEmptyDatabase(db: LibsqlDb): Promise<boolean> {
+  const objects = await db.all(`SELECT 1 FROM main.sqlite_master WHERE ${NOT_RESERVED_NAME} LIMIT 1`);
+  return objects.length === 0;
+}
+
 /**
  * Internal factory used by `host.ts` to opt ephemeral temp `search.db` files into
  * `PRAGMA synchronous = OFF` without altering caller-supplied persistent databases.
@@ -1415,11 +1482,22 @@ export async function createLibsqlDbDriverInternal(
     let searchSnapshot: FastResetSnapshot | null = null;
 
     if (autoMigrate) {
+      // A database that held anything before its migrations ran can hold what they don't make,
+      // which a fast reset would keep, so only one they built from nothing is the fast baseline;
+      // another's first reset rebuilds it.
+      const mainWasEmpty = await isEmptyDatabase(mainDb);
+      const searchWasEmpty = await isEmptyDatabase(activeSearchDb);
       await applyMigrations();
-      if (mainMigrations !== undefined && mainMigrations.length > 0 && mainOps !== undefined) {
+      if (
+        mainWasEmpty &&
+        mainMigrations !== undefined &&
+        mainMigrations.length > 0 &&
+        mainOps !== undefined
+      ) {
         mainSnapshot = await mainOps.captureFastResetSnapshot();
       }
       if (
+        searchWasEmpty &&
         searchMigrations !== undefined &&
         searchMigrations.length > 0 &&
         searchOps !== undefined

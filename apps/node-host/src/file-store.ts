@@ -1084,6 +1084,13 @@ export function createDiskFileStore(rootDir: string): DiskFileStore {
         return barrier.runShared(() =>
           withKeyedLock(uploadLocks, uploadId, async () => {
             await readUploadRecord(key, uploadId);
+            // Drop a replaced part's receipt first, so bytes whose own receipt fails to land
+            // can't be completed under the old one's ETag.
+            await fs.unlink(partMetaPath(uploadId, partNumber)).catch((error) => {
+              if (errorCodeOf(error) !== "ENOENT") {
+                throw error;
+              }
+            });
             await atomicWriteFile(partDataPath(uploadId, partNumber), bytes);
             const partRecord: DiskPartRecord = {
               version: 1,
@@ -1330,11 +1337,19 @@ export function createDiskFileStore(rootDir: string): DiskFileStore {
 
     async clear(): Promise<void> {
       await barrier.runExclusive(async () => {
-        await Promise.all(
+        // Let every removal settle before the barrier lets other operations in: one that failed
+        // fast mustn't let a write land in a directory another removal is still taking away.
+        const removals = await Promise.allSettled(
           MANAGED_DISK_DIRS.map((dir) =>
             fs.rm(path.join(resolvedRoot, dir), { recursive: true, force: true }),
           ),
         );
+        const failed = removals.find(
+          (removal): removal is PromiseRejectedResult => removal.status === "rejected",
+        );
+        if (failed !== undefined) {
+          throw failed.reason;
+        }
       });
     },
   };
