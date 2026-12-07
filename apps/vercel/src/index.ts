@@ -131,6 +131,7 @@ export {
 } from "./gateway/ws-gateway.ts";
 
 export {
+  DEFAULT_MAX_DAEMON_WS_OUTBOUND_BYTES,
   EmberVercelDaemon,
   createVercelHostInfo,
   type EmberVercelDaemonOptions,

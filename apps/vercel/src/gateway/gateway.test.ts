@@ -1233,6 +1233,40 @@ describe("gateway/EmberWsGateway", () => {
       await relay.close();
     });
 
+    // 1. Orderly client close while publishIn is delayed MUST still deliver accepted frames ahead of ws.close.
+    const seenOrder: string[] = [];
+    const origPublishIn2 = relay.publishIn.bind(relay);
+    let delayOrderly = false;
+    let releaseOrderly!: () => void;
+    const orderlyGate = new Promise<void>((r) => {
+      releaseOrderly = r;
+    });
+    relay.publishIn = async (msg) => {
+      if (msg.type === "ws.frame" && msg.data === "final-action" && delayOrderly) {
+        await orderlyGate;
+      }
+      if (msg.type === "ws.frame" && msg.data === "final-action") {
+        seenOrder.push("frame");
+      } else if (msg.type === "ws.close" && msg.reason === "bye") {
+        seenOrder.push("close");
+      }
+      return await origPublishIn2(msg);
+    };
+
+    const orderlyWs = new WebSocket(`ws://127.0.0.1:${srv.port}/api/rooms/r1/socket`);
+    const orderlyClosedP = new Promise<void>((resolve) => {
+      orderlyWs.on("close", () => resolve());
+    });
+    await new Promise<void>((resolve) => orderlyWs.once("open", resolve));
+    delayOrderly = true;
+    orderlyWs.send("final-action");
+    orderlyWs.close(1000, "bye");
+    await orderlyClosedP;
+    releaseOrderly();
+    await new Promise((r) => setTimeout(r, 30));
+    expect(seenOrder).toEqual(["frame", "close"]);
+
+    // 2. Flooding tiny 1-byte frames while publishIn stalls hits the 1 KiB per-frame floor and disconnects.
     const ws = new WebSocket(`ws://127.0.0.1:${srv.port}/api/rooms/r1/socket`);
     const closedP = new Promise<void>((resolve) => {
       ws.on("close", () => resolve());
@@ -1241,10 +1275,10 @@ describe("gateway/EmberWsGateway", () => {
     await new Promise<void>((resolve) => ws.once("open", resolve));
 
     blockFrames = true;
-    // Send 4 x 900B frames (> 2048 inbound cap while publishIn is stalled).
+    // 4 x 1-byte frames -> 4 x 1024B accounted (> 2048 inbound cap).
     for (let i = 0; i < 4; i += 1) {
       if (ws.readyState === WebSocket.OPEN) {
-        ws.send("a".repeat(900));
+        ws.send("x");
       }
     }
     await closedP;

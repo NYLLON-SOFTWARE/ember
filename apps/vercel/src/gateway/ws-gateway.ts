@@ -37,6 +37,8 @@ const LARGE_STAGGER_SOCKET_THRESHOLD = 25;
 export const DEFAULT_MAX_WS_BUFFERED_BYTES = 4 * 1024 * 1024;
 /** Default per-socket inbound client-to-Redis queue cap (4 MiB) before disconnecting a flooding client. */
 export const DEFAULT_MAX_WS_INBOUND_BUFFERED_BYTES = 4 * 1024 * 1024;
+/** Minimum per-frame memory accounting overhead so tiny frames cannot queue unbounded closures. */
+const MIN_QUEUED_FRAME_OVERHEAD_BYTES = 1_024;
 /** Default interval (20 s) for flushing batched `ws.heartbeat` liveness updates to the Daemon. */
 export const DEFAULT_HEARTBEAT_FLUSH_MS = 20_000;
 
@@ -126,6 +128,7 @@ interface ManagedSocket {
   failoverTimer: ReturnType<typeof setTimeout> | null;
   closedByDaemon: boolean;
   closedByFailover: boolean;
+  dropQueuedFrames: boolean;
   publishChain: Promise<void>;
   pendingPublishBytes: number;
   readonly bufferedFrames: BufferedFrame[];
@@ -450,6 +453,7 @@ export class EmberWsGateway {
 
     for (const entry of [...this.#sockets.values()]) {
       entry.openAbort.abort();
+      entry.dropQueuedFrames = true;
       this.#clearTimers(entry);
       entry.rawSocket.off("close", entry.onRawSocketClosed);
       if (entry.resolveOpen) {
@@ -553,6 +557,7 @@ export class EmberWsGateway {
       failoverTimer: null,
       closedByDaemon: false,
       closedByFailover: false,
+      dropQueuedFrames: false,
       publishChain: Promise.resolve(),
       pendingPublishBytes: 0,
       bufferedFrames: [],
@@ -894,24 +899,26 @@ export class EmberWsGateway {
     frameBytes: number,
     fn: () => Promise<unknown>,
   ): void {
-    if (entry.pendingPublishBytes + frameBytes > this.#maxInboundBufferedBytes) {
+    const accountedBytes = Math.max(frameBytes, MIN_QUEUED_FRAME_OVERHEAD_BYTES);
+    if (entry.pendingPublishBytes + accountedBytes > this.#maxInboundBufferedBytes) {
       this.#disconnectSlowConsumer(entry, "inbound_buffer_overflow");
       return;
     }
-    entry.pendingPublishBytes += frameBytes;
+    entry.pendingPublishBytes += accountedBytes;
     entry.publishChain = entry.publishChain
       .then(async () => {
-        if (entry.state === "closed") return;
+        if (entry.dropQueuedFrames) return;
         await fn();
       })
       .catch(() => {})
       .finally(() => {
-        entry.pendingPublishBytes = Math.max(0, entry.pendingPublishBytes - frameBytes);
+        entry.pendingPublishBytes = Math.max(0, entry.pendingPublishBytes - accountedBytes);
       });
   }
 
   #disconnectSlowConsumer(entry: ManagedSocket, reason = "slow_consumer"): void {
     entry.openAbort.abort();
+    entry.dropQueuedFrames = true;
     const resolve = entry.resolveOpen;
     entry.resolveOpen = null;
     const ws = entry.ws;
@@ -1011,6 +1018,7 @@ export class EmberWsGateway {
       entry.failoverTimer = setTimeout(() => {
         if (entry.state === "closed") return;
         entry.closedByFailover = true;
+        entry.dropQueuedFrames = true;
         const ws = entry.ws;
         this.#cleanupSocket(entry);
         if (ws) {
@@ -1082,11 +1090,12 @@ export class EmberWsGateway {
             msg.encoding === "utf8"
               ? Buffer.byteLength(msg.data, "utf8")
               : Math.ceil((msg.data.length * 3) / 4);
-          if (entry.bufferedBytes + frameBytes > this.#maxBufferedBytes) {
+          const accountedBytes = Math.max(frameBytes, MIN_QUEUED_FRAME_OVERHEAD_BYTES);
+          if (entry.bufferedBytes + accountedBytes > this.#maxBufferedBytes) {
             this.#disconnectSlowConsumer(entry);
             return;
           }
-          entry.bufferedBytes += frameBytes;
+          entry.bufferedBytes += accountedBytes;
           entry.bufferedFrames.push({ encoding: msg.encoding, data: msg.data });
           return;
         }

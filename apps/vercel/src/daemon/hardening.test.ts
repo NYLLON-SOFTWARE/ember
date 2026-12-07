@@ -519,4 +519,115 @@ describe("EmberVercelDaemon & runtime hardening", () => {
     expect(readerCancelled).toBe(true);
     await daemon2.shutdown("done");
   });
+
+  it("bounds outbound WS sendChain bytes on the Daemon and terminates overloaded bridges when Redis stalls", async () => {
+    const tmpDir = mkdtempSync(path.join(os.tmpdir(), "ember-vercel-ws-outbound-cap-"));
+    cleanups.push(() => rmSync(tmpDir, { recursive: true, force: true }));
+    const dbClient = createClient({ url: pathToFileURL(path.join(tmpDir, "lease.db")).href });
+    cleanups.push(() => dbClient.close());
+    const leaseManager = new LeaseManager({
+      client: dbClient,
+      holder: "daemon-outbound-cap",
+      ttlMs: 30_000,
+      renewIntervalMs: 60_000,
+    });
+    await leaseManager.start();
+    cleanups.push(() => leaseManager.shutdown());
+
+    let serverWsRef: WebSocket | null = null;
+    let doSawClose = false;
+    class FloodDo {
+      readonly #ctx: NodeDurableObjectState;
+      constructor(ctx: NodeDurableObjectState) {
+        this.#ctx = ctx;
+      }
+      fetch(): Response {
+        const pair = new WebSocketPair();
+        this.#ctx.acceptWebSocket(pair[1]);
+        serverWsRef = pair[1] as unknown as WebSocket;
+        return new Response(null, { status: 101, webSocket: pair[0] } as ResponseInit);
+      }
+      webSocketClose(): void {
+        doSawClose = true;
+      }
+    }
+    const mod: WorkerModule = {
+      default: {
+        async fetch(req: Request, env) {
+          return await env.CHAT_ROOM.getByName("flood").fetch(req);
+        },
+      },
+      ChatRoom: FloodDo as unknown as WorkerModule["ChatRoom"],
+      Workspace: FloodDo as unknown as WorkerModule["Workspace"],
+      SearchIndex: FloodDo as unknown as WorkerModule["SearchIndex"],
+      PasswordHasher: FloodDo as unknown as WorkerModule["PasswordHasher"],
+      Unfurler: FloodDo as unknown as WorkerModule["Unfurler"],
+      AppConnector: FloodDo as unknown as WorkerModule["AppConnector"],
+      OutsideAi: FloodDo as unknown as WorkerModule["OutsideAi"],
+    };
+
+    const host = await createNodeHost({ workerModule: mod, autoMigrate: false });
+    const relay = new InMemoryRelay();
+    cleanups.push(() => relay.close());
+
+    let releaseOut!: () => void;
+    const outGate = new Promise<void>((r) => {
+      releaseOut = r;
+    });
+    let blockFrames = false;
+    const publishedFrames: RelayOutEnvelope[] = [];
+    const origPublishOut = relay.publishOut.bind(relay);
+    relay.publishOut = async (gatewayId, msg) => {
+      if (msg.type === "ws.frame" && blockFrames) {
+        await outGate;
+      }
+      publishedFrames.push(msg);
+      return await origPublishOut(gatewayId, msg);
+    };
+
+    const daemon = new EmberVercelDaemon({
+      host,
+      relay,
+      leaseManager,
+      deploymentId: "dpl-outbound-cap",
+      drainTimeoutMs: 500,
+      maxWsOutboundBytes: 2_048,
+    });
+    await daemon.start();
+
+    await relay.publishIn({
+      type: "ws.open",
+      socketId: "s-flood",
+      gatewayId: "gw-flood",
+      url: "https://example.test/api/rooms/r1/socket",
+      headers: [],
+      sentAt: Date.now(),
+    });
+    await new Promise((r) => setTimeout(r, 30));
+    expect(serverWsRef).not.toBeNull();
+    expect(daemon.activeSocketCount).toBe(1);
+
+    // Stall publishOut and flood 10 frames (each accounted >= 1024B against 2048B cap).
+    blockFrames = true;
+    for (let i = 0; i < 10; i += 1) {
+      serverWsRef!.send(`msg-${i}`);
+    }
+    await new Promise((r) => setTimeout(r, 20));
+    releaseOut();
+    await new Promise((r) => setTimeout(r, 40));
+
+    expect(daemon.activeSocketCount).toBe(0);
+    expect(doSawClose).toBe(true);
+    const closeMsg = publishedFrames.find(
+      (m): m is Extract<RelayOutEnvelope, { type: "ws.close" }> =>
+        m.type === "ws.close" && m.socketId === "s-flood",
+    );
+    expect(closeMsg?.code).toBe(1008);
+    expect(closeMsg?.reason).toBe("outbound_buffer_overflow");
+    // Queued frames beyond the first in-flight publish must have been discarded on overflow!
+    const sentWsFrames = publishedFrames.filter((m) => m.type === "ws.frame");
+    expect(sentWsFrames.length).toBeLessThanOrEqual(2);
+
+    await daemon.shutdown("done");
+  });
 });

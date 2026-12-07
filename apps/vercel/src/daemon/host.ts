@@ -21,6 +21,10 @@ import { StaleLeaseError, type LeaseManager, type LeaseState } from "../turso/le
 
 const DEFAULT_DRAIN_TIMEOUT_MS = 20_000;
 const SERVER_CLOSE_SWEEP_MS = 5_000;
+/** Default per-socket outbound Redis publish queue cap on the Daemon (4 MiB). */
+export const DEFAULT_MAX_DAEMON_WS_OUTBOUND_BYTES = 4 * 1024 * 1024;
+/** Minimum per-frame memory accounting overhead so tiny frames cannot queue unbounded closures. */
+const MIN_WS_OUTBOUND_FRAME_OVERHEAD_BYTES = 1_024;
 const LOCAL_PING_PAYLOAD = '{"type":"ping"}';
 const LOCAL_PONG_PAYLOAD = '{"type":"pong"}';
 
@@ -43,6 +47,8 @@ export interface EmberVercelDaemonOptions {
   readonly deploymentId?: string;
   /** Maximum time to wait for in-flight HTTP/WS drains before finishing shutdown (default 20 s). */
   readonly drainTimeoutMs?: number;
+  /** Maximum queued outbound WS bytes per socket bridge before terminating (default 4 MiB). */
+  readonly maxWsOutboundBytes?: number;
 }
 
 interface ActiveHttpRequest {
@@ -64,6 +70,8 @@ interface ActiveWsBridge {
   leaseGen: number;
   handle: WebSocketBridgeHandle | null;
   sendChain: Promise<void>;
+  queuedSendBytes: number;
+  dropQueuedSends: boolean;
   serverClosed: boolean;
   abortedBeforeOpen: boolean;
   pendingSyntheticPongs: number;
@@ -95,6 +103,7 @@ export class EmberVercelDaemon {
   readonly #leaseManager: LeaseManager;
   readonly #deploymentId: string;
   readonly #drainTimeoutMs: number;
+  readonly #maxWsOutboundBytes: number;
 
   readonly #consumeAbort = new AbortController();
   readonly #activeRequests = new Map<string, ActiveHttpRequest>();
@@ -112,6 +121,10 @@ export class EmberVercelDaemon {
     this.#leaseManager = options.leaseManager;
     this.#deploymentId = options.deploymentId ?? "local";
     this.#drainTimeoutMs = options.drainTimeoutMs ?? DEFAULT_DRAIN_TIMEOUT_MS;
+    this.#maxWsOutboundBytes = Math.max(
+      1_024,
+      options.maxWsOutboundBytes ?? DEFAULT_MAX_DAEMON_WS_OUTBOUND_BYTES,
+    );
   }
 
   get isHealthy(): boolean {
@@ -227,6 +240,7 @@ export class EmberVercelDaemon {
           clearTimeout(entry.sweepTimer);
           entry.sweepTimer = null;
         }
+        entry.dropQueuedSends = true;
         this.#activeSockets.delete(entry.socketId);
         if (!entry.serverClosed && leaseGen > 0) {
           entry.serverClosed = true;
@@ -817,6 +831,8 @@ export class EmberVercelDaemon {
         leaseGen: lease.generation,
         handle: null,
         sendChain: Promise.resolve(),
+        queuedSendBytes: 0,
+        dropQueuedSends: false,
         serverClosed: false,
         abortedBeforeOpen: false,
         pendingSyntheticPongs: 0,
@@ -921,7 +937,7 @@ export class EmberVercelDaemon {
 
       const bridge: WebSocketBridge = {
         send: (data: string | ArrayBuffer) => {
-          if (entry.serverClosed || this.#stopping) return;
+          if (entry.serverClosed || entry.dropQueuedSends || this.#stopping) return;
           const isString = typeof data === "string";
           if (isString && data === LOCAL_PONG_PAYLOAD && entry.pendingSyntheticPongs > 0) {
             entry.pendingSyntheticPongs -= 1;
@@ -929,18 +945,53 @@ export class EmberVercelDaemon {
           }
           const encoding = isString ? "utf8" : "base64";
           const payload = isString ? data : Buffer.from(data).toString("base64");
+          const rawBytes = isString ? Buffer.byteLength(payload, "utf8") : payload.length;
+          const accountedBytes = Math.max(rawBytes, MIN_WS_OUTBOUND_FRAME_OVERHEAD_BYTES);
+          if (entry.queuedSendBytes + accountedBytes > this.#maxWsOutboundBytes) {
+            entry.serverClosed = true;
+            entry.dropQueuedSends = true;
+            if (entry.sweepTimer !== null) {
+              clearTimeout(entry.sweepTimer);
+              entry.sweepTimer = null;
+            }
+            this.#activeSockets.delete(entry.socketId);
+            try {
+              entry.handle?.terminate(1008, "outbound_buffer_overflow");
+            } catch {
+              // Ignore teardown errors.
+            }
+            entry.sendChain = entry.sendChain
+              .then(() =>
+                this.#relay.publishOut(entry.gatewayId, {
+                  type: "ws.close",
+                  socketId: entry.socketId,
+                  leaseGen: entry.leaseGen,
+                  code: 1008,
+                  reason: "outbound_buffer_overflow",
+                  wasClean: false,
+                }),
+              )
+              .then(() => {})
+              .catch(() => {});
+            return;
+          }
+          entry.queuedSendBytes += accountedBytes;
           entry.sendChain = entry.sendChain
-            .then(() =>
-              this.#relay.publishOut(entry.gatewayId, {
+            .then(() => {
+              if (entry.dropQueuedSends) return;
+              return this.#relay.publishOut(entry.gatewayId, {
                 type: "ws.frame",
                 socketId: entry.socketId,
                 leaseGen: entry.leaseGen,
                 encoding,
                 data: payload,
-              }),
-            )
+              });
+            })
             .then(() => {})
-            .catch(() => {});
+            .catch(() => {})
+            .finally(() => {
+              entry.queuedSendBytes = Math.max(0, entry.queuedSendBytes - accountedBytes);
+            });
         },
         close: (code: number, reason: string, wasClean: boolean) => {
           if (entry.serverClosed) return;
@@ -962,6 +1013,7 @@ export class EmberVercelDaemon {
           entry.sweepTimer = setTimeout(() => {
             entry.sweepTimer = null;
             if (this.#activeSockets.delete(entry.socketId)) {
+              entry.dropQueuedSends = true;
               try {
                 entry.handle?.deliverClose(code, reason);
               } catch {
@@ -974,6 +1026,7 @@ export class EmberVercelDaemon {
         error: () => {
           if (entry.serverClosed) return;
           entry.serverClosed = true;
+          entry.dropQueuedSends = true;
           if (entry.sweepTimer !== null) {
             clearTimeout(entry.sweepTimer);
             entry.sweepTimer = null;
@@ -996,6 +1049,13 @@ export class EmberVercelDaemon {
       };
 
       entry.handle = attachWebSocketBridge(clientWs, bridge);
+      if (entry.dropQueuedSends) {
+        try {
+          entry.handle.terminate(1008, "outbound_buffer_overflow");
+        } catch {
+          // Ignore teardown errors.
+        }
+      }
       await openedPromise;
     })();
 
@@ -1032,6 +1092,7 @@ export class EmberVercelDaemon {
   #handleWsClose(msg: Extract<RelayInEnvelope, { type: "ws.close" }>): void {
     const entry = this.#activeSockets.get(msg.socketId);
     if (!entry) return;
+    entry.dropQueuedSends = true;
     if (entry.sweepTimer !== null) {
       clearTimeout(entry.sweepTimer);
       entry.sweepTimer = null;

@@ -16,6 +16,8 @@ import { buildForwardHeaders, reconstructRequestUrl } from "./client-ip.ts";
 const DEFAULT_REQUEST_TIMEOUT_MS = 25_000;
 /** Default per-request cap on queued unread relay response chunks (4 MiB). */
 export const DEFAULT_MAX_HTTP_QUEUED_BYTES = 4 * 1024 * 1024;
+/** Minimum per-chunk memory accounting overhead so tiny chunks cannot queue unbounded closures. */
+const MIN_QUEUED_CHUNK_OVERHEAD_BYTES = 1_024;
 const DEFAULT_ALLOWED_BLOB_ORIGINS: readonly string[] = [
   "https://*.blob.vercel-storage.com",
   "https://vercel.com",
@@ -813,7 +815,8 @@ export class EmberHttpGateway {
         }
         pending.expectedResSeq = msg.seq + 1;
         const buf = Buffer.from(msg.dataB64, "base64");
-        pending.queuedWriteBytes += buf.byteLength;
+        const accountedBytes = Math.max(buf.byteLength, MIN_QUEUED_CHUNK_OVERHEAD_BYTES);
+        pending.queuedWriteBytes += accountedBytes;
         if (pending.queuedWriteBytes > this.#maxQueuedResponseBytes) {
           this.#abortResponseStream(pending, "slow_reader", true);
           return;
@@ -825,7 +828,7 @@ export class EmberHttpGateway {
           })
           .catch(() => {})
           .finally(() => {
-            pending.queuedWriteBytes = Math.max(0, pending.queuedWriteBytes - buf.byteLength);
+            pending.queuedWriteBytes = Math.max(0, pending.queuedWriteBytes - accountedBytes);
           });
         return;
       }
