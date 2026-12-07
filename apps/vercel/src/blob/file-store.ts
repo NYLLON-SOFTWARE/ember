@@ -336,6 +336,7 @@ interface BlobMetaRow {
 }
 
 interface CompositeMultipartId {
+  readonly o: string;
   readonly k: string;
   readonly u: string;
   readonly c?: string;
@@ -343,13 +344,15 @@ interface CompositeMultipartId {
 }
 
 function encodeMultipartId(
-  key: string,
+  objectKey: string,
+  blobKey: string,
   uploadId: string,
   contentType: string,
   filename: string,
 ): string {
   return JSON.stringify({
-    k: key,
+    o: objectKey,
+    k: blobKey,
     u: uploadId,
     c: contentType,
     f: filename,
@@ -359,8 +362,13 @@ function encodeMultipartId(
 function decodeMultipartId(composite: string): CompositeMultipartId {
   try {
     const parsed = JSON.parse(composite) as Partial<CompositeMultipartId>;
-    if (typeof parsed.k === "string" && typeof parsed.u === "string") {
+    if (
+      typeof parsed.o === "string" &&
+      typeof parsed.k === "string" &&
+      typeof parsed.u === "string"
+    ) {
       return {
+        o: parsed.o,
         k: parsed.k,
         u: parsed.u,
         ...(typeof parsed.c === "string" ? { c: parsed.c } : {}),
@@ -718,7 +726,7 @@ export class VercelBlobFileStore implements FileStore {
       }
       throw error;
     }
-    const compositeId = encodeMultipartId(created.key, created.uploadId, contentType, filename);
+    const compositeId = encodeMultipartId(key, created.key, created.uploadId, contentType, filename);
     this.#multipartMeta.set(compositeId, {
       contentType,
       filename,
@@ -735,7 +743,10 @@ export class VercelBlobFileStore implements FileStore {
   }
 
   resumeMultipartUpload(key: string, uploadId: string): FileMultipartUpload {
-    const { k, u, c, f } = decodeMultipartId(uploadId);
+    const { o, k, u, c, f } = decodeMultipartId(uploadId);
+    if (o !== key) {
+      throw new Error("Multipart upload identifier does not match object key.");
+    }
     const tracked = this.#multipartMeta.get(uploadId);
     const contentType = tracked?.contentType ?? c ?? BINARY_CONTENT_TYPE;
     const filename = tracked?.filename ?? f ?? "";
@@ -878,12 +889,6 @@ export class VercelBlobFileStore implements FileStore {
         }
         self.#multipartMeta.delete(compositeId);
 
-        // If `abort()` raced with completion, purge the newly published object and reject.
-        if (await self.#isMultipartAborted(sdkUploadId)) {
-          await self.#backend.del([completed.url]).catch(() => {});
-          throw new Error("Multipart upload has been aborted.");
-        }
-
         let size: number;
         let uploadedAtMs: number;
         if (
@@ -903,15 +908,44 @@ export class VercelBlobFileStore implements FileStore {
           uploadedAtMs = info?.uploadedAt.getTime() ?? self.#now();
         }
 
-        await self.#upsertMeta({
-          key,
-          url: completed.url,
-          contentType,
-          filename,
-          size,
-          uploadedAt: uploadedAtMs,
-          locked: 0,
-        });
+        // Atomically guard publication against a concurrent `abort()` tombstone inside the
+        // same lease-fenced batch: if `__mpu_aborted__/<sdkUploadId>` exists (`locked = 1`),
+        // `SET locked = NULL` violates the NOT NULL constraint and rolls back metadata publish.
+        try {
+          await self.#leaseManager.executeFencedBatch(
+            [
+              {
+                sql: `UPDATE ${BLOB_META_TABLE}
+                      SET locked = NULL
+                      WHERE key = ?1 AND locked = 1`,
+                args: [abortedMultipartMetaKey(sdkUploadId)],
+              },
+              {
+                sql: `INSERT INTO ${BLOB_META_TABLE} (key, url, content_type, filename, size, uploaded_at, locked)
+                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0)
+                      ON CONFLICT (key) DO UPDATE SET
+                        url = excluded.url,
+                        content_type = excluded.content_type,
+                        filename = excluded.filename,
+                        size = excluded.size,
+                        uploaded_at = excluded.uploaded_at,
+                        locked = 0`,
+                args: [key, completed.url, contentType, filename, size, uploadedAtMs],
+              },
+            ],
+            self.#client,
+          );
+        } catch (error) {
+          if (!(error instanceof StaleLeaseError) && (await self.#isMultipartAborted(sdkUploadId))) {
+            if (!self.#leaseManager.signal.aborted) {
+              await self.#backend
+                .del([completed.url], { abortSignal: self.#leaseManager.signal })
+                .catch(() => {});
+            }
+            throw new Error("Multipart upload has been aborted.");
+          }
+          throw error;
+        }
 
         return toStoredObject(key, size, uploadedAtMs, contentType, filename || undefined);
       },

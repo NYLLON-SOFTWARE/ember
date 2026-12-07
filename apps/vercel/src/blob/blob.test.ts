@@ -784,6 +784,11 @@ describe("VercelBlobFileStore & VercelBlobDirectUploadPlanner", () => {
       httpMetadata: { contentType: "text/plain" },
       customMetadata: { filename: "cancel.txt" },
     });
+    // Resuming with a mismatched object key must throw immediately before any operation.
+    expect(() =>
+      fileStoreRestarted.resumeMultipartUpload("files/other-key", abortedMpu.uploadId),
+    ).toThrow(/does not match/i);
+
     const abortedPart = await abortedMpu.uploadPart(1, "partial-data");
     await abortedMpu.abort();
     await expect(abortedMpu.uploadPart(2, "late-part")).rejects.toThrow(/aborted/i);
@@ -799,6 +804,41 @@ describe("VercelBlobFileStore & VercelBlobDirectUploadPlanner", () => {
     // Abort tombstone stays hidden from list().
     const listedAfterAbort = await fileStore1.list();
     expect(listedAfterAbort.objects.some((o) => o.key.includes("__mpu_aborted__"))).toBe(false);
+
+    // 2c. If abort() commits while a resumed complete() is awaiting backend.head(), the atomic
+    //     SQLite abort guard rejects publication AND purges the completed blob.
+    const raceMpu = await fileStore1.createMultipartUpload("files/race-abort-mpu", {
+      httpMetadata: { contentType: "text/plain" },
+      customMetadata: { filename: "race.txt" },
+    });
+    const racePart = await raceMpu.uploadPart(1, "race-bytes");
+    let releaseRaceHead!: () => void;
+    const raceHeadGate = new Promise<void>((r) => {
+      releaseRaceHead = r;
+    });
+    let raceHeadEntered!: () => void;
+    const raceHeadEnteredP = new Promise<void>((r) => {
+      raceHeadEntered = r;
+    });
+    const raceBackend: VercelBlobBackend = {
+      ...mock.backend,
+      async head(urlOrPathname, opts) {
+        if (urlOrPathname.includes("race-abort-mpu")) {
+          raceHeadEntered();
+          await raceHeadGate;
+        }
+        return await mock.backend.head(urlOrPathname, opts);
+      },
+    };
+    const raceStore = new VercelBlobFileStore({ backend: raceBackend, client, leaseManager });
+    const resumedRace = raceStore.resumeMultipartUpload("files/race-abort-mpu", raceMpu.uploadId);
+    const completing = resumedRace.complete([racePart]);
+    await raceHeadEnteredP;
+    await raceMpu.abort();
+    releaseRaceHead();
+    await expect(completing).rejects.toThrow(/aborted/i);
+    expect(await mock.backend.head("files/race-abort-mpu")).toBeNull();
+    expect(await fileStore1.head("files/race-abort-mpu")).toBeNull();
 
     // 3. Deposed/stale Daemon MUST fail with StaleLeaseError BEFORE mutating external Blob storage,
     //    even if lease loss happens while reading a streaming put() body or planning a direct upload.
