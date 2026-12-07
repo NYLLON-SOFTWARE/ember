@@ -734,6 +734,7 @@ export interface NodeHost {
   readonly exports: WorkerExports;
   fetch(input: Request | URL | string, init?: RequestInit): Promise<Response>;
   reset(): Promise<void>;
+  drainWaitUntil(options?: { timeoutMs?: number }): Promise<void>;
   dispose(): Promise<void>;
   runInDurableObject<TInstance extends object, TResult>(
     stub: NodeDurableObjectStub<TInstance>,

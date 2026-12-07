@@ -2546,9 +2546,9 @@ export class NodeDurableObjectNamespace<
     state.waitUntilTracker.reset();
   }
 
-  async drainWaitUntil(): Promise<void> {
+  async drainWaitUntil(options?: { timeoutMs?: number }): Promise<void> {
     const state = getNamespaceState(this);
-    await state.waitUntilTracker.drain();
+    await state.waitUntilTracker.drain(options);
   }
 }
 

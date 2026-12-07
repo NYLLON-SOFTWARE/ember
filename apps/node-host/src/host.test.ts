@@ -2192,4 +2192,80 @@ describe("createNodeHost", () => {
     activeHosts.delete(hostResetDrain);
     await hostResetDrain.dispose();
   });
+
+  it("drains per-host and Durable Object waitUntil tasks via host.drainWaitUntil()", async () => {
+    let bgDone = false;
+    let doBgDone = false;
+    let releaseBg!: () => void;
+    let releaseDoBg!: () => void;
+    const bgGate = new Promise<void>((r) => {
+      releaseBg = r;
+    });
+    const doBgGate = new Promise<void>((r) => {
+      releaseDoBg = r;
+    });
+
+    class BgDo {
+      readonly #ctx: { waitUntil(p: Promise<unknown>): void };
+      constructor(ctx: { waitUntil(p: Promise<unknown>): void }) {
+        this.#ctx = ctx;
+      }
+      fetch(): Response {
+        this.#ctx.waitUntil(
+          doBgGate.then(() => {
+            doBgDone = true;
+          }),
+        );
+        return new Response("ok");
+      }
+    }
+    class EmptyDo {
+      fetch(): Response {
+        return new Response("ok");
+      }
+    }
+
+    const { waitUntil } = await import("./runtime-shim.ts");
+    const mod: WorkerModule = {
+      default: {
+        async fetch(_req, env) {
+          waitUntil(
+            bgGate.then(() => {
+              bgDone = true;
+            }),
+          );
+          await env.CHAT_ROOM.getByName("bg").fetch("http://127.0.0.1/");
+          return new Response("accepted");
+        },
+      },
+      ChatRoom: BgDo as unknown as WorkerModule["ChatRoom"],
+      Workspace: EmptyDo as unknown as WorkerModule["Workspace"],
+      SearchIndex: EmptyDo as unknown as WorkerModule["SearchIndex"],
+      PasswordHasher: EmptyDo as unknown as WorkerModule["PasswordHasher"],
+      Unfurler: EmptyDo as unknown as WorkerModule["Unfurler"],
+      AppConnector: EmptyDo as unknown as WorkerModule["AppConnector"],
+      OutsideAi: EmptyDo as unknown as WorkerModule["OutsideAi"],
+    };
+
+    const host = await trackHost(await createNodeHost({ workerModule: mod, autoMigrate: false }));
+    const res = await host.fetch("http://127.0.0.1/");
+    expect(res.status).toBe(200);
+
+    // Timeout returns early without hanging forever while tasks are still blocked.
+    await host.drainWaitUntil({ timeoutMs: 20 });
+    expect(bgDone).toBe(false);
+    expect(doBgDone).toBe(false);
+
+    // Draining waits for both Worker-level and DO-level waitUntil tasks to settle.
+    const draining = host.drainWaitUntil({ timeoutMs: 2_000 });
+    await sleep(10);
+    releaseBg();
+    releaseDoBg();
+    await draining;
+    expect(bgDone).toBe(true);
+    expect(doBgDone).toBe(true);
+
+    activeHosts.delete(host);
+    await host.dispose();
+  });
 });

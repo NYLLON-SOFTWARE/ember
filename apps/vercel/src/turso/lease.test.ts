@@ -368,6 +368,74 @@ describe("Turso single-writer lease & atomic NOT NULL fencing", () => {
 
     await expect(mgr.assertLeaseHeld()).rejects.toBeInstanceOf(StaleLeaseError);
     expect(mgr.isLost).toBe(true);
+    expect(mgr.signal.aborted).toBe(true);
     await mgr.shutdown();
+  });
+
+  it("defers assertLeaseHeld expiry to SQLite and releases primary/mirrors when mirror sync fails in start()", async () => {
+    // 1. Even if local cached expiresAt appears stale (e.g. renewal extended DB while mirror
+    //    sync is in progress or host clock skewed forward), assertLeaseHeld lets SQLite decide.
+    const { client: dbClient } = await openTempDb("clock-skew.db");
+    const mgr = new LeaseManager({
+      client: dbClient,
+      holder: "host-skew",
+      ttlMs: 10_000,
+      renewIntervalMs: 60_000,
+    });
+    const acquired = await mgr.start();
+    // Simulate DB lease renewed further into the future while in-memory expiresAt is still old:
+    await dbClient.execute({
+      sql: "UPDATE ember_vercel_lease SET expires_at = ?1 WHERE id = 1",
+      args: [Date.now() + 60_000],
+    });
+    // Mutate the cached expiresAt backward by forcing a second DB check against real SQLite time:
+    (acquired as { expiresAt: number }).expiresAt = Date.now() - 5_000;
+    await expect(mgr.assertLeaseHeld()).resolves.toBeUndefined();
+    expect(mgr.isLost).toBe(false);
+    expect(mgr.signal.aborted).toBe(false);
+    await mgr.shutdown();
+    expect(mgr.signal.aborted).toBe(true);
+
+    // 2. If a mirror rejects during start(), the primary and already-synced mirrors are
+    //    immediately released so a successor does not block for the lease TTL.
+    const { client: primary } = await openTempDb("mirror-rollback-primary.db");
+    const { client: mirror1 } = await openTempDb("mirror-rollback-m1.db");
+    const { client: mirror2Raw } = await openTempDb("mirror-rollback-m2.db");
+    let mirror2ExecCalls = 0;
+    const mirror2 = new Proxy(mirror2Raw, {
+      get(target, prop) {
+        if (prop === "execute") {
+          const realExec = target.execute.bind(target);
+          return async (stmt: Parameters<typeof target.execute>[0]) => {
+            mirror2ExecCalls += 1;
+            // Call 1 is ensureLeaseTable; call 2 is syncMirrorLease -> fail it!
+            if (mirror2ExecCalls >= 2) {
+              throw new Error("mirror2 unreachable");
+            }
+            return await realExec(stmt);
+          };
+        }
+        const value = Reflect.get(target, prop, target);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+
+    const failingMgr = new LeaseManager({
+      client: primary,
+      mirrorClients: [mirror1, mirror2],
+      holder: "host-failing",
+      ttlMs: 60_000,
+      renewIntervalMs: 60_000,
+    });
+    await expect(failingMgr.start()).rejects.toThrow(/mirror2 unreachable/);
+
+    // A successor must be able to acquire on primary immediately (without force!)
+    const successor = await acquireLease(primary, "host-successor", 10_000);
+    expect(successor).not.toBeNull();
+    expect(successor?.holder).toBe("host-successor");
+    // And mirror1's lease row was also released (expiresAt <= now).
+    const m1Row = await readLease(mirror1);
+    expect(m1Row).not.toBeNull();
+    expect(m1Row!.expiresAt).toBeLessThanOrEqual(Date.now());
   });
 });

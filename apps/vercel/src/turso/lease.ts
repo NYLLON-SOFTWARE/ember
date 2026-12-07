@@ -354,6 +354,7 @@ export class LeaseManager {
   #startInFlight: Promise<unknown> | null = null;
   readonly #inFlight = new Set<Promise<unknown>>();
   #shutdownPromise: Promise<void> | null = null;
+  readonly #abortController = new AbortController();
   #lost = false;
   #stopping = false;
 
@@ -375,6 +376,11 @@ export class LeaseManager {
 
   get currentLease(): LeaseState | null {
     return this.#lease;
+  }
+
+  /** Aborted immediately when the lease is lost or the manager begins shutting down. */
+  get signal(): AbortSignal {
+    return this.#abortController.signal;
   }
 
   get isHealthy(): boolean {
@@ -462,13 +468,24 @@ export class LeaseManager {
               await releaseLease(this.#client, acquired, this.#explicitNow()).catch(() => {});
               throw internalAbort.signal.reason ?? new Error("Lease acquisition aborted during shutdown");
             }
-            for (const mirror of this.#mirrorClients) {
-              await syncMirrorLease(mirror, acquired);
+            const syncedMirrors: Client[] = [];
+            try {
+              for (const mirror of this.#mirrorClients) {
+                await syncMirrorLease(mirror, acquired);
+                syncedMirrors.push(mirror);
+              }
+            } catch (error) {
+              const relNow = this.#explicitNow();
+              await releaseLease(this.#client, acquired, relNow).catch(() => {});
+              for (const mirror of syncedMirrors) {
+                await releaseLease(mirror, acquired, relNow).catch(() => {});
+              }
+              throw error;
             }
             if (this.#stopping || this.#lost || internalAbort.signal.aborted) {
               const relNow = this.#explicitNow();
               await releaseLease(this.#client, acquired, relNow).catch(() => {});
-              for (const mirror of this.#mirrorClients) {
+              for (const mirror of syncedMirrors) {
                 await releaseLease(mirror, acquired, relNow).catch(() => {});
               }
               throw internalAbort.signal.reason ?? new Error("Lease acquisition aborted during shutdown");
@@ -511,14 +528,12 @@ export class LeaseManager {
   /**
    * Verifies atomically against `targetClient` that this manager still holds an unexpired
    * lease before performing irreversible external side effects (e.g. Blob writes/deletes).
-   * Rejects with `StaleLeaseError` and fires `onLeaseLost` if the lease is gone or expired.
+   * Always defers expiry validation to SQLite's authoritative fence so host clock skew or
+   * in-flight mirror renewal never falsely kills a live writer.
    */
   async assertLeaseHeld(targetClient: Client = this.#client): Promise<void> {
     const lease = this.#lease;
-    if (lease === null || this.#lost || this.#stopping || lease.expiresAt <= this.#clockNow()) {
-      if (lease !== null && !this.#lost && !this.#stopping && lease.expiresAt <= this.#clockNow()) {
-        this.#handleLeaseLost("lease expired");
-      }
+    if (lease === null || this.#lost || this.#stopping) {
       throw new StaleLeaseError("Lease is not active");
     }
 
@@ -598,6 +613,9 @@ export class LeaseManager {
       return this.#shutdownPromise;
     }
     this.#stopping = true;
+    if (!this.#abortController.signal.aborted) {
+      this.#abortController.abort(new StaleLeaseError("LeaseManager shutting down"));
+    }
     this.#startAbort?.abort(new Error("LeaseManager shutting down"));
     if (this.#renewTimer !== null) {
       clearInterval(this.#renewTimer);
@@ -680,6 +698,9 @@ export class LeaseManager {
     this.#lost = true;
     this.#stopping = true;
     this.#lease = null;
+    if (!this.#abortController.signal.aborted) {
+      this.#abortController.abort(new StaleLeaseError(reason));
+    }
     if (this.#renewTimer !== null) {
       clearInterval(this.#renewTimer);
       this.#renewTimer = null;

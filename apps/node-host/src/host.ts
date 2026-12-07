@@ -884,6 +884,48 @@ export async function createNodeHost(options: NodeHostOptions = {}): Promise<Nod
       return disposePromise;
     }
 
+    async function hostDrainWaitUntil(drainOptions?: { timeoutMs?: number }): Promise<void> {
+      const timeoutMs = drainOptions?.timeoutMs;
+      const deadline =
+        timeoutMs !== undefined && Number.isFinite(timeoutMs)
+          ? Date.now() + Math.max(0, timeoutMs)
+          : undefined;
+      const fallbackTracker = getHostWaitUntilState().fallbackTracker;
+
+      const remaining = (): { timeoutMs?: number } | undefined => {
+        if (deadline === undefined) {
+          return undefined;
+        }
+        return { timeoutMs: Math.max(0, deadline - Date.now()) };
+      };
+
+      // Loop briefly because a settling DO or Worker waitUntil task can schedule follow-up work.
+      while (!disposed) {
+        const opts = remaining();
+        if (opts !== undefined && opts.timeoutMs === 0) {
+          return;
+        }
+        const pendingBefore =
+          hostWaitUntilTracker.pendingCount + fallbackTracker.pendingCount;
+        await Promise.all([
+          hostWaitUntilTracker.drain(opts),
+          fallbackTracker.drain(opts),
+          ...activeNamespaces.map((ns) => ns.drainWaitUntil(opts)),
+        ]);
+        const pendingAfter =
+          hostWaitUntilTracker.pendingCount + fallbackTracker.pendingCount;
+        if (pendingAfter === 0) {
+          return;
+        }
+        if (deadline !== undefined && Date.now() >= deadline) {
+          return;
+        }
+        if (pendingBefore === pendingAfter && deadline === undefined) {
+          return;
+        }
+      }
+    }
+
     // Hydrate persisted DO KV/alarms and arm timers for pending alarms before returning.
     if (doStateStore !== undefined) {
       for (const ns of activeNamespaces) {
@@ -898,6 +940,7 @@ export async function createNodeHost(options: NodeHostOptions = {}): Promise<Nod
       exports,
       fetch: hostFetch,
       reset,
+      drainWaitUntil: hostDrainWaitUntil,
       dispose,
       runInDurableObject: hostRunInDurableObject,
       evictDurableObject: hostEvictDurableObject,
