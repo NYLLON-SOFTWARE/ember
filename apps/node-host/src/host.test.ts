@@ -2089,5 +2089,63 @@ describe("createNodeHost", () => {
     await host2.dispose();
     expect(dbClose).not.toHaveBeenCalled();
     expect(storeClose).not.toHaveBeenCalled();
+
+    // 1. Caller-owned dbDriver without reset(): reset() MUST reject without wiping DO state.
+    const driverWithoutReset: NodeDbDriver = {
+      open: () => fakeDb,
+      shared: () => fakeDb,
+    };
+    const hostNoReset = await trackHost(
+      await createNodeHost({
+        workerModule: miniMod,
+        dbDriver: driverWithoutReset,
+        doStateStore: asyncStore,
+      }),
+    );
+    await hostNoReset.fetch("http://127.0.0.1/race");
+    expect(objects.size).toBe(1);
+    await expect(hostNoReset.reset()).rejects.toThrow(/does not implement reset/);
+    expect(objects.size).toBe(1);
+
+    // 2. Queued write interrupted by dispose() MUST reject instead of resolving silently,
+    //    and dispose() waits until in-flight remote stateStore writes finish.
+    const pendingPut = hostNoReset.runInDurableObject(
+      hostNoReset.env.CHAT_ROOM.getByName("async-room"),
+      async (_instance, state) => {
+        const p1 = state.storage.put("k", "inflight-1");
+        const p2 = state.storage.put("k", "queued-2");
+        return await Promise.all([p1, p2]);
+      },
+    );
+    const pendingPutAssertion = expect(pendingPut).rejects.toThrow(/disposed before write completed/);
+    // Dispose immediately while p1 is awaiting asyncStore and p2 is queued behind #stateStoreTail.
+    await sleep(3);
+    activeHosts.delete(hostNoReset);
+    await hostNoReset.dispose();
+    await pendingPutAssertion;
+
+    // 3. reset() drains in-flight async putEntries before clearNamespace() so old writes never survive reset.
+    const hostResetDrain = await trackHost(
+      await createNodeHost({
+        workerModule: miniMod,
+        dbDriver: customDriver,
+        doStateStore: asyncStore,
+      }),
+    );
+    const inflightWrite = hostResetDrain.runInDurableObject(
+      hostResetDrain.env.CHAT_ROOM.getByName("drain-room"),
+      async (_instance, state) => {
+        await state.storage.put("k", "should-not-survive");
+      },
+    );
+    const inflightAssertion = expect(inflightWrite).rejects.toThrow(
+      /disposed before write completed/,
+    );
+    await sleep(3);
+    await hostResetDrain.reset();
+    await inflightAssertion;
+    expect(objects.size).toBe(0);
+    activeHosts.delete(hostResetDrain);
+    await hostResetDrain.dispose();
   });
 });

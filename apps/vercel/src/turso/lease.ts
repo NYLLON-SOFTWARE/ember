@@ -31,6 +31,8 @@ const FENCE_COLUMN_FAILURE_RE = new RegExp(
 );
 const GENERIC_NOTNULL_RE = /SQLITE_CONSTRAINT_NOTNULL/i;
 
+const DB_NOW_MS_SQL = "CAST(unixepoch('subsec') * 1000 AS INTEGER)";
+
 export async function ensureLeaseTable(client: Client): Promise<void> {
   await client.execute(LEASE_TABLE_DDL);
 }
@@ -53,22 +55,33 @@ export async function acquireLease(
     throw new RangeError("Lease ttlMs must be a positive finite number.");
   }
 
-  const now = options.now ?? Date.now();
-  const expiresAt = now + ttlMs;
   const force = options.force === true ? 1 : 0;
+  const upsertStmt: InStatement =
+    options.now !== undefined
+      ? {
+          sql: `INSERT INTO ${LEASE_TABLE} (id, holder, generation, expires_at)
+                VALUES (1, ?1, 1, ?2)
+                ON CONFLICT (id) DO UPDATE SET
+                  holder = excluded.holder,
+                  generation = ${LEASE_TABLE}.generation + 1,
+                  expires_at = excluded.expires_at
+                WHERE ?3 = 1 OR ${LEASE_TABLE}.expires_at <= ?4 OR ${LEASE_TABLE}.holder = excluded.holder`,
+          args: [holder, options.now + ttlMs, force, options.now],
+        }
+      : {
+          sql: `INSERT INTO ${LEASE_TABLE} (id, holder, generation, expires_at)
+                VALUES (1, ?1, 1, ${DB_NOW_MS_SQL} + ?2)
+                ON CONFLICT (id) DO UPDATE SET
+                  holder = excluded.holder,
+                  generation = ${LEASE_TABLE}.generation + 1,
+                  expires_at = ${DB_NOW_MS_SQL} + ?2
+                WHERE ?3 = 1 OR ${LEASE_TABLE}.expires_at <= ${DB_NOW_MS_SQL} OR ${LEASE_TABLE}.holder = excluded.holder`,
+          args: [holder, ttlMs, force],
+        };
 
   const [, current] = await client.batch(
     [
-      {
-        sql: `INSERT INTO ${LEASE_TABLE} (id, holder, generation, expires_at)
-              VALUES (1, ?1, 1, ?2)
-              ON CONFLICT (id) DO UPDATE SET
-                holder = excluded.holder,
-                generation = ${LEASE_TABLE}.generation + 1,
-                expires_at = excluded.expires_at
-              WHERE ?3 = 1 OR ${LEASE_TABLE}.expires_at <= ?4 OR ${LEASE_TABLE}.holder = excluded.holder`,
-        args: [holder, expiresAt, force, now],
-      },
+      upsertStmt,
       {
         sql: `SELECT holder, generation, expires_at FROM ${LEASE_TABLE} WHERE id = 1`,
         args: [],
@@ -106,24 +119,35 @@ export async function syncMirrorLease(client: Client, lease: LeaseState): Promis
 }
 
 /**
- * Renews an active lease held by `lease.holder` at `lease.generation`.
- * Returns `null` if another host superseded the lease.
+ * Renews an active, unexpired lease held by `lease.holder` at `lease.generation`.
+ * Returns `null` if another host superseded the lease or the lease already expired.
  */
 export async function renewLease(
   client: Client,
   lease: LeaseState,
   ttlMs: number,
-  now = Date.now(),
+  now?: number,
 ): Promise<LeaseState | null> {
-  const nextExpiresAt = now + ttlMs;
-  const result = await client.execute({
-    sql: `UPDATE ${LEASE_TABLE}
-          SET expires_at = ?1
-          WHERE id = 1 AND holder = ?2 AND generation = ?3`,
-    args: [nextExpiresAt, lease.holder, lease.generation],
-  });
-  if (result.rowsAffected !== 1) return null;
-  return { ...lease, expiresAt: nextExpiresAt };
+  const stmt: InStatement =
+    now !== undefined
+      ? {
+          sql: `UPDATE ${LEASE_TABLE}
+                SET expires_at = ?1
+                WHERE id = 1 AND holder = ?2 AND generation = ?3 AND expires_at > ?4
+                RETURNING expires_at`,
+          args: [now + ttlMs, lease.holder, lease.generation, now],
+        }
+      : {
+          sql: `UPDATE ${LEASE_TABLE}
+                SET expires_at = ${DB_NOW_MS_SQL} + ?1
+                WHERE id = 1 AND holder = ?2 AND generation = ?3 AND expires_at > ${DB_NOW_MS_SQL}
+                RETURNING expires_at`,
+          args: [ttlMs, lease.holder, lease.generation],
+        };
+  const result = await client.execute(stmt);
+  const row = result.rows[0];
+  if (!row) return null;
+  return { ...lease, expiresAt: Number(row[0]) };
 }
 
 /**
@@ -133,14 +157,23 @@ export async function renewLease(
 export async function releaseLease(
   client: Client,
   lease: LeaseState,
-  now = Date.now(),
+  now?: number,
 ): Promise<boolean> {
-  const result = await client.execute({
-    sql: `UPDATE ${LEASE_TABLE}
-          SET expires_at = ?1
-          WHERE id = 1 AND holder = ?2 AND generation = ?3`,
-    args: [now - 1, lease.holder, lease.generation],
-  });
+  const stmt: InStatement =
+    now !== undefined
+      ? {
+          sql: `UPDATE ${LEASE_TABLE}
+                SET expires_at = ?1
+                WHERE id = 1 AND holder = ?2 AND generation = ?3`,
+          args: [now - 1, lease.holder, lease.generation],
+        }
+      : {
+          sql: `UPDATE ${LEASE_TABLE}
+                SET expires_at = ${DB_NOW_MS_SQL} - 1
+                WHERE id = 1 AND holder = ?1 AND generation = ?2`,
+          args: [lease.holder, lease.generation],
+        };
+  const result = await client.execute(stmt);
   return result.rowsAffected === 1;
 }
 
@@ -161,17 +194,30 @@ export async function readLease(client: Client): Promise<LeaseState | null> {
  * Atomic SQLite fencing statement: assigning NULL to the NOT NULL `holder` column
  * raises `NOT NULL constraint failed: ember_vercel_lease.holder` and rolls back the
  * entire batch transaction whenever `holder`, `generation`, or `expires_at` no longer
- * matches.
+ * matches. When `now` is omitted, expiry is evaluated against SQLite's database clock
+ * (`unixepoch('subsec') * 1000`) at execution time so network-delayed writes cannot
+ * slip past an expired lease.
  */
-export function fenceStatement(lease: LeaseState, now = Date.now()): InStatement {
+export function fenceStatement(lease: LeaseState, now?: number): InStatement {
+  if (now !== undefined) {
+    return {
+      sql: `UPDATE ${LEASE_TABLE}
+            SET holder = CASE
+              WHEN holder = ?1 AND generation = ?2 AND expires_at > ?3 THEN holder
+              ELSE NULL
+            END
+            WHERE id = 1`,
+      args: [lease.holder, lease.generation, now],
+    };
+  }
   return {
     sql: `UPDATE ${LEASE_TABLE}
           SET holder = CASE
-            WHEN holder = ?1 AND generation = ?2 AND expires_at > ?3 THEN holder
+            WHEN holder = ?1 AND generation = ?2 AND expires_at > ${DB_NOW_MS_SQL} THEN holder
             ELSE NULL
           END
           WHERE id = 1`,
-    args: [lease.holder, lease.generation, now],
+    args: [lease.holder, lease.generation],
   };
 }
 
@@ -186,7 +232,7 @@ function errorText(error: unknown): string {
 async function isLeaseFenceRejection(
   client: Client,
   lease: LeaseState,
-  now: number,
+  now: number | undefined,
   error: unknown,
 ): Promise<boolean> {
   const text = errorText(error);
@@ -198,12 +244,13 @@ async function isLeaseFenceRejection(
   }
   // If a proxy stripped the column name, check whether our lease actually lost ownership or expired.
   try {
+    const checkNow = now ?? Date.now();
     const current = await readLease(client);
     return (
       current === null ||
       current.holder !== lease.holder ||
       current.generation !== lease.generation ||
-      current.expiresAt <= now
+      current.expiresAt <= checkNow
     );
   } catch {
     return false;
@@ -218,7 +265,7 @@ export async function executeFencedBatch(
   client: Client,
   lease: LeaseState,
   statements: readonly InStatement[],
-  now = Date.now(),
+  now?: number,
 ): Promise<ResultSet[]> {
   if (statements.length === 0) return [];
   try {
@@ -260,6 +307,7 @@ export interface LeaseManagerOptions {
   readonly renewIntervalMs?: number;
   readonly acquireRetryMs?: number;
   readonly acquireTimeoutMs?: number;
+  /** Optional deterministic clock override for tests; when omitted, SQLite's DB clock is used. */
   readonly now?: () => number;
   readonly onLeaseLost?: (reason: string) => void;
 }
@@ -276,13 +324,16 @@ export class LeaseManager {
   readonly #renewIntervalMs: number;
   readonly #acquireRetryMs: number;
   readonly #acquireTimeoutMs: number;
-  readonly #now: () => number;
+  readonly #customNow: (() => number) | undefined;
   readonly #onLeaseLost: ((reason: string) => void) | undefined;
 
   #lease: LeaseState | null = null;
   #renewTimer: ReturnType<typeof setInterval> | null = null;
   #renewInFlight: Promise<void> | null = null;
+  #startAbort: AbortController | null = null;
+  #startInFlight: Promise<unknown> | null = null;
   readonly #inFlight = new Set<Promise<unknown>>();
+  #shutdownPromise: Promise<void> | null = null;
   #lost = false;
   #stopping = false;
 
@@ -294,7 +345,7 @@ export class LeaseManager {
     this.#renewIntervalMs = options.renewIntervalMs ?? DEFAULT_LEASE_RENEW_MS;
     this.#acquireRetryMs = options.acquireRetryMs ?? 200;
     this.#acquireTimeoutMs = options.acquireTimeoutMs ?? 30_000;
-    this.#now = options.now ?? (() => Date.now());
+    this.#customNow = options.now;
     this.#onLeaseLost = options.onLeaseLost;
   }
 
@@ -307,46 +358,108 @@ export class LeaseManager {
   }
 
   get isHealthy(): boolean {
-    return this.#lease !== null && !this.#lost && !this.#stopping;
+    return (
+      this.#lease !== null &&
+      this.#lease.expiresAt > this.#clockNow() &&
+      !this.#lost &&
+      !this.#stopping
+    );
   }
 
   get isLost(): boolean {
     return this.#lost;
   }
 
+  #clockNow(): number {
+    return this.#customNow ? this.#customNow() : Date.now();
+  }
+
+  #explicitNow(): number | undefined {
+    return this.#customNow ? this.#customNow() : undefined;
+  }
+
   /** Ensures lease tables exist, acquires the lease (retrying during deploy handoff), and starts renewal. */
-  async start(signal?: AbortSignal): Promise<LeaseState> {
-    if (this.#lease !== null) {
-      return this.#lease;
+  start(signal?: AbortSignal): Promise<LeaseState> {
+    if (this.#stopping || this.#lost) {
+      return Promise.reject(new Error("LeaseManager has already stopped."));
     }
-    await ensureLeaseTable(this.#client);
-    for (const mirror of this.#mirrorClients) {
-      await ensureLeaseTable(mirror);
+    if (this.#lease !== null) {
+      return Promise.resolve(this.#lease);
     }
 
-    const deadline = this.#now() + this.#acquireTimeoutMs;
-    while (true) {
-      if (signal?.aborted) {
-        throw signal.reason ?? new Error("Lease acquisition aborted");
+    const internalAbort = new AbortController();
+    this.#startAbort = internalAbort;
+    const onCallerAbort = () => internalAbort.abort(signal?.reason ?? new Error("Lease acquisition aborted"));
+    if (signal) {
+      if (signal.aborted) {
+        onCallerAbort();
+      } else {
+        signal.addEventListener("abort", onCallerAbort, { once: true });
       }
-      const acquired = await acquireLease(this.#client, this.#holder, this.#ttlMs, {
-        now: this.#now(),
-      });
-      if (acquired !== null) {
-        for (const mirror of this.#mirrorClients) {
-          await syncMirrorLease(mirror, acquired);
-        }
-        this.#lease = acquired;
-        this.#startRenewLoop();
-        return acquired;
-      }
-      if (this.#now() >= deadline) {
-        throw new Error(
-          `Timed out waiting to acquire single-writer lease after ${this.#acquireTimeoutMs}ms.`,
-        );
-      }
-      await sleepAbortable(this.#acquireRetryMs, signal);
     }
+
+    const work = (async (): Promise<LeaseState> => {
+      try {
+        await ensureLeaseTable(this.#client);
+        for (const mirror of this.#mirrorClients) {
+          await ensureLeaseTable(mirror);
+        }
+
+        const deadline = this.#clockNow() + this.#acquireTimeoutMs;
+        while (true) {
+          if (this.#stopping || this.#lost || internalAbort.signal.aborted) {
+            throw internalAbort.signal.reason ?? new Error("Lease acquisition aborted");
+          }
+          const explicitNow = this.#explicitNow();
+          const acquired = await acquireLease(this.#client, this.#holder, this.#ttlMs, {
+            ...(explicitNow !== undefined ? { now: explicitNow } : {}),
+          });
+          if (acquired !== null) {
+            if (this.#stopping || this.#lost || internalAbort.signal.aborted) {
+              // Shutdown raced with in-flight acquisition; immediately release so successor isn't blocked.
+              await releaseLease(this.#client, acquired, this.#explicitNow()).catch(() => {});
+              throw internalAbort.signal.reason ?? new Error("Lease acquisition aborted during shutdown");
+            }
+            for (const mirror of this.#mirrorClients) {
+              await syncMirrorLease(mirror, acquired);
+            }
+            if (this.#stopping || this.#lost || internalAbort.signal.aborted) {
+              const relNow = this.#explicitNow();
+              await releaseLease(this.#client, acquired, relNow).catch(() => {});
+              for (const mirror of this.#mirrorClients) {
+                await releaseLease(mirror, acquired, relNow).catch(() => {});
+              }
+              throw internalAbort.signal.reason ?? new Error("Lease acquisition aborted during shutdown");
+            }
+            this.#lease = acquired;
+            this.#startRenewLoop();
+            return acquired;
+          }
+          if (this.#clockNow() >= deadline) {
+            throw new Error(
+              `Timed out waiting to acquire single-writer lease after ${this.#acquireTimeoutMs}ms.`,
+            );
+          }
+          await sleepAbortable(this.#acquireRetryMs, internalAbort.signal);
+        }
+      } finally {
+        signal?.removeEventListener("abort", onCallerAbort);
+        if (this.#startAbort === internalAbort) {
+          this.#startAbort = null;
+        }
+      }
+    })();
+
+    const tracked = work.then(
+      () => {},
+      () => {},
+    ).finally(() => {
+      if (this.#startInFlight === tracked) {
+        this.#startInFlight = null;
+      }
+    });
+    this.#startInFlight = tracked;
+    return work;
   }
 
   /**
@@ -368,7 +481,7 @@ export class LeaseManager {
 
     const task = (async () => {
       try {
-        return await executeFencedBatch(targetClient, lease, statements, this.#now());
+        return await executeFencedBatch(targetClient, lease, statements, this.#explicitNow());
       } catch (error) {
         if (error instanceof StaleLeaseError) {
           this.#handleLeaseLost("fenced write rejected");
@@ -392,32 +505,43 @@ export class LeaseManager {
   }
 
   /**
-   * Stops accepting new fenced batches, waits for every in-flight batch and renewal
-   * to settle, and voluntarily expires the lease so the next host acquires immediately.
+   * Stops accepting new fenced batches, aborts any in-flight `start()`, waits for every
+   * in-flight batch, acquisition, and renewal to settle (including after lease loss),
+   * and voluntarily expires the lease if still owned.
    */
-  async shutdown(): Promise<void> {
-    if (this.#stopping) return;
+  shutdown(): Promise<void> {
+    if (this.#shutdownPromise !== null) {
+      return this.#shutdownPromise;
+    }
     this.#stopping = true;
+    this.#startAbort?.abort(new Error("LeaseManager shutting down"));
     if (this.#renewTimer !== null) {
       clearInterval(this.#renewTimer);
       this.#renewTimer = null;
     }
 
-    const pending: Promise<unknown>[] = [...this.#inFlight];
-    if (this.#renewInFlight !== null) {
-      pending.push(this.#renewInFlight);
-    }
-    await Promise.allSettled(pending);
-
-    const active = this.#lease;
-    this.#lease = null;
-    if (active !== null && !this.#lost) {
-      const now = this.#now();
-      await releaseLease(this.#client, active, now).catch(() => {});
-      for (const mirror of this.#mirrorClients) {
-        await releaseLease(mirror, active, now).catch(() => {});
+    this.#shutdownPromise = (async () => {
+      const pending: Promise<unknown>[] = [...this.#inFlight];
+      if (this.#renewInFlight !== null) {
+        pending.push(this.#renewInFlight);
       }
-    }
+      if (this.#startInFlight !== null) {
+        pending.push(this.#startInFlight);
+      }
+      await Promise.allSettled(pending);
+
+      const active = this.#lease;
+      this.#lease = null;
+      if (active !== null && !this.#lost) {
+        const explicitNow = this.#explicitNow();
+        await releaseLease(this.#client, active, explicitNow).catch(() => {});
+        for (const mirror of this.#mirrorClients) {
+          await releaseLease(mirror, active, explicitNow).catch(() => {});
+        }
+      }
+    })();
+
+    return this.#shutdownPromise;
   }
 
   #startRenewLoop(): void {
@@ -438,7 +562,7 @@ export class LeaseManager {
     const active = this.#lease;
     const work = (async () => {
       try {
-        const renewed = await renewLease(this.#client, active, this.#ttlMs, this.#now());
+        const renewed = await renewLease(this.#client, active, this.#ttlMs, this.#explicitNow());
         if (renewed === null) {
           this.#handleLeaseLost("lease renewal returned 0 rows");
           return;

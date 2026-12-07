@@ -195,4 +195,145 @@ describe("Turso single-writer lease & atomic NOT NULL fencing", () => {
     expect(mgr2WithCallback.isHealthy).toBe(false);
     await mgr2WithCallback.shutdown();
   });
+
+  it("evaluates expiry against SQLite DB clock when now is omitted and drains in-flight work in shutdown() after lease loss", async () => {
+    const { client } = await openTempDb("dbclock.db");
+    await ensureLeaseTable(client);
+    await client.execute("CREATE TABLE log (v TEXT NOT NULL)");
+
+    // Acquire a very short TTL lease using SQLite's DB clock (no explicit `now`).
+    const shortLease = (await acquireLease(client, "host-short", 60))!;
+    // Immediate fenced write succeeds.
+    await executeFencedBatch(client, shortLease, [
+      { sql: "INSERT INTO log (v) VALUES (?)", args: ["fresh"] },
+    ]);
+
+    // Wait past the 60ms TTL; SQLite's own DB clock rejects the write even with no takeover!
+    await new Promise((r) => setTimeout(r, 90));
+    await expect(
+      executeFencedBatch(client, shortLease, [
+        { sql: "INSERT INTO log (v) VALUES (?)", args: ["expired"] },
+      ]),
+    ).rejects.toBeInstanceOf(StaleLeaseError);
+    // renewLease also refuses to resurrect an expired lease.
+    expect(await renewLease(client, shortLease, 10_000)).toBeNull();
+
+    // Verify shutdown() drains in-flight batches even if another batch triggers lease loss first!
+    let releaseBlockedBatch!: () => void;
+    let blockedEntered!: () => void;
+    const blockedEnteredPromise = new Promise<void>((r) => {
+      blockedEntered = r;
+    });
+    const blockedGate = new Promise<void>((r) => {
+      releaseBlockedBatch = r;
+    });
+    let secondCallBlocked = false;
+    let blockedFinished = false;
+
+    const realBatch = client.batch.bind(client);
+    const slowClient = new Proxy(client, {
+      get(target, prop) {
+        if (prop === "batch") {
+          return async (
+            stmts: Parameters<Client["batch"]>[0],
+            mode?: Parameters<Client["batch"]>[1],
+          ) => {
+            if (!secondCallBlocked && Array.isArray(stmts) && stmts.length === 2) {
+              const second = stmts[1];
+              if (
+                typeof second === "object" &&
+                second !== null &&
+                "sql" in second &&
+                second.sql.includes("slow-tag")
+              ) {
+                secondCallBlocked = true;
+                blockedEntered();
+                await blockedGate;
+                try {
+                  return await realBatch(stmts, mode);
+                } finally {
+                  blockedFinished = true;
+                }
+              }
+            }
+            return await realBatch(stmts, mode);
+          };
+        }
+        const value = Reflect.get(target, prop, target);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+
+    const mgr = new LeaseManager({
+      client: slowClient,
+      holder: "host-drain",
+      ttlMs: 10_000,
+      renewIntervalMs: 60_000,
+    });
+    await mgr.start();
+
+    const slowBatch = mgr.executeFencedBatch([
+      { sql: "INSERT INTO log (v) VALUES ('slow-tag')", args: [] },
+    ]);
+    await blockedEnteredPromise;
+
+    // Force takeover and trigger lease loss from a second concurrent batch.
+    await acquireLease(client, "host-new", 10_000, { force: true });
+    await expect(
+      mgr.executeFencedBatch([{ sql: "INSERT INTO log (v) VALUES ('fast-fail')", args: [] }]),
+    ).rejects.toBeInstanceOf(StaleLeaseError);
+    expect(mgr.isLost).toBe(true);
+
+    // shutdown() MUST wait for slowBatch to finish rather than returning immediately!
+    let shutdownDone = false;
+    const shuttingDown = mgr.shutdown().then(() => {
+      shutdownDone = true;
+    });
+    await new Promise((r) => setTimeout(r, 30));
+    expect(shutdownDone).toBe(false);
+    expect(blockedFinished).toBe(false);
+
+    const slowBatchAssertion = expect(slowBatch).rejects.toBeInstanceOf(StaleLeaseError);
+    releaseBlockedBatch();
+    await slowBatchAssertion;
+    await shuttingDown;
+    expect(blockedFinished).toBe(true);
+    expect(shutdownDone).toBe(true);
+
+    // Verify isHealthy becomes false once expiresAt passes even before a renewal runs.
+    let fakeNow = 1_800_000_000_000;
+    const { client: healthClient } = await openTempDb("health.db");
+    const healthMgr = new LeaseManager({
+      client: healthClient,
+      holder: "host-health",
+      ttlMs: 5_000,
+      renewIntervalMs: 60_000,
+      now: () => fakeNow,
+    });
+    await healthMgr.start();
+    expect(healthMgr.isHealthy).toBe(true);
+    fakeNow += 5_001;
+    expect(healthMgr.isHealthy).toBe(false);
+    await healthMgr.shutdown();
+
+    // Verify shutdown() during start() aborts retry wait and never leaks a lease.
+    const { client: raceClient } = await openTempDb("start-race.db");
+    await ensureLeaseTable(raceClient);
+    await acquireLease(raceClient, "holder-blocking", 60_000);
+    const waitingMgr = new LeaseManager({
+      client: raceClient,
+      holder: "holder-waiting",
+      ttlMs: 10_000,
+      acquireRetryMs: 50,
+      acquireTimeoutMs: 10_000,
+    });
+    const starting = waitingMgr.start();
+    const startingAssertion = expect(starting).rejects.toThrow(/shutting down|aborted/i);
+    await new Promise((r) => setTimeout(r, 25));
+    await waitingMgr.shutdown();
+    await startingAssertion;
+    // Calling start() after shutdown also rejects immediately.
+    await expect(waitingMgr.start()).rejects.toThrow(/already stopped/i);
+    expect((await readLease(raceClient))?.holder).toBe("holder-blocking");
+  });
 });

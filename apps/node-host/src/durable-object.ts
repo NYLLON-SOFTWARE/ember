@@ -88,6 +88,7 @@ interface DoStorageHooks {
   readonly completeClaimedAlarm: (generation: number) => void | Promise<void>;
   readonly rearmDueAlarmIfUnarmed: (useMinFloor?: boolean) => void;
   readonly armRestoredAlarm: () => void;
+  readonly drainStateStore: () => Promise<void>;
   readonly dispose: () => void;
 }
 
@@ -699,6 +700,7 @@ export class NodeDurableObjectStorageImpl implements NodeDurableObjectStorage {
       completeClaimedAlarm: (generation) => this.#completeClaimedAlarm(generation),
       rearmDueAlarmIfUnarmed: (useMinFloor) => this.#rearmDueAlarmIfUnarmed(useMinFloor),
       armRestoredAlarm: () => this.#armRestoredAlarm(),
+      drainStateStore: () => this.#waitForStateStore(),
       dispose: () => this.#dispose(),
     });
   }
@@ -784,7 +786,7 @@ export class NodeDurableObjectStorageImpl implements NodeDurableObjectStorage {
       const cloned = structuredClone(valueOrOptions);
       await this.#withStateStoreLock(async () => {
         if (this.#disposed) {
-          return;
+          throw new Error("Durable Object storage was disposed before write completed.");
         }
         if (this.#stateStore !== undefined) {
           const encoded = serializeDoKvValue(cloned);
@@ -792,7 +794,7 @@ export class NodeDurableObjectStorageImpl implements NodeDurableObjectStorage {
             [keyOrEntries, encoded],
           ]);
           if (this.#disposed) {
-            return;
+            throw new Error("Durable Object storage was disposed before write completed.");
           }
         }
         this.#kv.set(keyOrEntries, cloned);
@@ -811,7 +813,7 @@ export class NodeDurableObjectStorageImpl implements NodeDurableObjectStorage {
       }
       await this.#withStateStoreLock(async () => {
         if (this.#disposed) {
-          return;
+          throw new Error("Durable Object storage was disposed before write completed.");
         }
         if (this.#stateStore !== undefined) {
           const encodedPairs: Array<readonly [string, Uint8Array]> = pairs.map(([key, value]) => [
@@ -825,7 +827,7 @@ export class NodeDurableObjectStorageImpl implements NodeDurableObjectStorage {
             encodedPairs,
           );
           if (this.#disposed) {
-            return;
+            throw new Error("Durable Object storage was disposed before write completed.");
           }
         }
         for (const [key, value] of pairs) {
@@ -848,13 +850,13 @@ export class NodeDurableObjectStorageImpl implements NodeDurableObjectStorage {
     if (typeof keyOrKeys === "string") {
       return await this.#withStateStoreLock(async () => {
         if (this.#disposed) {
-          return false;
+          throw new Error("Durable Object storage was disposed before write completed.");
         }
         const existed = this.#kv.has(keyOrKeys);
         if (existed && this.#stateStore !== undefined) {
           await this.#stateStore.deleteKeys(this.#namespaceName, this.#idHex, [keyOrKeys]);
           if (this.#disposed) {
-            return false;
+            throw new Error("Durable Object storage was disposed before write completed.");
           }
         }
         return this.#kv.delete(keyOrKeys);
@@ -869,7 +871,7 @@ export class NodeDurableObjectStorageImpl implements NodeDurableObjectStorage {
       }
       return await this.#withStateStoreLock(async () => {
         if (this.#disposed) {
-          return 0;
+          throw new Error("Durable Object storage was disposed before write completed.");
         }
         const seen = new Set<string>();
         const keysToDelete: string[] = [];
@@ -882,7 +884,7 @@ export class NodeDurableObjectStorageImpl implements NodeDurableObjectStorage {
         if (keysToDelete.length > 0 && this.#stateStore !== undefined) {
           await this.#stateStore.deleteKeys(this.#namespaceName, this.#idHex, keysToDelete);
           if (this.#disposed) {
-            return 0;
+            throw new Error("Durable Object storage was disposed before write completed.");
           }
         }
         for (const key of keysToDelete) {
@@ -967,8 +969,14 @@ export class NodeDurableObjectStorageImpl implements NodeDurableObjectStorage {
 
   async deleteAll(_options?: DurableObjectStorageOptions): Promise<void> {
     await this.#withStateStoreLock(async () => {
-      if (this.#stateStore !== undefined && !this.#disposed) {
+      if (this.#disposed) {
+        throw new Error("Durable Object storage was disposed before write completed.");
+      }
+      if (this.#stateStore !== undefined) {
         await this.#stateStore.deleteObject(this.#namespaceName, this.#idHex);
+        if (this.#disposed) {
+          throw new Error("Durable Object storage was disposed before write completed.");
+        }
       }
       this.#alarmGeneration += 1;
       this.#kv.clear();
@@ -1022,12 +1030,12 @@ export class NodeDurableObjectStorageImpl implements NodeDurableObjectStorage {
 
     await this.#withStateStoreLock(async () => {
       if (this.#disposed) {
-        return;
+        throw new Error("Durable Object storage was disposed before write completed.");
       }
       if (this.#stateStore !== undefined) {
         await this.#stateStore.setAlarm(this.#namespaceName, this.#idHex, this.#idName, targetMs);
         if (this.#disposed) {
-          return;
+          throw new Error("Durable Object storage was disposed before write completed.");
         }
       }
       this.#alarmGeneration += 1;
@@ -1035,21 +1043,19 @@ export class NodeDurableObjectStorageImpl implements NodeDurableObjectStorage {
       this.#alarmTime = targetMs;
       this.#onMutate();
 
-      if (!this.#disposed) {
-        this.#scheduleAlarmTimer(Math.max(MIN_ALARM_DELAY_MS, targetMs - alarmClockNow()));
-      }
+      this.#scheduleAlarmTimer(Math.max(MIN_ALARM_DELAY_MS, targetMs - alarmClockNow()));
     });
   }
 
   async deleteAlarm(_options?: DurableObjectStorageOptions): Promise<void> {
     await this.#withStateStoreLock(async () => {
       if (this.#disposed) {
-        return;
+        throw new Error("Durable Object storage was disposed before write completed.");
       }
       if (this.#stateStore !== undefined) {
         await this.#stateStore.setAlarm(this.#namespaceName, this.#idHex, this.#idName, null);
         if (this.#disposed) {
-          return;
+          throw new Error("Durable Object storage was disposed before write completed.");
         }
       }
       this.#alarmGeneration += 1;
@@ -2081,6 +2087,10 @@ class DurableObjectRecord {
     this.#stateHooks.dispose();
   }
 
+  drainStateStore(): Promise<void> {
+    return this.#storageHooks.drainStateStore();
+  }
+
   async #runAlarmInternal(requireDue: boolean): Promise<boolean> {
     const entry = await this.enterInstance<{
       readonly token: symbol;
@@ -2477,6 +2487,7 @@ export class NodeDurableObjectNamespace<
     for (const record of records) {
       record.dispose();
     }
+    await Promise.allSettled(records.map((record) => record.drainStateStore()));
     await state.stateStore?.clearNamespace(state.name);
     state.waitUntilTracker.reset();
   }
@@ -2490,6 +2501,7 @@ export class NodeDurableObjectNamespace<
     for (const record of records) {
       record.dispose();
     }
+    await Promise.allSettled(records.map((record) => record.drainStateStore()));
     state.waitUntilTracker.reset();
   }
 

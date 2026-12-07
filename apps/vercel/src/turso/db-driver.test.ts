@@ -42,9 +42,11 @@ describe("isReadOnlySqliteStatement", () => {
       ),
     ).toBe(true);
     expect(isReadOnlySqliteStatement("SELECT 'UPDATE users SET admin = 1' AS txt")).toBe(true);
-    expect(isReadOnlySqliteStatement("PRAGMA table_info(messages)")).toBe(true);
 
-    // Mutating queries must return false so they run under the atomic Turso lease fence.
+    // Mutating queries and all PRAGMAs must return false so they run under the atomic Turso lease fence.
+    expect(isReadOnlySqliteStatement("PRAGMA table_info(messages)")).toBe(false);
+    expect(isReadOnlySqliteStatement("PRAGMA user_version(123)")).toBe(false);
+    expect(isReadOnlySqliteStatement("PRAGMA optimize")).toBe(false);
     expect(
       isReadOnlySqliteStatement(
         "UPDATE blobs SET content_type = ? WHERE id = ? RETURNING *",

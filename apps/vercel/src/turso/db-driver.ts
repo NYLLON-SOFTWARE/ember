@@ -4,7 +4,6 @@ import type { LeaseManager } from "./lease.ts";
 
 const READ_ONLY_LEADING_RE = /^(?:SELECT|EXPLAIN|VALUES)\b/i;
 const WITH_LEADING_RE = /^WITH\b/i;
-const PRAGMA_LEADING_RE = /^PRAGMA\b/i;
 const WRITE_VERB_RE = /^(?:INSERT|UPDATE|DELETE|REPLACE|CREATE|DROP|ALTER|VACUUM|REINDEX|ATTACH|DETACH|BEGIN|COMMIT|ROLLBACK|SAVEPOINT|RELEASE)\b/i;
 
 /**
@@ -159,9 +158,9 @@ function scanTopLevelTokens(sql: string): string[] | null {
 
 /**
  * Returns `true` strictly for single-statement read-only SQLite queries (`SELECT`,
- * `EXPLAIN`, `VALUES`, `WITH ... SELECT`, or query-only `PRAGMA`). Mutating queries —
- * including `INSERT/UPDATE/DELETE ... RETURNING` and `WITH ... UPDATE` — return `false`
- * so they execute under the atomic Turso lease fence.
+ * `EXPLAIN`, `VALUES`, or `WITH ... SELECT`). Mutating queries — including
+ * `INSERT/UPDATE/DELETE ... RETURNING`, `WITH ... UPDATE`, and all `PRAGMA` statements —
+ * return `false` so they execute under the atomic Turso lease fence.
  */
 export function isReadOnlySqliteStatement(rawSql: string): boolean {
   const trimmed = stripLeadingComments(rawSql);
@@ -176,10 +175,6 @@ export function isReadOnlySqliteStatement(rawSql: string): boolean {
   if (WITH_LEADING_RE.test(trimmed)) {
     // In SQLite, CTE bodies cannot mutate; only the main top-level statement after the CTEs can.
     return !tokens.some((t) => WRITE_VERB_RE.test(t));
-  }
-  if (PRAGMA_LEADING_RE.test(trimmed)) {
-    // `PRAGMA name = value` mutates settings; bare `PRAGMA name` or `PRAGMA table_info(x)` reads.
-    return !tokens.includes("=");
   }
   return false;
 }

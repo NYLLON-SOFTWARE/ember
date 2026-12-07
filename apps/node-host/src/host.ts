@@ -787,6 +787,11 @@ export async function createNodeHost(options: NodeHostOptions = {}): Promise<Nod
       if (disposed) {
         throw new Error("Cannot reset a disposed NodeHost.");
       }
+      if (activeOwnedDbHandle === undefined && typeof activeDbDriver.reset !== "function") {
+        throw new Error(
+          "Cannot reset NodeHost: caller-owned dbDriver does not implement reset().",
+        );
+      }
       while (activeReset !== null) {
         await activeReset.catch(() => {});
         if (disposed) {
