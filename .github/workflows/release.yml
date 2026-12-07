@@ -22,7 +22,7 @@ concurrency:
 jobs:
   release:
     # Releases come from Ember's own repository, not from the copies Deploy to Cloudflare makes of it.
-    if: (github.repository == 'NYLLON-SOFTWARE/ember' || github.repository == 'NYLLON-SOFTWARE/ember-cloudflare') && github.ref == 'refs/heads/main'
+    if: github.repository == 'NYLLON-SOFTWARE/ember' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
       # Pinned to a commit, not a tag, because this job can write to the repository. It's the commit v5 pointed at.

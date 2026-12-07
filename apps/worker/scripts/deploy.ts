@@ -266,10 +266,16 @@ function githubRepository(): string | null {
   return /^(?:https:\/\/(?:[^@/]*@)?github\.com\/|git@github\.com:)([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/i.exec(origin.stdout.trim())?.[1] ?? null;
 }
 
+/** Ember's canonical and pre-rename repository URLs (lowercase), so existing clones aren't treated as self-hosted copies. */
+const EMBER_REPOSITORIES = new Set([
+  EMBER.toLowerCase(),
+  "https://github.com/nyllon-software/ember-cloudflare",
+]);
+
 /** The repository of the copy of Ember the checkout is, on GitHub, or null where it's on GitHub as nothing but Ember's own. */
 function copyRepository(): string | null {
   const repository = githubRepository();
-  return repository && `https://github.com/${repository}`.toLowerCase() !== EMBER.toLowerCase() ? repository : null;
+  return repository && !EMBER_REPOSITORIES.has(`https://github.com/${repository}`.toLowerCase()) ? repository : null;
 }
 
 /** Whether the checkout has the Update Ember workflow. */

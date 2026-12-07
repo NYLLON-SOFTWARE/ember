@@ -13,7 +13,7 @@ permissions:
 # Cloudflare makes of it skip them, so they don't spend their owners' Actions minutes.
 jobs:
   check:
-    if: (github.repository == 'NYLLON-SOFTWARE/ember' || github.repository == 'NYLLON-SOFTWARE/ember-cloudflare')
+    if: github.repository == 'NYLLON-SOFTWARE/ember'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -59,7 +59,7 @@ jobs:
       - run: pnpm --filter @ember/web test
 
   e2e:
-    if: (github.repository == 'NYLLON-SOFTWARE/ember' || github.repository == 'NYLLON-SOFTWARE/ember-cloudflare')
+    if: github.repository == 'NYLLON-SOFTWARE/ember'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -81,7 +81,7 @@ jobs:
   # The same browser tests in Safari's engine, which every browser on an iPhone or iPad shows pages
   # with, as Ember's apps will: the first run, the feature suite and two iPhones (e2e/projects/webkit.ts).
   e2e-webkit:
-    if: (github.repository == 'NYLLON-SOFTWARE/ember' || github.repository == 'NYLLON-SOFTWARE/ember-cloudflare')
+    if: github.repository == 'NYLLON-SOFTWARE/ember'
     runs-on: ubuntu-latest
     env:
       E2E_BROWSER: webkit
