@@ -144,7 +144,7 @@ describe("Add and edit a bot", () => {
   it("says what comes in, the addresses each room gives the bot once it's added, and what goes out, the webhook URL, which is optional", () => {
     showNewBot();
     expect(incoming()).toHaveTextContent(
-      "Apps post in a room as the bot at two addresses the room gives it, one for text or a file and one that takes a Slack incoming webhook's payload." +
+      "Apps post in a room as the bot at the addresses the room gives it: curl commands for posting a message or a file, and a URL that takes a Slack incoming webhook's payload." +
         "Each room's addresses appear once you save the bot, which puts it in its rooms.",
     );
     expect(within(incoming()).queryAllByRole("textbox")).toEqual([]);
@@ -283,9 +283,9 @@ describe("Add and edit a bot", () => {
     const commandsFor = ({ id, name }: { id: string; name: string }) => {
       const room = within(incoming()).getByRole("group", { name });
       const url = `http://localhost:3000/rooms/${id}/${BOT.key}`;
-      expect(within(room).getByRole("textbox", { name: "curl command for posting messages" })).toHaveValue(`curl -d 'Hello!' ${url}/messages`);
-      expect(within(room).getByRole("textbox", { name: "curl command for posting attachments" })).toHaveValue(`curl -F "attachment=@/path/to/file" ${url}/messages`);
-      expect(within(room).getByRole("textbox", { name: "Slack-compatible webhook URL" })).toHaveValue(`${url}/slack`);
+      expect(within(room).getByRole("textbox", { name: "Post a message" })).toHaveValue(`curl -d 'Hello!' ${url}/messages`);
+      expect(within(room).getByRole("textbox", { name: "Post a file" })).toHaveValue(`curl -F "attachment=@/path/to/file" ${url}/messages`);
+      expect(within(room).getByRole("textbox", { name: "Slack-compatible webhook" })).toHaveValue(`${url}/slack`);
       return room;
     };
     commandsFor(BOT.rooms[0]!);
@@ -308,7 +308,7 @@ describe("Add and edit a bot", () => {
   it("doesn't save the form for Enter in a command, which is there to be copied", async () => {
     const { user } = showSettings();
     await loaded();
-    await user.click(within(incoming()).getByRole("textbox", { name: "curl command for posting messages" }));
+    await user.click(within(incoming()).getByRole("textbox", { name: "Post a message" }));
     await user.keyboard("{Enter}");
     expect(sent()).toEqual([]);
     expect(location.pathname).toBe(`/account/bots/${BOT.id}/edit`);

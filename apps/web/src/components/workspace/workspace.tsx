@@ -923,7 +923,7 @@ export function Workspace({ me, workspaceName, onAccountChanged, onSignOut, onDe
       case "custom-styles":
         return rarePage(({ CustomStylesPage }) => <CustomStylesPage me={me} askForAccount={askForAccount} onFailed={failed} />);
       case "bots":
-        return rarePage(({ BotsPage }) => <BotsPage onFailed={failed} />);
+        return rarePage(({ BotsPage }) => <BotsPage rooms={rooms} onFailed={failed} />);
       case "new-bot":
         return rarePage(({ NewBotPage }) => <NewBotPage me={me} rooms={rooms} onFailed={failed} />);
       case "bot-settings":
