@@ -2794,7 +2794,7 @@ describe("WebSocket hibernation, auto-response, FIFO delivery & eviction", () =>
     const cameraHold = createDeferred<void>();
     const log: string[] = [];
 
-    class HuddleLikeDO extends DurableObject<unknown> {
+    class HangLikeDO extends DurableObject<unknown> {
       override async webSocketMessage(_ws: NodeWebSocketLike, message: string | ArrayBuffer): Promise<void> {
         const text = String(message);
         log.push(`enter:${text}`);
@@ -2810,8 +2810,8 @@ describe("WebSocket hibernation, auto-response, FIFO delivery & eviction", () =>
       }
     }
 
-    const ns = createTrackedNamespace({ name: "HUDDLE_NS", ctor: HuddleLikeDO, getEnv: () => ({}) });
-    const stub = ns.getByName("huddle");
+    const ns = createTrackedNamespace({ name: "HANG_NS", ctor: HangLikeDO, getEnv: () => ({}) });
+    const stub = ns.getByName("hang");
     const pair = new WebSocketPair();
     pair[0].accept();
     await runInDurableObject(stub, (_i, s) => s.acceptWebSocket(pair[1]));

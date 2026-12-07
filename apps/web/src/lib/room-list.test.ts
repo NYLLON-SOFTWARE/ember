@@ -1,4 +1,4 @@
-import type { Favorites, LiveHuddle, Room, Sidebar, SidebarRoom } from "@ember/protocol";
+import type { Favorites, LiveHang, Room, Sidebar, SidebarRoom } from "@ember/protocol";
 import { describe, expect, it } from "vitest";
 import {
   apart,
@@ -523,67 +523,67 @@ describe("Mute a room", () => {
   });
 });
 
-describe("Huddles in your rooms", () => {
-  /** A huddle with the people `userIds` names in it, started at noon. */
-  const huddle = (...userIds: string[]): LiveHuddle => ({ startedAt: NOON, userIds });
-  const list: Sidebar = { ...sidebar([room("r1", "Design"), room("r2", "general")]), huddles: { r1: huddle("ada") } };
+describe("Hangs in your rooms", () => {
+  /** A hang with the people `userIds` names in it, started at noon. */
+  const hang = (...userIds: string[]): LiveHang => ({ startedAt: NOON, userIds });
+  const list: Sidebar = { ...sidebar([room("r1", "Design"), room("r2", "general")]), huddles: { r1: hang("ada") } };
   const loaded = roomListReducer(NO_ROOM_LIST, { type: "loaded", list });
 
-  it("keeps who's in each room's huddle as the workspace socket says, until it says the huddle is over", () => {
-    const joined = roomListReducer(loaded, { type: "huddle", roomId: "r1", huddle: huddle("ada", "grace") });
-    expect(joined.list!.huddles).toEqual({ r1: huddle("ada", "grace") });
-    const another = roomListReducer(joined, { type: "huddle", roomId: "r2", huddle: huddle("linus") });
-    expect(another.list!.huddles).toEqual({ r1: huddle("ada", "grace"), r2: huddle("linus") });
-    expect(roomListReducer(another, { type: "huddle", roomId: "r1", huddle: null }).list!.huddles).toEqual({ r2: huddle("linus") });
+  it("keeps who's in each room's hang as the workspace socket says, until it says the hang is over", () => {
+    const joined = roomListReducer(loaded, { type: "hang", roomId: "r1", hang: hang("ada", "grace") });
+    expect(joined.list!.huddles).toEqual({ r1: hang("ada", "grace") });
+    const another = roomListReducer(joined, { type: "hang", roomId: "r2", hang: hang("linus") });
+    expect(another.list!.huddles).toEqual({ r1: hang("ada", "grace"), r2: hang("linus") });
+    expect(roomListReducer(another, { type: "hang", roomId: "r1", hang: null }).list!.huddles).toEqual({ r2: hang("linus") });
     expect(another.list!.rooms).toBe(loaded.list!.rooms);
   });
 
-  it("takes whether a room allows huddles from the room as it's saved, which says so only while it doesn't", () => {
+  it("takes whether a room allows hangs from the room as it's saved, which says so only while it doesn't", () => {
     const off = roomListReducer(loaded, { type: "saved", room: { id: "r1", kind: "open", name: "Design", icon: null, huddles: false } });
     expect(off.list!.rooms).toEqual([{ ...room("r1", "Design"), huddles: false }, room("r2", "general")]);
-    // Its huddle is the room's to end, so the list keeps it until it hears that it's over.
-    expect(off.list!.huddles).toEqual({ r1: huddle("ada") });
+    // Its hang is the room's to end, so the list keeps it until it hears that it's over.
+    expect(off.list!.huddles).toEqual({ r1: hang("ada") });
     const on = roomListReducer(off, { type: "saved", room: { id: "r1", kind: "open", name: "Design", icon: null } });
     expect(on.list!.rooms).toEqual([room("r1", "Design"), room("r2", "general")]);
   });
 
-  it("forgets the huddle of a room that's gone", () => {
+  it("forgets the hang of a room that's gone", () => {
     expect(roomListReducer(loaded, { type: "gone", roomId: "r1" }).list!.huddles).toEqual({});
-    expect(roomListReducer(loaded, { type: "gone", roomId: "r2" }).list!.huddles).toEqual({ r1: huddle("ada") });
+    expect(roomListReducer(loaded, { type: "gone", roomId: "r2" }).list!.huddles).toEqual({ r1: hang("ada") });
   });
 
-  it("keeps what it heard of a huddle while a list was on its way over what the list says", () => {
+  it("keeps what it heard of a hang while a list was on its way over what the list says", () => {
     const asked = roomListReducer(loaded, { type: "asked" });
-    const over = roomListReducer(asked, { type: "huddle", roomId: "r1", huddle: null });
+    const over = roomListReducer(asked, { type: "hang", roomId: "r1", hang: null });
     expect(roomListReducer(over, { type: "loaded", list }).list!.huddles).toEqual({});
-    const started = roomListReducer(asked, { type: "huddle", roomId: "r2", huddle: huddle("grace") });
-    expect(roomListReducer(started, { type: "loaded", list }).list!.huddles).toEqual({ r1: huddle("ada"), r2: huddle("grace") });
+    const started = roomListReducer(asked, { type: "hang", roomId: "r2", hang: hang("grace") });
+    expect(roomListReducer(started, { type: "loaded", list }).list!.huddles).toEqual({ r1: hang("ada"), r2: hang("grace") });
   });
 });
 
-describe("Huddle sounds, which each person turns on or off for themselves", () => {
+describe("Hang sounds, which each person turns on or off for themselves", () => {
   const EVERY_SOUND = { music: true, chimes: true, ring: true };
   const NO_MUSIC = { ...EVERY_SOUND, music: false };
   const list = sidebar([room("r1", "general")]);
   const loaded = roomListReducer(NO_ROOM_LIST, { type: "loaded", list });
 
-  it("keeps which of a huddle's sounds its person hears, and says nothing of them once they hear them all, as the server's list doesn't", () => {
-    const quieter = roomListReducer(loaded, { type: "huddle sounds", sounds: NO_MUSIC });
+  it("keeps which of a hang's sounds its person hears, and says nothing of them once they hear them all, as the server's list doesn't", () => {
+    const quieter = roomListReducer(loaded, { type: "hang sounds", sounds: NO_MUSIC });
     expect(quieter.list!.huddleSounds).toEqual(NO_MUSIC);
     expect(quieter.list!.rooms).toBe(loaded.list!.rooms);
-    const ringless = roomListReducer(quieter, { type: "huddle sounds", sounds: { ...NO_MUSIC, ring: false } });
+    const ringless = roomListReducer(quieter, { type: "hang sounds", sounds: { ...NO_MUSIC, ring: false } });
     expect(ringless.list!.huddleSounds).toEqual({ music: false, chimes: true, ring: false });
 
-    const all = roomListReducer(ringless, { type: "huddle sounds", sounds: EVERY_SOUND });
+    const all = roomListReducer(ringless, { type: "hang sounds", sounds: EVERY_SOUND });
     expect(all.list).not.toHaveProperty("huddleSounds");
     expect(all.list).toEqual(list);
   });
 
   it("keeps the sounds a switch saved while a list was on its way over the ones the list has, a sound turned back on too", () => {
     const asked = roomListReducer(loaded, { type: "asked" });
-    const off = roomListReducer(asked, { type: "huddle sounds", sounds: NO_MUSIC });
+    const off = roomListReducer(asked, { type: "hang sounds", sounds: NO_MUSIC });
     expect(roomListReducer(off, { type: "loaded", list }).list!.huddleSounds).toEqual(NO_MUSIC);
-    const on = roomListReducer(asked, { type: "huddle sounds", sounds: EVERY_SOUND });
+    const on = roomListReducer(asked, { type: "hang sounds", sounds: EVERY_SOUND });
     expect(roomListReducer(on, { type: "loaded", list: { ...list, huddleSounds: NO_MUSIC } }).list).not.toHaveProperty("huddleSounds");
   });
 

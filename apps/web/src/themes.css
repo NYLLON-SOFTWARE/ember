@@ -632,12 +632,12 @@
   :root[data-theme] [data-page-grid][data-with-navigation] [data-page="main"] {
     border-bottom-left-radius: 0;
   }
-  /* A thread over the room, and a huddle opened over the page. */
-  :root[data-theme] [data-page-grid] :is([data-thread], [data-page="huddle"]) {
+  /* A thread over the room, and a hang opened over the page. */
+  :root[data-theme] [data-page-grid] :is([data-thread], [data-page="hang"]) {
     margin: 0 var(--theme-inset) var(--theme-inset) 0;
     border-radius: var(--theme-radius);
   }
-  :root[data-theme] [data-page-grid][data-with-navigation] [data-page="huddle"] {
+  :root[data-theme] [data-page-grid][data-with-navigation] [data-page="hang"] {
     border-radius: 0 var(--theme-radius) var(--theme-radius) 0;
   }
 
@@ -661,7 +661,7 @@
   :root[data-theme] [data-page-grid]::before {
     top: var(--theme-inset);
   }
-  :root[data-theme] [data-page-grid] :is([data-page="header"], [data-page="main"]:only-child, [data-thread], [data-page="huddle"]) {
+  :root[data-theme] [data-page-grid] :is([data-page="header"], [data-page="main"]:only-child, [data-thread], [data-page="hang"]) {
     margin-top: var(--theme-inset);
   }
 }
@@ -671,7 +671,7 @@
  * are. Below Tailwind's utilities, so those go on scrolling.
  */
 @layer components {
-  :root[data-theme] [data-page-grid] :is([data-page="main"], [data-thread], [data-page="huddle"], [data-thread-body]) {
+  :root[data-theme] [data-page-grid] :is([data-page="main"], [data-thread], [data-page="hang"], [data-thread-body]) {
     overflow: clip;
   }
 }

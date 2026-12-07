@@ -4,7 +4,7 @@
 
 <p align="center">
   A real-time chat app that runs entirely on Cloudflare.<br>
-  Rooms, threads, DMs, huddles, files, search, AI agents, bots and push notifications, deployed in one click.
+  Rooms, threads, DMs, hangs, files, search, AI agents, bots and push notifications, deployed in one click.
 </p>
 
 <p align="center">
@@ -46,7 +46,7 @@ themselves or turn off in a room. Link a room with #: anyone who isn't in a priv
 and "private room" in place of its name. Quote a message, react with any emoji or a few words of your
 own, and edit or delete what you wrote. You see who's here and who's typing, as it happens. Rest the
 pointer on someone's name or picture, or tap it on a phone, for a Slack-inspired card that says who
-they are and links their website, with buttons to message them or start a huddle.
+they are and links their website, with buttons to message them or start a hang.
 
 ![Ember's Launch room under its top bar: the sidebar in sections, a deploy bot's card, reactions, and a thread open beside the room](docs/screenshots/hero.png)
 
@@ -70,7 +70,7 @@ Ctrl+/, lists the keyboard shortcuts.
 
 A Slack-inspired composer puts its formatting over what you write and its buttons under it: bold,
 lists, quotes, and code blocks with syntax highlighting, emoji, mentions, and 13 / commands, from
-/huddle to /snippet. Drafts wait for you to come back to them, a message can be scheduled for later,
+/hang to /snippet. Drafts wait for you to come back to them, a message can be scheduled for later,
 and an audio or video clip of up to five minutes records right where you type. A link gets its
 preview a moment after you send it, a code block has a button that copies it, a text file reads as a
 snippet in its message, and a message can run to 40,000 characters. Light, dark, or whatever your
@@ -86,16 +86,16 @@ away. Files go to an R2 bucket in your Cloudflare account, which charges nothing
 
 ![A PDF, two quotes, and a video in Ember's card player, in the Design room](docs/screenshots/files.png)
 
-### Huddles
+### Hangs
 
 Call a room or a DM by voice, camera and shared screen, in a Slack-inspired layout, for up to 50
-people, over Cloudflare's [Realtime SFU](https://developers.cloudflare.com/realtime/sfu/). A huddle in
+people, over Cloudflare's [Realtime SFU](https://developers.cloudflare.com/realtime/sfu/). A hang in
 a DM rings the others in it, **Invite people** rings whoever else you pick, and whoever doesn't have
 Ember in view gets the invitation as a push notification. Video is HD unless an administrator picks
 Standard or Full HD, and steps down on a slow connection. Raise a hand, show a sticker, or react with
-emoji. Each huddle has a message in its room, whose thread the huddle shows beside the people in it,
-and **Huddles**, in the sidebar, lists the ones going on and the recent ones. Administrators turn
-huddles on with a Realtime SFU app's keys, and can turn them off in a room.
+emoji. Each hang has a message in its room, whose thread the hang shows beside the people in it,
+and **Hangs**, in the sidebar, lists the ones going on and the recent ones. Administrators turn
+hangs on with a Realtime SFU app's keys, and can turn them off in a room.
 
 ### Bots that already speak Slack
 
@@ -204,7 +204,7 @@ it's yours. Slack's plans are as [slack.com/pricing](https://slack.com/pricing) 
 | **Mentions, quotes, reactions and edits** | ✅ @channel, @here and @everyone as well, #rooms, and react with any emoji or a few words | ✅ plus custom emoji |
 | **Rich text, code blocks and link previews** | ✅ | ✅ |
 | **Drafts, scheduled messages, / commands, and audio and video clips** | ✅ | ✅ |
-| **Huddles, by voice, camera and shared screen** | ✅ for up to 50 people | ✅ (Free: two people, for up to 30 minutes) |
+| **Hangs (Slack's huddles), by voice, camera and shared screen** | ✅ for up to 50 people | ✅ (Free: two people, for up to 30 minutes) |
 | **Files** | ✅ up to 250 MB each | ✅ up to 1 GB each |
 | **Search** | ✅ every message in your rooms and DMs, with filters for rooms, people, links, files and threads | ✅ (Free: the last 90 days) |
 | **Unread, Activity, sidebar sections, muted rooms, per-room notifications** | ✅ | ✅ |
@@ -244,7 +244,7 @@ Ember is free. Cloudflare runs it, at its own prices:
 | **Files** | 10 GB in [R2](https://developers.cloudflare.com/r2/pricing/) free, then $0.015 per GB a month, with nothing to pay for downloads. |
 | **Email, if you want it** | Free with [Resend](https://resend.com), up to 3,000 emails a month and 100 a day, or 3,000 a month included with Workers Paid through Cloudflare Email Service. |
 | **@ember and agents, if you turn them on** | Claude, GPT or Grok at their makers' prices, from $0.10 for a million tokens read, paid with [AI Gateway's credits](https://developers.cloudflare.com/ai-gateway/features/unified-billing/), or Workers AI's models, free for 10,000 [Neurons](https://developers.cloudflare.com/workers-ai/platform/pricing/) a day. |
-| **Huddles, if you turn them on** | Free for the first 1,000 GB a month that Cloudflare's [Realtime SFU](https://developers.cloudflare.com/realtime/sfu/pricing/) sends, which carries about 2,000 hours of five people talking, or 70 with their cameras on in HD, then $0.05 per GB. |
+| **Hangs, if you turn them on** | Free for the first 1,000 GB a month that Cloudflare's [Realtime SFU](https://developers.cloudflare.com/realtime/sfu/pricing/) sends, which carries about 2,000 hours of five people talking, or 70 with their cameras on in HD, then $0.05 per GB. |
 | **Your own domain, if you want one** | Whatever your registrar charges. |
 
 The free plan's allowances are daily: once a day's are used up, Ember can't save anything new until
@@ -297,7 +297,7 @@ as a pull request that deploys it once you merge it, while Ember's admin setting
 button that opens the workflow on GitHub to run it sooner. A copy can take the next release's betas
 too, only when it asks for them, as [Betas](docs/self-hosting.md#betas) says. The
 [self-hosting guide](docs/self-hosting.md) covers updating, deploying from your own machine, a custom
-domain, email, push notifications, Memberful, single sign-on, AI, apps, huddles and more.
+domain, email, push notifications, Memberful, single sign-on, AI, apps, hangs and more.
 
 ### Try it on your computer
 
@@ -327,7 +327,7 @@ pnpm seed       # in a second terminal: the made-up Fernwood team sets Ember up 
 
 - [Self-hosting guide](docs/self-hosting.md): deploying, updates and betas, what it costs, custom
   domains, who can join, single sign-on, email, push notifications, files, Ember AI, agents, apps,
-  outside AI, huddles and security.
+  outside AI, hangs and security.
 - [Slack-compatible webhooks](docs/slack-webhooks.md): what bots can post, and how it looks.
 - [The models file](docs/models.md): the models every copy of Ember offers, and how to change them.
 - [Releases](https://github.com/NYLLON-SOFTWARE/ember-cloudflare/releases): what each version of Ember

@@ -1,5 +1,5 @@
 import { JOIN_LINE_ROOM_SIZE, type Account, type Bootstrap } from "@ember/protocol";
-import { APP_SECRET_UNKNOWN } from "@ember/protocol/huddles";
+import { APP_SECRET_UNKNOWN } from "@ember/protocol/hangs";
 import type { Page } from "@playwright/test";
 import { expect, test } from "../../fixtures";
 import { ADMINISTRATOR, createSession, drawnPicture, SAME_ORIGIN, shownPicture, variantType } from "../../fixtures";
@@ -12,10 +12,10 @@ import { startFakeSfu } from "../workspace-settings/fake-sfu";
 // server has a setup token, as a deployed Worker has, so the page takes the setup link that carries it,
 // which `wrangler dev` on localhost without one wouldn't ask for.
 //
-// Setup asks whether to turn huddles on before it opens Ember. The main test server has no SFU of the
-// tests' to ask, so there the answer is Not now. The second asks the Realtime SFU the huddles spec fakes,
-// so there setup turns huddles on, and the test turns them off again once it has seen them on, which
-// leaves the workspace as the other suites expect a new one: huddles off.
+// Setup asks whether to turn hangs on before it opens Ember. The main test server has no SFU of the
+// tests' to ask, so there the answer is Not now. The second asks the Realtime SFU the hangs spec fakes,
+// so there setup turns hangs on, and the test turns them off again once it has seen them on, which
+// leaves the workspace as the other suites expect a new one: hangs off.
 //
 // A new workspace has Ember's theme. The other suites measure the layout and colors Ember has without
 // one, so once the test has seen it, it gives the workspace Basic, as an administrator can in Custom
@@ -29,12 +29,12 @@ import { startFakeSfu } from "../workspace-settings/fake-sfu";
 // a name too, as their tests do, so no open room there is ever that small. The join lines' spec on the
 // second server turns them on again while it looks at them.
 
-/** Answers setup's question by setting huddles up: the two steps, with the app's keys the faked SFU knows, and on to Ember. */
-async function setUpHuddles(page: Page) {
+/** Answers setup's question by setting hangs up: the two steps, with the app's keys the faked SFU knows, and on to Ember. */
+async function setUpHangs(page: Page) {
   const sfu = await startFakeSfu();
   try {
-    await page.getByRole("button", { name: "Set up huddles" }).click();
-    await expect(page.getByRole("heading", { level: 1, name: "Set up huddles" })).toBeFocused();
+    await page.getByRole("button", { name: "Set up hangs" }).click();
+    await expect(page.getByRole("heading", { level: 1, name: "Set up hangs" })).toBeFocused();
     // The dashboard opens at the account Ember is deployed to.
     await expect(page.getByRole("link", { name: "Open Cloudflare's dashboard" })).toHaveAttribute("href", `https://dash.cloudflare.com/${AI_GATEWAY_ACCOUNT.accountId}/realtime/sfu`);
     const [appId, appSecret] = [page.getByRole("textbox", { name: "App ID" }), page.getByRole("textbox", { name: "App Secret" })];
@@ -51,7 +51,7 @@ async function setUpHuddles(page: Page) {
 
     await appSecret.fill(SFU_APP.appSecret);
     await save.click();
-    await expect(page.getByRole("heading", { level: 1, name: "Huddles are on" })).toBeFocused();
+    await expect(page.getByRole("heading", { level: 1, name: "Hangs are on" })).toBeFocused();
     expect(sfu.asked.at(-1)).toEqual({ method: "POST", path: `/v1/apps/${SFU_APP.appId}/sessions/new`, authorization: `Bearer ${SFU_APP.appSecret}` });
     await expect(page).toHaveURL(/\/first_run$/);
     await page.getByRole("button", { name: "Open Ember" }).click();
@@ -119,25 +119,25 @@ test.describe("Set up the workspace", () => {
     const length = await page.evaluate(() => history.length);
     await page.getByRole("button", { name: "Continue" }).click();
 
-    // The workspace is made, and before it opens, setup asks about huddles, still at its own address.
+    // The workspace is made, and before it opens, setup asks about hangs, still at its own address.
     await expect(page.getByRole("heading", { level: 1, name: "Would you like to enable audio and video chat?" })).toBeFocused();
     await expect(page).toHaveURL(/\/first_run$/);
     await expect(page).toHaveTitle("Set up Ember");
-    const withHuddles = test.info().project.name === SETTINGS_FIRST_RUN;
-    if (withHuddles) await setUpHuddles(page);
+    const withHangs = test.info().project.name === SETTINGS_FIRST_RUN;
+    if (withHangs) await setUpHangs(page);
     else await page.getByRole("button", { name: "Not now" }).click();
 
     await expect(page.getByRole("heading", { level: 1 })).toHaveText("general");
     await expect(page).toHaveURL(/\/rooms\/[^/]+$/);
     await expect(page.getByRole("link", { name: "Your profile" })).toHaveAttribute("title", ADMINISTRATOR.name);
-    // general's header has the huddle button only where setup turned huddles on.
-    const startHuddle = page.getByRole("button", { name: "Start huddle", exact: true });
-    if (withHuddles) {
-      await expect(startHuddle).toBeVisible();
+    // general's header has the hang button only where setup turned hangs on.
+    const startHang = page.getByRole("button", { name: "Start hang", exact: true });
+    if (withHangs) {
+      await expect(startHang).toBeVisible();
       const forgotten = await page.request.delete("/api/account/huddles", { headers: SAME_ORIGIN });
       expect(forgotten.status(), await forgotten.text()).toBe(200);
     }
-    await expect(startHuddle).toHaveCount(0);
+    await expect(startHang).toHaveCount(0);
     const html = page.locator("html");
     await expect(html).toHaveAttribute("data-theme", "ember");
     const basic = await page.request.patch("/api/account", { headers: SAME_ORIGIN, data: { theme: "basic" } });
@@ -147,7 +147,7 @@ test.describe("Set up the workspace", () => {
     const quiet = await page.request.patch("/api/account", { headers: SAME_ORIGIN, data: { settings: { joinMessages: false } } });
     expect(quiet.status(), await quiet.text()).toBe(200);
     expect(((await quiet.json()) as { account: Account }).account.joinMessages).toBe(false);
-    if (!withHuddles) for (let signedIn = 0; signedIn < JOIN_LINE_ROOM_SIZE; signedIn++) await createSession(request, "Test Person");
+    if (!withHangs) for (let signedIn = 0; signedIn < JOIN_LINE_ROOM_SIZE; signedIn++) await createSession(request, "Test Person");
     // Their avatar is the variant their browser made of the photo, within 512×512.
     expect(await shownPicture(page.getByRole("link", { name: "Your profile" }).locator("img"))).toEqual({ type: await variantType(page), width: 341, height: 512 });
     // Setup made the rooms general and random, and nothing else.

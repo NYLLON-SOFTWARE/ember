@@ -24,14 +24,14 @@ const roomMention = (mentioned: SharedRoom) =>
 
 describe("/ commands", () => {
   it("lists Slack's commands Ember can do, by name, each with what it takes and does", () => {
-    expect(SLASH_COMMANDS.map(({ name }) => name)).toEqual(["darkmode", "dm", "huddle", "invite", "leave", "msg", "mute", "remove", "rename", "search", "shortcuts", "shrug", "snippet"]);
+    expect(SLASH_COMMANDS.map(({ name }) => name)).toEqual(["darkmode", "dm", "hang", "invite", "leave", "msg", "mute", "remove", "rename", "search", "shortcuts", "shrug", "snippet"]);
     expect(commandNamed("invite")).toEqual({ name: "invite", usage: "[@someone] [#room]", description: "Add someone to a room" });
   });
 
-  it("lists those about who's in a room only in a private room, /huddle only with huddles, and /rename but in a DM", () => {
-    const names = (room: Room, huddles: boolean) => commandsIn(room, huddles).map(({ name }) => name);
+  it("lists those about who's in a room only in a private room, /hang only with hangs, and /rename but in a DM", () => {
+    const names = (room: Room, hangs: boolean) => commandsIn(room, hangs).map(({ name }) => name);
     expect(names(design, true)).toEqual(SLASH_COMMANDS.map(({ name }) => name));
-    expect(names(general, true)).toEqual(["darkmode", "dm", "huddle", "msg", "mute", "rename", "search", "shortcuts", "shrug", "snippet"]);
+    expect(names(general, true)).toEqual(["darkmode", "dm", "hang", "msg", "mute", "rename", "search", "shortcuts", "shrug", "snippet"]);
     expect(names({ id: "d1", kind: "direct", members: [ada], activeAt: "2026-11-17T12:00:00.000Z" }, false)).toEqual([
       "darkmode",
       "dm",

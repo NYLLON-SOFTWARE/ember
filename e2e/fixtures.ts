@@ -1,5 +1,5 @@
 import { test as base, expect, type APIRequestContext, type APIResponse, type Browser, type BrowserContext, type Download, type Locator, type Page, type Route, type WebSocketRoute } from "@playwright/test";
-import { roomSocketQuery, type Account, type Bootstrap, type ClientFrame, type Invitation, type LiveHuddle, type Message, type ServerFrame, type Sidebar, type User, type WorkspaceServerFrame, type WorkspaceSettings } from "@ember/protocol";
+import { roomSocketQuery, type Account, type Bootstrap, type ClientFrame, type Invitation, type LiveHang, type Message, type ServerFrame, type Sidebar, type User, type WorkspaceServerFrame, type WorkspaceSettings } from "@ember/protocol";
 import { bodyFromPlainText } from "@ember/richtext";
 
 // Helpers every browser suite can share. They drive the real Worker and ChatRoom Durable Object
@@ -278,13 +278,13 @@ export async function keepOtherRoomsOut(target: Page | BrowserContext, roomIds: 
 /**
  * Makes `room` the only room in this page's sidebar, with nobody suggested for DMs, so the test starts
  * in an empty room of its own instead of among every other test's open rooms and oldest people. Given a `joinCode`, it's the room with the
- * welcome card too, inviting people with that code, and given a `huddle`, that's going on in it.
+ * welcome card too, inviting people with that code, and given a `hang`, that's going on in it.
  */
-export async function isolateRoom(page: Page, room: TestRoom, { joinCode, huddle }: { joinCode?: string; huddle?: LiveHuddle } = {}): Promise<void> {
+export async function isolateRoom(page: Page, room: TestRoom, { joinCode, hang }: { joinCode?: string; hang?: LiveHang } = {}): Promise<void> {
   const invitation = joinCode === undefined ? null : { roomId: room.id, joinCode };
-  const huddles = huddle ? { [room.id]: huddle } : {};
+  const hangs = hang ? { [room.id]: hang } : {};
   await page.route("**/api/sidebar", (route) =>
-    route.fulfill({ json: { rooms: [{ ...room, kind: "open", icon: null, unread: false, involvement: "mentions" }], favorites: { rooms: [], version: 0 }, sharedOrder: [], invitation, huddles, blocks: { userIds: [], version: 0 } } satisfies Sidebar }),
+    route.fulfill({ json: { rooms: [{ ...room, kind: "open", icon: null, unread: false, involvement: "mentions" }], favorites: { rooms: [], version: 0 }, sharedOrder: [], invitation, huddles: hangs, blocks: { userIds: [], version: 0 } } satisfies Sidebar }),
   );
   await keepOtherRoomsOut(page, [room.id]);
 }
@@ -429,10 +429,10 @@ export async function shownPicture(image: Locator): Promise<{ type: string | nul
 }
 
 /**
- * Whether an opened huddle's tiles, the items of `list`, keep clear of one another, with each one's
+ * Whether an opened hang's tiles, the items of `list`, keep clear of one another, with each one's
  * avatar inside it and clear of the name under it, which only a browser's own layout says.
  */
-export function huddleTilesKeepClear(list: Locator): Promise<boolean> {
+export function hangTilesKeepClear(list: Locator): Promise<boolean> {
   return list.evaluate((list) => {
     const apart = (a: DOMRect, b: DOMRect) => a.right <= b.left + 0.5 || b.right <= a.left + 0.5 || a.bottom <= b.top + 0.5 || b.bottom <= a.top + 0.5;
     const tiles = [...list.children].map((tile) => ({ box: tile.getBoundingClientRect(), avatar: tile.querySelector("img")?.getBoundingClientRect(), name: tile.querySelector(":scope > span")!.getBoundingClientRect() }));

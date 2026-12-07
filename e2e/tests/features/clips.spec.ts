@@ -211,7 +211,7 @@ test.describe("Clips", () => {
     // Gone, rather than fading out, when it opens again, taller, from where it was.
     await expect(ada.page.getByRole("menu")).toHaveCount(0);
 
-    // As narrow as a huddle's thread, the row keeps to one line without them.
+    // As narrow as a hang's thread, the row keeps to one line without them.
     await ada.page.locator("form.composer").evaluate((form) => (form.style.inlineSize = "280px"));
     await expect(underText(ada, "Record video clip")).toBeHidden();
     await expect(underText(ada, "Record audio clip")).toBeHidden();

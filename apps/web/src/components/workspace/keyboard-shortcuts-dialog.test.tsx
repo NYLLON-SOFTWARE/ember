@@ -35,12 +35,12 @@ describe("Keyboard shortcuts dialog", () => {
     on("MacIntel");
     render(<Shortcuts />);
     const dialog = screen.getByRole("dialog", { name: "Keyboard shortcuts" });
-    expect(within(dialog).getAllByRole("region").map((group) => group.getAttribute("aria-label"))).toEqual(["Navigate", "Huddles", "Write a message", "Format text", "Edit a message"]);
+    expect(within(dialog).getAllByRole("region").map((group) => group.getAttribute("aria-label"))).toEqual(["Navigate", "Hangs", "Write a message", "Format text", "Edit a message"]);
     expect(keysOf("Go back")).toEqual(["⌘", "["]);
     expect(keysOf("Go forward")).toEqual(["⌘", "]"]);
     expect(keysOf("Search")).toEqual(["⌘", "F"]);
     expect(keysOf("Move a starred room up or down")).toEqual(["⌥", "↑ ↓"]);
-    expect(keysOf("Start, join or leave a huddle")).toEqual(["⌘", "⌥", "⇧", "H"]);
+    expect(keysOf("Start, join or leave a hang")).toEqual(["⌘", "⌥", "⇧", "H"]);
     expect(keysOf("Edit your last message, with nothing written")).toEqual(["↑"]);
     expect(keysOf("Send, on a touch screen too")).toEqual(["⌘", "Enter"]);
     expect(keysOf("Strikethrough")).toEqual(["⌘", "⇧", "X"]);
