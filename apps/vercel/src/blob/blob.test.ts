@@ -15,6 +15,7 @@ import { applyVercelMigrations } from "../turso/migrations.ts";
 import { VercelBlobDirectUploadPlanner } from "./direct-uploads.ts";
 import {
   VercelBlobFileStore,
+  createSdkBlobBackend,
   type BlobHeadInfo,
   type VercelBlobBackend,
 } from "./file-store.ts";
@@ -253,6 +254,10 @@ async function startMockPrivateBlobServer(): Promise<{
       blobs.set(pathname, { bytes: merged, contentType, uploadedAt: new Date(), etag });
       multiparts.delete(opts.uploadId);
       return { url: urlFor(pathname), pathname, contentType };
+    },
+
+    async abortMultipartUpload(_pathname, opts) {
+      multiparts.delete(opts.uploadId);
     },
 
     async presignPut({ pathname, validUntil, maximumSizeInBytes }) {
@@ -736,14 +741,24 @@ describe("VercelBlobFileStore & VercelBlobDirectUploadPlanner", () => {
     expect(await mock.backend.head("previews/tomb1")).not.toBeNull();
     expect(await fileStore1.head("previews/tomb1")).toBeNull();
 
-    // Deleting the file + preview purges the Blob bytes AND preserves the tombstone!
+    // Deleting the file + preview purges the Blob bytes AND tombstones BOTH preview AND file!
     await fileStore1.delete(["files/tomb1", "previews/tomb1"]);
+    expect(await mock.backend.head("files/tomb1")).toBeNull();
     expect(await mock.backend.head("previews/tomb1")).toBeNull();
+    expect(await fileStore1.head("files/tomb1")).toBeNull();
     expect(await fileStore1.head("previews/tomb1")).toBeNull();
-    // Even if an attacker uploads to the presigned preview URL AGAIN after delete(), it stays blocked!
+    // Even if an attacker uploads to the presigned file OR preview URL AGAIN after delete(), both stay blocked!
+    expect((await fetch(planned!.direct!.target!.url, { method: "PUT", body: new Uint8Array(10) })).status).toBe(200);
     expect((await fetch(planned!.direct!.preview!.url, { method: "PUT", body: TINY_PNG })).status).toBe(200);
+    expect(await mock.backend.head("files/tomb1")).not.toBeNull();
+    expect(await fileStore1.head("files/tomb1")).toBeNull();
+    expect(await fileStore1.get("files/tomb1")).toBeNull();
     expect(await fileStore1.head("previews/tomb1")).toBeNull();
     expect(await fileStore1.get("previews/tomb1")).toBeNull();
+    // Tombstones remain invisible to list().
+    const listedAfterDelete = await fileStore1.list();
+    expect(listedAfterDelete.objects.map((o) => o.key)).not.toContain("files/tomb1");
+    expect(listedAfterDelete.objects.map((o) => o.key)).not.toContain("previews/tomb1");
 
     // 2. Resuming a multipart upload on a fresh VercelBlobFileStore (simulating Daemon restart)
     //    preserves verified contentType and filename.
@@ -763,7 +778,30 @@ describe("VercelBlobFileStore & VercelBlobDirectUploadPlanner", () => {
     expect(fetched?.httpMetadata?.contentType).toBe("image/png");
     expect(fetched?.customMetadata?.filename).toBe("diagram.png");
 
-    // 3. Deposed/stale Daemon MUST fail with StaleLeaseError BEFORE mutating external Blob storage.
+    // 2b. Aborting a multipart upload cancels backend upload AND durably prevents completion
+    //     from both the original handle and a resumed handle after restart.
+    const abortedMpu = await fileStore1.createMultipartUpload("files/aborted-mpu", {
+      httpMetadata: { contentType: "text/plain" },
+      customMetadata: { filename: "cancel.txt" },
+    });
+    const abortedPart = await abortedMpu.uploadPart(1, "partial-data");
+    await abortedMpu.abort();
+    await expect(abortedMpu.uploadPart(2, "late-part")).rejects.toThrow(/aborted/i);
+    await expect(abortedMpu.complete([abortedPart])).rejects.toThrow(/aborted/i);
+    const resumedAfterAbort = fileStoreRestarted.resumeMultipartUpload(
+      "files/aborted-mpu",
+      abortedMpu.uploadId,
+    );
+    await expect(resumedAfterAbort.uploadPart(2, "late-part")).rejects.toThrow(/aborted/i);
+    await expect(resumedAfterAbort.complete([abortedPart])).rejects.toThrow(/aborted/i);
+    expect(await mock.backend.head("files/aborted-mpu")).toBeNull();
+    expect(await fileStore1.head("files/aborted-mpu")).toBeNull();
+    // Abort tombstone stays hidden from list().
+    const listedAfterAbort = await fileStore1.list();
+    expect(listedAfterAbort.objects.some((o) => o.key.includes("__mpu_aborted__"))).toBe(false);
+
+    // 3. Deposed/stale Daemon MUST fail with StaleLeaseError BEFORE mutating external Blob storage,
+    //    even if lease loss happens while reading a streaming put() body or planning a direct upload.
     await fileStore1.put("files/protected", "keep-me", {
       httpMetadata: { contentType: "text/plain" },
       customMetadata: { filename: "keep.txt" },
@@ -773,8 +811,27 @@ describe("VercelBlobFileStore & VercelBlobDirectUploadPlanner", () => {
       customMetadata: { filename: "stale.txt" },
     });
 
-    // Force lease takeover by a new Daemon (generation 2).
+    // Simulate a slow streaming put() whose lease is stolen BEFORE the stream finishes.
+    let finishSlowStream!: () => void;
+    const slowStream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode("chunk-1"));
+        finishSlowStream = () => {
+          controller.enqueue(new TextEncoder().encode("chunk-2"));
+          controller.close();
+        };
+      },
+    });
+    const slowPut = fileStore1.put("files/slow-put-after-takeover", slowStream, {
+      httpMetadata: { contentType: "text/plain" },
+    });
+
+    // Force lease takeover by a new Daemon (generation 2) while slowStream is still open.
     await acquireLease(client, "daemon-2", 60_000, { force: true });
+    finishSlowStream();
+    await expect(slowPut).rejects.toBeInstanceOf(StaleLeaseError);
+    expect(await mock.backend.head("files/slow-put-after-takeover")).toBeNull();
+    expect(leaseManager.signal.aborted).toBe(true);
 
     await expect(fileStore1.delete("files/protected")).rejects.toBeInstanceOf(StaleLeaseError);
     // Underlying Blob object AND metadata row must still exist untouched!
@@ -790,5 +847,71 @@ describe("VercelBlobFileStore & VercelBlobDirectUploadPlanner", () => {
     );
     await expect(mpuBeforeLoss.uploadPart(1, "part")).rejects.toBeInstanceOf(StaleLeaseError);
     await expect(mpuBeforeLoss.complete([])).rejects.toBeInstanceOf(StaleLeaseError);
+    await expect(
+      planner.plan({
+        key: "rogue-plan",
+        objectKey: "files/rogue-plan",
+        previewKey: "previews/rogue-plan",
+        filename: "rogue.txt",
+        contentType: "text/plain",
+        byteSize: 16,
+      }),
+    ).rejects.toBeInstanceOf(StaleLeaseError);
+  });
+
+  it("authenticates private blob openStream() with Vercel OIDC credentials when BLOB_READ_WRITE_TOKEN is absent", async () => {
+    const prevToken = process.env.BLOB_READ_WRITE_TOKEN;
+    const prevStoreId = process.env.BLOB_STORE_ID;
+    const prevOidc = process.env.VERCEL_OIDC_TOKEN;
+
+    let capturedAuth: string | null = null;
+    let capturedRange: string | null = null;
+    let capturedUrl: string | null = null;
+
+    delete process.env.BLOB_READ_WRITE_TOKEN;
+    process.env.BLOB_STORE_ID = "store_test123456";
+    const jwtHeader = Buffer.from(JSON.stringify({ alg: "RS256", typ: "JWT" })).toString("base64url");
+    const jwtPayload = Buffer.from(
+      JSON.stringify({ exp: Math.floor(Date.now() / 1000) + 3600, sub: "test-oidc" }),
+    ).toString("base64url");
+    const fakeOidcJwt = `${jwtHeader}.${jwtPayload}.signature`;
+    process.env.VERCEL_OIDC_TOKEN = fakeOidcJwt;
+
+    const fakeFetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      capturedUrl = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      const hdrs = new Headers(init?.headers);
+      capturedAuth = hdrs.get("authorization");
+      capturedRange = hdrs.get("range");
+      return new Response("hello-oidc", {
+        status: 206,
+        headers: {
+          "content-type": "text/plain",
+          "content-length": "10",
+          "content-range": "bytes 0-9/10",
+        },
+      });
+    }) as typeof fetch;
+
+    try {
+      const sdk = createSdkBlobBackend({ fetchImpl: fakeFetch });
+      const stream = await sdk.openStream(
+        "https://store_test123456.private.blob.vercel-storage.com/files/sample.txt",
+        "bytes=0-9",
+      );
+      const text = await new Response(stream).text();
+      expect(text).toBe("hello-oidc");
+      expect(capturedUrl).toBe(
+        "https://store_test123456.private.blob.vercel-storage.com/files/sample.txt",
+      );
+      expect(capturedAuth).toBe(`Bearer ${fakeOidcJwt}`);
+      expect(capturedRange).toBe("bytes=0-9");
+    } finally {
+      if (prevToken === undefined) delete process.env.BLOB_READ_WRITE_TOKEN;
+      else process.env.BLOB_READ_WRITE_TOKEN = prevToken;
+      if (prevStoreId === undefined) delete process.env.BLOB_STORE_ID;
+      else process.env.BLOB_STORE_ID = prevStoreId;
+      if (prevOidc === undefined) delete process.env.VERCEL_OIDC_TOKEN;
+      else process.env.VERCEL_OIDC_TOKEN = prevOidc;
+    }
   });
 });

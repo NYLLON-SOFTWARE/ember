@@ -53,6 +53,9 @@ export class VercelBlobDirectUploadPlanner implements DirectUploadPlanner {
       return null;
     }
 
+    // Verify single-writer lease ownership before minting new presigned upload grants.
+    await this.#fileStore.assertWritable();
+
     const validUntil = this.#now() + this.#presignTtlMs;
     const [targetSigned, previewSigned] = await Promise.all([
       this.#fileStore.backend.presignPut({

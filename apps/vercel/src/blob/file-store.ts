@@ -5,6 +5,7 @@ import {
   completeMultipartUpload,
   createMultipartUpload,
   del,
+  get,
   head,
   issueSignedToken,
   list,
@@ -22,7 +23,7 @@ import type {
   StoredObject,
   StoredObjectBody,
 } from "@ember/node-host";
-import type { LeaseManager } from "../turso/lease.ts";
+import { StaleLeaseError, type LeaseManager } from "../turso/lease.ts";
 import { BLOB_META_TABLE } from "../turso/migrations.ts";
 import {
   createLazyBlobStream,
@@ -34,6 +35,15 @@ const DEFAULT_BLOB_API_URL = "https://vercel.com/api/blob";
 const DEFAULT_BLOB_STORE_WILDCARD = "https://*.blob.vercel-storage.com";
 const BINARY_CONTENT_TYPE = "application/octet-stream";
 const DELETE_CHUNK_SIZE = 50;
+const ABORTED_MPU_PREFIX = "__mpu_aborted__/";
+
+function isPresignableKey(key: string): boolean {
+  return key.startsWith("files/") || key.startsWith("previews/");
+}
+
+function abortedMultipartMetaKey(sdkUploadId: string): string {
+  return `${ABORTED_MPU_PREFIX}${sdkUploadId}`;
+}
 
 export interface BlobHeadInfo {
   readonly url: string;
@@ -60,29 +70,43 @@ export interface VercelBlobBackend {
   put(
     pathname: string,
     body: Uint8Array,
-    options: { contentType?: string; allowOverwrite: boolean },
+    options: { contentType?: string; allowOverwrite: boolean; abortSignal?: AbortSignal },
   ): Promise<BlobPutResult>;
-  head(urlOrPathname: string): Promise<BlobHeadInfo | null>;
-  openStream(url: string, rangeHeader?: string): Promise<ReadableStream<Uint8Array>>;
-  del(urlsOrPathnames: readonly string[]): Promise<void>;
+  head(urlOrPathname: string, options?: { abortSignal?: AbortSignal }): Promise<BlobHeadInfo | null>;
+  openStream(
+    url: string,
+    rangeHeader?: string,
+    abortSignal?: AbortSignal,
+  ): Promise<ReadableStream<Uint8Array>>;
+  del(urlsOrPathnames: readonly string[], options?: { abortSignal?: AbortSignal }): Promise<void>;
   list(options?: {
     prefix?: string;
     cursor?: string;
   }): Promise<{ blobs: readonly { pathname: string; url: string }[]; cursor?: string; hasMore: boolean }>;
   createMultipartUpload(
     pathname: string,
-    options: { contentType?: string; allowOverwrite: boolean },
+    options: { contentType?: string; allowOverwrite: boolean; abortSignal?: AbortSignal },
   ): Promise<{ uploadId: string; key: string }>;
   uploadPart(
     pathname: string,
     body: Uint8Array,
-    options: { uploadId: string; key: string; partNumber: number; contentType?: string },
+    options: {
+      uploadId: string;
+      key: string;
+      partNumber: number;
+      contentType?: string;
+      abortSignal?: AbortSignal;
+    },
   ): Promise<FileMultipartPart>;
   completeMultipartUpload(
     pathname: string,
     parts: readonly FileMultipartPart[],
-    options: { uploadId: string; key: string; contentType?: string },
+    options: { uploadId: string; key: string; contentType?: string; abortSignal?: AbortSignal },
   ): Promise<BlobPutResult>;
+  abortMultipartUpload?(
+    pathname: string,
+    options: { uploadId: string; key: string; abortSignal?: AbortSignal },
+  ): Promise<void>;
   presignPut(options: {
     pathname: string;
     validUntil: number;
@@ -92,6 +116,8 @@ export interface VercelBlobBackend {
 
 export interface SdkBlobBackendOptions {
   readonly token?: string;
+  readonly oidcToken?: string;
+  readonly storeId?: string;
   readonly apiUrl?: string;
   readonly fetchImpl?: typeof fetch;
 }
@@ -129,11 +155,17 @@ function isBlobNotFoundError(error: unknown): boolean {
 
 /** Creates the production Private Vercel Blob backend backed by `@vercel/blob`. */
 export function createSdkBlobBackend(options: SdkBlobBackendOptions = {}): VercelBlobBackend {
-  const token = options.token ?? process.env.BLOB_READ_WRITE_TOKEN?.trim();
-  const fetchFn = options.fetchImpl ?? globalThis.fetch;
+  const token = options.token?.trim() || process.env.BLOB_READ_WRITE_TOKEN?.trim() || undefined;
+  const oidcToken = options.oidcToken?.trim() || undefined;
+  const storeId = options.storeId?.trim() || undefined;
+  const customFetch = options.fetchImpl;
   const connectOrigins = resolveBlobConnectOrigins(options.apiUrl);
 
-  const authOpts = token ? { token } : {};
+  const authOpts = {
+    ...(token ? { token } : {}),
+    ...(oidcToken ? { oidcToken } : {}),
+    ...(storeId ? { storeId } : {}),
+  };
 
   return {
     connectOrigins,
@@ -144,6 +176,7 @@ export function createSdkBlobBackend(options: SdkBlobBackendOptions = {}): Verce
         addRandomSuffix: false,
         allowOverwrite: opts.allowOverwrite,
         ...(opts.contentType ? { contentType: opts.contentType } : {}),
+        ...(opts.abortSignal ? { abortSignal: opts.abortSignal } : {}),
         ...authOpts,
       });
       return {
@@ -153,9 +186,12 @@ export function createSdkBlobBackend(options: SdkBlobBackendOptions = {}): Verce
       };
     },
 
-    async head(urlOrPathname) {
+    async head(urlOrPathname, opts) {
       try {
-        const info = await head(urlOrPathname, authOpts);
+        const info = await head(urlOrPathname, {
+          ...(opts?.abortSignal ? { abortSignal: opts.abortSignal } : {}),
+          ...authOpts,
+        });
         return {
           url: info.url,
           pathname: info.pathname,
@@ -170,21 +206,43 @@ export function createSdkBlobBackend(options: SdkBlobBackendOptions = {}): Verce
       }
     },
 
-    async openStream(url, rangeHeader) {
-      const headers = new Headers();
-      if (token) headers.set("Authorization", `Bearer ${token}`);
-      if (rangeHeader) headers.set("Range", rangeHeader);
-      const response = await fetchFn(url, { headers });
-      if (!response.ok || response.body === null) {
-        await response.body?.cancel().catch(() => {});
-        throw new Error(`Private blob fetch failed (${response.status})`);
+    async openStream(url, rangeHeader, abortSignal) {
+      if (customFetch) {
+        const headers = new Headers();
+        const bearer = token ?? oidcToken ?? process.env.VERCEL_OIDC_TOKEN?.trim();
+        if (bearer) headers.set("Authorization", `Bearer ${bearer}`);
+        if (rangeHeader) headers.set("Range", rangeHeader);
+        const response = await customFetch(url, {
+          headers,
+          ...(abortSignal ? { signal: abortSignal } : {}),
+        });
+        if (!response.ok || response.body === null) {
+          await response.body?.cancel().catch(() => {});
+          throw new Error(`Private blob fetch failed (${response.status})`);
+        }
+        return response.body;
       }
-      return response.body;
+
+      // Use `@vercel/blob`'s authenticated `get()` path so both static `BLOB_READ_WRITE_TOKEN`
+      // and `BLOB_STORE_ID` + Vercel OIDC credentials resolve identically to every other SDK call.
+      const result = await get(url, {
+        access: "private",
+        ...(rangeHeader ? { headers: { Range: rangeHeader } } : {}),
+        ...(abortSignal ? { abortSignal } : {}),
+        ...authOpts,
+      });
+      if (result === null || result.statusCode !== 200 || result.stream === null) {
+        throw new Error("Private blob fetch failed (404)");
+      }
+      return result.stream;
     },
 
-    async del(urlsOrPathnames) {
+    async del(urlsOrPathnames, opts) {
       if (urlsOrPathnames.length === 0) return;
-      await del([...urlsOrPathnames], authOpts);
+      await del([...urlsOrPathnames], {
+        ...(opts?.abortSignal ? { abortSignal: opts.abortSignal } : {}),
+        ...authOpts,
+      });
     },
 
     async list(opts) {
@@ -206,6 +264,7 @@ export function createSdkBlobBackend(options: SdkBlobBackendOptions = {}): Verce
         addRandomSuffix: false,
         allowOverwrite: opts.allowOverwrite,
         ...(opts.contentType ? { contentType: opts.contentType } : {}),
+        ...(opts.abortSignal ? { abortSignal: opts.abortSignal } : {}),
         ...authOpts,
       });
       return { uploadId: created.uploadId, key: created.key };
@@ -218,6 +277,7 @@ export function createSdkBlobBackend(options: SdkBlobBackendOptions = {}): Verce
         key: opts.key,
         partNumber: opts.partNumber,
         ...(opts.contentType ? { contentType: opts.contentType } : {}),
+        ...(opts.abortSignal ? { abortSignal: opts.abortSignal } : {}),
         ...authOpts,
       });
       return { partNumber: uploaded.partNumber, etag: uploaded.etag };
@@ -233,6 +293,7 @@ export function createSdkBlobBackend(options: SdkBlobBackendOptions = {}): Verce
         uploadId: opts.uploadId,
         key: opts.key,
         ...(opts.contentType ? { contentType: opts.contentType } : {}),
+        ...(opts.abortSignal ? { abortSignal: opts.abortSignal } : {}),
         ...authOpts,
       });
       return {
@@ -413,6 +474,7 @@ export class VercelBlobFileStore implements FileStore {
     string,
     { contentType: string; filename: string; partSizes: Map<number, number> }
   >();
+  readonly #abortedUploads = new Set<string>();
 
   constructor(options: VercelBlobFileStoreOptions) {
     this.#backend = options.backend;
@@ -423,6 +485,11 @@ export class VercelBlobFileStore implements FileStore {
 
   get backend(): VercelBlobBackend {
     return this.#backend;
+  }
+
+  /** Verifies single-writer lease ownership against SQLite before external Blob side effects. */
+  async assertWritable(): Promise<void> {
+    await this.#leaseManager.assertLeaseHeld(this.#client);
   }
 
   async head(key: string): Promise<StoredObject | null> {
@@ -483,7 +550,9 @@ export class VercelBlobFileStore implements FileStore {
     options?: FilePutOptions,
   ): Promise<StoredObject | null> {
     const conditionalCreate = isIfNoneMatchStar(options?.onlyIf);
-    // Verify single-writer lease ownership before mutating external Private Blob storage.
+    // Buffer caller stream BEFORE verifying lease ownership so slow stream reads cannot
+    // outlive the lease check right before mutating Private Vercel Blob.
+    const bytes = await toUint8Array(value);
     await this.#leaseManager.assertLeaseHeld(this.#client);
 
     if (conditionalCreate) {
@@ -493,7 +562,6 @@ export class VercelBlobFileStore implements FileStore {
       }
     }
 
-    const bytes = await toUint8Array(value);
     const contentType = options?.httpMetadata?.contentType ?? BINARY_CONTENT_TYPE;
     const filename = options?.customMetadata?.filename ?? "";
 
@@ -502,8 +570,12 @@ export class VercelBlobFileStore implements FileStore {
       uploaded = await this.#backend.put(key, bytes, {
         contentType,
         allowOverwrite: !conditionalCreate,
+        abortSignal: this.#leaseManager.signal,
       });
     } catch (error) {
+      if (this.#leaseManager.signal.aborted) {
+        throw new StaleLeaseError("Lease lost during blob put");
+      }
       if (conditionalCreate && isBlobAlreadyExistsError(error)) {
         return null;
       }
@@ -530,14 +602,14 @@ export class VercelBlobFileStore implements FileStore {
 
     const uniqueKeys = [...new Set(listKeys)];
     const deleteTargets = new Set<string>();
-    const nonPreviewKeys: string[] = [];
-    const previewKeys: string[] = [];
+    const nonPresignableKeys: string[] = [];
+    const tombstoneKeys: string[] = [];
 
     for (const k of uniqueKeys) {
-      if (k.startsWith("previews/")) {
-        previewKeys.push(k);
+      if (isPresignableKey(k)) {
+        tombstoneKeys.push(k);
       } else {
-        nonPreviewKeys.push(k);
+        nonPresignableKeys.push(k);
       }
     }
 
@@ -573,11 +645,11 @@ export class VercelBlobFileStore implements FileStore {
 
     // Commit metadata updates under the atomic single-writer lease fence BEFORE deleting from
     // Private Vercel Blob so a deposed/stale Daemon throws StaleLeaseError and deletes 0 blobs.
-    // Crucially: preserve `locked = 1` rows and tombstone deleted `previews/*` keys so late
-    // uploads to un-expired presigned preview URLs can never become readable via head() fallback.
+    // Tombstone BOTH `files/*` and `previews/*` keys (`locked = 1`) so late uploads via
+    // un-expired presigned PUT URLs can never become readable again through the head() fallback.
     const stmts: InStatement[] = [];
-    for (let i = 0; i < nonPreviewKeys.length; i += DELETE_CHUNK_SIZE) {
-      const chunk = nonPreviewKeys.slice(i, i + DELETE_CHUNK_SIZE);
+    for (let i = 0; i < nonPresignableKeys.length; i += DELETE_CHUNK_SIZE) {
+      const chunk = nonPresignableKeys.slice(i, i + DELETE_CHUNK_SIZE);
       const placeholders = chunk.map(() => "?").join(", ");
       stmts.push({
         sql: `DELETE FROM ${BLOB_META_TABLE} WHERE locked = 0 AND key IN (${placeholders})`,
@@ -585,7 +657,7 @@ export class VercelBlobFileStore implements FileStore {
       });
     }
     const now = this.#now();
-    for (const previewKey of previewKeys) {
+    for (const keyToBlock of tombstoneKeys) {
       stmts.push({
         sql: `INSERT INTO ${BLOB_META_TABLE} (key, url, content_type, filename, size, uploaded_at, locked)
               VALUES (?1, '', '', '', 0, ?2, 1)
@@ -596,7 +668,7 @@ export class VercelBlobFileStore implements FileStore {
                 size = 0,
                 uploaded_at = excluded.uploaded_at,
                 locked = 1`,
-        args: [previewKey, now],
+        args: [keyToBlock, now],
       });
     }
 
@@ -607,9 +679,17 @@ export class VercelBlobFileStore implements FileStore {
     }
 
     if (deleteTargets.size > 0) {
+      if (this.#leaseManager.signal.aborted) {
+        throw new StaleLeaseError("Lease lost before blob delete");
+      }
       try {
-        await this.#backend.del([...deleteTargets]);
+        await this.#backend.del([...deleteTargets], {
+          abortSignal: this.#leaseManager.signal,
+        });
       } catch (error) {
+        if (this.#leaseManager.signal.aborted) {
+          throw new StaleLeaseError("Lease lost during blob delete");
+        }
         if (!isBlobNotFoundError(error)) {
           throw error;
         }
@@ -625,10 +705,19 @@ export class VercelBlobFileStore implements FileStore {
 
     const contentType = options?.httpMetadata?.contentType ?? BINARY_CONTENT_TYPE;
     const filename = options?.customMetadata?.filename ?? "";
-    const created = await this.#backend.createMultipartUpload(key, {
-      contentType,
-      allowOverwrite: !isIfNoneMatchStar(options?.onlyIf),
-    });
+    let created: { uploadId: string; key: string };
+    try {
+      created = await this.#backend.createMultipartUpload(key, {
+        contentType,
+        allowOverwrite: !isIfNoneMatchStar(options?.onlyIf),
+        abortSignal: this.#leaseManager.signal,
+      });
+    } catch (error) {
+      if (this.#leaseManager.signal.aborted) {
+        throw new StaleLeaseError("Lease lost during multipart creation");
+      }
+      throw error;
+    }
     const compositeId = encodeMultipartId(created.key, created.uploadId, contentType, filename);
     this.#multipartMeta.set(compositeId, {
       contentType,
@@ -713,6 +802,24 @@ export class VercelBlobFileStore implements FileStore {
     );
   }
 
+  async #isMultipartAborted(sdkUploadId: string): Promise<boolean> {
+    if (this.#abortedUploads.has(sdkUploadId)) {
+      return true;
+    }
+    const row = await this.#readMeta(abortedMultipartMetaKey(sdkUploadId));
+    if (row !== null && row.locked !== 0) {
+      this.#abortedUploads.add(sdkUploadId);
+      return true;
+    }
+    return false;
+  }
+
+  async #assertMultipartNotAborted(sdkUploadId: string): Promise<void> {
+    if (await this.#isMultipartAborted(sdkUploadId)) {
+      throw new Error("Multipart upload has been aborted.");
+    }
+  }
+
   #buildMultipartHandle(
     key: string,
     compositeId: string,
@@ -726,30 +833,56 @@ export class VercelBlobFileStore implements FileStore {
       key,
       uploadId: compositeId,
       async uploadPart(partNumber, value) {
-        await self.#leaseManager.assertLeaseHeld(self.#client);
         const bytes = await toUint8Array(value);
+        await self.#assertMultipartNotAborted(sdkUploadId);
+        await self.#leaseManager.assertLeaseHeld(self.#client);
         const tracked = self.#multipartMeta.get(compositeId);
         const contentType = tracked?.contentType ?? fallbackContentType;
-        const result = await self.#backend.uploadPart(key, bytes, {
-          uploadId: sdkUploadId,
-          key: blobKey,
-          partNumber,
-          ...(contentType ? { contentType } : {}),
-        });
+        let result: FileMultipartPart;
+        try {
+          result = await self.#backend.uploadPart(key, bytes, {
+            uploadId: sdkUploadId,
+            key: blobKey,
+            partNumber,
+            ...(contentType ? { contentType } : {}),
+            abortSignal: self.#leaseManager.signal,
+          });
+        } catch (error) {
+          if (self.#leaseManager.signal.aborted) {
+            throw new StaleLeaseError("Lease lost during multipart part upload");
+          }
+          throw error;
+        }
         tracked?.partSizes.set(partNumber, bytes.byteLength);
         return result;
       },
       async complete(uploadedParts) {
+        await self.#assertMultipartNotAborted(sdkUploadId);
         await self.#leaseManager.assertLeaseHeld(self.#client);
         const tracked = self.#multipartMeta.get(compositeId);
         const contentType = tracked?.contentType ?? fallbackContentType;
         const filename = tracked?.filename ?? fallbackFilename;
-        const completed = await self.#backend.completeMultipartUpload(key, uploadedParts, {
-          uploadId: sdkUploadId,
-          key: blobKey,
-          contentType,
-        });
+        let completed: BlobPutResult;
+        try {
+          completed = await self.#backend.completeMultipartUpload(key, uploadedParts, {
+            uploadId: sdkUploadId,
+            key: blobKey,
+            contentType,
+            abortSignal: self.#leaseManager.signal,
+          });
+        } catch (error) {
+          if (self.#leaseManager.signal.aborted) {
+            throw new StaleLeaseError("Lease lost during multipart completion");
+          }
+          throw error;
+        }
         self.#multipartMeta.delete(compositeId);
+
+        // If `abort()` raced with completion, purge the newly published object and reject.
+        if (await self.#isMultipartAborted(sdkUploadId)) {
+          await self.#backend.del([completed.url]).catch(() => {});
+          throw new Error("Multipart upload has been aborted.");
+        }
 
         let size: number;
         let uploadedAtMs: number;
@@ -763,7 +896,9 @@ export class VercelBlobFileStore implements FileStore {
           );
           uploadedAtMs = self.#now();
         } else {
-          const info = await self.#backend.head(completed.url);
+          const info = await self.#backend.head(completed.url, {
+            abortSignal: self.#leaseManager.signal,
+          });
           size = info?.size ?? 0;
           uploadedAtMs = info?.uploadedAt.getTime() ?? self.#now();
         }
@@ -781,7 +916,35 @@ export class VercelBlobFileStore implements FileStore {
         return toStoredObject(key, size, uploadedAtMs, contentType, filename || undefined);
       },
       async abort() {
+        const now = self.#now();
+        // Record durable abort tombstone under the lease fence so neither this handle nor
+        // any resumed handle across Daemon restarts can later complete this upload.
+        await self.#leaseManager.executeFencedBatch(
+          [
+            {
+              sql: `INSERT INTO ${BLOB_META_TABLE} (key, url, content_type, filename, size, uploaded_at, locked)
+                    VALUES (?1, '', '', '', 0, ?2, 1)
+                    ON CONFLICT (key) DO UPDATE SET
+                      url = '',
+                      content_type = '',
+                      filename = '',
+                      size = 0,
+                      uploaded_at = excluded.uploaded_at,
+                      locked = 1`,
+              args: [abortedMultipartMetaKey(sdkUploadId), now],
+            },
+          ],
+          self.#client,
+        );
+        self.#abortedUploads.add(sdkUploadId);
         self.#multipartMeta.delete(compositeId);
+        if (self.#backend.abortMultipartUpload) {
+          await self.#backend.abortMultipartUpload(key, {
+            uploadId: sdkUploadId,
+            key: blobKey,
+            abortSignal: self.#leaseManager.signal,
+          });
+        }
       },
     };
   }
