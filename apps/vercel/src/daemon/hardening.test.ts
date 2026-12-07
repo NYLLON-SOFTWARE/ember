@@ -607,7 +607,18 @@ describe("EmberVercelDaemon & runtime hardening", () => {
     expect(serverWsRef).not.toBeNull();
     expect(daemon.activeSocketCount).toBe(1);
 
-    // Stall publishOut and flood 10 frames (each accounted >= 1024B against 2048B cap).
+    // 1. A single large opening-history frame (> maxWsOutboundBytes 2048) on an empty queue MUST send cleanly.
+    serverWsRef!.send("w".repeat(3_500));
+    await new Promise((r) => setTimeout(r, 25));
+    expect(daemon.activeSocketCount).toBe(1);
+    expect(
+      publishedFrames.some(
+        (m) => m.type === "ws.frame" && m.encoding === "utf8" && m.data.length === 3_500,
+      ),
+    ).toBe(true);
+    publishedFrames.length = 0;
+
+    // 2. Stall publishOut and flood 10 frames (each accounted >= 1024B against 2048B cap).
     blockFrames = true;
     for (let i = 0; i < 10; i += 1) {
       serverWsRef!.send(`msg-${i}`);

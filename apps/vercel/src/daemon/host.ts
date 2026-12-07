@@ -21,8 +21,8 @@ import { StaleLeaseError, type LeaseManager, type LeaseState } from "../turso/le
 
 const DEFAULT_DRAIN_TIMEOUT_MS = 20_000;
 const SERVER_CLOSE_SWEEP_MS = 5_000;
-/** Default per-socket outbound Redis publish queue cap on the Daemon (4 MiB). */
-export const DEFAULT_MAX_DAEMON_WS_OUTBOUND_BYTES = 4 * 1024 * 1024;
+/** Default per-socket outbound Redis publish queue cap on the Daemon (16 MiB), coordinated with EmberWsGateway. */
+export const DEFAULT_MAX_DAEMON_WS_OUTBOUND_BYTES = 16 * 1024 * 1024;
 /** Minimum per-frame memory accounting overhead so tiny frames cannot queue unbounded closures. */
 const MIN_WS_OUTBOUND_FRAME_OVERHEAD_BYTES = 1_024;
 const LOCAL_PING_PAYLOAD = '{"type":"ping"}';
@@ -947,7 +947,9 @@ export class EmberVercelDaemon {
           const payload = isString ? data : Buffer.from(data).toString("base64");
           const rawBytes = isString ? Buffer.byteLength(payload, "utf8") : payload.length;
           const accountedBytes = Math.max(rawBytes, MIN_WS_OUTBOUND_FRAME_OVERHEAD_BYTES);
-          if (entry.queuedSendBytes + accountedBytes > this.#maxWsOutboundBytes) {
+          // Only terminate on real backlog; a single valid frame (e.g. a large ChatRoom
+          // opening-history welcome) on an empty send queue must never be rejected.
+          if (entry.queuedSendBytes > 0 && entry.queuedSendBytes + accountedBytes > this.#maxWsOutboundBytes) {
             entry.serverClosed = true;
             entry.dropQueuedSends = true;
             if (entry.sweepTimer !== null) {

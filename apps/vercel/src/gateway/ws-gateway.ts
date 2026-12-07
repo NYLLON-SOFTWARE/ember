@@ -33,8 +33,8 @@ const DEFAULT_FAILOVER_STAGGER_MIN_MS = 250;
 const DEFAULT_FAILOVER_STAGGER_MAX_MS = 4_000;
 const DEFAULT_FAILOVER_STAGGER_LARGE_MAX_MS = 8_000;
 const LARGE_STAGGER_SOCKET_THRESHOLD = 25;
-/** Default per-socket outbound buffer cap (4 MiB) before disconnecting a stalled client. */
-export const DEFAULT_MAX_WS_BUFFERED_BYTES = 4 * 1024 * 1024;
+/** Default per-socket outbound buffer cap (16 MiB) coordinated with Daemon outbound queue for large ChatRoom opening-history frames. */
+export const DEFAULT_MAX_WS_BUFFERED_BYTES = 16 * 1024 * 1024;
 /** Default per-socket inbound client-to-Redis queue cap (4 MiB) before disconnecting a flooding client. */
 export const DEFAULT_MAX_WS_INBOUND_BUFFERED_BYTES = 4 * 1024 * 1024;
 /** Minimum per-frame memory accounting overhead so tiny frames cannot queue unbounded closures. */
@@ -951,7 +951,10 @@ export class EmberWsGateway {
     if (!ws || ws.readyState !== WsWebSocket.OPEN) return;
     const payload = encoding === "utf8" ? data : Buffer.from(data, "base64");
     const payloadBytes = typeof payload === "string" ? Buffer.byteLength(payload, "utf8") : payload.byteLength;
-    if (ws.bufferedAmount + payloadBytes > this.#maxBufferedBytes) {
+    // Only disconnect for backpressure when unsent bytes are already queued; a single
+    // valid server frame (e.g. a large ChatRoom opening-history welcome) on an idle socket
+    // must never be falsely rejected as a slow consumer.
+    if (ws.bufferedAmount > 0 && ws.bufferedAmount + payloadBytes > this.#maxBufferedBytes) {
       this.#disconnectSlowConsumer(entry);
       return;
     }
@@ -1091,7 +1094,9 @@ export class EmberWsGateway {
               ? Buffer.byteLength(msg.data, "utf8")
               : Math.ceil((msg.data.length * 3) / 4);
           const accountedBytes = Math.max(frameBytes, MIN_QUEUED_FRAME_OVERHEAD_BYTES);
-          if (entry.bufferedBytes + accountedBytes > this.#maxBufferedBytes) {
+          // Allow an initial large opening-history frame on an empty buffer; enforce the
+          // cap once additional frames pile up before upgrade completes.
+          if (entry.bufferedBytes > 0 && entry.bufferedBytes + accountedBytes > this.#maxBufferedBytes) {
             this.#disconnectSlowConsumer(entry);
             return;
           }

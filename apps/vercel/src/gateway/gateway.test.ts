@@ -884,19 +884,35 @@ describe("gateway/EmberWsGateway", () => {
                   leaseGen: 1,
                 });
               }, 30);
-            } else if (msg.url.includes("mode=slow")) {
+            } else if (msg.url.includes("mode=large-welcome")) {
               await relay.publishOut(msg.gatewayId, {
                 type: "ws.opened",
                 socketId: msg.socketId,
                 leaseGen: 2,
               });
-              // Exceed maxBufferedBytes (2048) deterministically on outbound delivery.
+              // Single large opening-history frame (> maxBufferedBytes 2048) on empty buffer MUST deliver.
               await relay.publishOut(msg.gatewayId, {
                 type: "ws.frame",
                 socketId: msg.socketId,
                 leaseGen: 2,
                 encoding: "utf8",
-                data: "z".repeat(3_000),
+                data: "w".repeat(3_500),
+              });
+            } else if (msg.url.includes("mode=slow")) {
+              // Multiple queued frames while opening exceed maxBufferedBytes (2048) and trigger slow_consumer.
+              void relay.publishOut(msg.gatewayId, {
+                type: "ws.frame",
+                socketId: msg.socketId,
+                leaseGen: 2,
+                encoding: "utf8",
+                data: "z".repeat(1_500),
+              });
+              void relay.publishOut(msg.gatewayId, {
+                type: "ws.frame",
+                socketId: msg.socketId,
+                leaseGen: 2,
+                encoding: "utf8",
+                data: "z".repeat(1_500),
               });
             } else {
               await relay.publishOut(msg.gatewayId, {
@@ -978,7 +994,19 @@ describe("gateway/EmberWsGateway", () => {
     });
     expect(staleStatus).toBe(503);
 
-    // 3d. Exceeding maxBufferedBytes disconnects the slow consumer and reports slow_consumer to Daemon.
+    // 3d. A single large opening-history frame (> maxBufferedBytes 2048) on an empty queue MUST deliver.
+    const largeWelcomeWs = new WebSocket(
+      `ws://127.0.0.1:${srv.port}/api/rooms/r1/socket?mode=large-welcome`,
+    );
+    const largeWelcomePayload = await new Promise<string>((resolve, reject) => {
+      largeWelcomeWs.on("message", (d) => resolve(d.toString("utf8")));
+      largeWelcomeWs.on("close", () => reject(new Error("Large welcome socket closed prematurely")));
+      largeWelcomeWs.on("error", reject);
+    });
+    expect(largeWelcomePayload.length).toBe(3_500);
+    largeWelcomeWs.close();
+
+    // 3e. Queued backlog exceeding maxBufferedBytes disconnects the slow consumer and reports slow_consumer to Daemon.
     await new Promise<void>((resolve) => {
       const ws = new WebSocket(`ws://127.0.0.1:${srv.port}/api/rooms/r1/socket?mode=slow`);
       ws.on("close", () => resolve());
