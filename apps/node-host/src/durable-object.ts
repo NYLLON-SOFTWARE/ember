@@ -1799,6 +1799,7 @@ interface NamespaceState {
   wrapExecution: NamespaceExecutionWrapper | undefined;
   disposed: boolean;
   resetInFlight: Promise<void> | null;
+  disposePromise: Promise<void> | null;
 }
 
 type ConstructionOutcome =
@@ -2432,6 +2433,7 @@ export class NodeDurableObjectNamespace<
       wrapExecution: undefined,
       disposed: false,
       resetInFlight: null,
+      disposePromise: null,
     });
   }
 
@@ -2530,20 +2532,26 @@ export class NodeDurableObjectNamespace<
     }
   }
 
-  async disposeAll(): Promise<void> {
+  disposeAll(): Promise<void> {
     const state = getNamespaceState(this);
+    if (state.disposePromise !== null) {
+      return state.disposePromise;
+    }
     state.disposed = true;
     state.waitUntilTracker.setSuppressErrors(true);
-    if (state.resetInFlight !== null) {
-      await state.resetInFlight.catch(() => {});
-    }
-    const records = [...state.records.values()];
-    state.records.clear();
-    for (const record of records) {
-      record.dispose();
-    }
-    await Promise.allSettled(records.map((record) => record.drainStateStore()));
-    state.waitUntilTracker.reset();
+    state.disposePromise = (async () => {
+      if (state.resetInFlight !== null) {
+        await state.resetInFlight.catch(() => {});
+      }
+      const records = [...state.records.values()];
+      state.records.clear();
+      for (const record of records) {
+        record.dispose();
+      }
+      await Promise.allSettled(records.map((record) => record.drainStateStore()));
+      state.waitUntilTracker.reset();
+    })();
+    return state.disposePromise;
   }
 
   async drainWaitUntil(options?: { timeoutMs?: number }): Promise<void> {

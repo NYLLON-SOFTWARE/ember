@@ -2189,8 +2189,40 @@ describe("createNodeHost", () => {
     expect(postResetKeys.stale).toBeUndefined();
     expect(postResetKeys.k).toBe("second");
 
+    // 5. Subsequent disposeAll() (including via host.dispose()) awaits the first disposeAll()'s
+    //    pending async putEntries drain rather than resolving early.
+    let releasePut!: () => void;
+    const putBlocked = new Promise<void>((resolve) => {
+      releasePut = resolve;
+    });
+    const origPutEntries = asyncStore.putEntries.bind(asyncStore);
+    asyncStore.putEntries = async (namespace, idHex, idName, entries) => {
+      if (idHex === existingStub.id.toString()) {
+        await putBlocked;
+      }
+      await origPutEntries(namespace, idHex, idName, entries);
+    };
+    const pendingWrite = hostResetDrain.runInDurableObject(
+      existingStub,
+      async (_instance, state) => {
+        await state.storage.put("last", "persisted");
+      },
+    );
+    const pendingWriteAssertion = expect(pendingWrite).rejects.toThrow(
+      /disposed before write completed/,
+    );
+    await sleep(5);
+    const firstDispose = hostResetDrain.env.CHAT_ROOM.disposeAll();
+    let secondDisposeSettled = false;
+    const secondDispose = hostResetDrain.dispose().then(() => {
+      secondDisposeSettled = true;
+    });
+    await sleep(15);
+    expect(secondDisposeSettled).toBe(false);
+    releasePut();
+    await Promise.all([pendingWriteAssertion, firstDispose, secondDispose]);
+    expect(secondDisposeSettled).toBe(true);
     activeHosts.delete(hostResetDrain);
-    await hostResetDrain.dispose();
   });
 
   it("drains per-host and Durable Object waitUntil tasks via host.drainWaitUntil()", async () => {
