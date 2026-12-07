@@ -10,7 +10,7 @@ import { createNodeHost, loadWorkerModule } from "@ember/node-host";
 import { afterEach, describe, expect, it } from "vitest";
 import { TursoDbDriver } from "../turso/db-driver.ts";
 import { TursoDoStateStore } from "../turso/do-state-store.ts";
-import { LeaseManager } from "../turso/lease.ts";
+import { LeaseManager, StaleLeaseError, acquireLease } from "../turso/lease.ts";
 import { applyVercelMigrations } from "../turso/migrations.ts";
 import { VercelBlobDirectUploadPlanner } from "./direct-uploads.ts";
 import {
@@ -18,7 +18,11 @@ import {
   type BlobHeadInfo,
   type VercelBlobBackend,
 } from "./file-store.ts";
-import { formatRangeHeader, getBlobStreamDescriptor } from "./stream-descriptor.ts";
+import {
+  createLazyBlobStream,
+  formatRangeHeader,
+  getBlobStreamDescriptor,
+} from "./stream-descriptor.ts";
 
 interface StoredEntry {
   bytes: Uint8Array;
@@ -633,5 +637,158 @@ describe("VercelBlobFileStore & VercelBlobDirectUploadPlanner", () => {
         byteSize: 0,
       }),
     ).toBeNull();
+  });
+
+  it("keeps untouched lazy streams unpulled after event-loop turns and cancels upstream bodies when cancelled mid-open", async () => {
+    let openCalls = 0;
+    const untouched = createLazyBlobStream(
+      { url: "https://example.test/blob", rangeHeader: undefined, contentLength: 16 },
+      async () => {
+        openCalls += 1;
+        return new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(new Uint8Array(16));
+            controller.close();
+          },
+        });
+      },
+    );
+
+    // Wait across multiple event-loop turns: highWaterMark: 0 guarantees openStream() stays uncalled.
+    await new Promise((r) => setTimeout(r, 25));
+    expect(openCalls).toBe(0);
+    await untouched.cancel("handoff");
+    expect(openCalls).toBe(0);
+
+    // Cancelling while openStream() is still pending MUST immediately cancel the resolved upstream stream.
+    let resolveOpen!: (stream: ReadableStream<Uint8Array>) => void;
+    let upstreamCancelledReason: unknown = null;
+    const upstream = new ReadableStream<Uint8Array>({
+      pull() {
+        return new Promise(() => {});
+      },
+      cancel(reason) {
+        upstreamCancelledReason = reason;
+      },
+    });
+    const slowLazy = createLazyBlobStream(
+      { url: "https://example.test/slow", rangeHeader: undefined, contentLength: 100 },
+      () =>
+        new Promise<ReadableStream<Uint8Array>>((resolve) => {
+          resolveOpen = resolve;
+        }),
+    );
+
+    const reader = slowLazy.getReader();
+    const readPromise = reader.read();
+    await new Promise((r) => setTimeout(r, 10));
+    const cancelPromise = reader.cancel("client_gone");
+    resolveOpen(upstream);
+    await Promise.all([readPromise, cancelPromise]);
+    await new Promise((r) => setTimeout(r, 10));
+    expect(upstreamCancelledReason).toBe("client_gone");
+  });
+
+  it("retains preview tombstones across delete(), preserves multipart metadata across restarts, and blocks stale Daemons before mutating Blob", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "ember-vercel-blob-hardening-"));
+    cleanupDirs.push(dir);
+    const dbUrl = pathToFileURL(path.join(dir, "ember.db")).href;
+    const client = createClient({ url: dbUrl });
+    openClients.push(client);
+
+    const leaseManager = new LeaseManager({
+      client,
+      holder: "daemon-1",
+      renewIntervalMs: 60_000,
+    });
+    await leaseManager.start();
+    await applyVercelMigrations({ mainClient: client, leaseManager });
+
+    const mock = await startMockPrivateBlobServer();
+    closeCallbacks.push(async () => {
+      await leaseManager.shutdown();
+      await mock.close();
+    });
+
+    const fileStore1 = new VercelBlobFileStore({ backend: mock.backend, client, leaseManager });
+    const planner = new VercelBlobDirectUploadPlanner({ fileStore: fileStore1 });
+
+    // 1. Tombstoned preview stays unreadable even after delete() purges late uploaded Blob bytes.
+    const planned = await planner.plan({
+      key: "tomb1",
+      objectKey: "files/tomb1",
+      previewKey: "previews/tomb1",
+      filename: "doc.pdf",
+      contentType: "application/pdf",
+      byteSize: 10,
+    });
+    expect(planned).not.toBeNull();
+    expect((await fetch(planned!.direct!.target!.url, { method: "PUT", body: new Uint8Array(10) })).status).toBe(200);
+    await planner.finalize({
+      key: "tomb1",
+      objectKey: "files/tomb1",
+      contentType: "application/pdf",
+      filename: "doc.pdf",
+      byteSize: 10,
+    });
+    // Late unchecked upload hits the still-valid presigned preview URL.
+    expect((await fetch(planned!.direct!.preview!.url, { method: "PUT", body: TINY_PNG })).status).toBe(200);
+    expect(await mock.backend.head("previews/tomb1")).not.toBeNull();
+    expect(await fileStore1.head("previews/tomb1")).toBeNull();
+
+    // Deleting the file + preview purges the Blob bytes AND preserves the tombstone!
+    await fileStore1.delete(["files/tomb1", "previews/tomb1"]);
+    expect(await mock.backend.head("previews/tomb1")).toBeNull();
+    expect(await fileStore1.head("previews/tomb1")).toBeNull();
+    // Even if an attacker uploads to the presigned preview URL AGAIN after delete(), it stays blocked!
+    expect((await fetch(planned!.direct!.preview!.url, { method: "PUT", body: TINY_PNG })).status).toBe(200);
+    expect(await fileStore1.head("previews/tomb1")).toBeNull();
+    expect(await fileStore1.get("previews/tomb1")).toBeNull();
+
+    // 2. Resuming a multipart upload on a fresh VercelBlobFileStore (simulating Daemon restart)
+    //    preserves verified contentType and filename.
+    const mpu = await fileStore1.createMultipartUpload("files/restarted", {
+      httpMetadata: { contentType: "image/png" },
+      customMetadata: { filename: "diagram.png" },
+    });
+    const part1 = await mpu.uploadPart(1, TINY_PNG.subarray(0, 32));
+
+    const fileStoreRestarted = new VercelBlobFileStore({ backend: mock.backend, client, leaseManager });
+    const resumed = fileStoreRestarted.resumeMultipartUpload("files/restarted", mpu.uploadId);
+    const part2 = await resumed.uploadPart(2, TINY_PNG.subarray(32));
+    const completed = await resumed.complete([part1, part2]);
+    expect(completed.httpMetadata?.contentType).toBe("image/png");
+    expect(completed.customMetadata?.filename).toBe("diagram.png");
+    const fetched = await fileStoreRestarted.head("files/restarted");
+    expect(fetched?.httpMetadata?.contentType).toBe("image/png");
+    expect(fetched?.customMetadata?.filename).toBe("diagram.png");
+
+    // 3. Deposed/stale Daemon MUST fail with StaleLeaseError BEFORE mutating external Blob storage.
+    await fileStore1.put("files/protected", "keep-me", {
+      httpMetadata: { contentType: "text/plain" },
+      customMetadata: { filename: "keep.txt" },
+    });
+    const mpuBeforeLoss = await fileStore1.createMultipartUpload("files/mpu-stale", {
+      httpMetadata: { contentType: "text/plain" },
+      customMetadata: { filename: "stale.txt" },
+    });
+
+    // Force lease takeover by a new Daemon (generation 2).
+    await acquireLease(client, "daemon-2", 60_000, { force: true });
+
+    await expect(fileStore1.delete("files/protected")).rejects.toBeInstanceOf(StaleLeaseError);
+    // Underlying Blob object AND metadata row must still exist untouched!
+    expect(await mock.backend.head("files/protected")).not.toBeNull();
+
+    await expect(
+      fileStore1.put("files/rogue", "bad-bytes", { httpMetadata: { contentType: "text/plain" } }),
+    ).rejects.toBeInstanceOf(StaleLeaseError);
+    expect(await mock.backend.head("files/rogue")).toBeNull();
+
+    await expect(fileStore1.createMultipartUpload("files/rogue-mpu")).rejects.toBeInstanceOf(
+      StaleLeaseError,
+    );
+    await expect(mpuBeforeLoss.uploadPart(1, "part")).rejects.toBeInstanceOf(StaleLeaseError);
+    await expect(mpuBeforeLoss.complete([])).rejects.toBeInstanceOf(StaleLeaseError);
   });
 });

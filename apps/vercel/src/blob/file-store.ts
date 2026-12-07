@@ -277,17 +277,34 @@ interface BlobMetaRow {
 interface CompositeMultipartId {
   readonly k: string;
   readonly u: string;
+  readonly c?: string;
+  readonly f?: string;
 }
 
-function encodeMultipartId(key: string, uploadId: string): string {
-  return JSON.stringify({ k: key, u: uploadId } satisfies CompositeMultipartId);
+function encodeMultipartId(
+  key: string,
+  uploadId: string,
+  contentType: string,
+  filename: string,
+): string {
+  return JSON.stringify({
+    k: key,
+    u: uploadId,
+    c: contentType,
+    f: filename,
+  } satisfies CompositeMultipartId);
 }
 
 function decodeMultipartId(composite: string): CompositeMultipartId {
   try {
     const parsed = JSON.parse(composite) as Partial<CompositeMultipartId>;
     if (typeof parsed.k === "string" && typeof parsed.u === "string") {
-      return { k: parsed.k, u: parsed.u };
+      return {
+        k: parsed.k,
+        u: parsed.u,
+        ...(typeof parsed.c === "string" ? { c: parsed.c } : {}),
+        ...(typeof parsed.f === "string" ? { f: parsed.f } : {}),
+      };
     }
   } catch {
     // Fall through to throw below.
@@ -466,6 +483,9 @@ export class VercelBlobFileStore implements FileStore {
     options?: FilePutOptions,
   ): Promise<StoredObject | null> {
     const conditionalCreate = isIfNoneMatchStar(options?.onlyIf);
+    // Verify single-writer lease ownership before mutating external Private Blob storage.
+    await this.#leaseManager.assertLeaseHeld(this.#client);
+
     if (conditionalCreate) {
       const existing = await this.#readMeta(key);
       if (existing && existing.locked === 0) {
@@ -510,6 +530,16 @@ export class VercelBlobFileStore implements FileStore {
 
     const uniqueKeys = [...new Set(listKeys)];
     const deleteTargets = new Set<string>();
+    const nonPreviewKeys: string[] = [];
+    const previewKeys: string[] = [];
+
+    for (const k of uniqueKeys) {
+      if (k.startsWith("previews/")) {
+        previewKeys.push(k);
+      } else {
+        nonPreviewKeys.push(k);
+      }
+    }
 
     // Read known canonical URLs in bounded chunks (< 100 SQLite bind limit).
     for (let i = 0; i < uniqueKeys.length; i += DELETE_CHUNK_SIZE) {
@@ -527,6 +557,10 @@ export class VercelBlobFileStore implements FileStore {
         found.add(k);
         if (locked === 0 && url.length > 0) {
           deleteTargets.add(url);
+        } else {
+          // Locked tombstone rows still need the underlying Blob pathname purged in case
+          // a client uploaded late unchecked bytes using an un-expired presigned URL.
+          deleteTargets.add(k);
         }
       }
       // Also delete unfinalized pathnames directly (e.g. direct uploads rejected for size mismatch).
@@ -535,6 +569,41 @@ export class VercelBlobFileStore implements FileStore {
           deleteTargets.add(k);
         }
       }
+    }
+
+    // Commit metadata updates under the atomic single-writer lease fence BEFORE deleting from
+    // Private Vercel Blob so a deposed/stale Daemon throws StaleLeaseError and deletes 0 blobs.
+    // Crucially: preserve `locked = 1` rows and tombstone deleted `previews/*` keys so late
+    // uploads to un-expired presigned preview URLs can never become readable via head() fallback.
+    const stmts: InStatement[] = [];
+    for (let i = 0; i < nonPreviewKeys.length; i += DELETE_CHUNK_SIZE) {
+      const chunk = nonPreviewKeys.slice(i, i + DELETE_CHUNK_SIZE);
+      const placeholders = chunk.map(() => "?").join(", ");
+      stmts.push({
+        sql: `DELETE FROM ${BLOB_META_TABLE} WHERE locked = 0 AND key IN (${placeholders})`,
+        args: chunk,
+      });
+    }
+    const now = this.#now();
+    for (const previewKey of previewKeys) {
+      stmts.push({
+        sql: `INSERT INTO ${BLOB_META_TABLE} (key, url, content_type, filename, size, uploaded_at, locked)
+              VALUES (?1, '', '', '', 0, ?2, 1)
+              ON CONFLICT (key) DO UPDATE SET
+                url = '',
+                content_type = '',
+                filename = '',
+                size = 0,
+                uploaded_at = excluded.uploaded_at,
+                locked = 1`,
+        args: [previewKey, now],
+      });
+    }
+
+    if (stmts.length > 0) {
+      await this.#leaseManager.executeFencedBatch(stmts, this.#client);
+    } else {
+      await this.#leaseManager.assertLeaseHeld(this.#client);
     }
 
     if (deleteTargets.size > 0) {
@@ -546,41 +615,42 @@ export class VercelBlobFileStore implements FileStore {
         }
       }
     }
-
-    const stmts: InStatement[] = [];
-    for (let i = 0; i < uniqueKeys.length; i += DELETE_CHUNK_SIZE) {
-      const chunk = uniqueKeys.slice(i, i + DELETE_CHUNK_SIZE);
-      const placeholders = chunk.map(() => "?").join(", ");
-      stmts.push({
-        sql: `DELETE FROM ${BLOB_META_TABLE} WHERE key IN (${placeholders})`,
-        args: chunk,
-      });
-    }
-    await this.#leaseManager.executeFencedBatch(stmts, this.#client);
   }
 
   async createMultipartUpload(
     key: string,
     options?: FilePutOptions,
   ): Promise<FileMultipartUpload> {
+    await this.#leaseManager.assertLeaseHeld(this.#client);
+
     const contentType = options?.httpMetadata?.contentType ?? BINARY_CONTENT_TYPE;
     const filename = options?.customMetadata?.filename ?? "";
     const created = await this.#backend.createMultipartUpload(key, {
       contentType,
       allowOverwrite: !isIfNoneMatchStar(options?.onlyIf),
     });
-    const compositeId = encodeMultipartId(created.key, created.uploadId);
+    const compositeId = encodeMultipartId(created.key, created.uploadId, contentType, filename);
     this.#multipartMeta.set(compositeId, {
       contentType,
       filename,
       partSizes: new Map(),
     });
-    return this.#buildMultipartHandle(key, compositeId, created.key, created.uploadId);
+    return this.#buildMultipartHandle(
+      key,
+      compositeId,
+      created.key,
+      created.uploadId,
+      contentType,
+      filename,
+    );
   }
 
   resumeMultipartUpload(key: string, uploadId: string): FileMultipartUpload {
-    const { k, u } = decodeMultipartId(uploadId);
-    return this.#buildMultipartHandle(key, uploadId, k, u);
+    const { k, u, c, f } = decodeMultipartId(uploadId);
+    const tracked = this.#multipartMeta.get(uploadId);
+    const contentType = tracked?.contentType ?? c ?? BINARY_CONTENT_TYPE;
+    const filename = tracked?.filename ?? f ?? "";
+    return this.#buildMultipartHandle(key, uploadId, k, u, contentType, filename);
   }
 
   async list(options?: { prefix?: string }): Promise<{ objects: Array<{ key: string }> }> {
@@ -648,27 +718,32 @@ export class VercelBlobFileStore implements FileStore {
     compositeId: string,
     blobKey: string,
     sdkUploadId: string,
+    fallbackContentType: string,
+    fallbackFilename: string,
   ): FileMultipartUpload {
     const self = this;
     return {
       key,
       uploadId: compositeId,
       async uploadPart(partNumber, value) {
+        await self.#leaseManager.assertLeaseHeld(self.#client);
         const bytes = await toUint8Array(value);
         const tracked = self.#multipartMeta.get(compositeId);
+        const contentType = tracked?.contentType ?? fallbackContentType;
         const result = await self.#backend.uploadPart(key, bytes, {
           uploadId: sdkUploadId,
           key: blobKey,
           partNumber,
-          ...(tracked?.contentType ? { contentType: tracked.contentType } : {}),
+          ...(contentType ? { contentType } : {}),
         });
         tracked?.partSizes.set(partNumber, bytes.byteLength);
         return result;
       },
       async complete(uploadedParts) {
+        await self.#leaseManager.assertLeaseHeld(self.#client);
         const tracked = self.#multipartMeta.get(compositeId);
-        const contentType = tracked?.contentType ?? BINARY_CONTENT_TYPE;
-        const filename = tracked?.filename ?? "";
+        const contentType = tracked?.contentType ?? fallbackContentType;
+        const filename = tracked?.filename ?? fallbackFilename;
         const completed = await self.#backend.completeMultipartUpload(key, uploadedParts, {
           uploadId: sdkUploadId,
           key: blobKey,

@@ -54,39 +54,64 @@ export function createLazyBlobStream(
 ): ReadableStream<Uint8Array> {
   let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
   let opened = false;
+  let cancelled = false;
+  let cancelReason: unknown;
 
-  const stream = new ReadableStream<Uint8Array>({
-    async pull(controller) {
-      if (descriptor.contentLength <= 0) {
-        controller.close();
-        return;
-      }
-      if (!opened) {
-        opened = true;
-        const upstream = await openStream();
-        reader = upstream.getReader();
-      }
-      if (reader === null) {
-        controller.close();
-        return;
-      }
-      const { done, value } = await reader.read();
-      if (done) {
-        reader.releaseLock();
-        reader = null;
-        controller.close();
-        return;
-      }
-      controller.enqueue(value);
-    },
-    async cancel(reason) {
-      if (reader !== null) {
+  const stream = new ReadableStream<Uint8Array>(
+    {
+      async pull(controller) {
+        if (cancelled) {
+          return;
+        }
+        if (descriptor.contentLength <= 0) {
+          controller.close();
+          return;
+        }
+        if (!opened) {
+          opened = true;
+          const upstream = await openStream();
+          if (cancelled) {
+            await upstream.cancel(cancelReason).catch(() => {});
+            return;
+          }
+          reader = upstream.getReader();
+        }
+        if (reader === null || cancelled) {
+          return;
+        }
         const active = reader;
-        reader = null;
-        await active.cancel(reason).catch(() => {});
-      }
+        const { done, value } = await active.read();
+        if (cancelled) {
+          if (reader === active) {
+            reader = null;
+          }
+          await active.cancel(cancelReason).catch(() => {});
+          return;
+        }
+        if (done) {
+          if (reader === active) {
+            reader = null;
+          }
+          active.releaseLock();
+          controller.close();
+          return;
+        }
+        controller.enqueue(value);
+      },
+      async cancel(reason) {
+        cancelled = true;
+        cancelReason = reason;
+        if (reader !== null) {
+          const active = reader;
+          reader = null;
+          await active.cancel(reason).catch(() => {});
+        }
+      },
     },
-  });
+    // Prevent ReadableStream's default highWaterMark of 1 from invoking pull()
+    // eagerly before any consumer reads bytes (preserves 0-byte Gateway handoff).
+    { highWaterMark: 0 },
+  );
 
   Object.defineProperty(stream, BLOB_STREAM_DESCRIPTOR, {
     value: descriptor,
