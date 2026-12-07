@@ -2922,15 +2922,66 @@ describe("reverse proxy HTTPS origin & client IP trust", () => {
     expect(matchingBothFamilies["url"]).toBe("https://chat.example.com/echo");
     expect(matchingBothFamilies["cfConnectingIp"]).toBe("203.0.113.9");
 
-    // Conflicting X-Forwarded-For and Forwarded `for` fail closed to peer IP 127.0.0.1.
-    const conflictIpFamilies = (await (
+    // Equivalent IPv6 spellings across X-Forwarded-For and Forwarded canonicalize and agree.
+    const equivalentIpv6 = (await (
       await fetch(`${loopbackOnlyEcho.url}/echo`, {
         headers: {
-          Forwarded: "for=203.0.113.9",
-          "X-Forwarded-For": "198.51.100.7",
+          Forwarded: 'for="[2001:db8::42]:443"',
+          "X-Forwarded-For": "2001:0DB8:0000:0000:0000:0000:0000:0042",
         },
       })
     ).json()) as Record<string, string | null>;
-    expect(conflictIpFamilies["cfConnectingIp"]).toBe("127.0.0.1");
+    expect(equivalentIpv6["cfConnectingIp"]).toBe("2001:db8::42");
+
+    // Conflicting X-Forwarded-For and Forwarded `for` are rejected with 400 (never fall back
+    // to the proxy's peer IP, which would let a banned client bypass IP bans).
+    const conflictIpFamilies = await fetch(`${loopbackOnlyEcho.url}/echo`, {
+      headers: {
+        Forwarded: "for=203.0.113.9",
+        "X-Forwarded-For": "198.51.100.7",
+      },
+    });
+    expect(conflictIpFamilies.status).toBe(400);
+    await conflictIpFamilies.body?.cancel();
+
+    // Even when publicOrigin is set (bypassing Forwarded origin parsing), conflicting or malformed
+    // forwarded IP headers are still rejected with 400 instead of falling back to peerIp.
+    const publicOriginProxyEcho = trackServer(
+      await createNodeServer({
+        port: 0,
+        publicOrigin: "https://chat.example.com",
+        trustProxy: "loopback",
+        hostOptions: {
+          workerModule: echoWorker,
+          autoMigrate: false,
+          syncSearchSqlBridge: false,
+        },
+      }),
+    );
+    const conflictWithPublicOrigin = await fetch(`${publicOriginProxyEcho.url}/echo`, {
+      headers: {
+        Forwarded: "for=198.51.100.7",
+        "X-Forwarded-For": "203.0.113.9",
+      },
+    });
+    expect(conflictWithPublicOrigin.status).toBe(400);
+    await conflictWithPublicOrigin.body?.cancel();
+
+    const malformedWithPublicOrigin = await fetch(`${publicOriginProxyEcho.url}/echo`, {
+      headers: {
+        Forwarded: 'for=198.51.100.7;x="',
+      },
+    });
+    expect(malformedWithPublicOrigin.status).toBe(400);
+    await malformedWithPublicOrigin.body?.cancel();
+
+    const rejectedWsConflict = await expectRejectedWs(
+      `ws://127.0.0.1:${publicOriginProxyEcho.port}/echo`,
+      {
+        Forwarded: "for=198.51.100.7",
+        "X-Forwarded-For": "203.0.113.9",
+      },
+    );
+    expect(rejectedWsConflict.statusCode).toBe(400);
   });
 });

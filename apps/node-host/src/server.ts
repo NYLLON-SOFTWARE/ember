@@ -176,6 +176,46 @@ function formatIpv4(bits: bigint): string {
   return `${b0}.${b1}.${b2}.${b3}`;
 }
 
+function formatIpv6(bits: bigint): string {
+  const groups: number[] = [];
+  for (let i = 0; i < 8; i += 1) {
+    groups.push(Number((bits >> BigInt((7 - i) * 16)) & 0xffffn));
+  }
+  let bestStart = -1;
+  let bestLen = 0;
+  let curStart = -1;
+  let curLen = 0;
+  for (let i = 0; i < 8; i += 1) {
+    if (groups[i] === 0) {
+      if (curStart === -1) {
+        curStart = i;
+        curLen = 1;
+      } else {
+        curLen += 1;
+      }
+      if (curLen > bestLen) {
+        bestStart = curStart;
+        bestLen = curLen;
+      }
+    } else {
+      curStart = -1;
+      curLen = 0;
+    }
+  }
+  if (bestLen >= 2) {
+    const left = groups
+      .slice(0, bestStart)
+      .map((g) => g.toString(16))
+      .join(":");
+    const right = groups
+      .slice(bestStart + bestLen)
+      .map((g) => g.toString(16))
+      .join(":");
+    return `${left}::${right}`;
+  }
+  return groups.map((g) => g.toString(16)).join(":");
+}
+
 function parseIpv4Bits(ip: string): bigint | null {
   if (isIP(ip) !== 4) {
     return null;
@@ -265,7 +305,7 @@ function parseNormalizedIp(raw: string | undefined): ParsedIp | null {
     const mappedV4 = v6 & 0xffffffffn;
     return { version: 4, bits: mappedV4, text: formatIpv4(mappedV4) };
   }
-  return { version: 6, bits: v6, text: withoutZone.toLowerCase() };
+  return { version: 6, bits: v6, text: formatIpv6(v6) };
 }
 
 function makeCidrRule(version: 4 | 6, bits: bigint, prefix: number): CidrRule {
@@ -862,6 +902,10 @@ function parseIncomingRequestUrl(
   }
 }
 
+type BuiltIncomingHeaders =
+  | { readonly ok: true; readonly headers: Headers }
+  | { readonly ok: false };
+
 function buildHeadersFromIncoming(
   req: IncomingMessage,
   clientIpHeaderName: string,
@@ -869,7 +913,7 @@ function buildHeadersFromIncoming(
   proxyMatcher: TrustedProxyMatcher,
   isTrustedPeer: boolean,
   peerIp: string | null,
-): Headers {
+): BuiltIncomingHeaders {
   const headers = new Headers();
   for (const [name, value] of Object.entries(req.headers)) {
     if (value === undefined || name.startsWith(":")) {
@@ -903,7 +947,7 @@ function buildHeadersFromIncoming(
         headers.set("CF-Connecting-IP", peerIp);
       }
     }
-    return headers;
+    return { ok: true, headers };
   }
 
   if (hasExplicitClientIpHeader) {
@@ -921,14 +965,14 @@ function buildHeadersFromIncoming(
         headers.set("CF-Connecting-IP", peerIp);
       }
     }
-    return headers;
+    return { ok: true, headers };
   }
 
   // Trusted proxy without explicit CLIENT_IP_HEADER: derive client IP from
   // X-Forwarded-For / Forwarded (right-to-left skipping trusted hops) first so
   // proxies that forward client-supplied CF-Connecting-IP cannot be spoofed.
-  // If a forwarded IP chain is malformed, fails closed (e.g. `for=unknown`), or
-  // disagrees across X-Forwarded-For and Forwarded, fall back to the socket peer IP.
+  // Reject malformed Forwarded syntax or conflicting X-Forwarded-For/Forwarded
+  // client IPs with 400 so a banned client cannot force fallback to the proxy's peer IP.
   const rawXff = headers.get("x-forwarded-for");
   const hasXff = rawXff !== null && rawXff.trim().length > 0;
   const xffIp = hasXff ? selectTrustedForwardedIp(rawXff.split(","), proxyMatcher) : null;
@@ -939,9 +983,9 @@ function buildHeadersFromIncoming(
   if (rawForwarded !== null && rawForwarded.trim().length > 0) {
     const elements = parseForwardedElements(rawForwarded);
     if (elements === null) {
-      hasFwdFor = true;
-      fwdIp = null;
-    } else if (elements.some((elem) => elem.has("for"))) {
+      return { ok: false };
+    }
+    if (elements.some((elem) => elem.has("for"))) {
       hasFwdFor = true;
       // Preserve one slot per element so a trailing element missing `for`
       // stops the right-to-left walk instead of crossing into earlier hops.
@@ -952,24 +996,26 @@ function buildHeadersFromIncoming(
 
   const sawForwardedIpHeader = hasXff || hasFwdFor;
   if (hasXff && hasFwdFor) {
-    if (xffIp !== null && fwdIp !== null && xffIp === fwdIp) {
-      headers.set("CF-Connecting-IP", xffIp);
-      return headers;
+    if (xffIp === null || fwdIp === null || xffIp !== fwdIp) {
+      return { ok: false };
     }
-  } else if (hasXff) {
+    headers.set("CF-Connecting-IP", xffIp);
+    return { ok: true, headers };
+  }
+  if (hasXff) {
     if (xffIp !== null) {
       headers.set("CF-Connecting-IP", xffIp);
-      return headers;
+      return { ok: true, headers };
     }
   } else if (hasFwdFor) {
     if (fwdIp !== null) {
       headers.set("CF-Connecting-IP", fwdIp);
-      return headers;
+      return { ok: true, headers };
     }
   } else {
     const existingCf = headers.get("cf-connecting-ip")?.trim() ?? "";
     if (existingCf.length > 0) {
-      return headers;
+      return { ok: true, headers };
     }
   }
 
@@ -978,7 +1024,7 @@ function buildHeadersFromIncoming(
   } else if (sawForwardedIpHeader) {
     headers.delete("cf-connecting-ip");
   }
-  return headers;
+  return { ok: true, headers };
 }
 
 function requestHasBody(method: string, req: IncomingMessage): boolean {
@@ -1750,7 +1796,7 @@ export async function createNodeServer(options?: NodeServerOptions): Promise<Nod
           return;
         }
 
-        const headers = buildHeadersFromIncoming(
+        const builtHeaders = buildHeadersFromIncoming(
           req,
           incoming.clientIpHeaderName,
           incoming.hasExplicitClientIpHeader,
@@ -1758,6 +1804,15 @@ export async function createNodeServer(options?: NodeServerOptions): Promise<Nod
           incoming.isTrustedPeer,
           incoming.peerIp,
         );
+        if (!builtHeaders.ok) {
+          res.statusCode = 400;
+          res.setHeader("content-type", "text/plain; charset=utf-8");
+          res.setHeader("content-length", "11");
+          res.setHeader("connection", "close");
+          res.end(method === "HEAD" ? undefined : "Bad Request");
+          return;
+        }
+        const headers = builtHeaders.headers;
         const abortController = new AbortController();
         onResClose = (): void => {
           if (!res.writableEnded) {
@@ -1845,7 +1900,7 @@ export async function createNodeServer(options?: NodeServerOptions): Promise<Nod
           return;
         }
 
-        const headers = buildHeadersFromIncoming(
+        const builtHeaders = buildHeadersFromIncoming(
           req,
           incoming.clientIpHeaderName,
           incoming.hasExplicitClientIpHeader,
@@ -1853,6 +1908,11 @@ export async function createNodeServer(options?: NodeServerOptions): Promise<Nod
           incoming.isTrustedPeer,
           incoming.peerIp,
         );
+        if (!builtHeaders.ok) {
+          writeRawStatusToSocket(socket, 400, "Bad Request");
+          return;
+        }
+        const headers = builtHeaders.headers;
         // Normalize Upgrade header casing because Ember checks `Upgrade === "websocket"`.
         headers.set("upgrade", "websocket");
 
