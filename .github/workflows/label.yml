@@ -13,7 +13,7 @@ permissions: {}
 
 jobs:
   label:
-    if: (github.repository == 'NYLLON-SOFTWARE/ember' || github.repository == 'NYLLON-SOFTWARE/ember-cloudflare')
+    if: github.repository == 'NYLLON-SOFTWARE/ember'
     runs-on: ubuntu-latest
     permissions:
       contents: read
