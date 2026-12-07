@@ -645,16 +645,73 @@ export interface WorkerExports {
   };
 }
 
+export interface PersistedDoObject {
+  readonly idHex: string;
+  readonly idName: string | undefined;
+  readonly alarmTime: number | null;
+}
+
+export interface PersistedDoState {
+  readonly exists: boolean;
+  readonly idName: string | undefined;
+  readonly alarmTime: number | null;
+  readonly entries: ReadonlyArray<readonly [string, unknown]>;
+}
+
+/**
+ * Persistence backend for Durable Object KV entries and alarms.
+ * Read methods (`loadObject`, `listObjects`) are synchronous (remote backends preload
+ * their small object/KV tables on startup); mutation and close methods may return
+ * synchronously or asynchronously.
+ */
+export interface DurableObjectStateStore {
+  loadObject(namespace: string, idHex: string): PersistedDoState;
+  listObjects(namespace: string): PersistedDoObject[];
+  putEntries(
+    namespace: string,
+    idHex: string,
+    idName: string | undefined,
+    entries: ReadonlyArray<readonly [string, Uint8Array]>,
+  ): void | Promise<void>;
+  deleteKeys(namespace: string, idHex: string, keys: readonly string[]): void | Promise<void>;
+  setAlarm(
+    namespace: string,
+    idHex: string,
+    idName: string | undefined,
+    alarmTime: number | null,
+  ): void | Promise<void>;
+  deleteObject(namespace: string, idHex: string): void | Promise<void>;
+  clearNamespace(namespace: string): void | Promise<void>;
+  clearAll(): void | Promise<void>;
+  close(): void | Promise<void>;
+}
+
 export interface NodeHostOptions {
   workerModule?: WorkerModule;
+  /**
+   * Optional caller-owned database driver bound to `env.DB_DRIVER`.
+   * When supplied, `createNodeHost` does not open its default local libSQL handle and
+   * does not close the caller-owned driver during `dispose()`.
+   */
+  dbDriver?: NodeDbDriver;
+  /**
+   * Optional caller-owned D1 binding paired with `dbDriver`.
+   */
+  d1?: D1Database;
   databaseUrl?: string;
   searchDatabaseUrl?: string;
   /**
    * Optional SQLite path for persisting Durable Object KV and alarms across restarts.
    * Defaults to `<databaseFilePath>.do-state.db` when `databaseUrl` is a local `file:` URL,
    * or in-memory when `databaseUrl` is in-memory or `doStatePath` is `null`.
+   * Mutually exclusive with `doStateStore`.
    */
   doStatePath?: string | null;
+  /**
+   * Optional caller-owned persistence store for Durable Object KV and alarms.
+   * Mutually exclusive with `doStatePath`; caller owns closing it after `dispose()`.
+   */
+  doStateStore?: DurableObjectStateStore;
   migrations?: D1Migration[];
   searchMigrations?: D1Migration[];
   autoMigrate?: boolean;

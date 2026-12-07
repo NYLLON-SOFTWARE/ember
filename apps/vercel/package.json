@@ -1,0 +1,28 @@
+{
+  "name": "@ember/vercel",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "build": "tsc -p .",
+    "typecheck": "tsc -p .",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@ember/node-host": "workspace:*",
+    "@ember/protocol": "workspace:*",
+    "@libsql/client": "^0.18.0",
+    "@vercel/blob": "^2.9.0",
+    "ioredis": "^5.6.1",
+    "ws": "^8.18.3"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.5",
+    "@types/ws": "^8.18.1",
+    "esbuild": "^0.28.2",
+    "vitest": "^4.1.11"
+  }
+}

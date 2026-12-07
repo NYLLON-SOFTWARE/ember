@@ -2,45 +2,21 @@ import { mkdirSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { deserialize, serialize } from "node:v8";
+import type {
+  DurableObjectStateStore,
+  PersistedDoObject,
+  PersistedDoState,
+} from "./types.ts";
 
-export interface PersistedDoObject {
-  readonly idHex: string;
-  readonly idName: string | undefined;
-  readonly alarmTime: number | null;
-}
-
-export interface PersistedDoState {
-  readonly exists: boolean;
-  readonly idName: string | undefined;
-  readonly alarmTime: number | null;
-  readonly entries: ReadonlyArray<readonly [string, unknown]>;
-}
-
-export interface DurableObjectStateStore {
-  loadObject(namespace: string, idHex: string): PersistedDoState;
-  listObjects(namespace: string): PersistedDoObject[];
-  putEntries(
-    namespace: string,
-    idHex: string,
-    idName: string | undefined,
-    entries: ReadonlyArray<readonly [string, Uint8Array]>,
-  ): void;
-  deleteKeys(namespace: string, idHex: string, keys: readonly string[]): void;
-  setAlarm(
-    namespace: string,
-    idHex: string,
-    idName: string | undefined,
-    alarmTime: number | null,
-  ): void;
-  deleteObject(namespace: string, idHex: string): void;
-  clearNamespace(namespace: string): void;
-  clearAll(): void;
-  close(): void;
-}
+export type { DurableObjectStateStore, PersistedDoObject, PersistedDoState };
 
 export function serializeDoKvValue(value: unknown): Uint8Array {
   const buf = serialize(value);
   return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+}
+
+export function deserializeDoKvValue(bytes: Uint8Array): unknown {
+  return deserialize(bytes);
 }
 
 export function createSqliteDoStateStore(filePath: string): DurableObjectStateStore {

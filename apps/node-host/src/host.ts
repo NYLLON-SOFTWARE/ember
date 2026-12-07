@@ -45,10 +45,12 @@ import {
 } from "./runtime-shim.ts";
 import { createSyncSqlStorage } from "./sql-storage.ts";
 import type {
+  D1Database,
   D1Migration,
   DurableObjectEvictionOptions,
   FileStore,
   LibsqlDbDriverHandle,
+  NodeDbDriver,
   NodeDurableObjectId,
   NodeDurableObjectInstance,
   NodeDurableObjectNamespace as NodeDurableObjectNamespaceContract,
@@ -376,11 +378,16 @@ function resolveDoStatePath(
 // ---------------------------------------------------------------------------
 
 export async function createNodeHost(options: NodeHostOptions = {}): Promise<NodeHost> {
+  if (options.doStateStore !== undefined && options.doStatePath !== undefined) {
+    throw new TypeError("Cannot specify both doStateStore and doStatePath.");
+  }
+
   const globalsHandle = acquireHostGlobals(options.installGlobals !== false);
   let releaseWaitUntil: (() => void) | null = null;
   let ownedTempDir: string | undefined;
-  let dbHandle: LibsqlDbDriverHandle | undefined;
+  let ownedDbHandle: LibsqlDbDriverHandle | undefined;
   let doStateStore: DurableObjectStateStore | undefined;
+  let ownsDoStateStore = false;
   let namespaces: readonly NodeDurableObjectNamespace[] = [];
 
   try {
@@ -392,63 +399,81 @@ export async function createNodeHost(options: NodeHostOptions = {}): Promise<Nod
         ? validateWorkerModule(options.workerModule, "options.workerModule")
         : await loadWorkerModuleInternal();
 
-    // 2. Resolve databaseUrl, searchDatabaseUrl, and optional syncSearchSqlBridge temp dir.
+    // 2. Resolve database driver (caller-owned `dbDriver` or managed local LibSQL).
     const effectiveDatabaseUrl = options.databaseUrl ?? ":memory:";
-    const resolvedDoStatePath = resolveDoStatePath(options, effectiveDatabaseUrl);
-    const syncSearchSqlBridge = options.syncSearchSqlBridge;
+    let activeDbDriver: NodeDbDriver;
+    let activeD1: D1Database | undefined;
+    let searchBridgePath: string | undefined;
 
-    let effectiveSearchUrl: string;
-    if (syncSearchSqlBridge === true) {
-      if (
-        options.searchDatabaseUrl === undefined ||
-        isInMemoryLibsqlUrl(options.searchDatabaseUrl)
-      ) {
-        ownedTempDir = await mkdtemp(path.join(os.tmpdir(), "ember-node-host-search-"));
-        effectiveSearchUrl = pathToFileURL(path.join(ownedTempDir, "search.db")).href;
-      } else if (extractLocalFilePath(options.searchDatabaseUrl) !== undefined) {
-        effectiveSearchUrl = options.searchDatabaseUrl;
-      } else {
-        throw new TypeError(
-          "syncSearchSqlBridge requires an in-memory or local file: searchDatabaseUrl.",
-        );
-      }
+    if (options.dbDriver !== undefined) {
+      activeDbDriver = options.dbDriver;
+      activeD1 = options.d1;
+      searchBridgePath = undefined;
     } else {
-      effectiveSearchUrl = options.searchDatabaseUrl ?? ":memory:";
+      const syncSearchSqlBridge = options.syncSearchSqlBridge;
+
+      let effectiveSearchUrl: string;
+      if (syncSearchSqlBridge === true) {
+        if (
+          options.searchDatabaseUrl === undefined ||
+          isInMemoryLibsqlUrl(options.searchDatabaseUrl)
+        ) {
+          ownedTempDir = await mkdtemp(path.join(os.tmpdir(), "ember-node-host-search-"));
+          effectiveSearchUrl = pathToFileURL(path.join(ownedTempDir, "search.db")).href;
+        } else if (extractLocalFilePath(options.searchDatabaseUrl) !== undefined) {
+          effectiveSearchUrl = options.searchDatabaseUrl;
+        } else {
+          throw new TypeError(
+            "syncSearchSqlBridge requires an in-memory or local file: searchDatabaseUrl.",
+          );
+        }
+      } else {
+        effectiveSearchUrl = options.searchDatabaseUrl ?? ":memory:";
+      }
+
+      // Resolve migrations and initialize LibSQL DbDriver.
+      const autoMigrate = options.autoMigrate ?? true;
+      let migrations = options.migrations;
+      let searchMigrations = options.searchMigrations;
+      if (autoMigrate) {
+        const [defaultMain, defaultSearch] = await Promise.all([
+          migrations === undefined ? loadDefaultMigrations() : Promise.resolve(migrations),
+          searchMigrations === undefined
+            ? loadDefaultSearchMigrations()
+            : Promise.resolve(searchMigrations),
+        ]);
+        migrations = defaultMain;
+        searchMigrations = defaultSearch;
+      }
+
+      ownedDbHandle = await createLibsqlDbDriverInternal(
+        {
+          url: effectiveDatabaseUrl,
+          searchUrl: effectiveSearchUrl,
+          ...(migrations !== undefined ? { migrations } : {}),
+          ...(searchMigrations !== undefined ? { searchMigrations } : {}),
+          autoMigrate,
+        },
+        {
+          ephemeralSearchSyncOff: ownedTempDir !== undefined,
+        },
+      );
+      activeDbDriver = ownedDbHandle.driver;
+      activeD1 = ownedDbHandle.d1;
+      searchBridgePath = syncSearchSqlBridge === false ? undefined : ownedDbHandle.searchFilePath;
     }
 
-    // 3. Resolve migrations and initialize LibSQL DbDriver (plus optional DO state store).
-    const autoMigrate = options.autoMigrate ?? true;
-    let migrations = options.migrations;
-    let searchMigrations = options.searchMigrations;
-    if (autoMigrate) {
-      const [defaultMain, defaultSearch] = await Promise.all([
-        migrations === undefined ? loadDefaultMigrations() : Promise.resolve(migrations),
-        searchMigrations === undefined
-          ? loadDefaultSearchMigrations()
-          : Promise.resolve(searchMigrations),
-      ]);
-      migrations = defaultMain;
-      searchMigrations = defaultSearch;
+    // 3. Resolve Durable Object KV/alarm persistence store.
+    if (options.doStateStore !== undefined) {
+      doStateStore = options.doStateStore;
+      ownsDoStateStore = false;
+    } else {
+      const resolvedDoStatePath = resolveDoStatePath(options, effectiveDatabaseUrl);
+      if (resolvedDoStatePath !== undefined) {
+        doStateStore = createSqliteDoStateStore(resolvedDoStatePath);
+        ownsDoStateStore = true;
+      }
     }
-
-    dbHandle = await createLibsqlDbDriverInternal(
-      {
-        url: effectiveDatabaseUrl,
-        searchUrl: effectiveSearchUrl,
-        ...(migrations !== undefined ? { migrations } : {}),
-        ...(searchMigrations !== undefined ? { searchMigrations } : {}),
-        autoMigrate,
-      },
-      {
-        ephemeralSearchSyncOff: ownedTempDir !== undefined,
-      },
-    );
-
-    if (resolvedDoStatePath !== undefined) {
-      doStateStore = createSqliteDoStateStore(resolvedDoStatePath);
-    }
-
-    const searchBridgePath = syncSearchSqlBridge === false ? undefined : dbHandle.searchFilePath;
 
     // 4. Host lifecycle flags, per-host waitUntil tracker & scheduler cancellation scope.
     let disposed = false;
@@ -587,8 +612,8 @@ export async function createNodeHost(options: NodeHostOptions = {}): Promise<Nod
       SEARCH_INDEX: searchIndexNs,
       APP_CONNECTOR: appConnectorNs,
       OUTSIDE_AI: outsideAiNs,
-      DB: dbHandle.d1,
-      DB_DRIVER: dbHandle.driver,
+      ...(activeD1 !== undefined ? { DB: activeD1 } : {}),
+      DB_DRIVER: activeDbDriver,
       FILES: defaultFiles,
       STORAGE_BACKEND: "d1",
       SESSION_SECRET: randomBytes(32).toString("hex"),
@@ -616,6 +641,12 @@ export async function createNodeHost(options: NodeHostOptions = {}): Promise<Nod
     if (options.storageBackend !== undefined) {
       env.STORAGE_BACKEND = options.storageBackend;
     }
+    if (options.dbDriver !== undefined) {
+      env.DB_DRIVER = activeDbDriver;
+    }
+    if (options.d1 !== undefined) {
+      env.DB = options.d1;
+    }
     if (options.files !== undefined || options.filesDir !== undefined) {
       env.FILES = defaultFiles;
     }
@@ -636,9 +667,10 @@ export async function createNodeHost(options: NodeHostOptions = {}): Promise<Nod
     }
 
     // Capture non-null handles for closures.
-    const activeDbHandle = dbHandle;
+    const activeOwnedDbHandle = ownedDbHandle;
     const activeNamespaces = namespaces;
     const activeOwnedTempDir = ownedTempDir;
+    const activeOwnsDoStateStore = ownsDoStateStore;
     const releaseActiveWaitUntil = releaseWaitUntil;
 
     // 7. Fetch, exports, host controls, reset(), and dispose().
@@ -720,7 +752,11 @@ export async function createNodeHost(options: NodeHostOptions = {}): Promise<Nod
           return;
         }
 
-        await activeDbHandle.reset();
+        if (activeOwnedDbHandle !== undefined) {
+          await activeOwnedDbHandle.reset();
+        } else {
+          await activeDbDriver.reset?.();
+        }
 
         if (disposed) {
           return;
@@ -798,15 +834,18 @@ export async function createNodeHost(options: NodeHostOptions = {}): Promise<Nod
             await activeReset.catch(() => {});
           }
 
-          // Step C: Close LibSQL DB handles & DO state store SECOND (detaches WAL & removes -wal/-shm).
-          try {
-            await activeDbHandle.close();
-          } catch (error) {
-            errors.push(error);
-          }
-          if (doStateStore !== undefined) {
+          // Step C: Close owned LibSQL DB handles & owned DO state store SECOND
+          // (never closing caller-owned `dbDriver` or `doStateStore`).
+          if (activeOwnedDbHandle !== undefined) {
             try {
-              doStateStore.close();
+              await activeOwnedDbHandle.close();
+            } catch (error) {
+              errors.push(error);
+            }
+          }
+          if (activeOwnsDoStateStore && doStateStore !== undefined) {
+            try {
+              await doStateStore.close();
             } catch (error) {
               errors.push(error);
             }
@@ -867,15 +906,15 @@ export async function createNodeHost(options: NodeHostOptions = {}): Promise<Nod
       const disposes = namespaces.map((ns) => ns.disposeAll());
       await Promise.allSettled([...evicts, ...disposes]);
     }
-    if (doStateStore !== undefined) {
+    if (ownsDoStateStore && doStateStore !== undefined) {
       try {
-        doStateStore.close();
+        await doStateStore.close();
       } catch {
         // Ignore secondary close error on rollback.
       }
     }
-    if (dbHandle !== undefined) {
-      await dbHandle.close().catch(() => {});
+    if (ownedDbHandle !== undefined) {
+      await ownedDbHandle.close().catch(() => {});
     }
     if (ownedTempDir !== undefined) {
       await removeTempDirWithRetry(ownedTempDir).catch(() => {});

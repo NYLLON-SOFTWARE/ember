@@ -10,6 +10,7 @@ import {
   createNodeHost,
   createTestEmailSender,
   createTestImageTransformer,
+  deserializeDoKvValue,
   drainWaitUntil,
   installGlobals,
   isGlobalsInstalled,
@@ -19,9 +20,11 @@ import {
   setWaitUntilHandler,
   uninstallGlobals,
   waitUntil,
+  type DurableObjectStateStore,
   type EmailMessage,
   type EmailSender,
   type FileStore,
+  type NodeDbDriver,
   type NodeHost,
   type NodeHostEnv,
   type NodeResponseLike,
@@ -1875,5 +1878,216 @@ describe("createNodeHost", () => {
     expect(events).toHaveLength(countBefore);
     activeHosts.delete(host5);
     await host5.dispose();
+  });
+
+  it("supports caller-owned dbDriver and async doStateStore with FIFO persistence and non-closing dispose", async () => {
+    const dbReset = vi.fn(async () => {});
+    const dbClose = vi.fn(async () => {});
+    const fakeDb = {
+      all: vi.fn(async () => []),
+      run: vi.fn(async () => {}),
+      batch: vi.fn(async () => []),
+    };
+    const customDriver: NodeDbDriver = {
+      open: () => fakeDb,
+      shared: () => fakeDb,
+      reset: dbReset,
+      close: dbClose,
+    };
+
+    const objects = new Map<
+      string,
+      { idName: string | undefined; alarmTime: number | null; kv: Map<string, Uint8Array> }
+    >();
+    const storeClose = vi.fn(async () => {});
+    let failNextPut = false;
+    const asyncDelayMs = 15;
+
+    const keyOf = (ns: string, idHex: string) => `${ns}:${idHex}`;
+    const asyncStore: DurableObjectStateStore = {
+      loadObject(ns, idHex) {
+        const rec = objects.get(keyOf(ns, idHex));
+        if (!rec) {
+          return { exists: false, idName: undefined, alarmTime: null, entries: [] };
+        }
+        return {
+          exists: true,
+          idName: rec.idName,
+          alarmTime: rec.alarmTime,
+          entries: [...rec.kv.entries()].map(([k, v]) => [k, deserializeDoKvValue(v)]),
+        };
+      },
+      listObjects(ns) {
+        const prefix = `${ns}:`;
+        const out = [];
+        for (const [k, rec] of objects.entries()) {
+          if (k.startsWith(prefix)) {
+            out.push({
+              idHex: k.slice(prefix.length),
+              idName: rec.idName,
+              alarmTime: rec.alarmTime,
+            });
+          }
+        }
+        return out;
+      },
+      async putEntries(ns, idHex, idName, entries) {
+        await sleep(asyncDelayMs);
+        if (failNextPut) {
+          failNextPut = false;
+          throw new Error("simulated remote write failure");
+        }
+        let rec = objects.get(keyOf(ns, idHex));
+        if (!rec) {
+          rec = { idName, alarmTime: null, kv: new Map() };
+          objects.set(keyOf(ns, idHex), rec);
+        }
+        for (const [k, bytes] of entries) {
+          rec.kv.set(k, new Uint8Array(bytes));
+        }
+      },
+      async deleteKeys(ns, idHex, keys) {
+        await sleep(asyncDelayMs);
+        const rec = objects.get(keyOf(ns, idHex));
+        if (!rec) return;
+        for (const k of keys) rec.kv.delete(k);
+      },
+      async setAlarm(ns, idHex, idName, alarmTime) {
+        await sleep(asyncDelayMs);
+        let rec = objects.get(keyOf(ns, idHex));
+        if (!rec) {
+          if (alarmTime === null) return;
+          rec = { idName, alarmTime, kv: new Map() };
+          objects.set(keyOf(ns, idHex), rec);
+          return;
+        }
+        rec.alarmTime = alarmTime;
+      },
+      async deleteObject(ns, idHex) {
+        await sleep(asyncDelayMs);
+        objects.delete(keyOf(ns, idHex));
+      },
+      async clearNamespace(ns) {
+        await sleep(asyncDelayMs);
+        const prefix = `${ns}:`;
+        for (const k of [...objects.keys()]) {
+          if (k.startsWith(prefix)) objects.delete(k);
+        }
+      },
+      async clearAll() {
+        await sleep(asyncDelayMs);
+        objects.clear();
+      },
+      close: storeClose,
+    };
+
+    const alarmHits: string[] = [];
+    class AsyncKvDo extends DurableObject {
+      override async fetch(request: Request): Promise<Response> {
+        const url = new URL(request.url);
+        if (url.pathname === "/race") {
+          // Issue two concurrent puts + read-after-write; FIFO lock must commit "second".
+          const p1 = this.ctx.storage.put("k", "first");
+          const p2 = this.ctx.storage.put("k", "second");
+          const seen = await this.ctx.storage.get<string>("k");
+          await Promise.all([p1, p2]);
+          return Response.json({ seen });
+        }
+        if (url.pathname === "/fail") {
+          try {
+            await this.ctx.storage.put("k", "corrupted");
+          } catch {
+            // Expected remote failure: in-memory cache must remain unchanged.
+          }
+          return Response.json({ value: await this.ctx.storage.get<string>("k") });
+        }
+        if (url.pathname === "/arm") {
+          await this.ctx.storage.setAlarm(Date.now() + 50);
+          return new Response("armed");
+        }
+        return Response.json({ value: await this.ctx.storage.get<string>("k") });
+      }
+      override async alarm(): Promise<void> {
+        alarmHits.push((await this.ctx.storage.get<string>("k")) ?? "missing");
+      }
+    }
+    class IdleDo extends DurableObject {}
+    const miniMod: WorkerModule = {
+      default: {
+        fetch(request, env) {
+          return (env as NodeHostEnv).CHAT_ROOM.getByName("async-room").fetch(request);
+        },
+      },
+      ChatRoom: AsyncKvDo,
+      Workspace: IdleDo,
+      SearchIndex: IdleDo,
+      PasswordHasher: IdleDo,
+      Unfurler: IdleDo,
+      AppConnector: IdleDo,
+      OutsideAi: IdleDo,
+    };
+
+    // Specifying both doStateStore and doStatePath is rejected.
+    await expect(
+      createNodeHost({
+        workerModule: miniMod,
+        dbDriver: customDriver,
+        doStateStore: asyncStore,
+        doStatePath: ":memory:",
+      }),
+    ).rejects.toThrow(/Cannot specify both doStateStore and doStatePath/);
+
+    const host1 = await trackHost(
+      await createNodeHost({
+        workerModule: miniMod,
+        dbDriver: customDriver,
+        doStateStore: asyncStore,
+      }),
+    );
+    expect(host1.env.DB_DRIVER).toBe(customDriver);
+    expect(host1.env.DB).toBeUndefined();
+
+    // Concurrent async writes serialize FIFO and read-your-own-writes sees "second".
+    const raceRes = (await (await host1.fetch("http://127.0.0.1/race")).json()) as {
+      seen: string;
+    };
+    expect(raceRes.seen).toBe("second");
+
+    // Failed remote write must not mutate in-memory KV cache.
+    failNextPut = true;
+    const failRes = (await (await host1.fetch("http://127.0.0.1/fail")).json()) as {
+      value: string;
+    };
+    expect(failRes.value).toBe("second");
+
+    // Schedule an alarm and dispose BEFORE it fires.
+    await host1.fetch("http://127.0.0.1/arm");
+    activeHosts.delete(host1);
+    await host1.dispose();
+
+    // Caller-owned dbDriver and doStateStore must NOT be closed by host.dispose().
+    expect(dbClose).not.toHaveBeenCalled();
+    expect(storeClose).not.toHaveBeenCalled();
+
+    // Second host backed by the same asyncStore restores KV and fires the persisted alarm.
+    const host2 = await trackHost(
+      await createNodeHost({
+        workerModule: miniMod,
+        dbDriver: customDriver,
+        doStateStore: asyncStore,
+      }),
+    );
+    await pollUntil(async () => alarmHits.length === 1, 5_000, 25);
+    expect(alarmHits).toEqual(["second"]);
+
+    // reset() delegates to caller-owned dbDriver.reset and clears doStateStore namespaces.
+    await host2.reset();
+    expect(dbReset).toHaveBeenCalledTimes(1);
+    expect(objects.size).toBe(0);
+
+    activeHosts.delete(host2);
+    await host2.dispose();
+    expect(dbClose).not.toHaveBeenCalled();
+    expect(storeClose).not.toHaveBeenCalled();
   });
 });

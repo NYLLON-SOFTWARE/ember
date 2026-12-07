@@ -85,7 +85,7 @@ interface DoIdEntry {
 interface DoStorageHooks {
   readonly hasAlarm: () => boolean;
   readonly claimAlarm: (requireDue: boolean) => number | null;
-  readonly completeClaimedAlarm: (generation: number) => void;
+  readonly completeClaimedAlarm: (generation: number) => void | Promise<void>;
   readonly rearmDueAlarmIfUnarmed: (useMinFloor?: boolean) => void;
   readonly armRestoredAlarm: () => void;
   readonly dispose: () => void;
@@ -669,6 +669,7 @@ export class NodeDurableObjectStorageImpl implements NodeDurableObjectStorage {
   #alarmScheduledAtNow = 0;
   #sqlStorage: NodeSyncSqlStorage | null | undefined = undefined;
   #unconfiguredSql: NodeSqlStorage | null = null;
+  #stateStoreTail: Promise<void> | null = null;
   #disposed = false;
 
   constructor(options: StorageInternalOptions) {
@@ -702,12 +703,44 @@ export class NodeDurableObjectStorageImpl implements NodeDurableObjectStorage {
     });
   }
 
+  async #waitForStateStore(): Promise<void> {
+    while (this.#stateStoreTail !== null) {
+      await this.#stateStoreTail;
+    }
+  }
+
+  async #withStateStoreLock<T>(work: () => T | Promise<T>): Promise<T> {
+    if (this.#stateStore === undefined) {
+      return await work();
+    }
+    const previous = this.#stateStoreTail;
+    let release!: () => void;
+    const next = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    this.#stateStoreTail = next;
+    if (previous !== null) {
+      await previous;
+    }
+    try {
+      return await work();
+    } finally {
+      if (this.#stateStoreTail === next) {
+        this.#stateStoreTail = null;
+      }
+      release();
+    }
+  }
+
   get<T = unknown>(key: string, options?: DurableObjectStorageOptions): Promise<T | undefined>;
   get<T = unknown>(keys: string[], options?: DurableObjectStorageOptions): Promise<Map<string, T>>;
   async get<T = unknown>(
     keyOrKeys: string | string[],
     _options?: DurableObjectStorageOptions,
   ): Promise<T | undefined | Map<string, T>> {
+    if (this.#stateStoreTail !== null) {
+      await this.#waitForStateStore();
+    }
     if (typeof keyOrKeys === "string") {
       if (!this.#kv.has(keyOrKeys)) {
         return undefined;
@@ -749,14 +782,22 @@ export class NodeDurableObjectStorageImpl implements NodeDurableObjectStorage {
   ): Promise<void> {
     if (typeof keyOrEntries === "string") {
       const cloned = structuredClone(valueOrOptions);
-      if (this.#stateStore !== undefined && !this.#disposed) {
-        const encoded = serializeDoKvValue(cloned);
-        this.#stateStore.putEntries(this.#namespaceName, this.#idHex, this.#idName, [
-          [keyOrEntries, encoded],
-        ]);
-      }
-      this.#kv.set(keyOrEntries, cloned);
-      this.#onMutate();
+      await this.#withStateStoreLock(async () => {
+        if (this.#disposed) {
+          return;
+        }
+        if (this.#stateStore !== undefined) {
+          const encoded = serializeDoKvValue(cloned);
+          await this.#stateStore.putEntries(this.#namespaceName, this.#idHex, this.#idName, [
+            [keyOrEntries, encoded],
+          ]);
+          if (this.#disposed) {
+            return;
+          }
+        }
+        this.#kv.set(keyOrEntries, cloned);
+        this.#onMutate();
+      });
       return;
     }
 
@@ -765,19 +806,33 @@ export class NodeDurableObjectStorageImpl implements NodeDurableObjectStorage {
       for (const [key, value] of Object.entries(keyOrEntries)) {
         pairs.push([key, structuredClone(value)]);
       }
-      if (pairs.length > 0 && this.#stateStore !== undefined && !this.#disposed) {
-        const encodedPairs: Array<readonly [string, Uint8Array]> = pairs.map(([key, value]) => [
-          key,
-          serializeDoKvValue(value),
-        ]);
-        this.#stateStore.putEntries(this.#namespaceName, this.#idHex, this.#idName, encodedPairs);
+      if (pairs.length === 0) {
+        return;
       }
-      for (const [key, value] of pairs) {
-        this.#kv.set(key, value);
-      }
-      if (pairs.length > 0) {
+      await this.#withStateStoreLock(async () => {
+        if (this.#disposed) {
+          return;
+        }
+        if (this.#stateStore !== undefined) {
+          const encodedPairs: Array<readonly [string, Uint8Array]> = pairs.map(([key, value]) => [
+            key,
+            serializeDoKvValue(value),
+          ]);
+          await this.#stateStore.putEntries(
+            this.#namespaceName,
+            this.#idHex,
+            this.#idName,
+            encodedPairs,
+          );
+          if (this.#disposed) {
+            return;
+          }
+        }
+        for (const [key, value] of pairs) {
+          this.#kv.set(key, value);
+        }
         this.#onMutate();
-      }
+      });
       return;
     }
 
@@ -791,11 +846,19 @@ export class NodeDurableObjectStorageImpl implements NodeDurableObjectStorage {
     _options?: DurableObjectStorageOptions,
   ): Promise<boolean | number> {
     if (typeof keyOrKeys === "string") {
-      const existed = this.#kv.has(keyOrKeys);
-      if (existed && this.#stateStore !== undefined && !this.#disposed) {
-        this.#stateStore.deleteKeys(this.#namespaceName, this.#idHex, [keyOrKeys]);
-      }
-      return this.#kv.delete(keyOrKeys);
+      return await this.#withStateStoreLock(async () => {
+        if (this.#disposed) {
+          return false;
+        }
+        const existed = this.#kv.has(keyOrKeys);
+        if (existed && this.#stateStore !== undefined) {
+          await this.#stateStore.deleteKeys(this.#namespaceName, this.#idHex, [keyOrKeys]);
+          if (this.#disposed) {
+            return false;
+          }
+        }
+        return this.#kv.delete(keyOrKeys);
+      });
     }
 
     if (Array.isArray(keyOrKeys)) {
@@ -804,21 +867,29 @@ export class NodeDurableObjectStorageImpl implements NodeDurableObjectStorage {
           throw new TypeError("storage.delete() keys must be strings.");
         }
       }
-      const seen = new Set<string>();
-      const keysToDelete: string[] = [];
-      for (const key of keyOrKeys) {
-        if (!seen.has(key) && this.#kv.has(key)) {
-          seen.add(key);
-          keysToDelete.push(key);
+      return await this.#withStateStoreLock(async () => {
+        if (this.#disposed) {
+          return 0;
         }
-      }
-      if (keysToDelete.length > 0 && this.#stateStore !== undefined && !this.#disposed) {
-        this.#stateStore.deleteKeys(this.#namespaceName, this.#idHex, keysToDelete);
-      }
-      for (const key of keysToDelete) {
-        this.#kv.delete(key);
-      }
-      return keysToDelete.length;
+        const seen = new Set<string>();
+        const keysToDelete: string[] = [];
+        for (const key of keyOrKeys) {
+          if (!seen.has(key) && this.#kv.has(key)) {
+            seen.add(key);
+            keysToDelete.push(key);
+          }
+        }
+        if (keysToDelete.length > 0 && this.#stateStore !== undefined) {
+          await this.#stateStore.deleteKeys(this.#namespaceName, this.#idHex, keysToDelete);
+          if (this.#disposed) {
+            return 0;
+          }
+        }
+        for (const key of keysToDelete) {
+          this.#kv.delete(key);
+        }
+        return keysToDelete.length;
+      });
     }
 
     throw new TypeError("storage.delete() expects a string key or an array of string keys.");
@@ -853,6 +924,10 @@ export class NodeDurableObjectStorageImpl implements NodeDurableObjectStorage {
     }
     if (limit !== undefined && (typeof limit !== "number" || !Number.isInteger(limit) || limit < 0)) {
       throw new RangeError("storage.list() 'limit' must be a non-negative integer.");
+    }
+
+    if (this.#stateStoreTail !== null) {
+      await this.#waitForStateStore();
     }
 
     // Apply all bounds in ascending UTF-8 bytewise space before reverse/limit.
@@ -891,26 +966,31 @@ export class NodeDurableObjectStorageImpl implements NodeDurableObjectStorage {
   }
 
   async deleteAll(_options?: DurableObjectStorageOptions): Promise<void> {
-    if (this.#stateStore !== undefined && !this.#disposed) {
-      this.#stateStore.deleteObject(this.#namespaceName, this.#idHex);
-    }
-    this.#alarmGeneration += 1;
-    this.#kv.clear();
-    this.#clearAlarmInternal();
-
-    if (this.#sqlStorage !== undefined && this.#sqlStorage !== null) {
-      if (typeof this.#sqlStorage.reset === "function") {
-        this.#sqlStorage.reset();
-      } else {
-        this.#sqlStorage.close?.();
-        this.#sqlStorage = undefined;
+    await this.#withStateStoreLock(async () => {
+      if (this.#stateStore !== undefined && !this.#disposed) {
+        await this.#stateStore.deleteObject(this.#namespaceName, this.#idHex);
       }
-    }
+      this.#alarmGeneration += 1;
+      this.#kv.clear();
+      this.#clearAlarmInternal();
 
-    this.#onDeleteAll();
+      if (this.#sqlStorage !== undefined && this.#sqlStorage !== null) {
+        if (typeof this.#sqlStorage.reset === "function") {
+          this.#sqlStorage.reset();
+        } else {
+          this.#sqlStorage.close?.();
+          this.#sqlStorage = undefined;
+        }
+      }
+
+      this.#onDeleteAll();
+    });
   }
 
   async getAlarm(_options?: DurableObjectStorageOptions): Promise<number | null> {
+    if (this.#stateStoreTail !== null) {
+      await this.#waitForStateStore();
+    }
     return this.#alarmTime;
   }
 
@@ -940,28 +1020,47 @@ export class NodeDurableObjectStorageImpl implements NodeDurableObjectStorage {
       );
     }
 
-    if (this.#stateStore !== undefined && !this.#disposed) {
-      this.#stateStore.setAlarm(this.#namespaceName, this.#idHex, this.#idName, targetMs);
-    }
-    this.#alarmGeneration += 1;
-    this.#cancelAlarmTimer();
-    this.#alarmTime = targetMs;
-    this.#onMutate();
+    await this.#withStateStoreLock(async () => {
+      if (this.#disposed) {
+        return;
+      }
+      if (this.#stateStore !== undefined) {
+        await this.#stateStore.setAlarm(this.#namespaceName, this.#idHex, this.#idName, targetMs);
+        if (this.#disposed) {
+          return;
+        }
+      }
+      this.#alarmGeneration += 1;
+      this.#cancelAlarmTimer();
+      this.#alarmTime = targetMs;
+      this.#onMutate();
 
-    if (!this.#disposed) {
-      this.#scheduleAlarmTimer(Math.max(MIN_ALARM_DELAY_MS, targetMs - alarmClockNow()));
-    }
+      if (!this.#disposed) {
+        this.#scheduleAlarmTimer(Math.max(MIN_ALARM_DELAY_MS, targetMs - alarmClockNow()));
+      }
+    });
   }
 
   async deleteAlarm(_options?: DurableObjectStorageOptions): Promise<void> {
-    if (this.#stateStore !== undefined && !this.#disposed) {
-      this.#stateStore.setAlarm(this.#namespaceName, this.#idHex, this.#idName, null);
-    }
-    this.#alarmGeneration += 1;
-    this.#clearAlarmInternal();
+    await this.#withStateStoreLock(async () => {
+      if (this.#disposed) {
+        return;
+      }
+      if (this.#stateStore !== undefined) {
+        await this.#stateStore.setAlarm(this.#namespaceName, this.#idHex, this.#idName, null);
+        if (this.#disposed) {
+          return;
+        }
+      }
+      this.#alarmGeneration += 1;
+      this.#clearAlarmInternal();
+    });
   }
 
   async sync(): Promise<void> {
+    if (this.#stateStoreTail !== null) {
+      await this.#waitForStateStore();
+    }
     return undefined;
   }
 
@@ -1014,14 +1113,16 @@ export class NodeDurableObjectStorageImpl implements NodeDurableObjectStorage {
     return this.#alarmGeneration;
   }
 
-  #completeClaimedAlarm(claimedGeneration: number): void {
-    if (
-      !this.#disposed &&
-      this.#stateStore !== undefined &&
-      this.#alarmGeneration === claimedGeneration
-    ) {
-      this.#stateStore.setAlarm(this.#namespaceName, this.#idHex, this.#idName, null);
-    }
+  async #completeClaimedAlarm(claimedGeneration: number): Promise<void> {
+    await this.#withStateStoreLock(async () => {
+      if (
+        !this.#disposed &&
+        this.#stateStore !== undefined &&
+        this.#alarmGeneration === claimedGeneration
+      ) {
+        await this.#stateStore.setAlarm(this.#namespaceName, this.#idHex, this.#idName, null);
+      }
+    });
   }
 
   #rearmDueAlarmIfUnarmed(useMinFloor = false): void {
@@ -2024,7 +2125,7 @@ class DurableObjectRecord {
     try {
       await raw;
       if (!this.disposed && !this.namespace.disposed && this.#activeAlarmToken === token) {
-        this.#storageHooks.completeClaimedAlarm(claimedGeneration);
+        await this.#storageHooks.completeClaimedAlarm(claimedGeneration);
       }
     } finally {
       if (this.#activeAlarmToken === token) {
@@ -2376,7 +2477,7 @@ export class NodeDurableObjectNamespace<
     for (const record of records) {
       record.dispose();
     }
-    state.stateStore?.clearNamespace(state.name);
+    await state.stateStore?.clearNamespace(state.name);
     state.waitUntilTracker.reset();
   }
 
