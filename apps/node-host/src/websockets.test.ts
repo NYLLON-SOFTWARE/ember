@@ -656,6 +656,54 @@ describe("EventTarget listeners and on* handler properties", () => {
     expect(closes).toEqual([4001]);
   });
 
+  it("logs a listener's error, thrown or rejected, without crashing Node or skipping the other listeners", async () => {
+    const crashes: unknown[] = [];
+    const onCrash = (error: unknown): void => {
+      crashes.push(error);
+    };
+    process.on("uncaughtException", onCrash);
+    process.on("unhandledRejection", onCrash);
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const { 0: client, 1: server } = new WebSocketPair();
+      client.accept();
+      server.accept();
+      const thrown = new Error("thrown");
+      const rejected = new Error("rejected");
+      const fromHandler = new Error("from onmessage");
+      const seen: string[] = [];
+      const throwing = (): void => {
+        throw thrown;
+      };
+      client.addEventListener("message", throwing);
+      client.addEventListener("message", async () => {
+        throw rejected;
+      });
+      client.addEventListener("message", {
+        handleEvent: (ev: Event) => seen.push(String((ev as MessageEvent).data)),
+      });
+      client.onmessage = () => {
+        throw fromHandler;
+      };
+
+      server.send("m1");
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      client.removeEventListener("message", throwing);
+      server.send("m2");
+      await new Promise<void>((resolve) => setImmediate(resolve));
+
+      expect(seen).toEqual(["m1", "m2"]);
+      expect(crashes).toEqual([]);
+      const reported = logged.mock.calls.map((call) => call.at(-1));
+      expect(reported.filter((error) => error === thrown)).toHaveLength(1);
+      expect(reported.filter((error) => error === rejected)).toHaveLength(2);
+      expect(reported.filter((error) => error === fromHandler)).toHaveLength(2);
+    } finally {
+      process.off("uncaughtException", onCrash);
+      process.off("unhandledRejection", onCrash);
+    }
+  });
+
   it("preserves WHATWG EventHandler listener slot ordering on reassignment across onmessage/onclose/onerror/onopen", async () => {
     const { 0: client, 1: server } = new WebSocketPair();
     client.accept();

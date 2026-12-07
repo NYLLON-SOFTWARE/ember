@@ -2098,6 +2098,77 @@ describe("cli", () => {
     }
   });
 
+  it("answers an upgrade with the subprotocol the Worker picked, and none the client didn't offer", async () => {
+    class DummyDo extends DurableObject {}
+    const mod: WorkerModule = {
+      default: {
+        fetch(req: Request): Response {
+          const pair = new WebSocketPair();
+          pair[1].accept();
+          const picked = new URL(req.url).searchParams.get("pick");
+          return new Response(null, {
+            status: 101,
+            webSocket: pair[0],
+            headers: picked === null ? {} : { "Sec-WebSocket-Protocol": picked },
+          } as ResponseInit);
+        },
+      },
+      ChatRoom: DummyDo,
+      Workspace: DummyDo,
+      SearchIndex: DummyDo,
+      PasswordHasher: DummyDo,
+      Unfurler: DummyDo,
+      AppConnector: DummyDo,
+      OutsideAi: DummyDo,
+    };
+    const server = trackServer(
+      await createNodeServer({
+        port: 0,
+        hostOptions: { workerModule: mod, autoMigrate: false, syncSearchSqlBridge: false },
+      }),
+    );
+
+    // The Worker picks the second protocol offered, which the client is told.
+    const ws = new WsClient(`ws://127.0.0.1:${server.port}/socket?pick=v2`, ["v1", "v2"]);
+    activeSockets.add(ws);
+    await new Promise<void>((resolve, reject) => {
+      ws.once("open", () => resolve());
+      ws.once("error", reject);
+    });
+    expect(ws.protocol).toBe("v2");
+
+    // One it picks from outside the offer isn't sent, and with none picked, none is.
+    const upgradeHead = (target: string): Promise<string> =>
+      new Promise((resolve, reject) => {
+        const sock = net.createConnection({ host: "127.0.0.1", port: server.port });
+        let raw = "";
+        sock.on("data", (chunk: Buffer) => {
+          raw += chunk.toString("latin1");
+          if (raw.includes("\r\n\r\n")) {
+            sock.destroy();
+            resolve(raw.slice(0, raw.indexOf("\r\n\r\n")));
+          }
+        });
+        sock.once("error", reject);
+        sock.once("connect", () => {
+          sock.write(
+            `GET ${target} HTTP/1.1\r\n` +
+              `Host: 127.0.0.1:${server.port}\r\n` +
+              `Upgrade: websocket\r\n` +
+              `Connection: Upgrade\r\n` +
+              `Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n` +
+              `Sec-WebSocket-Version: 13\r\n` +
+              `Sec-WebSocket-Protocol: v1, v2\r\n\r\n`,
+          );
+        });
+      });
+    for (const target of ["/socket?pick=v9", "/socket"]) {
+      const head = await upgradeHead(target);
+      expect(head).toMatch(/^HTTP\/1\.1 101 /);
+      expect(head.toLowerCase()).not.toContain("sec-websocket-protocol");
+    }
+  });
+
   it("rejects already-accepted, hibernated, or bridged clientWs with HTTP 500 prior to handleUpgrade without uncaught ws errors or killing active peers, aborts unaccepted sockets when upgrade headers throw, and preserves closedAtOnce(4004) (R5-C2-1)", async () => {
     const uncaught: unknown[] = [];
     const unhandled: unknown[] = [];

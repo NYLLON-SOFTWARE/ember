@@ -239,6 +239,18 @@ describe("createSyncSqlStorage cursor & query semantics", () => {
     expect(() => sql.exec("SELECT ?", detachedDv)).toThrow(TypeError);
   });
 
+  it("returns 64-bit integers past Number's safe range as numbers, as Cloudflare does", () => {
+    const sql = trackSync(createSyncSqlStorage());
+    sql.exec("CREATE TABLE big (n INTEGER)");
+    sql.exec("INSERT INTO big (n) VALUES (?), (9223372036854775807)", 9007199254740993n);
+
+    expect(sql.exec<{ n: number }>("SELECT n FROM big").toArray()).toEqual([
+      { n: 9007199254740992 },
+      { n: 9223372036854775807 },
+    ]);
+    expect([...sql.exec("SELECT ? AS n", -9007199254740993n).raw()]).toEqual([[-9007199254740992]]);
+  });
+
   it("computes accurate rowsWritten via total_changes() delta without stale bleed-over and enforces FKs", () => {
     const sql = trackSync(createSyncSqlStorage());
 
@@ -292,8 +304,10 @@ describe("createSyncSqlStorage cursor & query semantics", () => {
     expect(multi.rowsRead).toBe(2);
     expect(multi.toArray()).toEqual([{ id: 1 }, { id: 2 }]);
 
-    // Multi-statement with bound params throws clear error
-    expect(() => sql.exec("SELECT ?; SELECT ?;", 1, 2)).toThrow(/multi-statement/i);
+    // A multi-statement query's bindings go to its last statement, as Cloudflare's exec() applies them
+    sql.exec("CREATE TABLE IF NOT EXISTS b (v TEXT); INSERT INTO b VALUES (?)", "bound");
+    expect(sql.exec<{ v: string }>("SELECT v FROM b").toArray()).toEqual([{ v: "bound" }]);
+    expect(sql.exec("SELECT 1; SELECT ? AS x, ? AS y;", 1, 2).toArray()).toEqual([{ x: 1, y: 2 }]);
 
     // Trigger with nested CASE ... END; and no trailing semicolon after END
     sql.exec("CREATE TABLE log (msg TEXT)");
@@ -576,6 +590,20 @@ describe("createSyncSqlStorage cursor & query semantics", () => {
     sql.close?.();
     const reopened = trackSync(createSyncSqlStorage({ filename: dbPath, wal: true }));
     expect(reopened.exec("SELECT type, name FROM sqlite_master").toArray()).toEqual([]);
+  });
+
+  it("wipes user tables whose names only look like SQLite's own (sqliteCache) during file: reset()", () => {
+    const dir = makeTempDir("lookalike-reset");
+    const sql = trackSync(createSyncSqlStorage({ filename: path.join(dir, "lookalike.db") }));
+    sql.exec(`
+      CREATE TABLE sqliteCache (v TEXT);
+      INSERT INTO sqliteCache (v) VALUES ('stale');
+      CREATE INDEX sqlite1_by_v ON sqliteCache (v);
+    `);
+
+    sql.reset?.();
+
+    expect(sql.exec("SELECT type, name FROM sqlite_master").toArray()).toEqual([]);
   });
 });
 

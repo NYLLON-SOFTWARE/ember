@@ -47,6 +47,7 @@ type NormalizedInput =
       readonly method: string;
       readonly ifNoneMatch: string | null;
       readonly rawPathname: string;
+      readonly search: string;
     }
   | {
       readonly ok: false;
@@ -58,8 +59,10 @@ interface ParsedPath {
   readonly trailingSlash: boolean;
 }
 
+// A file's real path, to read, and the path it was asked for, whose name types it: a symlink's
+// target can be named anything.
 type SafeFileResolution =
-  | { readonly kind: "file"; readonly path: string }
+  | { readonly kind: "file"; readonly path: string; readonly requested: string }
   | { readonly kind: "forbidden" }
   | { readonly kind: "not-found" };
 
@@ -152,6 +155,16 @@ function matchesIfNoneMatch(headerValue: string, etag: string): boolean {
   return false;
 }
 
+/** The query that `rest`, the input from where its path ends, starts with: from "?" up to any "#". */
+function searchOf(rest: string): string {
+  if (!rest.startsWith("?")) {
+    return "";
+  }
+  const hash = rest.indexOf("#");
+  const search = hash === -1 ? rest : rest.slice(0, hash);
+  return search === "?" ? "" : search;
+}
+
 function normalizeInput(input: Request | URL | string): NormalizedInput {
   if (input instanceof Request) {
     const method = input.method.toUpperCase();
@@ -161,7 +174,7 @@ function normalizeInput(input: Request | URL | string): NormalizedInput {
       if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
         return { ok: false, method };
       }
-      return { ok: true, method, ifNoneMatch, rawPathname: parsed.pathname };
+      return { ok: true, method, ifNoneMatch, rawPathname: parsed.pathname, search: parsed.search };
     } catch {
       return { ok: false, method };
     }
@@ -171,7 +184,13 @@ function normalizeInput(input: Request | URL | string): NormalizedInput {
     if (input.protocol !== "http:" && input.protocol !== "https:") {
       return { ok: false, method: "GET" };
     }
-    return { ok: true, method: "GET", ifNoneMatch: null, rawPathname: input.pathname };
+    return {
+      ok: true,
+      method: "GET",
+      ifNoneMatch: null,
+      rawPathname: input.pathname,
+      search: input.search,
+    };
   }
 
   if (typeof input === "string") {
@@ -215,7 +234,13 @@ function normalizeInput(input: Request | URL | string): NormalizedInput {
         return { ok: false, method: "GET" };
       }
       if (pathStart === -1 || input[pathStart] === "?" || input[pathStart] === "#") {
-        return { ok: true, method: "GET", ifNoneMatch: null, rawPathname: "/" };
+        return {
+          ok: true,
+          method: "GET",
+          ifNoneMatch: null,
+          rawPathname: "/",
+          search: pathStart === -1 ? "" : searchOf(input.slice(pathStart)),
+        };
       }
       let pathEnd = input.length;
       for (let i = pathStart; i < input.length; i++) {
@@ -230,13 +255,15 @@ function normalizeInput(input: Request | URL | string): NormalizedInput {
         method: "GET",
         ifNoneMatch: null,
         rawPathname: input.slice(pathStart, pathEnd),
+        search: searchOf(input.slice(pathEnd)),
       };
     }
 
     // Relative string path: strip query/fragment directly so WHATWG URL never collapses `..` or `//host`.
     const cut = input.search(/[?#]/);
     const rawPathname = cut === -1 ? input : input.slice(0, cut);
-    return { ok: true, method: "GET", ifNoneMatch: null, rawPathname };
+    const search = cut === -1 ? "" : searchOf(input.slice(cut));
+    return { ok: true, method: "GET", ifNoneMatch: null, rawPathname, search };
   }
 
   return { ok: false, method: "GET" };
@@ -332,7 +359,7 @@ async function resolveSafeFile(
   try {
     const stat = await fs.stat(realCandidate);
     if (stat.isFile()) {
-      return { kind: "file", path: realCandidate };
+      return { kind: "file", path: realCandidate, requested: candidate };
     }
     return { kind: "not-found" };
   } catch (error) {
@@ -377,7 +404,7 @@ async function resolveSafeEntry(
       return stat.isDirectory() ? { kind: "dir", path: realCandidate } : { kind: "forbidden" };
     }
     if (stat.isFile()) {
-      return { kind: "file", path: realCandidate };
+      return { kind: "file", path: realCandidate, requested: candidate };
     }
     if (stat.isDirectory()) {
       return { kind: "dir", path: realCandidate };
@@ -450,15 +477,23 @@ async function serveNotFound(realRoot: string, method: string): Promise<Response
   return plainNotFound(method);
 }
 
+function temporaryRedirect(location: string): Response {
+  return new Response(null, {
+    status: 307,
+    statusText: "Temporary Redirect",
+    headers: { Location: location },
+  });
+}
+
 async function serveFile(
   realRoot: string,
-  filePath: string,
+  file: { readonly path: string; readonly requested: string },
   method: string,
   ifNoneMatch: string | null,
 ): Promise<Response> {
   let raw: Buffer;
   try {
-    raw = await fs.readFile(filePath);
+    raw = await fs.readFile(file.path);
   } catch (error) {
     const code = errorCodeOf(error);
     if (isForbiddenFsCode(code)) {
@@ -482,7 +517,7 @@ async function serveFile(
     status: 200,
     statusText: "OK",
     headers: {
-      "Content-Type": contentTypeForPath(filePath),
+      "Content-Type": contentTypeForPath(file.requested),
       ETag: etag,
       "Content-Length": String(bytes.byteLength),
     },
@@ -533,7 +568,7 @@ export function createAssetFetcher(options?: AssetFetcherOptions): AssetFetcher 
       if (segments.length === 0) {
         const indexResult = await resolveSafeFile(realRoot, ["index.html"]);
         if (indexResult.kind === "file") {
-          return serveFile(realRoot, indexResult.path, method, normalized.ifNoneMatch);
+          return serveFile(realRoot, indexResult, method, normalized.ifNoneMatch);
         }
         if (indexResult.kind === "forbidden") {
           return forbidden(method);
@@ -544,7 +579,7 @@ export function createAssetFetcher(options?: AssetFetcherOptions): AssetFetcher 
       if (trailingSlash) {
         const indexResult = await resolveSafeFile(realRoot, [...segments, "index.html"]);
         if (indexResult.kind === "file") {
-          return serveFile(realRoot, indexResult.path, method, normalized.ifNoneMatch);
+          return serveFile(realRoot, indexResult, method, normalized.ifNoneMatch);
         }
         if (indexResult.kind === "forbidden") {
           return forbidden(method);
@@ -554,7 +589,7 @@ export function createAssetFetcher(options?: AssetFetcherOptions): AssetFetcher 
 
       const directResult = await resolveSafeEntry(realRoot, segments);
       if (directResult.kind === "file") {
-        return serveFile(realRoot, directResult.path, method, normalized.ifNoneMatch);
+        return serveFile(realRoot, directResult, method, normalized.ifNoneMatch);
       }
       if (directResult.kind === "forbidden") {
         return forbidden(method);
@@ -562,7 +597,10 @@ export function createAssetFetcher(options?: AssetFetcherOptions): AssetFetcher 
       if (directResult.kind === "dir") {
         const indexResult = await resolveSafeFile(realRoot, [...segments, "index.html"]);
         if (indexResult.kind === "file") {
-          return serveFile(realRoot, indexResult.path, method, normalized.ifNoneMatch);
+          // Cloudflare's default html_handling sends /folder to /folder/, so the index page's
+          // relative links resolve inside the folder. One leading slash: "//folder/" would name a host.
+          const folder = normalized.rawPathname.replace(/^\/+/, "");
+          return temporaryRedirect(`/${folder}/${normalized.search}`);
         }
         if (indexResult.kind === "forbidden") {
           return forbidden(method);

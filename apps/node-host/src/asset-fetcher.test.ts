@@ -163,11 +163,23 @@ describe("createAssetFetcher", () => {
     it("resolves directory indexes, serves 404.html with 404 status, and handles special file cases", async () => {
       const fetcher = createAssetFetcher({ dir: assetDir });
 
-      // /sub and /sub/ resolve to sub/index.html
-      for (const p of ["/sub", "/sub/"]) {
-        const res = await fetcher.fetch(p);
-        expect(res.status).toBe(200);
-        expect(await res.text()).toBe("<h1>Sub Index</h1>");
+      // /sub/ serves sub/index.html, and /sub sends a browser there, as Cloudflare's default
+      // html_handling does, so the page's relative links resolve against /sub/
+      const subRes = await fetcher.fetch("/sub/");
+      expect(subRes.status).toBe(200);
+      expect(await subRes.text()).toBe("<h1>Sub Index</h1>");
+      for (const [target, location] of [
+        ["/sub", "/sub/"],
+        ["https://ember.test/sub?tab=2#top", "/sub/?tab=2"],
+        [new Request("https://ember.test/sub?tab=3", { method: "HEAD" }), "/sub/?tab=3"],
+        // Never a Location starting "//", which a browser takes for another host's
+        [new Request("https://ember.test//sub"), "/sub/"],
+        ["https://ember.test///sub?x", "/sub/?x"],
+      ] as const) {
+        const res = await fetcher.fetch(target);
+        expect(res.status).toBe(307);
+        expect(res.headers.get("Location")).toBe(location);
+        expect(res.body).toBeNull();
       }
 
       // Directory without index.html -> 404.html with status 404 (no EISDIR)
@@ -425,6 +437,25 @@ describe("createAssetFetcher", () => {
       }
     });
 
+    it("types a symlinked file by the name asked for, not its target's", async () => {
+      await fs.writeFile(path.join(assetDir, "home-page.txt"), "<!doctype html><h1>Linked</h1>");
+      await fs.rm(path.join(assetDir, "index.html"));
+      await fs.symlink(path.join(assetDir, "home-page.txt"), path.join(assetDir, "index.html"));
+      await fs.writeFile(path.join(assetDir, "styles-source"), "body{}");
+      await fs.symlink(path.join(assetDir, "styles-source"), path.join(assetDir, "app.css"));
+      const fetcher = createAssetFetcher({ dir: assetDir });
+
+      for (const [target, type] of [
+        ["/", "text/html; charset=utf-8"],
+        ["/index.html", "text/html; charset=utf-8"],
+        ["/app.css", "text/css; charset=utf-8"],
+      ]) {
+        const res = await fetcher.fetch(target!);
+        expect(res.status, target).toBe(200);
+        expect(res.headers.get("Content-Type"), target).toBe(type);
+      }
+    });
+
     it("blocks sibling prefix collisions and symlink escapes while allowing internal symlinks and symlinked roots", async () => {
       // Sibling directory whose path starts with assetDir prefix (e.g. /tmp/ember-asset-fetcher-xxx-secret)
       const siblingPrefixDir = `${assetDir}-secret`;
@@ -493,11 +524,12 @@ describe("createAssetFetcher", () => {
       expect(aliasRes.status).toBe(200);
       expect(await aliasRes.text()).toBe("User-agent: *\n");
 
-      for (const selfPath of ["/sym-self", "/sym-self/"]) {
-        const res = await fetcher.fetch(selfPath);
-        expect(res.status, selfPath).toBe(200);
-        expect(await res.text()).toBe("<!doctype html><h1>Home</h1>");
-      }
+      const symSelfRes = await fetcher.fetch("/sym-self/");
+      expect(symSelfRes.status).toBe(200);
+      expect(await symSelfRes.text()).toBe("<!doctype html><h1>Home</h1>");
+      const symSelfDir = await fetcher.fetch("/sym-self");
+      expect(symSelfDir.status).toBe(307);
+      expect(symSelfDir.headers.get("Location")).toBe("/sym-self/");
       const symSelfFile = await fetcher.fetch("/sym-self/robots.txt");
       expect(symSelfFile.status).toBe(200);
       expect(await symSelfFile.text()).toBe("User-agent: *\n");

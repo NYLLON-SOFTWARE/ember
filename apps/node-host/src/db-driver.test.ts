@@ -371,6 +371,10 @@ describe("URL classification & path extraction", () => {
     expect(isInMemoryLibsqlUrl("file::memory:?cache=shared")).toBe(true);
     expect(isInMemoryLibsqlUrl("file:memdb1?mode=memory&cache=shared")).toBe(true);
     expect(isInMemoryLibsqlUrl("file:memdb1?cache=shared&mode=memory#frag")).toBe(true);
+    // @libsql/client decodes the path, so these are in memory too.
+    expect(isInMemoryLibsqlUrl("file:%3Amemory%3A")).toBe(true);
+    expect(isInMemoryLibsqlUrl("file:%3amemory%3a?cache=shared")).toBe(true);
+    expect(isInMemoryLibsqlUrl("file:%E0%A4%A")).toBe(false);
     expect(isInMemoryLibsqlUrl("file:///tmp/test.db")).toBe(false);
     expect(isInMemoryLibsqlUrl("file:///tmp/a.db#?mode=memory")).toBe(false);
     expect(isInMemoryLibsqlUrl("file:./a.db#?mode=memory")).toBe(false);
@@ -384,6 +388,7 @@ describe("URL classification & path extraction", () => {
     expect(extractLocalFilePath("file::memory:")).toBeUndefined();
     expect(extractLocalFilePath("file::memory:?cache=shared")).toBeUndefined();
     expect(extractLocalFilePath("file:memdb1?mode=memory")).toBeUndefined();
+    expect(extractLocalFilePath("file:%3Amemory%3A")).toBeUndefined();
     expect(extractLocalFilePath("file:")).toBeUndefined();
     expect(extractLocalFilePath("file:?tls=0")).toBeUndefined();
     expect(extractLocalFilePath("file:?cache=shared")).toBeUndefined();
@@ -2245,6 +2250,30 @@ describe("createD1Shim parity (LibsqlDb & generic NodeDb)", () => {
     await expect(d1.batch([otherD1.prepare("SELECT 1")])).rejects.toThrow(TypeError);
   });
 
+  it("reports the changes and row id of a write with RETURNING, alone and in a batch", async () => {
+    const db = trackClosable(await LibsqlDb.open(":memory:"));
+    const d1 = createD1Shim(db);
+    await d1.exec("CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT)");
+
+    const inserted = await d1
+      .prepare("INSERT INTO t (v) VALUES (?), (?) RETURNING id")
+      .bind("a", "b")
+      .all<{ id: number }>();
+    expect(inserted.results).toEqual([{ id: 1 }, { id: 2 }]);
+    expect(inserted.meta).toMatchObject({ changes: 2, rows_written: 2, last_row_id: 2, changed_db: true });
+
+    const [updated, untouched, selected] = await d1.batch([
+      d1.prepare("UPDATE t SET v = 'c' WHERE id = 1 RETURNING id"),
+      d1.prepare("UPDATE t SET v = 'd' WHERE id = 9 RETURNING id"),
+      d1.prepare("SELECT 'returning' AS word"),
+    ]);
+    expect(updated!.results).toEqual([{ id: 1 }]);
+    expect(updated!.meta).toMatchObject({ changes: 1, changed_db: true });
+    expect(untouched!.meta).toMatchObject({ changes: 0, changed_db: false });
+    expect(selected!.results).toEqual([{ word: "returning" }]);
+    expect(selected!.meta).toMatchObject({ changes: 0, changed_db: false });
+  });
+
   it("falls back seamlessly on any generic NodeDb without DetailedSqlOps", async () => {
     const backing = trackClosable(await LibsqlDb.open(":memory:"));
     const runSpy = vi.fn((query: string, ...params: SqlValue[]) => backing.run(query, ...params));
@@ -2553,6 +2582,24 @@ describe("createD1Shim parity (LibsqlDb & generic NodeDb)", () => {
     ).toEqual([["m5"]]);
   });
 
+  it("runs a multi-statement prepare() all or nothing, as batch() does, so a failing statement undoes those before it", async () => {
+    const db = trackClosable(await LibsqlDb.open(":memory:"));
+    const d1 = createD1Shim(db);
+    await d1.exec("CREATE TABLE t (v TEXT NOT NULL)");
+
+    const failing = (label: string) =>
+      d1.prepare(`INSERT INTO t VALUES ('${label}'); INSERT INTO t VALUES (NULL)`);
+    await expect(failing("run").run()).rejects.toThrow(/NOT NULL/);
+    await expect(failing("all").all()).rejects.toThrow(/NOT NULL/);
+    await expect(failing("first").first()).rejects.toThrow(/NOT NULL/);
+    await expect(failing("raw").raw()).rejects.toThrow(/NOT NULL/);
+    expect((await d1.prepare("SELECT v FROM t").all()).results).toEqual([]);
+
+    const made = await d1.prepare("INSERT INTO t VALUES ('a'); INSERT INTO t VALUES ('b')").run();
+    expect(made.meta.last_row_id).toBe(2);
+    expect((await d1.prepare("SELECT v FROM t ORDER BY v").raw()).flat()).toEqual(["a", "b"]);
+  });
+
   it("excludes only true SQLite shadow tables via PRAGMA table_list so <vtable>_* regular tables wipe and restore seeds cleanly", async () => {
     // (a) Regular table prefixed with virtual table name (`docs_meta` alongside FTS5 `docs`) must be wiped on fast-path reset.
     const handle = trackClosable(
@@ -2615,6 +2662,52 @@ describe("createD1Shim parity (LibsqlDb & generic NodeDb)", () => {
     expect(await seeded.mainDb.all("SELECT id, note FROM docs_meta ORDER BY id")).toEqual([
       { id: 1, note: "seed-note" },
     ]);
+  });
+
+  it("wipes user tables whose names only look like SQLite's own (sqliteCache) on reset()", async () => {
+    const handle = trackClosable(
+      await createLibsqlDbDriver({
+        url: ":memory:",
+        migrations: [
+          { name: "0001_cache.sql", queries: ["CREATE TABLE sqliteCache (id INTEGER PRIMARY KEY)"] },
+        ],
+        autoMigrate: true,
+      }),
+    );
+
+    // The fast path empties the migration's own table.
+    await handle.mainDb.run("INSERT INTO sqliteCache (id) VALUES (1)");
+    await handle.reset();
+    expect(await handle.mainDb.all("SELECT * FROM sqliteCache")).toEqual([]);
+
+    // The full rebuild drops a table made since, and makes the migration's afresh.
+    await handle.mainDb.run("CREATE TABLE sqliteLater (id INTEGER PRIMARY KEY)");
+    await handle.mainDb.run("INSERT INTO sqliteCache (id) VALUES (2)");
+    await handle.reset();
+    expect(
+      await handle.mainDb.all("SELECT name FROM sqlite_master WHERE name = 'sqliteLater'"),
+    ).toEqual([]);
+    expect(await handle.mainDb.all("SELECT * FROM sqliteCache")).toEqual([]);
+  });
+
+  it("rebuilds a database that held more than its migrations make on its first reset()", async () => {
+    const url = pathToFileURL(path.join(makeTempDir("preexisting"), "main.db")).href;
+    const migrations = [{ name: "0001_t.sql", queries: ["CREATE TABLE t (id INTEGER PRIMARY KEY)"] }];
+    const first = await createLibsqlDbDriver({ url, migrations, autoMigrate: true });
+    await first.mainDb.run("CREATE TABLE untracked (id INTEGER PRIMARY KEY)");
+    await first.mainDb.run("ALTER TABLE t ADD COLUMN extra TEXT");
+    await first.close();
+
+    // Every migration is recorded already, so none runs, and the database is empty.
+    const handle = trackClosable(await createLibsqlDbDriver({ url, migrations, autoMigrate: true }));
+    await handle.reset();
+
+    expect(
+      await handle.mainDb.all("SELECT name FROM sqlite_master WHERE name = 'untracked'"),
+    ).toEqual([]);
+    expect(
+      (await handle.mainDb.all<{ name: string }>("PRAGMA table_info(t)")).map((column) => column.name),
+    ).toEqual(["id"]);
   });
 
   it("detects d1_migrations id and sqlite_sequence.seq drift and restores exact migration ids on reset()", async () => {

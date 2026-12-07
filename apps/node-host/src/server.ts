@@ -1705,10 +1705,17 @@ export async function createNodeServer(options?: NodeServerOptions): Promise<Nod
 
   const pendingUpgradeSockets = new Set<Duplex>();
   const upgradeExtraHeaders = new WeakMap<IncomingMessage, string[]>();
+  // The subprotocol each upgrade's Worker answered with. Left to itself, ws would pick the first the
+  // client offered, which the Worker never agreed to speak.
+  const upgradeProtocols = new WeakMap<IncomingMessage, string>();
   const wss = new WebSocketServer({
     noServer: true,
     maxPayload: WS_MAX_PAYLOAD_BYTES,
     perMessageDeflate: false,
+    handleProtocols: (offered: Set<string>, upgradeReq: IncomingMessage) => {
+      const picked = upgradeProtocols.get(upgradeReq);
+      return picked !== undefined && offered.has(picked) ? picked : false;
+    },
   });
 
   wss.on("headers", (headers: string[], upgradeReq: IncomingMessage) => {
@@ -1974,8 +1981,10 @@ export async function createNodeServer(options?: NodeServerOptions): Promise<Nod
         }
 
         let extraLines: string[];
+        let pickedProtocol: string | undefined;
         try {
           extraLines = extractExtraUpgradeHeaders(response);
+          pickedProtocol = response.headers.get("sec-websocket-protocol")?.trim();
         } catch {
           if (getNodeWebSocketAcceptMode(clientWs) !== "bridge") {
             abortOrphanedNodeWebSocket(clientWs);
@@ -2003,6 +2012,9 @@ export async function createNodeServer(options?: NodeServerOptions): Promise<Nod
 
         if (extraLines.length > 0) {
           upgradeExtraHeaders.set(req, extraLines);
+        }
+        if (pickedProtocol) {
+          upgradeProtocols.set(req, pickedProtocol);
         }
 
         pendingUpgradeSockets.delete(socket);

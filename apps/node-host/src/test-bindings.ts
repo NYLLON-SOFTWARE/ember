@@ -49,6 +49,17 @@ const BROKEN_GIF_SCREENS = new Set([
 // 5 single-symbol simple prefix codes (G=0, R=0, B=0, A=255, Dist=0), padded to 5 bytes.
 const VP8L_SOLID_BLACK_PAYLOAD = [0x88, 0x88, 0xfe, 0x07, 0x00] as const;
 
+/**
+ * The bytes of the shortest image stream that can follow a VP8L header: its three flags (no transform,
+ * color cache or meta prefix codes) and five prefix codes of one 1-bit symbol each take 23 bits.
+ */
+const MIN_VP8L_IMAGE_STREAM_BYTES = 3;
+
+/** EXIF's Orientation tag, a SHORT, and the orientations that turn a picture a quarter (5 to 8). */
+const EXIF_ORIENTATION_TAG = 0x0112;
+const EXIF_SHORT = 3;
+const QUARTER_TURNS = new Set([5, 6, 7, 8]);
+
 function byteAt(bytes: Uint8Array, index: number): number {
   const value = bytes[index];
   if (value === undefined) {
@@ -307,6 +318,39 @@ function isSkippedJpegMarker(marker: number): boolean {
   );
 }
 
+/** The orientation in `exif`, the TIFF structure an APP1 segment keeps, or null where it holds none. */
+function exifOrientation(exif: Uint8Array): number | null {
+  if (exif.length < 8) {
+    return null;
+  }
+  const order = ascii(exif, 0, 2);
+  const little = order === "II";
+  const view = new DataView(exif.buffer, exif.byteOffset, exif.byteLength);
+  if ((order !== "II" && order !== "MM") || view.getUint16(2, little) !== 42) {
+    return null;
+  }
+  const directory = view.getUint32(4, little);
+  if (directory + 2 > exif.length) {
+    return null;
+  }
+  const end = Math.min(directory + 2 + 12 * view.getUint16(directory, little), exif.length);
+  for (let entry = directory + 2; entry + 12 <= end; entry += 12) {
+    if (view.getUint16(entry, little) === EXIF_ORIENTATION_TAG) {
+      const isOneShort =
+        view.getUint16(entry + 2, little) === EXIF_SHORT && view.getUint32(entry + 4, little) === 1;
+      return isOneShort ? view.getUint16(entry + 8, little) : null;
+    }
+  }
+  return null;
+}
+
+/** `size` as a picture with EXIF `orientation` shows: Cloudflare Images turns it so before transforming it. */
+function oriented(size: ImageDimensions, orientation: number | null): ImageDimensions {
+  return orientation !== null && QUARTER_TURNS.has(orientation)
+    ? { width: size.height, height: size.width }
+    : size;
+}
+
 function parseJpeg(bytes: Uint8Array): ImageDimensions {
   if (bytes.length < 20 || byteAt(bytes, 0) !== 0xff || byteAt(bytes, 1) !== 0xd8) {
     throw new Error("Invalid JPEG SOI header");
@@ -314,6 +358,7 @@ function parseJpeg(bytes: Uint8Array): ImageDimensions {
 
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   let size: ImageDimensions | null = null;
+  let orientation: number | null = null;
   let sawSos = false;
   let at = 2;
 
@@ -388,6 +433,9 @@ function parseJpeg(bytes: Uint8Array): ImageDimensions {
       if (len < 2 || at + len > bytes.length) {
         throw new Error("Invalid JPEG segment length");
       }
+      if (marker === 0xe1 && len >= 8 && ascii(bytes, at + 2, 6) === "Exif\0\0") {
+        orientation = exifOrientation(bytes.subarray(at + 8, at + len));
+      }
       at += len;
       continue;
     }
@@ -419,7 +467,7 @@ function parseJpeg(bytes: Uint8Array): ImageDimensions {
       continue;
     }
     if (marker === 0xd9) {
-      return size;
+      return oriented(size, orientation);
     }
     if (marker === 0xda || isSkippedJpegMarker(marker)) {
       if (at + 2 > bytes.length) {
@@ -484,6 +532,9 @@ function validateVp8lPayload(
   const bits = view.getUint32(offset + 1, true);
   if (((bits >>> 29) & 0x7) !== 0) {
     throw new Error("Unsupported WebP VP8L version");
+  }
+  if (chunkSize < 5 + MIN_VP8L_IMAGE_STREAM_BYTES) {
+    throw new Error("Truncated WebP VP8L image stream");
   }
   const width = (bits & 0x3fff) + 1;
   const height = ((bits >>> 14) & 0x3fff) + 1;
