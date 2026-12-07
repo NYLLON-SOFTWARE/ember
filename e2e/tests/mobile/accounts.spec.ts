@@ -282,7 +282,7 @@ test("the Chat bots page, with a bot's commands, fits the phone", async ({ page,
   await expect(bot).toBeVisible();
   await screenIsFine();
   await bot.click();
-  await expect(page.getByRole("textbox", { name: "curl command for posting messages" })).toHaveValue(/^curl -d 'Hello!' /);
+  await expect(page.getByRole("textbox", { name: "Post a message" })).toHaveValue(/^curl -d 'Hello!' /);
   await screenIsFine();
 });
 
