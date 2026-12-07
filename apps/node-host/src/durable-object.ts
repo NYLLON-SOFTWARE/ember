@@ -532,19 +532,16 @@ function cloneRpcContainerDeep(value: unknown, seen: WeakMap<object, unknown>): 
     return out;
   }
 
-  // A view over a buffer that can change length may track it, or lie outside it once it shrinks:
-  // structured clone keeps both, though the view then gets a buffer of its own.
-  if (ArrayBuffer.isView(obj) && !canChangeLength(obj.buffer)) {
+  // A copy of a growable SharedArrayBuffer shares its memory, so growing one to learn whether a
+  // view tracks its length would grow the caller's: structured clone keeps that, and the memory
+  // stays shared with the view's other copies.
+  if (ArrayBuffer.isView(obj) && !(types.isSharedArrayBuffer(obj.buffer) && obj.buffer.growable)) {
     return cloneArrayBufferView(obj, seen);
   }
 
   const cloned = structuredClone(obj);
   seen.set(obj, cloned);
   return cloned;
-}
-
-function canChangeLength(buffer: ArrayBufferLike): boolean {
-  return types.isSharedArrayBuffer(buffer) ? buffer.growable : buffer.resizable;
 }
 
 // %TypedArray%.prototype's own Symbol.toStringTag names a view's kind: "Uint8Array" for a Buffer too.
@@ -556,27 +553,67 @@ const typedArrayKind = Object.getOwnPropertyDescriptor(
 type TypedArrayConstructor = new (
   buffer: ArrayBufferLike,
   byteOffset: number,
-  length: number,
+  length?: number,
 ) => ArrayBufferView;
 
 /**
  * Clones a typed array or DataView over the clone of its buffer kept in `seen`, so views that share
  * a buffer, or a buffer sent beside a view of it, still share one after the call, as structured
- * clone keeps them.
+ * clone keeps them. One that tracks a resizable buffer's length, made without a length, still does.
  */
 function cloneArrayBufferView(view: ArrayBufferView, seen: WeakMap<object, unknown>): ArrayBufferView {
+  const resizable = !types.isSharedArrayBuffer(view.buffer) && view.buffer.resizable;
+  const tracks = resizable && tracksLength(view);
   const buffer = cloneRpcContainerDeep(view.buffer, seen) as ArrayBufferLike;
   let cloned: ArrayBufferView;
   if (types.isDataView(view)) {
-    cloned = new DataView(buffer, view.byteOffset, view.byteLength);
+    cloned = new DataView(buffer, view.byteOffset, tracks ? undefined : view.byteLength);
   } else {
     const TypedArray = (globalThis as unknown as Record<string, TypedArrayConstructor>)[
       typedArrayKind.call(view)
     ] as TypedArrayConstructor;
-    cloned = new TypedArray(buffer, view.byteOffset, (view as Uint8Array).length);
+    const length = tracks ? undefined : (view as Uint8Array).length;
+    cloned = new TypedArray(buffer, view.byteOffset, length);
   }
   seen.set(view, cloned);
   return cloned;
+}
+
+/**
+ * Whether a view over a resizable ArrayBuffer tracks its length. A view doesn't say, so a copy of
+ * it is grown by one element, which a tracking view takes in, or, with no room for one, shrunk by
+ * one, which leaves a fixed view outside its buffer. Views that neither tells apart behave alike.
+ * Copying one already outside its buffer throws DataCloneError, as structured clone does.
+ */
+function tracksLength(view: ArrayBufferView): boolean {
+  const probe = structuredClone(view);
+  const buffer = probe.buffer as ArrayBuffer;
+  const step = types.isDataView(probe) ? 1 : (probe as Uint8Array).BYTES_PER_ELEMENT;
+  const before = probe.byteLength;
+  const room = Math.min(step, buffer.maxByteLength - buffer.byteLength);
+  buffer.resize(buffer.byteLength + room);
+  if (probe.byteLength !== before) {
+    return true;
+  }
+  if (room === step || before === 0) {
+    return false;
+  }
+  buffer.resize(probe.byteOffset + before - step);
+  return !isOutOfBounds(probe);
+}
+
+/** Reading the bounds of a view outside its buffer throws a TypeError. */
+function isOutOfBounds(view: ArrayBufferView): boolean {
+  try {
+    if (types.isDataView(view)) {
+      void view.byteLength;
+    } else {
+      (view as Uint8Array).slice(0, 0);
+    }
+    return false;
+  } catch {
+    return true;
+  }
 }
 
 function cloneRpcValue<T>(value: T): T {

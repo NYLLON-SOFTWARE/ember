@@ -177,6 +177,8 @@ describe("createAssetFetcher", () => {
         // Never a Location starting "//", which a browser takes for another host's
         [new Request("https://ember.test//sub"), "/sub/"],
         ["https://ember.test///sub?x", "/sub/?x"],
+        ["/.//sub", "/sub/"],
+        ["https://ember.test/%2e//sub?x", "/sub/?x"],
         // A header holds only bytes, so a path given raw is encoded as a URL would encode it
         ["/日本 docs?q=é ok", "/%E6%97%A5%E6%9C%AC%20docs/?q=%C3%A9%20ok"],
         ["/%E6%97%A5%E6%9C%AC%20docs", "/%E6%97%A5%E6%9C%AC%20docs/"],

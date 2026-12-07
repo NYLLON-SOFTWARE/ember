@@ -2246,7 +2246,7 @@ describe("Proxy stub, fetch, RPC serialization & runInDurableObject", () => {
     expect(new TextDecoder().decode(got.node)).toBe("hi");
   });
 
-  it("sends a view over a resizable buffer as structured clone does, still tracking its length", async () => {
+  it("sends views over a resizable buffer as structured clone does: sharing it, and tracking its length if they did", async () => {
     class BufferEchoDO extends DurableObject<unknown> {
       echo(value: unknown): unknown {
         return value;
@@ -2258,10 +2258,36 @@ describe("Proxy stub, fetch, RPC serialization & runInDurableObject", () => {
       ctor: BufferEchoDO,
       getEnv: () => ({}),
     }).getByName("echo");
-    const growing = new Uint8Array(new ArrayBuffer(4, { maxByteLength: 8 }));
-    const tracking = (await stub.echo(growing)) as Uint8Array;
-    (tracking.buffer as ArrayBuffer).resize(8);
-    expect(tracking.length).toBe(8);
+    const buffer = new ArrayBuffer(4, { maxByteLength: 8 });
+    const sent = {
+      buffer,
+      tracking: new Uint8Array(buffer),
+      // Reaches the buffer's end, as a tracking view does, but keeps its length.
+      fixed: new Uint8Array(buffer, 0, 4),
+      words: new Uint16Array(buffer, 2),
+      view: new DataView(buffer, 1),
+    };
+    const got = (await stub.echo(sent)) as typeof sent;
+    expect(got.buffer).not.toBe(buffer);
+    for (const view of [got.tracking, got.fixed, got.words, got.view]) {
+      expect(view.buffer).toBe(got.buffer);
+    }
+    got.fixed[3] = 9;
+    expect([got.tracking[3], got.words[0], got.view.getUint8(2)]).toEqual([9, 9 << 8, 9]);
+    expect(new Uint8Array(buffer)[3]).toBe(0);
+    got.buffer.resize(8);
+    expect([got.tracking.length, got.fixed.length, got.words.length, got.view.byteLength]).toEqual([
+      8, 4, 3, 7,
+    ]);
+
+    // With no room to grow, a fixed view still differs: shrinking leaves it outside its buffer.
+    const full = new ArrayBuffer(4, { maxByteLength: 4 });
+    const [tracksFull, fixedFull] = (await stub.echo([
+      new Uint8Array(full, 1),
+      new Uint8Array(full, 1, 3),
+    ])) as Uint8Array[];
+    (tracksFull!.buffer as ArrayBuffer).resize(2);
+    expect([tracksFull!.length, fixedFull!.length]).toEqual([1, 0]);
 
     // and refusing one that the buffer has shrunk out from under
     const shrunk = new ArrayBuffer(8, { maxByteLength: 8 });
