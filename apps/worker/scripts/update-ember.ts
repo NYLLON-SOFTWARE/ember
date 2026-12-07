@@ -25,7 +25,7 @@ import { isDeepStrictEqual } from "node:util";
 import { dataOf, type JsoncString, stringsOf } from "./jsonc.ts";
 
 /** Ember's repository, where its releases are. */
-const EMBER = "https://github.com/NYLLON-SOFTWARE/ember-cloudflare";
+const EMBER = "https://github.com/NYLLON-SOFTWARE/ember";
 /** Where to fetch Ember from, which the tests point at a repository of their own. */
 const EMBER_REPOSITORY = process.env.EMBER_REPOSITORY || `${EMBER}.git`;
 /**

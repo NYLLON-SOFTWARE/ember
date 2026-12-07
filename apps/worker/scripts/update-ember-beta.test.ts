@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 // The beta workflow, which General's card has a copy add to try betas (docs/self-hosting.md#betas), and Update Ember's.
 const WORKFLOW = readFileSync(new URL("./update-ember-beta.yml", import.meta.url), "utf8");
 const UPDATE_WORKFLOW = readFileSync(new URL("./update-ember.yml", import.meta.url), "utf8");
-const EMBER = "https://github.com/NYLLON-SOFTWARE/ember-cloudflare.git";
+const EMBER = "https://github.com/NYLLON-SOFTWARE/ember.git";
 const UPDATE_SCRIPT = "apps/worker/scripts/update-ember.ts";
 
 let dir: string;

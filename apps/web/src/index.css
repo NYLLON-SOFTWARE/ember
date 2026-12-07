@@ -190,7 +190,7 @@
   --animate-zoom-fade: zoom-fade 300ms ease-out;
   /* And its `.boost--deleting` (boosts.css): a reaction you delete shrinks away. */
   --animate-scale-fade-out: scale-fade-out 0.2s both;
-  /* A reaction in a huddle pops up at the base of the people in it, rises and fades, for as long as it shows (lib/huddle-reactions.ts), */
+  /* A reaction in a hang pops up at the base of the people in it, rises and fades, for as long as it shows (lib/hang-reactions.ts), */
   --animate-reaction: reaction 4s ease-out both;
   /* and its emoji grows as it does, over the name under it, which doesn't. */
   --animate-reaction-emoji: reaction-emoji 4s ease-out both;

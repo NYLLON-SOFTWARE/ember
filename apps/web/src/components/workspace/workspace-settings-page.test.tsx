@@ -30,7 +30,7 @@ import {
 import { formatOf, TOP_LEVELS, modelName, type AssistantChanges, type AssistantSettings, type NewAssistantModel } from "@ember/protocol/assistant";
 import { blockedWordUnmatchable } from "@ember/protocol/blocked-words";
 import type { Agent, Agents } from "@ember/protocol/agents";
-import { RELAY_WITHOUT_HUDDLES, type HuddleRelaySetup, type HuddlesSetup } from "@ember/protocol/huddles";
+import { RELAY_WITHOUT_HANGS, type HangRelaySetup, type HangsSetup } from "@ember/protocol/hangs";
 import type { MemberfulKeysChange, MemberfulSaved } from "@ember/protocol/memberful";
 import type { Reports } from "@ember/protocol/reports";
 import { OPEN_WITH_SSO, type SsoSettings, type SsoSetup } from "@ember/protocol/sso";
@@ -164,7 +164,7 @@ const RECAP: Agent = {
 
 /** Answers the page's requests as the server would for `settings`, or as `answers` says. */
 function serve(settings: WorkspaceSettings, { saved, regenerated, roleChanged, removed, ordered, logoSaved, sectioned }: Answers = {}) {
-  let { account, emailDomains: keptDomains, email, turnstile, assistant, huddles, outsideAi, sso } = settings;
+  let { account, emailDomains: keptDomains, email, turnstile, assistant, huddles: hangs, outsideAi, sso } = settings;
   return vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const request = `${init?.method ?? "GET"} ${String(input)}`;
     const person = request.match(/^PATCH \/api\/account\/users\/(.+)$/);
@@ -181,7 +181,7 @@ function serve(settings: WorkspaceSettings, { saved, regenerated, roleChanged, r
     }
     switch (request) {
       case "GET /api/account":
-        return Response.json({ ...settings, account, emailDomains: keptDomains, email, turnstile, assistant, huddles, outsideAi, sso });
+        return Response.json({ ...settings, account, emailDomains: keptDomains, email, turnstile, assistant, huddles: hangs, outsideAi, sso });
       case "PATCH /api/account": {
         if (saved) return saved();
         const {
@@ -308,18 +308,18 @@ function serve(settings: WorkspaceSettings, { saved, regenerated, roleChanged, r
       }
       case "PUT /api/account/huddles":
         // The relay's TURN key is the account's, so it's kept through a change of app.
-        huddles = { appId: (JSON.parse(String(init?.body)) as HuddlesSetup).appId, relayKeyId: huddles?.relayKeyId ?? null };
-        return Response.json({ huddles });
+        hangs = { appId: (JSON.parse(String(init?.body)) as HangsSetup).appId, relayKeyId: hangs?.relayKeyId ?? null };
+        return Response.json({ huddles: hangs });
       case "DELETE /api/account/huddles":
-        huddles = null;
-        return Response.json({ huddles });
+        hangs = null;
+        return Response.json({ huddles: hangs });
       case "PUT /api/account/huddles/relay":
-        if (huddles === null) return Response.json({ error: RELAY_WITHOUT_HUDDLES }, { status: 409 });
-        huddles = { ...huddles, relayKeyId: (JSON.parse(String(init?.body)) as HuddleRelaySetup).keyId };
-        return Response.json({ huddles });
+        if (hangs === null) return Response.json({ error: RELAY_WITHOUT_HANGS }, { status: 409 });
+        hangs = { ...hangs, relayKeyId: (JSON.parse(String(init?.body)) as HangRelaySetup).keyId };
+        return Response.json({ huddles: hangs });
       case "DELETE /api/account/huddles/relay":
-        if (huddles !== null) huddles = { ...huddles, relayKeyId: null };
-        return Response.json({ huddles });
+        if (hangs !== null) hangs = { ...hangs, relayKeyId: null };
+        return Response.json({ huddles: hangs });
       case "POST /api/invitations": {
         const { emailAddresses } = JSON.parse(String(init?.body)) as { emailAddresses: string[] };
         const outcomes = emailAddresses.map((emailAddress) => ({ emailAddress, invitation: invitationTo(emailAddress), link: `https://ember.test/join/invitation#token=${emailAddress}` }));
@@ -457,7 +457,7 @@ describe("Community settings page", () => {
   const domain = () => screen.queryByRole("region", { name: "Domain settings" });
   const email = () => screen.queryByRole("region", { name: "Email" });
   const assistant = () => screen.queryByRole("region", { name: "AI assistant" });
-  const huddles = () => screen.queryByRole("region", { name: "Huddles" });
+  const hangs = () => screen.queryByRole("region", { name: "Hangs" });
 
   it("reads Basic community settings, titled Community settings, with Go Back to the last room visited", () => {
     showPage();
@@ -504,15 +504,15 @@ describe("Community settings page", () => {
     expect(screen.getByRole("heading", { level: 1, name: "AI assistant" })).toBeInTheDocument();
     expect(screen.getByText("Add AI agents people can ask in the chat.")).toBeInTheDocument();
 
-    act(() => navigate(workspaceSectionPath("huddles-settings")));
+    act(() => navigate(workspaceSectionPath("hangs-settings")));
     expect(assistant()).not.toBeInTheDocument();
-    expect(huddles()).toBeInTheDocument();
-    expect(screen.getByRole("heading", { level: 1, name: "Huddles" })).toBeInTheDocument();
+    expect(hangs()).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 1, name: "Hangs" })).toBeInTheDocument();
     expect(screen.getByText("Audio and video chat in your rooms.")).toBeInTheDocument();
 
     act(() => navigate("/account/edit#account_name"));
     expect(community()).toBeInTheDocument();
-    expect(huddles()).not.toBeInTheDocument();
+    expect(hangs()).not.toBeInTheDocument();
   });
 
   it("keeps what's typed in one section while another shows", async () => {
@@ -542,7 +542,7 @@ describe("Community settings page", () => {
 
 describe("Version", () => {
   /** Ember 0.2's page on GitHub, with its notes. */
-  const NOTES = "https://github.com/NYLLON-SOFTWARE/ember-cloudflare/releases/tag/v0.2.0";
+  const NOTES = "https://github.com/NYLLON-SOFTWARE/ember/releases/tag/v0.2.0";
   /** The time the tests run at: noon, so that a minute before it or after it is the same day, whenever they're run. */
   const NOW = new Date("2026-10-12T12:00:00");
   /** When GitHub named the newest release to the Worker, just now, and what the card says of it. */
@@ -630,7 +630,7 @@ describe("Version", () => {
   });
 
   it("says a beta is one, ahead of the newest release, until its release is out", async () => {
-    const releaseNotes = "https://github.com/NYLLON-SOFTWARE/ember-cloudflare/releases/tag/v0.1.0";
+    const releaseNotes = "https://github.com/NYLLON-SOFTWARE/ember/releases/tag/v0.1.0";
     release = { release: "0.2 beta 1", beta: true, newest: { release: "0.1", version: "0.1.0", notes: releaseNotes, newer: false }, checkedAt: CHECKED_AT, newestBeta: null, copy: null };
     showPage();
     let shown = await card();
@@ -653,7 +653,7 @@ describe("Version", () => {
 
   describe("Betas", () => {
     /** Ember 0.3 beta 1's page on GitHub, with its notes. */
-    const BETA_NOTES = "https://github.com/NYLLON-SOFTWARE/ember-cloudflare/releases/tag/v0.3.0-beta.1";
+    const BETA_NOTES = "https://github.com/NYLLON-SOFTWARE/ember/releases/tag/v0.3.0-beta.1";
     /** What the Worker says of Ember 0.2, the newest release, while 0.3 beta 1 is out ahead of it, to a copy on GitHub if `copy` is given. */
     const betaOutFor = (copy: CopyOnGitHub | null = null): ReleaseCheck => ({
       release: "0.2",
@@ -740,7 +740,7 @@ describe("Version", () => {
     });
 
     it("tells a beta of the beta after it as of an update, which Update Ember brings", async () => {
-      const nextNotes = "https://github.com/NYLLON-SOFTWARE/ember-cloudflare/releases/tag/v0.3.0-beta.2";
+      const nextNotes = "https://github.com/NYLLON-SOFTWARE/ember/releases/tag/v0.3.0-beta.2";
       release = { ...betaOutFor({ repository: "someone/my-ember", branch: "main", workflow: true, betaWorkflow: true }), release: "0.3 beta 1", beta: true, newestBeta: { release: "0.3 beta 2", version: "0.3.0-beta.2", notes: nextNotes, newer: true } };
       showPage();
       const shown = await card();
@@ -2444,43 +2444,43 @@ describe("Outside AI", () => {
   });
 });
 
-describe("Set up huddles", () => {
-  showingSection("huddles-settings");
+describe("Set up hangs", () => {
+  showingSection("hangs-settings");
   /** A Realtime SFU app's keys, as an administrator copies them from Cloudflare's dashboard. */
   const APP = { appId: "2a95132c15732412d22c1476fa83f27a", appSecret: "66bcf64aa8907b9f9d90ac17746a77ce394c393b92b3916633dc02846e608ad4" };
-  /** The Huddles tab's card, by its title. */
-  const huddlesCard = () => within(screen.getByRole("region", { name: "Huddles" })).findByRole("region", { name: "Audio and video chat" });
-  /** The card under it, which says whether cameras may go on in a huddle, and after that, whether screens may be shared. */
-  const camerasCard = () => within(screen.getByRole("region", { name: "Huddles" })).queryByRole("region", { name: "Cameras" });
-  const screensRow = () => within(screen.getByRole("region", { name: "Huddles" })).queryByRole("region", { name: "Screen sharing" });
-  /** The card after that, which says how sharp huddles' video is. */
-  const videoCard = () => within(screen.getByRole("region", { name: "Huddles" })).queryByRole("region", { name: "Video quality" });
-  /** And the last, which says whether huddles have a relay. */
-  const relayCard = () => within(screen.getByRole("region", { name: "Huddles" })).queryByRole("region", { name: "Relay for strict networks" });
+  /** The Hangs tab's card, by its title. */
+  const hangsCard = () => within(screen.getByRole("region", { name: "Hangs" })).findByRole("region", { name: "Audio and video chat" });
+  /** The card under it, which says whether cameras may go on in a hang, and after that, whether screens may be shared. */
+  const camerasCard = () => within(screen.getByRole("region", { name: "Hangs" })).queryByRole("region", { name: "Cameras" });
+  const screensRow = () => within(screen.getByRole("region", { name: "Hangs" })).queryByRole("region", { name: "Screen sharing" });
+  /** The card after that, which says how sharp hangs' video is. */
+  const videoCard = () => within(screen.getByRole("region", { name: "Hangs" })).queryByRole("region", { name: "Video quality" });
+  /** And the last, which says whether hangs have a relay. */
+  const relayCard = () => within(screen.getByRole("region", { name: "Hangs" })).queryByRole("region", { name: "Relay for strict networks" });
   /** A TURN key's ID and its API token, as an administrator copies them from Cloudflare's dashboard. */
   const KEY = { keyId: "5b1e9a0c7d3f4e2a8b6c1d0e9f7a3b5c", apiToken: "9f3c5a7e1b2d4f6a8c0e2b4d6f8a1c3e5b7d9f0a2c4e6b8d0f1a3c5e7b9d2f4a" };
 
-  it("gives administrators the Huddles tab's card, whose switch sets up huddles with an SFU app's keys", async () => {
+  it("gives administrators the Hangs tab's card, whose switch sets up hangs with an SFU app's keys", async () => {
     const { user } = showPage();
-    const card = await huddlesCard();
-    expect(card).toHaveTextContent("Huddles let people in a room talk to each other live.");
-    const huddlesSwitch = within(card).getByRole("switch", { name: "Audio and video chat" });
-    expect(huddlesSwitch).not.toBeChecked();
-    // What people may do in a huddle waits for huddles, as their video quality and relay do.
+    const card = await hangsCard();
+    expect(card).toHaveTextContent("Hangs let people in a room talk to each other live.");
+    const hangsSwitch = within(card).getByRole("switch", { name: "Audio and video chat" });
+    expect(hangsSwitch).not.toBeChecked();
+    // What people may do in a hang waits for hangs, as their video quality and relay do.
     expect(camerasCard()).not.toBeInTheDocument();
     expect(videoCard()).not.toBeInTheDocument();
     expect(relayCard()).not.toBeInTheDocument();
 
-    await user.click(huddlesSwitch);
-    const setup = await screen.findByRole("dialog", { name: "Set up huddles" });
+    await user.click(hangsSwitch);
+    const setup = await screen.findByRole("dialog", { name: "Set up hangs" });
     expect(within(setup).getByRole("link", { name: "Open Cloudflare's dashboard" })).toHaveAttribute("href", "https://dash.cloudflare.com/?to=/:account/realtime/sfu");
     await user.type(within(setup).getByRole("textbox", { name: "App ID" }), APP.appId);
     await user.type(within(setup).getByRole("textbox", { name: "App Secret" }), APP.appSecret);
     await user.click(within(setup).getByRole("button", { name: "Save" }));
     await user.click(await screen.findByRole("button", { name: "Done" }));
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-    expect(card).toHaveTextContent(`Huddles run through the Realtime SFU app ${APP.appId} in your Cloudflare account.`);
-    expect(huddlesSwitch).toBeChecked();
+    expect(card).toHaveTextContent(`Hangs run through the Realtime SFU app ${APP.appId} in your Cloudflare account.`);
+    expect(hangsSwitch).toBeChecked();
     expect(fetch).toHaveBeenCalledWith("/api/account/huddles", expect.objectContaining({ method: "PUT", body: JSON.stringify(APP) }));
     expect(camerasCard()).toBeInTheDocument();
     expect(videoCard()).toBeInTheDocument();
@@ -2488,45 +2488,45 @@ describe("Set up huddles", () => {
 
     await user.click(within(card).getByRole("button", { name: "Change keys" }));
     expect(await screen.findByRole("textbox", { name: "App ID" })).toHaveValue(APP.appId);
-    expect(screen.getByText("Ember has an app's keys already. Give another app's to run huddles through it instead.")).toBeInTheDocument();
+    expect(screen.getByText("Ember has an app's keys already. Give another app's to run hangs through it instead.")).toBeInTheDocument();
   });
 
-  it("opens Cloudflare's dashboard at the account Ember is deployed to when the switch sets up huddles", async () => {
+  it("opens Cloudflare's dashboard at the account Ember is deployed to when the switch sets up hangs", async () => {
     serve({ ...asAdministrator, cloudflareAccountId: "0123456789abcdef0123456789abcdef" });
     const { user } = showPage();
-    await user.click(within(await huddlesCard()).getByRole("switch", { name: "Audio and video chat" }));
+    await user.click(within(await hangsCard()).getByRole("switch", { name: "Audio and video chat" }));
     expect(await screen.findByRole("link", { name: "Open Cloudflare's dashboard" })).toHaveAttribute(
       "href",
       "https://dash.cloudflare.com/0123456789abcdef0123456789abcdef/realtime/sfu",
     );
   });
 
-  it("turns huddles off once the administrator confirms", async () => {
+  it("turns hangs off once the administrator confirms", async () => {
     serve({ ...asAdministrator, huddles: { appId: APP.appId, relayKeyId: null } });
     vi.spyOn(window, "confirm").mockReturnValue(true);
     const { user } = showPage();
-    const card = await huddlesCard();
-    expect(card).toHaveTextContent(`Huddles run through the Realtime SFU app ${APP.appId} in your Cloudflare account.`);
+    const card = await hangsCard();
+    expect(card).toHaveTextContent(`Hangs run through the Realtime SFU app ${APP.appId} in your Cloudflare account.`);
     await user.click(within(card).getByRole("switch", { name: "Audio and video chat" }));
     await waitFor(() => expect(within(card).queryByRole("button", { name: "Change keys" })).not.toBeInTheDocument());
     expect(within(card).getByRole("switch", { name: "Audio and video chat" })).not.toBeChecked();
     expect(within(card).getByRole("switch", { name: "Audio and video chat" })).toBeEnabled();
-    expect(card).toHaveTextContent("Huddles let people in a room talk to each other live.");
+    expect(card).toHaveTextContent("Hangs let people in a room talk to each other live.");
     expect(fetch).toHaveBeenCalledWith("/api/account/huddles", expect.objectContaining({ method: "DELETE" }));
     expect(camerasCard()).not.toBeInTheDocument();
     expect(videoCard()).not.toBeInTheDocument();
     expect(relayCard()).not.toBeInTheDocument();
   });
 
-  it("gives administrators a relay card while huddles are on, whose switch sets up the relay with a TURN key", async () => {
+  it("gives administrators a relay card while hangs are on, whose switch sets up the relay with a TURN key", async () => {
     serve({ ...asAdministrator, huddles: { appId: APP.appId, relayKeyId: null } });
     const { user } = showPage();
-    await huddlesCard();
+    await hangsCard();
     const relay = relayCard()!;
-    expect(relay).toHaveTextContent("Some networks, like an office's or a hotel's, block the way huddles connect.");
+    expect(relay).toHaveTextContent("Some networks, like an office's or a hotel's, block the way hangs connect.");
     const relaySwitch = within(relay).getByRole("switch", { name: "Relay for strict networks" });
     expect(relaySwitch).not.toBeChecked();
-    // Last on the tab, under what people may do in a huddle.
+    // Last on the tab, under what people may do in a hang.
     expect(screensRow()!.compareDocumentPosition(relay) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 
     await user.click(relaySwitch);
@@ -2537,11 +2537,11 @@ describe("Set up huddles", () => {
     await user.click(within(setup).getByRole("button", { name: "Save" }));
     await user.click(await screen.findByRole("button", { name: "Done" }));
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-    expect(relay).toHaveTextContent(`People whose network blocks huddles connect through Cloudflare's TURN service, by the TURN key ${KEY.keyId} in your Cloudflare account.`);
+    expect(relay).toHaveTextContent(`People whose network blocks hangs connect through Cloudflare's TURN service, by the TURN key ${KEY.keyId} in your Cloudflare account.`);
     expect(relaySwitch).toBeChecked();
     expect(fetch).toHaveBeenCalledWith("/api/account/huddles/relay", expect.objectContaining({ method: "PUT", body: JSON.stringify(KEY) }));
-    // The app huddles run through is as it was.
-    expect(await huddlesCard()).toHaveTextContent(`Huddles run through the Realtime SFU app ${APP.appId} in your Cloudflare account.`);
+    // The app hangs run through is as it was.
+    expect(await hangsCard()).toHaveTextContent(`Hangs run through the Realtime SFU app ${APP.appId} in your Cloudflare account.`);
 
     await user.click(within(relay).getByRole("button", { name: "Change key" }));
     expect(await screen.findByRole("textbox", { name: "TURN Token ID" })).toHaveValue(KEY.keyId);
@@ -2551,50 +2551,50 @@ describe("Set up huddles", () => {
   it("opens Cloudflare's dashboard at the account Ember is deployed to when the switch sets up the relay", async () => {
     serve({ ...asAdministrator, huddles: { appId: APP.appId, relayKeyId: null }, cloudflareAccountId: "0123456789abcdef0123456789abcdef" });
     const { user } = showPage();
-    await huddlesCard();
+    await hangsCard();
     await user.click(within(relayCard()!).getByRole("switch", { name: "Relay for strict networks" }));
     expect(await screen.findByRole("link", { name: "Open Cloudflare's dashboard" })).toHaveAttribute("href", "https://dash.cloudflare.com/0123456789abcdef0123456789abcdef/calls");
   });
 
-  it("takes the relay away once the administrator confirms, and leaves huddles on", async () => {
+  it("takes the relay away once the administrator confirms, and leaves hangs on", async () => {
     serve({ ...asAdministrator, huddles: { appId: APP.appId, relayKeyId: KEY.keyId } });
     vi.spyOn(window, "confirm").mockReturnValue(true);
     const { user } = showPage();
-    const card = await huddlesCard();
+    const card = await hangsCard();
     const relay = relayCard()!;
     expect(relay).toHaveTextContent(`by the TURN key ${KEY.keyId} in your Cloudflare account.`);
     await user.click(within(relay).getByRole("switch", { name: "Relay for strict networks" }));
     await waitFor(() => expect(within(relay).queryByRole("button", { name: "Change key" })).not.toBeInTheDocument());
     expect(within(relay).getByRole("switch", { name: "Relay for strict networks" })).not.toBeChecked();
     expect(within(relay).getByRole("switch", { name: "Relay for strict networks" })).toBeEnabled();
-    expect(relay).toHaveTextContent("Some networks, like an office's or a hotel's, block the way huddles connect.");
+    expect(relay).toHaveTextContent("Some networks, like an office's or a hotel's, block the way hangs connect.");
     expect(fetch).toHaveBeenCalledWith("/api/account/huddles/relay", expect.objectContaining({ method: "DELETE" }));
     expect(within(card).getByRole("switch", { name: "Audio and video chat" })).toBeChecked();
     expect(camerasCard()).toBeInTheDocument();
   });
 
-  it("keeps the relay's TURN key through a change of the app huddles run through", async () => {
+  it("keeps the relay's TURN key through a change of the app hangs run through", async () => {
     serve({ ...asAdministrator, huddles: { appId: APP.appId, relayKeyId: KEY.keyId } });
     const another = { appId: "f".repeat(32), appSecret: "0".repeat(64) };
     const { user } = showPage();
-    const card = await huddlesCard();
+    const card = await hangsCard();
     await user.click(within(card).getByRole("button", { name: "Change keys" }));
-    const setup = await screen.findByRole("dialog", { name: "Set up huddles" });
+    const setup = await screen.findByRole("dialog", { name: "Set up hangs" });
     await user.clear(within(setup).getByRole("textbox", { name: "App ID" }));
     await user.type(within(setup).getByRole("textbox", { name: "App ID" }), another.appId);
     await user.type(within(setup).getByRole("textbox", { name: "App Secret" }), another.appSecret);
     await user.click(within(setup).getByRole("button", { name: "Save" }));
     await user.click(await screen.findByRole("button", { name: "Done" }));
-    expect(card).toHaveTextContent(`Huddles run through the Realtime SFU app ${another.appId} in your Cloudflare account.`);
+    expect(card).toHaveTextContent(`Hangs run through the Realtime SFU app ${another.appId} in your Cloudflare account.`);
     expect(relayCard()).toHaveTextContent(`by the TURN key ${KEY.keyId} in your Cloudflare account.`);
   });
 
-  it("gives administrators a Cameras card under it while huddles are on, whose switch keeps huddles to voices, saved at once with no notice", async () => {
+  it("gives administrators a Cameras card under it while hangs are on, whose switch keeps hangs to voices, saved at once with no notice", async () => {
     serve({ ...asAdministrator, huddles: { appId: APP.appId, relayKeyId: null } });
     const { onAccountChanged, user } = showPage();
-    await huddlesCard();
+    await hangsCard();
     const cameras = camerasCard()!;
-    expect(cameras).toHaveTextContent("People can turn their camera on in a huddle.");
+    expect(cameras).toHaveTextContent("People can turn their camera on in a hang.");
     const camerasSwitch = within(cameras).getByRole("switch", { name: "Cameras" });
     expect(camerasSwitch).toBeChecked();
 
@@ -2611,7 +2611,7 @@ describe("Set up huddles", () => {
   it("follows the workspace socket, for a Cameras switch moved in another tab", async () => {
     serve({ ...asAdministrator, huddles: { appId: APP.appId, relayKeyId: null } });
     showPage();
-    await huddlesCard();
+    await hangsCard();
     const camerasSwitch = within(camerasCard()!).getByRole("switch", { name: "Cameras" });
     act(() => workspaceSays({ ...asAdministrator.account, huddleCameras: false }));
     expect(camerasSwitch).not.toBeChecked();
@@ -2620,11 +2620,11 @@ describe("Set up huddles", () => {
   it("has Screen sharing under Cameras in that card, whose switch keeps people from sharing their screens, saved at once with no notice, and follows the workspace socket", async () => {
     serve({ ...asAdministrator, huddles: { appId: APP.appId, relayKeyId: null } });
     const { onAccountChanged, user } = showPage();
-    await huddlesCard();
+    await hangsCard();
     const screens = screensRow()!;
     expect(camerasCard()!.compareDocumentPosition(screens) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(screens.parentElement).toBe(camerasCard()!.parentElement);
-    expect(screens).toHaveTextContent("People can share their screen in a huddle, from a computer.");
+    expect(screens).toHaveTextContent("People can share their screen in a hang, from a computer.");
     const screensSwitch = within(screens).getByRole("switch", { name: "Screen sharing" });
     expect(screensSwitch).toBeChecked();
 
@@ -2646,12 +2646,12 @@ describe("Set up huddles", () => {
   it("has a Video quality card between that card and the relay's, whose choice is saved at once with no notice, and follows the workspace socket", async () => {
     serve({ ...asAdministrator, huddles: { appId: APP.appId, relayKeyId: null } });
     const { onAccountChanged, user } = showPage();
-    await huddlesCard();
+    await hangsCard();
     const video = videoCard()!;
     const quality = (name: string) => within(video).getByRole("radio", { name });
     expect(camerasCard()!.parentElement!.compareDocumentPosition(video) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(video.compareDocumentPosition(relayCard()!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(video).toHaveTextContent("How sharp cameras and shared screens look in huddles.");
+    expect(video).toHaveTextContent("How sharp cameras and shared screens look in hangs.");
     expect(quality("HD")).toBeChecked();
 
     await user.click(quality("Full HD"));
@@ -2670,7 +2670,7 @@ describe("Set up huddles", () => {
 
   it("keeps the card out of Rooms and permissions, where it was", async () => {
     showPage();
-    await huddlesCard();
+    await hangsCard();
     act(() => navigate(workspaceSectionPath("channel-settings")));
     const rooms = screen.getByRole("region", { name: "Room order and permissions" });
     expect(within(rooms).getByRole("list", { name: "Room order" })).toBeInTheDocument();
@@ -2678,10 +2678,10 @@ describe("Set up huddles", () => {
     expect(screen.queryByRole("region", { name: "Audio and video chat" })).not.toBeInTheDocument();
   });
 
-  it("tells members that administrators manage huddles, with no card", async () => {
+  it("tells members that administrators manage hangs, with no card", async () => {
     serve(asMember);
     showPage(asLinus);
-    expect(await screen.findByText("Community admins manage huddles.")).toBeInTheDocument();
+    expect(await screen.findByText("Community admins manage hangs.")).toBeInTheDocument();
     expect(screen.queryByRole("region", { name: "Audio and video chat" })).not.toBeInTheDocument();
     expect(screen.queryByRole("region", { name: "Cameras" })).not.toBeInTheDocument();
     expect(screen.queryByRole("region", { name: "Screen sharing" })).not.toBeInTheDocument();

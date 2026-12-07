@@ -48,8 +48,8 @@ mac:
   entitlements: build/entitlements.mac.plist
   entitlementsInherit: build/entitlements.mac.plist
   extendInfo:
-    NSCameraUsageDescription: Ember shows your camera in huddles when you turn it on.
-    NSMicrophoneUsageDescription: Ember lets people hear you in huddles.
+    NSCameraUsageDescription: Ember shows your camera in hangs when you turn it on.
+    NSMicrophoneUsageDescription: Ember lets people hear you in hangs.
 
 win:
   target:

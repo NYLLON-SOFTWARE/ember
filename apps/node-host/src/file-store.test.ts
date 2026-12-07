@@ -1,3 +1,4 @@
+import { createRequire, syncBuiltinESMExports } from "node:module";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -1026,6 +1027,48 @@ describe("DiskFileStore specifics", () => {
     expect(await store.list()).toEqual({ objects: [] });
   });
 
+  it("clear() holds other operations until every directory's removal settles, even when one fails", async () => {
+    const dir = await makeTempDir();
+    const store = createDiskFileStore(dir);
+    await store.put("before", "old");
+
+    // `objects` comes away slowly while `multipart` fails at once.
+    const fsPromises = createRequire(import.meta.url)("node:fs/promises") as typeof fs;
+    const rm = fsPromises.rm;
+    let finishObjects!: () => void;
+    const objectsHeld = new Promise<void>((resolve) => {
+      finishObjects = resolve;
+    });
+    let objectsRemoved: Promise<void> = Promise.resolve();
+    fsPromises.rm = (target, options) => {
+      const name = path.basename(String(target));
+      if (name === "multipart") {
+        return Promise.reject(Object.assign(new Error("permission denied"), { code: "EACCES" }));
+      }
+      if (name === "objects") {
+        objectsRemoved = objectsHeld.then(() => rm(target, options));
+        return objectsRemoved;
+      }
+      return rm(target, options);
+    };
+    syncBuiltinESMExports();
+    try {
+      const clearFailed = expect(store.clear()).rejects.toThrow("permission denied");
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      const putting = store.put("after", "new");
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      finishObjects();
+      await Promise.all([clearFailed, putting, objectsRemoved]);
+    } finally {
+      fsPromises.rm = rm;
+      syncBuiltinESMExports();
+    }
+
+    // The write acknowledged after clear() isn't taken by a removal still running.
+    const after = await store.get("after");
+    expect(after === null ? null : textDecoder.decode(await readStreamToBytes(after.body))).toBe("new");
+  });
+
   it("streams multi-part assembly > 128 KiB and serves byte-exact partial range reads", async () => {
     const dir = await makeTempDir();
     const store = createDiskFileStore(dir);
@@ -1093,6 +1136,28 @@ describe("DiskFileStore specifics", () => {
     // Newly assembled blob must have been unlinked; only the original pre-existing blob remains
     const blobsAfter = await fs.readdir(path.join(dir, "blobs"));
     expect(blobsAfter).toEqual(blobsBefore);
+  });
+
+  it("drops a part's old receipt before replacing its bytes, so a failed replacement can't complete under it", async () => {
+    const store = createDiskFileStore(await makeTempDir());
+    const upload = await store.createMultipartUpload("files/replaced.bin");
+    const first = await upload.uploadPart(1, "first bytes");
+
+    // The replacement's bytes land but its receipt doesn't.
+    const stringify = JSON.stringify;
+    const failReceipt = vi.spyOn(JSON, "stringify").mockImplementation((value, ...rest) => {
+      if (typeof value === "object" && value !== null && "partNumber" in value) {
+        throw new Error("disk full");
+      }
+      return stringify(value, ...(rest as [never]));
+    });
+    try {
+      await expect(upload.uploadPart(1, "other bytes")).rejects.toThrow("disk full");
+    } finally {
+      failReceipt.mockRestore();
+    }
+
+    await expect(upload.complete([first])).rejects.toThrow("Part 1 is missing");
   });
 
   it("streams large disk downloads in bounded 64 KiB chunks, closes FileHandle immediately on cancel without reading the rest, and preserves snapshot isolation", async () => {

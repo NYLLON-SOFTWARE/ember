@@ -5,8 +5,8 @@ import { cookieHeader, type Session } from "../../fixtures";
 import { expect, type Member, type Members, test, unique } from "./fixtures";
 
 // Slack-style cards of people, which a message's avatar, its author's name and a mention open after a
-// mouse has rested on them a moment, and a tap opens at once (tests/mobile/people.spec.ts). Huddle's
-// is in tests/workspace-settings/huddles.spec.ts, as huddles need an SFU.
+// mouse has rested on them a moment, and a tap opens at once (tests/mobile/people.spec.ts). Hang's
+// is in tests/workspace-settings/hangs.spec.ts, as hangs need an SFU.
 
 const BIO = "Wrote the first compiler";
 
@@ -59,7 +59,7 @@ test.describe("Someone's card", () => {
     const card = cardOf(page, name);
     await expect(card).toBeVisible();
     await expect(card).toContainText(BIO);
-    // Huddles are off on this server, and Ember has no VIPs.
+    // Hangs are off on this server, and Ember has no VIPs.
     await expect(card.getByRole("button")).toHaveText(["Message"]);
     await expect(card.getByRole("link", { name, exact: true })).toHaveAttribute("href", `/users/${grace.session.user.id}`);
     // Its left edge in line with the avatar's, 12px under it, as Slack's is.

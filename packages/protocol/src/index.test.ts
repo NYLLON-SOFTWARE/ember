@@ -621,8 +621,8 @@ describe("Room settings page", () => {
   });
 });
 
-describe("Allow huddles in a room", () => {
-  it("takes whether huddles are allowed in the room, alone or with its other changes, or nothing to change", () => {
+describe("Allow hangs in a room", () => {
+  it("takes whether hangs are allowed in the room, alone or with its other changes, or nothing to change", () => {
     expect(parseRoomChanges({ huddles: false })).toEqual({ huddles: false });
     expect(parseRoomChanges({ kind: "open", huddles: true })).toEqual({ kind: "open", huddles: true });
     expect(parseRoomChanges({ name: "Leads", kind: "closed", memberIds: ["u1"], huddles: false })).toEqual({ name: "Leads", kind: "closed", memberIds: ["u1"], huddles: false });
@@ -630,12 +630,12 @@ describe("Allow huddles in a room", () => {
   });
 
   it("refuses anything but true or false", () => {
-    for (const huddles of [null, 0, 1, "", "false", "off", [], {}]) {
-      expect(parseRoomChanges({ name: "Design", huddles }), JSON.stringify(huddles)).toBe("Huddles must be true or false");
+    for (const hangs of [null, 0, 1, "", "false", "off", [], {}]) {
+      expect(parseRoomChanges({ name: "Design", huddles: hangs }), JSON.stringify(hangs)).toBe("Hangs must be true or false");
     }
   });
 
-  it("takes nothing of huddles for a new room, which starts with them allowed", () => {
+  it("takes nothing of hangs for a new room, which starts with them allowed", () => {
     expect(parseNewRoom({ kind: "open", name: "Design", huddles: false })).not.toHaveProperty("huddles");
   });
 });
@@ -978,7 +978,7 @@ describe("Warn before notifying a room of six or more (setting)", () => {
   });
 });
 
-describe("Cameras in huddles (setting)", () => {
+describe("Cameras in hangs (setting)", () => {
   it("takes Cameras as true or false, beside the other settings", () => {
     expect(parseAccountChanges({ settings: { huddleCameras: false } })).toEqual({ settings: { huddleCameras: false } });
     expect(parseAccountChanges({ settings: { huddleCameras: true, restrictRoomCreation: true } })).toEqual({ settings: { huddleCameras: true, restrictRoomCreation: true } });
@@ -986,7 +986,7 @@ describe("Cameras in huddles (setting)", () => {
   });
 });
 
-describe("Screen sharing in huddles (setting)", () => {
+describe("Screen sharing in hangs (setting)", () => {
   it("takes Screen sharing as true or false, beside the other settings", () => {
     expect(parseAccountChanges({ settings: { huddleScreens: false } })).toEqual({ settings: { huddleScreens: false } });
     expect(parseAccountChanges({ settings: { huddleScreens: true, huddleCameras: false } })).toEqual({ settings: { huddleScreens: true, huddleCameras: false } });
@@ -994,7 +994,7 @@ describe("Screen sharing in huddles (setting)", () => {
   });
 });
 
-describe("Video quality in huddles (setting)", () => {
+describe("Video quality in hangs (setting)", () => {
   it("takes Standard, HD or Full HD, beside the settings and the rest", () => {
     for (const huddleVideo of ["standard", "hd", "full-hd"]) expect(parseAccountChanges({ huddleVideo })).toEqual({ huddleVideo });
     expect(parseAccountChanges({ huddleVideo: "full-hd", settings: { huddleCameras: true }, name: "Fernwood" })).toEqual({ huddleVideo: "full-hd", settings: { huddleCameras: true }, name: "Fernwood" });

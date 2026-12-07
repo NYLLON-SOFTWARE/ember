@@ -49,7 +49,7 @@ describe("Presence", () => {
     expect(ada.log.filter((frame) => frame.type === "typing")).toEqual([]);
   });
 
-  it("has nobody in the room for a socket that shows a thread apart from its timeline, as a huddle shows its own: they aren't among who's here, and neither arrive as it opens nor leave as it closes", async () => {
+  it("has nobody in the room for a socket that shows a thread apart from its timeline, as a hang shows its own: they aren't among who's here, and neither arrive as it opens nor leave as it closes", async () => {
     const room = await freshRoom("apart");
     const ada = await connect(room, "Ada");
     const grace = await signIn("Grace");

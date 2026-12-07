@@ -11,7 +11,7 @@ import {
 } from "../helpers/ember-fixtures.ts";
 import { createServerTracker } from "../helpers/server.ts";
 
-interface HuddleChangeRpc {
+interface HangChangeRpc {
   applyHuddleChanges(
     roomId: string,
     changes: Array<{
@@ -256,7 +256,7 @@ describe("Tier 3 Pairwise 3: SearchIndex FTS5 + ChatRoom CRUD + 4 ON DELETE CASC
 
     const workspaceStub = server.host.env.WORKSPACE.getByName(
       "workspace",
-    ) as unknown as HuddleChangeRpc;
+    ) as unknown as HangChangeRpc;
     const startedAt = new Date(Date.now() - 120_000).toISOString();
     const endedAt = new Date(Date.now() - 60_000).toISOString();
     await workspaceStub.applyHuddleChanges(vault.id, [
@@ -267,11 +267,11 @@ describe("Tier 3 Pairwise 3: SearchIndex FTS5 + ChatRoom CRUD + 4 ON DELETE CASC
       },
     ]);
 
-    const huddlesBefore = await ada.client.json<{ huddles: Array<{ messageId: string }> }>(
+    const hangsBefore = await ada.client.json<{ huddles: Array<{ messageId: string }> }>(
       "/api/huddles",
       { expectedStatus: 200 },
     );
-    expect(huddlesBefore.data.huddles.some((h) => h.messageId === vaultMsg.id)).toBe(true);
+    expect(hangsBefore.data.huddles.some((h) => h.messageId === vaultMsg.id)).toBe(true);
 
     expect(
       await queryCount(server.dbUrl, "SELECT COUNT(*) FROM memberships WHERE room_id = ?", [

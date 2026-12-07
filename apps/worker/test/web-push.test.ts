@@ -130,13 +130,13 @@ describe("What a push says", () => {
     expect(messagePayload("dm", { kind: "direct", name: null }, "David", "Hi")).toEqual({ title: "David", body: "Hi", path: "/rooms/dm" });
   });
 
-  it("titles an invitation's push with whoever invites, and says which room's huddle it's into unless it's a DM's, opening the room", () => {
-    expect(invitationPayload("launch", { kind: "closed", name: "Launch" }, "David")).toEqual({ title: "David", body: "Invites you to a huddle in Launch", path: "/rooms/launch" });
-    expect(invitationPayload("designers", { kind: "open", name: "Designers" }, "David")).toEqual({ title: "David", body: "Invites you to a huddle in Designers", path: "/rooms/designers" });
-    expect(invitationPayload("dm", { kind: "direct", name: null }, "David")).toEqual({ title: "David", body: "Invites you to a huddle", path: "/rooms/dm" });
+  it("titles an invitation's push with whoever invites, and says which room's hang it's into unless it's a DM's, opening the room", () => {
+    expect(invitationPayload("launch", { kind: "closed", name: "Launch" }, "David")).toEqual({ title: "David", body: "Invites you to a hang in Launch", path: "/rooms/launch" });
+    expect(invitationPayload("designers", { kind: "open", name: "Designers" }, "David")).toEqual({ title: "David", body: "Invites you to a hang in Designers", path: "/rooms/designers" });
+    expect(invitationPayload("dm", { kind: "direct", name: null }, "David")).toEqual({ title: "David", body: "Invites you to a hang", path: "/rooms/dm" });
     // Cut short as a message's push is, should a name be too long for it.
     expect(invitationPayload("dm", { kind: "direct", name: null }, "x".repeat(MAX_TITLE_BYTES + 1)).title).toBe(`${"x".repeat(MAX_TITLE_BYTES - 3)}…`);
-    expect(invitationPayload("launch", { kind: "closed", name: "é".repeat(2000) }, "David").body).toBe(`Invites you to a huddle in ${"é".repeat(1521)}…`);
+    expect(invitationPayload("launch", { kind: "closed", name: "é".repeat(2000) }, "David").body).toBe(`Invites you to a hang in ${"é".repeat(1522)}…`);
   });
 
   it("cuts a long title at 256 bytes and text at 3,072, as escaped JSON, between characters, with an ellipsis that fits", () => {
@@ -225,7 +225,7 @@ describe("Who gets a push", () => {
     expect(headersTo("message")).toEqual({ "Content-Type": "application/octet-stream", TTL: "2419200", Urgency: "high", "Content-Encoding": "aes128gcm" });
     expect(headersTo("invitation")).toEqual({ "Content-Type": "application/octet-stream", TTL: "60", Urgency: "high", "Content-Encoding": "aes128gcm" });
     const { plaintext } = await receiver.read(sent.find(([endpoint]) => endpoint.endsWith("/invitation"))![1].body as Uint8Array);
-    expect(JSON.parse(gemMessage(plaintext))).toEqual({ title: "David", options: { body: "Invites you to a huddle", icon: "/account/logo", data: { path: "/rooms/dm", badge: 2 } } });
+    expect(JSON.parse(gemMessage(plaintext))).toEqual({ title: "David", options: { body: "Invites you to a hang", icon: "/account/logo", data: { path: "/rooms/dm", badge: 2 } } });
   });
 
   it("names VAPID_SUBJECT as whom the push service may contact, when it's set", async () => {

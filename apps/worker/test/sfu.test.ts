@@ -1,11 +1,11 @@
 import { env } from "cloudflare:workers";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Env } from "../src/env";
-import { acceptAnswer, closeTracks, publishTracks, pullTracks, SfuError, startSession, TRACKS_PER_REQUEST } from "../src/huddles/sfu";
-import { APP } from "./huddle-support";
+import { acceptAnswer, closeTracks, publishTracks, pullTracks, SfuError, startSession, TRACKS_PER_REQUEST } from "../src/hangs/sfu";
+import { APP } from "./hang-support";
 
 // What the Worker makes of the Realtime SFU's answers, each of which a test gives it here. The room's
-// huddle tests (huddle-room.test.ts) have a stand-in answer as the SFU does when all goes well.
+// hang tests (hang-room.test.ts) have a stand-in answer as the SFU does when all goes well.
 
 const bindings = env as unknown as Env;
 const SESSION = "e017a2629c754fedc1f7d8587e06d126";

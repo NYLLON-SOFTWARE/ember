@@ -80,10 +80,10 @@ interface Props {
   onNewBoost: () => void;
   /**
    * Blocks the message's author from More actions, or unblocks them once `blocked` says they're blocked.
-   * Left out on your own messages and a huddle's.
+   * Left out on your own messages and a hang's.
    */
   block?: { blocked: boolean; onChange: () => void };
-  /** Opens Report for the message, from More actions. Left out on your own messages and a huddle's. */
+  /** Opens Report for the message, from More actions. Left out on your own messages and a hang's. */
   onReport?: () => void;
   ref?: Ref<MessageActionsHandle>;
 }
@@ -159,7 +159,7 @@ export function MessageActionsMenu({ message, nodes, row, threaded, editable, th
   const menuId = useId();
   const trayId = useId();
   // What Copy text copies: the message's plain text, which holds a bot's cards' too. A file message has none
-  // but its file's name, and a huddle's message and a join line none that they show.
+  // but its file's name, and a hang's message and a join line none that they show.
   const text = message.attachment || message.huddle || message.joined ? null : message.plainText;
 
   useEffect(() => {
@@ -484,7 +484,7 @@ export function MessageActionsMenu({ message, nodes, row, threaded, editable, th
                 </PageLink>
               </ActionTooltip>
             )}
-            {/* More actions holds Quote and Copy link with a mouse. A huddle's message and a join line have nothing of their authors' to quote. */}
+            {/* More actions holds Quote and Copy link with a mouse. A hang's message and a join line have nothing of their authors' to quote. */}
             {message.attachment ? (
               <FileActions file={message.attachment} />
             ) : (
@@ -548,7 +548,7 @@ export function MessageActionsMenu({ message, nodes, row, threaded, editable, th
             hidden={!actionsOpen}
             className={cn(PANEL, "w-max max-w-full justify-self-end overflow-y-auto overscroll-contain p-1 group-data-[panel-above]/menu:-order-1")}
           >
-            {/* Quoting a file message would quote nothing, as its text is empty, and a huddle's message and a join line show none of their own. */}
+            {/* Quoting a file message would quote nothing, as its text is empty, and a hang's message and a join line show none of their own. */}
             {!message.attachment && !message.huddle && !message.joined && (
               <QuoteButton message={message} nodes={nodes} className={ITEM} onQuote={quote}>
                 <QuoteMessage />
@@ -582,7 +582,7 @@ export function MessageActionsMenu({ message, nodes, row, threaded, editable, th
             {editable && (
               <>
                 <hr className="my-1 border-message-border" />
-                {/* The text of a file message, of a bot's cards, of a huddle's message or of a join line can't be changed, so only the bar's Edit opens their editor. */}
+                {/* The text of a file message, of a bot's cards, of a hang's message or of a join line can't be changed, so only the bar's Edit opens their editor. */}
                 {!message.attachment && !message.cards && !message.huddle && !message.joined && (
                   <button type="button" className={ITEM} onClick={edit}>
                     <Edit />
