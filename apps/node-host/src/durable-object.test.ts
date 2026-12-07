@@ -1,11 +1,14 @@
 import vm from "node:vm";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { createSqliteDoStateStore, type DurableObjectStateStore } from "./do-state-store.ts";
 import {
   NodeDurableObjectNamespace,
   evictDurableObject,
   listDurableObjectIds,
+  restoreNamespacePersistedState,
   runDurableObjectAlarm,
   runInDurableObject,
+  setNamespaceStateStore,
 } from "./durable-object.ts";
 import {
   NodeWebSocketRequestResponsePair,
@@ -5475,6 +5478,92 @@ describe("outliving nested gates, constructor abort/evict cleanup, alarm tokens 
       ctorAcceptedPair = null;
       await ns.disposeAll();
       await reloadedNs.disposeAll();
+    }
+  });
+
+  it("keeps live KV intact when persisted deleteKeys throws so retrying delete() removes rows from disk", async () => {
+    const backing = createSqliteDoStateStore(":memory:");
+    let failDelete = false;
+    const flakyStore: DurableObjectStateStore = {
+      loadObject: (ns, idHex) => backing.loadObject(ns, idHex),
+      listObjects: (ns) => backing.listObjects(ns),
+      putEntries: (ns, idHex, idName, entries) => backing.putEntries(ns, idHex, idName, entries),
+      deleteKeys(ns, idHex, keys) {
+        if (failDelete) {
+          throw new Error("SQLITE_BUSY: database is locked");
+        }
+        backing.deleteKeys(ns, idHex, keys);
+      },
+      setAlarm: (ns, idHex, idName, alarmTime) => backing.setAlarm(ns, idHex, idName, alarmTime),
+      deleteObject: (ns, idHex) => backing.deleteObject(ns, idHex),
+      clearNamespace: (ns) => backing.clearNamespace(ns),
+      clearAll: () => backing.clearAll(),
+      close: () => backing.close(),
+    };
+
+    class KvDo extends DurableObject {}
+    const ns1 = new NodeDurableObjectNamespace({
+      name: "KV_DELETE_RETRY",
+      ctor: KvDo,
+      getEnv: () => ({}),
+    });
+    setNamespaceStateStore(ns1, flakyStore);
+
+    try {
+      const stub1 = ns1.getByName("doc");
+      await runInDurableObject(stub1, async (_inst, state) => {
+        await state.storage.put({ k1: "v1", k2: "v2", k3: "v3" });
+      });
+
+      // Single-key delete failure leaves live key intact so retry removes it from disk too.
+      failDelete = true;
+      await runInDurableObject(stub1, async (_inst, state) => {
+        await expect(state.storage.delete("k1")).rejects.toThrow(/SQLITE_BUSY/);
+        expect(await state.storage.get("k1")).toBe("v1");
+      });
+
+      failDelete = false;
+      await runInDurableObject(stub1, async (_inst, state) => {
+        expect(await state.storage.delete("k1")).toBe(true);
+        expect(await state.storage.get("k1")).toBeUndefined();
+      });
+
+      // Multi-key delete failure leaves all live keys intact so retry removes them from disk too.
+      failDelete = true;
+      await runInDurableObject(stub1, async (_inst, state) => {
+        await expect(state.storage.delete(["k2", "k3", "missing"])).rejects.toThrow(/SQLITE_BUSY/);
+        expect(await state.storage.get("k2")).toBe("v2");
+        expect(await state.storage.get("k3")).toBe("v3");
+      });
+
+      failDelete = false;
+      await runInDurableObject(stub1, async (_inst, state) => {
+        expect(await state.storage.delete(["k2", "k3", "k2", "missing"])).toBe(2);
+        expect(await state.storage.get("k2")).toBeUndefined();
+        expect(await state.storage.get("k3")).toBeUndefined();
+      });
+
+      await ns1.disposeAll();
+
+      // Reload from the same stateStore: none of the deleted keys return after restart.
+      const ns2 = new NodeDurableObjectNamespace({
+        name: "KV_DELETE_RETRY",
+        ctor: KvDo,
+        getEnv: () => ({}),
+      });
+      setNamespaceStateStore(ns2, backing);
+      restoreNamespacePersistedState(ns2);
+      try {
+        const stub2 = ns2.getByName("doc");
+        await runInDurableObject(stub2, async (_inst, state) => {
+          expect(await state.storage.list()).toEqual(new Map());
+        });
+      } finally {
+        await ns2.disposeAll();
+      }
+    } finally {
+      await ns1.disposeAll();
+      backing.close();
     }
   });
 });

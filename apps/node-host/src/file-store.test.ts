@@ -1094,4 +1094,192 @@ describe("DiskFileStore specifics", () => {
     const blobsAfter = await fs.readdir(path.join(dir, "blobs"));
     expect(blobsAfter).toEqual(blobsBefore);
   });
+
+  it("streams large disk downloads in bounded 64 KiB chunks, closes FileHandle immediately on cancel without reading the rest, and preserves snapshot isolation", async () => {
+    const dir = await makeTempDir();
+    const store = createDiskFileStore(dir);
+
+    const payloadSize = 1536 * 1024; // 1.5 MiB (24 x 64 KiB chunks)
+    const originalPayload = makePatternBytes(payloadSize, 19);
+    await store.put("streaming/large.bin", originalPayload);
+
+    // Grab the runtime FileHandle prototype (configurable in Node ESM, unlike fs namespace exports)
+    // so we can observe exact read sizes, call counts, and close() cleanup per download handle.
+    const probePath = path.join(dir, ".fh-probe");
+    await fs.writeFile(probePath, "x");
+    const probeFh = await fs.open(probePath, "r");
+    const fileHandleProto = Object.getPrototypeOf(probeFh) as fs.FileHandle;
+    await probeFh.close();
+    await fs.unlink(probePath);
+
+    interface HandleStats {
+      handle: fs.FileHandle;
+      bytesRead: number;
+      readCalls: number;
+      closed: boolean;
+      maxChunkRead: number;
+    }
+    let statsByHandle = new WeakMap<object, HandleStats>();
+    let trackedHandles: HandleStats[] = [];
+    const getHandleStats = (handle: fs.FileHandle): HandleStats => {
+      let stats = statsByHandle.get(handle);
+      if (stats === undefined) {
+        stats = { handle, bytesRead: 0, readCalls: 0, closed: handle.fd === -1, maxChunkRead: 0 };
+        (handle as unknown as { once(event: "close", listener: () => void): void }).once(
+          "close",
+          () => {
+            stats!.closed = true;
+          },
+        );
+        statsByHandle.set(handle, stats);
+        trackedHandles.push(stats);
+      }
+      return stats;
+    };
+    const resetTracking = (): void => {
+      statsByHandle = new WeakMap<object, HandleStats>();
+      trackedHandles = [];
+    };
+
+    const origRead = fileHandleProto.read;
+    const readSpy = vi
+      .spyOn(fileHandleProto, "read")
+      .mockImplementation(async function (this: fs.FileHandle, ...args: unknown[]) {
+        const stats = getHandleStats(this);
+        const result = await (origRead as (...a: unknown[]) => Promise<{ bytesRead: number }>).apply(
+          this,
+          args,
+        );
+        stats.readCalls += 1;
+        stats.bytesRead += result.bytesRead;
+        stats.maxChunkRead = Math.max(stats.maxChunkRead, result.bytesRead);
+        return result as never;
+      });
+
+    try {
+      // 1. Full stream emits bounded <= 64 KiB chunks and closes FileHandle on EOF.
+      resetTracking();
+      const fullObj = await store.get("streaming/large.bin");
+      expect(fullObj).not.toBeNull();
+      expect(trackedHandles).toHaveLength(0); // lazy: no disk read until body is pulled
+
+      const fullReader = fullObj!.body.getReader();
+      const fullChunks: Uint8Array[] = [];
+      while (true) {
+        const { done, value } = await fullReader.read();
+        if (done) {
+          break;
+        }
+        expect(value.byteLength).toBeGreaterThan(0);
+        expect(value.byteLength).toBeLessThanOrEqual(64 * 1024);
+        fullChunks.push(value);
+      }
+      fullReader.releaseLock();
+
+      expect(fullChunks.length).toBe(24);
+      expect(Buffer.compare(Buffer.concat(fullChunks), originalPayload)).toBe(0);
+      expect(trackedHandles).toHaveLength(1);
+      expect(trackedHandles[0]!.maxChunkRead).toBe(64 * 1024);
+      expect(trackedHandles[0]!.bytesRead).toBe(payloadSize);
+      expect(trackedHandles[0]!.closed).toBe(true);
+      expect(trackedHandles[0]!.handle.fd).toBe(-1);
+
+      // 2. Early cancel after 1 chunk reads <= 64 KiB (never buffers the rest of the 1.5 MiB file)
+      //    and closes the FileHandle immediately.
+      resetTracking();
+      const abortedObj = await store.get("streaming/large.bin");
+      const abortedReader = abortedObj!.body.getReader();
+      const firstChunk = await abortedReader.read();
+      expect(firstChunk.done).toBe(false);
+      expect(firstChunk.value?.byteLength).toBe(64 * 1024);
+      expect(Buffer.compare(firstChunk.value!, originalPayload.subarray(0, 64 * 1024))).toBe(0);
+
+      await abortedReader.cancel("client disconnected");
+      abortedReader.releaseLock();
+
+      expect(trackedHandles).toHaveLength(1);
+      expect(trackedHandles[0]!.bytesRead).toBeLessThanOrEqual(64 * 1024);
+      expect(trackedHandles[0]!.readCalls).toBe(1);
+      expect(trackedHandles[0]!.closed).toBe(true);
+      expect(trackedHandles[0]!.handle.fd).toBe(-1);
+
+      // Cancelling before pulling any chunk performs zero reads cleanly.
+      resetTracking();
+      const neverPulled = await store.get("streaming/large.bin");
+      await neverPulled!.body.cancel("unused");
+      expect(trackedHandles).toHaveLength(0);
+
+      // 3. Range stream emits bounded chunks for the requested slice and closes on EOF and on cancel.
+      const rangeOffset = 200_000;
+      const rangeLength = 200_000;
+      resetTracking();
+      const rangeObj = await store.get("streaming/large.bin", {
+        range: { offset: rangeOffset, length: rangeLength },
+      });
+      const rangeBytes = await readStreamToBytes(rangeObj!.body);
+      expect(
+        Buffer.compare(rangeBytes, originalPayload.subarray(rangeOffset, rangeOffset + rangeLength)),
+      ).toBe(0);
+      expect(trackedHandles).toHaveLength(1);
+      expect(trackedHandles[0]!.bytesRead).toBe(rangeLength);
+      expect(trackedHandles[0]!.maxChunkRead).toBeLessThanOrEqual(64 * 1024);
+      expect(trackedHandles[0]!.closed).toBe(true);
+      expect(trackedHandles[0]!.handle.fd).toBe(-1);
+
+      resetTracking();
+      const rangeAbortObj = await store.get("streaming/large.bin", {
+        range: { offset: rangeOffset, length: rangeLength },
+      });
+      const rangeAbortReader = rangeAbortObj!.body.getReader();
+      const rangeFirst = await rangeAbortReader.read();
+      expect(rangeFirst.done).toBe(false);
+      expect(rangeFirst.value?.byteLength).toBe(64 * 1024);
+      await rangeAbortReader.cancel();
+      rangeAbortReader.releaseLock();
+      expect(trackedHandles).toHaveLength(1);
+      expect(trackedHandles[0]!.bytesRead).toBe(64 * 1024);
+      expect(trackedHandles[0]!.closed).toBe(true);
+      expect(trackedHandles[0]!.handle.fd).toBe(-1);
+
+      // 4. Snapshot isolation: mid-stream overwrite and delete do not corrupt an open download.
+      resetTracking();
+      const snapObj = await store.get("streaming/large.bin");
+      const snapReader = snapObj!.body.getReader();
+      const snapChunks: Uint8Array[] = [];
+      const snapFirst = await snapReader.read();
+      expect(snapFirst.done).toBe(false);
+      snapChunks.push(snapFirst.value!);
+      const snapStats = trackedHandles[0]!;
+
+      await store.put("streaming/large.bin", makePatternBytes(1024, 99));
+      await store.delete("streaming/large.bin");
+
+      while (true) {
+        const { done, value } = await snapReader.read();
+        if (done) {
+          break;
+        }
+        snapChunks.push(value);
+      }
+      snapReader.releaseLock();
+      expect(Buffer.compare(Buffer.concat(snapChunks), originalPayload)).toBe(0);
+      expect(snapStats.closed).toBe(true);
+      expect(snapStats.handle.fd).toBe(-1);
+
+      // 5. arrayBuffer() locks body synchronously (preventing concurrent getReader() races) and closes fh.
+      await store.put("streaming/lock-check.bin", makePatternBytes(150 * 1024, 3));
+      resetTracking();
+      const lockObj = await store.get("streaming/lock-check.bin");
+      const abPromise = lockObj!.arrayBuffer();
+      expect(() => lockObj!.body.getReader()).toThrow(TypeError);
+      await expect(lockObj!.arrayBuffer()).rejects.toThrow(TypeError);
+      const ab = await abPromise;
+      expect(ab.byteLength).toBe(150 * 1024);
+      expect(trackedHandles).toHaveLength(1);
+      expect(trackedHandles[0]!.closed).toBe(true);
+      expect(trackedHandles[0]!.handle.fd).toBe(-1);
+    } finally {
+      readSpy.mockRestore();
+    }
+  });
 });

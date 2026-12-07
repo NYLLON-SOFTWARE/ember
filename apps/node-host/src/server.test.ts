@@ -1774,11 +1774,17 @@ describe("cli", () => {
       CLIENT_IP_HEADER: "X-Real-IP",
       DISABLE_SSL: "1",
       EMBER_MODELS_URL: "",
+      PUBLIC_ORIGIN: "https://chat.example.com/",
+      TRUST_PROXY: "loopback, 10.0.0.0/8",
+      DO_STATE_PATH: "/tmp/do-state.db",
     });
     expect(custom.port).toBe(0);
     expect(custom.hostname).toBe("127.0.0.1");
     expect(custom.assetsDir).toBe("/tmp/dist");
     expect(custom.ephemeralSessionSecret).toBe(false);
+    expect(custom.publicOrigin).toBe("https://chat.example.com");
+    expect(custom.trustProxy).toEqual(["loopback", "10.0.0.0/8"]);
+    expect(custom.hostOptions.doStatePath).toBe("/tmp/do-state.db");
     expect(custom.hostOptions.databaseUrl).toBe("file:/tmp/main.db");
     expect(custom.hostOptions.searchDatabaseUrl).toBe("file:/tmp/search.db");
     expect(custom.hostOptions.filesDir).toBe("/tmp/files");
@@ -1788,9 +1794,18 @@ describe("cli", () => {
     expect(custom.hostOptions.vars?.["EMBER_MODELS_URL"]).toBe("");
     expect(custom.hostOptions.vars?.["HOST"]).toBeUndefined();
 
+    expect(parseCliOptions({ TRUST_PROXY: "true" }).trustProxy).toBe(true);
+    expect(parseCliOptions({ TRUST_PROXY: "false" }).trustProxy).toBe(false);
+    expect(parseCliOptions({ TRUST_PROXY: "loopback" }).trustProxy).toBe("loopback");
+    expect(parseCliOptions({ DO_STATE_PATH: "off" }).hostOptions.doStatePath).toBeNull();
+
     expect(() => parseCliOptions({ PORT: "not-a-port" })).toThrow(/Invalid PORT/i);
     expect(() => parseCliOptions({ PORT: "70000" })).toThrow(/Invalid PORT/i);
     expect(() => parseCliOptions({ STORAGE_BACKEND: "postgres" })).toThrow(/STORAGE_BACKEND/i);
+    expect(() => parseCliOptions({ PUBLIC_ORIGIN: "https://chat.example.com/subpath" })).toThrow(
+      /publicOrigin/i,
+    );
+    expect(() => parseCliOptions({ TRUST_PROXY: "not-a-cidr" })).toThrow(/trustProxy/i);
   });
 
   it("prints a setup link that sets Ember up once, and nothing after, leaving where Ember is deployed as it was", async () => {
@@ -2336,5 +2351,637 @@ describe("cli", () => {
       process.off("uncaughtException", onUncaught);
       process.off("unhandledRejection", onUnhandled);
     }
+  });
+});
+
+describe("reverse proxy HTTPS origin & client IP trust", () => {
+  it("validates publicOrigin and trustProxy eagerly in createNodeServer", async () => {
+    await expect(
+      createNodeServer({ port: 0, publicOrigin: "ftp://chat.example.com" }),
+    ).rejects.toThrow(/publicOrigin/i);
+    await expect(
+      createNodeServer({ port: 0, publicOrigin: "https://chat.example.com/subpath" }),
+    ).rejects.toThrow(/publicOrigin/i);
+    await expect(
+      createNodeServer({ port: 0, publicOrigin: "https://user:pass@chat.example.com" }),
+    ).rejects.toThrow(/publicOrigin/i);
+    await expect(
+      createNodeServer({ port: 0, trustProxy: ["not-an-ip"] }),
+    ).rejects.toThrow(/trustProxy/i);
+    await expect(
+      createNodeServer({ port: 0, trustProxy: ["10.0.0.0/33"] }),
+    ).rejects.toThrow(/trustProxy/i);
+  });
+
+  it("serves Ember over HTTP and WebSockets behind a TLS reverse proxy via publicOrigin without DISABLE_SSL", async () => {
+    const assetsDir = await createAssetsFixture();
+    const server = trackServer(
+      await createNodeServer({
+        port: 0,
+        assetsDir,
+        publicOrigin: "https://chat.example.com",
+        hostOptions: {
+          vars: { EMBER_GUEST_SIGN_IN: "true" },
+        },
+      }),
+    );
+
+    // 1. Root page returns 200 (NO redirect loop), sets HSTS, and builds wss://chat.example.com CSP.
+    const rootRes = await fetch(`${server.url}/`, { redirect: "manual" });
+    expect(rootRes.status).toBe(200);
+    expect(rootRes.headers.get("strict-transport-security")).toContain("max-age=");
+    expect(rootRes.headers.get("content-security-policy") ?? "").toContain(
+      "wss://chat.example.com",
+    );
+    await rootRes.text();
+
+    // 2. Mutation with Origin: https://chat.example.com succeeds and issues a Secure __Host- cookie.
+    const signInRes = await fetch(`${server.url}/api/session`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Origin: "https://chat.example.com",
+        "Sec-Fetch-Site": "same-origin",
+      },
+      body: JSON.stringify({ name: "ProxyGuest" }),
+    });
+    expect(signInRes.status).toBe(201);
+    const setCookie = signInRes.headers.getSetCookie().join("; ");
+    expect(setCookie).toContain("__Host-session_token=");
+    expect(setCookie).toContain("Secure");
+    const cookie = extractSessionCookie(signInRes);
+
+    // Cross-origin POST is rejected with Ember's 422 CSRF status.
+    const badOriginPost = await fetch(`${server.url}/api/rooms`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Origin: "http://chat.example.com",
+        Cookie: cookie,
+      },
+      body: JSON.stringify({ name: "blocked", kind: "open" }),
+    });
+    expect(badOriginPost.status).toBe(422);
+    await badOriginPost.body?.cancel();
+
+    const roomRes = await fetch(`${server.url}/api/rooms`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Origin: "https://chat.example.com",
+        "Sec-Fetch-Site": "same-origin",
+        Cookie: cookie,
+      },
+      body: JSON.stringify({ name: "tls-room", kind: "open" }),
+    });
+    expect(roomRes.status).toBe(201);
+    const { room } = (await roomRes.json()) as { room: { id: string } };
+
+    // 3. WebSocket upgrade succeeds with Origin: https://chat.example.com and rejects http:// mismatch.
+    const rejectedWs = await expectRejectedWs(
+      `ws://127.0.0.1:${server.port}/api/rooms/${room.id}/socket?visible=1&protocol=${ROOM_PROTOCOL}`,
+      {
+        Origin: "http://chat.example.com",
+        Cookie: cookie,
+      },
+    );
+    expect(rejectedWs.statusCode).toBe(404);
+
+    const liveWs = await openLiveWs(
+      `ws://127.0.0.1:${server.port}/api/rooms/${room.id}/socket?visible=1&protocol=${ROOM_PROTOCOL}`,
+      {
+        Origin: "https://chat.example.com",
+        Cookie: cookie,
+      },
+    );
+    const welcome = await liveWs.nextJson((m) => m["type"] === "welcome");
+    expect(welcome["type"]).toBe("welcome");
+    liveWs.ws.close(1000, "done");
+  });
+
+  it("honors X-Forwarded-Proto/Host and RFC 7239 Forwarded only from trusted proxies (HTTP and WebSockets) and rejects invalid forwarded values", async () => {
+    const assetsDir = await createAssetsFixture();
+
+    // 1. Default trustProxy (false): untrusted direct client sending non-loopback Host + X-Forwarded-Proto: https
+    //    MUST NOT bypass HTTPS enforcement (Ember redirects to https://chat.example.com/).
+    const untrustedServer = trackServer(
+      await createNodeServer({
+        port: 0,
+        assetsDir,
+      }),
+    );
+    const rawDirect = await sendRawTcp(
+      untrustedServer.port,
+      [
+        "GET / HTTP/1.1",
+        "Host: chat.example.com",
+        "X-Forwarded-Proto: https",
+        "X-Forwarded-Host: chat.example.com",
+        "Connection: close",
+        "",
+        "",
+      ].join("\r\n"),
+    );
+    expect(rawDirect.statusLine).toMatch(/^HTTP\/1\.1 30[18] /);
+    expect(rawDirect.raw).toMatch(/location:\s*https:\/\/chat\.example\.com\//i);
+
+    // 2. Trusted loopback proxy without DISABLE_SSL: X-Forwarded-Proto + X-Forwarded-Host and RFC 7239 Forwarded
+    //    drive https:// URLs for both HTTP and WebSocket upgrades.
+    const proxyServer = trackServer(
+      await createNodeServer({
+        port: 0,
+        assetsDir,
+        trustProxy: "loopback",
+        hostOptions: {
+          vars: { EMBER_GUEST_SIGN_IN: "true" },
+        },
+      }),
+    );
+
+    const xfpRes = await fetch(`${proxyServer.url}/`, {
+      redirect: "manual",
+      headers: {
+        "X-Forwarded-Proto": "https",
+        "X-Forwarded-Host": "proxy.example.com",
+      },
+    });
+    expect(xfpRes.status).toBe(200);
+    expect(xfpRes.headers.get("strict-transport-security")).toContain("max-age=");
+    expect(xfpRes.headers.get("content-security-policy") ?? "").toContain(
+      "wss://proxy.example.com",
+    );
+    await xfpRes.text();
+
+    const rfcRes = await fetch(`${proxyServer.url}/`, {
+      redirect: "manual",
+      headers: {
+        Forwarded: 'for=203.0.113.42;proto=https;host="rfc.example.com"',
+      },
+    });
+    expect(rfcRes.status).toBe(200);
+    expect(rfcRes.headers.get("content-security-policy") ?? "").toContain(
+      "wss://rfc.example.com",
+    );
+    await rfcRes.text();
+
+    // Invalid X-Forwarded-Proto from trusted proxy returns 400 Bad Request.
+    const invalidProto = await fetch(`${proxyServer.url}/`, {
+      headers: { "X-Forwarded-Proto": "javascript" },
+    });
+    expect(invalidProto.status).toBe(400);
+    await invalidProto.body?.cancel();
+
+    // Sign in and open a WebSocket via Forwarded headers without DISABLE_SSL.
+    const signIn = await fetch(`${proxyServer.url}/api/session`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Origin: "https://proxy.example.com",
+        "Sec-Fetch-Site": "same-origin",
+        "X-Forwarded-Proto": "https",
+        "X-Forwarded-Host": "proxy.example.com",
+      },
+      body: JSON.stringify({ name: "XfpGuest" }),
+    });
+    expect(signIn.status).toBe(201);
+    const cookie = extractSessionCookie(signIn);
+
+    const roomRes = await fetch(`${proxyServer.url}/api/rooms`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Origin: "https://proxy.example.com",
+        "Sec-Fetch-Site": "same-origin",
+        "X-Forwarded-Proto": "https",
+        "X-Forwarded-Host": "proxy.example.com",
+        Cookie: cookie,
+      },
+      body: JSON.stringify({ name: "xfp-room", kind: "open" }),
+    });
+    expect(roomRes.status).toBe(201);
+    const { room } = (await roomRes.json()) as { room: { id: string } };
+
+    const ws = await openLiveWs(
+      `ws://127.0.0.1:${proxyServer.port}/api/rooms/${room.id}/socket?visible=1&protocol=${ROOM_PROTOCOL}`,
+      {
+        Origin: "https://proxy.example.com",
+        Cookie: cookie,
+        "X-Forwarded-Proto": "https",
+        "X-Forwarded-Host": "proxy.example.com",
+      },
+    );
+    const welcome = await ws.nextJson((m) => m["type"] === "welcome");
+    expect(welcome["type"]).toBe("welcome");
+    ws.ws.close(1000, "done");
+  });
+
+  it("blocks direct-client IP spoofing by default, populates peer remoteAddress instead of unknown, and walks trusted proxy hops right-to-left", async () => {
+    // 1. Real Ember sign-in rate limit: with default trustProxy: false, rotating CF-Connecting-IP
+    //    and X-Forwarded-For CANNOT bypass the 10-attempt sign-in limit (buckets by socket peer 127.0.0.1).
+    const setupToken = "c".repeat(64);
+    const rateLimitServer = trackServer(
+      await createNodeServer({
+        port: 0,
+        hostOptions: {
+          vars: { DISABLE_SSL: "1", EMBER_SETUP_TOKEN: setupToken },
+        },
+      }),
+    );
+
+    const setupRes = await fetch(`${rateLimitServer.url}/api/first_run`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Origin: rateLimitServer.url,
+        "Sec-Fetch-Site": "same-origin",
+        Authorization: `Bearer ${setupToken}`,
+      },
+      body: JSON.stringify({
+        name: "Ada",
+        emailAddress: "ada@example.com",
+        password: "correct horse battery staple",
+      }),
+    });
+    expect(setupRes.status).toBe(201);
+    await setupRes.body?.cancel();
+
+    for (let i = 0; i < 10; i += 1) {
+      const res = await fetch(`${rateLimitServer.url}/api/session`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Origin: rateLimitServer.url,
+          "Sec-Fetch-Site": "same-origin",
+          "CF-Connecting-IP": `198.51.100.${i + 1}`,
+          "X-Forwarded-For": `203.0.113.${i + 1}`,
+        },
+        body: JSON.stringify({
+          emailAddress: "ada@example.com",
+          password: i === 0 ? "wrong-password" : "",
+        }),
+      });
+      expect(res.status, `attempt ${i + 1}`).toBe(401);
+      await res.body?.cancel();
+    }
+
+    const eleventh = await fetch(`${rateLimitServer.url}/api/session`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Origin: rateLimitServer.url,
+        "Sec-Fetch-Site": "same-origin",
+        "CF-Connecting-IP": "198.51.100.250",
+        "X-Forwarded-For": "203.0.113.250",
+      },
+      body: JSON.stringify({ emailAddress: "ada@example.com", password: "" }),
+    });
+    expect(eleventh.status).toBe(429);
+    await eleventh.body?.cancel();
+
+    // 2. Echo worker tests exact header sanitization, peer IP population, CIDR matching,
+    //    and right-to-left hop resolution (defeating both XFF prepending and forged CF-Connecting-IP).
+    class EchoDo extends DurableObject {}
+    const echoWorker: WorkerModule = {
+      default: {
+        fetch(request) {
+          return Response.json({
+            url: request.url,
+            cfConnectingIp: request.headers.get("cf-connecting-ip"),
+            xff: request.headers.get("x-forwarded-for"),
+            xfp: request.headers.get("x-forwarded-proto"),
+            xfh: request.headers.get("x-forwarded-host"),
+            forwarded: request.headers.get("forwarded"),
+            customIp: request.headers.get("x-real-ip"),
+          });
+        },
+      },
+      ChatRoom: EchoDo,
+      Workspace: EchoDo,
+      SearchIndex: EchoDo,
+      PasswordHasher: EchoDo,
+      Unfurler: EchoDo,
+      AppConnector: EchoDo,
+      OutsideAi: EchoDo,
+    };
+
+    // 2a. Untrusted direct client (trustProxy: false + CLIENT_IP_HEADER: "X-Real-IP"):
+    //     strips all forwarded headers and populates X-Real-IP with socket peer 127.0.0.1.
+    const untrustedEcho = trackServer(
+      await createNodeServer({
+        port: 0,
+        hostOptions: {
+          workerModule: echoWorker,
+          autoMigrate: false,
+          syncSearchSqlBridge: false,
+          vars: { CLIENT_IP_HEADER: "X-Real-IP" },
+        },
+      }),
+    );
+    const untrustedBody = (await (
+      await fetch(`${untrustedEcho.url}/echo`, {
+        headers: {
+          "CF-Connecting-IP": "1.2.3.4",
+          "X-Forwarded-For": "5.6.7.8",
+          "X-Forwarded-Proto": "https",
+          "X-Forwarded-Host": "evil.example",
+          Forwarded: "for=9.9.9.9;proto=https",
+          "X-Real-IP": "8.8.8.8",
+        },
+      })
+    ).json()) as Record<string, string | null>;
+    expect(untrustedBody).toEqual({
+      url: `${untrustedEcho.url}/echo`,
+      cfConnectingIp: null,
+      xff: null,
+      xfp: null,
+      xfh: null,
+      forwarded: null,
+      customIp: "127.0.0.1",
+    });
+
+    // 2b. Non-matching CIDR trustProxy treats 127.0.0.1 as untrusted and overwrites CF-Connecting-IP with 127.0.0.1.
+    const nonMatchingCidr = trackServer(
+      await createNodeServer({
+        port: 0,
+        trustProxy: ["10.0.0.0/8"],
+        hostOptions: {
+          workerModule: echoWorker,
+          autoMigrate: false,
+          syncSearchSqlBridge: false,
+        },
+      }),
+    );
+    const nonMatchBody = (await (
+      await fetch(`${nonMatchingCidr.url}/echo`, {
+        headers: { "CF-Connecting-IP": "1.2.3.4", "X-Forwarded-For": "203.0.113.5" },
+      })
+    ).json()) as Record<string, string | null>;
+    expect(nonMatchBody["cfConnectingIp"]).toBe("127.0.0.1");
+    expect(nonMatchBody["xff"]).toBeNull();
+
+    // 2c. Trusted CIDR chain ["127.0.0.0/8", "10.0.0.0/8"]:
+    //     walks X-Forwarded-For right-to-left, skips trusted hops 127.0.0.1 & 10.0.0.5,
+    //     selects real client 203.0.113.9, and overrides spoofed CF-Connecting-IP: 9.9.9.9!
+    const trustedCidr = trackServer(
+      await createNodeServer({
+        port: 0,
+        trustProxy: ["127.0.0.0/8", "10.0.0.0/8"],
+        hostOptions: {
+          workerModule: echoWorker,
+          autoMigrate: false,
+          syncSearchSqlBridge: false,
+        },
+      }),
+    );
+
+    const xffWalk = (await (
+      await fetch(`${trustedCidr.url}/echo`, {
+        headers: {
+          "CF-Connecting-IP": "9.9.9.9",
+          "X-Forwarded-For": "6.6.6.6, 203.0.113.9, 10.0.0.5, 127.0.0.1",
+        },
+      })
+    ).json()) as Record<string, string | null>;
+    expect(xffWalk["cfConnectingIp"]).toBe("203.0.113.9");
+
+    // RFC 7239 Forwarded with bracketed IPv6 + port also walks right-to-left.
+    const fwdWalk = (await (
+      await fetch(`${trustedCidr.url}/echo`, {
+        headers: {
+          Forwarded: 'for=6.6.6.6, for="[2001:db8::42]:443", for=10.0.0.9, for=127.0.0.1',
+        },
+      })
+    ).json()) as Record<string, string | null>;
+    expect(fwdWalk["cfConnectingIp"]).toBe("2001:db8::42");
+
+    // Trusted proxy sending no forwarded IP headers falls back to socket peer 127.0.0.1 (never null/"unknown").
+    const noFwd = (await (await fetch(`${trustedCidr.url}/echo`)).json()) as Record<
+      string,
+      string | null
+    >;
+    expect(noFwd["cfConnectingIp"]).toBe("127.0.0.1");
+
+    // Fail closed when any hop before reaching an untrusted client IP cannot be parsed (`for=unknown`,
+    // malformed XFF, or trailing Forwarded element missing `for`) — never cross into client-prepended
+    // entries or fall back to client-forged CF-Connecting-IP.
+    const unknownHop = (await (
+      await fetch(`${trustedCidr.url}/echo`, {
+        headers: {
+          "CF-Connecting-IP": "9.9.9.9",
+          Forwarded: "for=198.51.100.7, for=unknown",
+        },
+      })
+    ).json()) as Record<string, string | null>;
+    expect(unknownHop["cfConnectingIp"]).toBe("127.0.0.1");
+
+    const missingTrailingFor = (await (
+      await fetch(`${trustedCidr.url}/echo`, {
+        headers: {
+          "CF-Connecting-IP": "9.9.9.9",
+          Forwarded: "for=198.51.100.7, proto=https;host=chat.example.com",
+        },
+      })
+    ).json()) as Record<string, string | null>;
+    expect(missingTrailingFor["cfConnectingIp"]).toBe("127.0.0.1");
+
+    const invalidXffHop = (await (
+      await fetch(`${trustedCidr.url}/echo`, {
+        headers: {
+          "CF-Connecting-IP": "9.9.9.9",
+          "X-Forwarded-For": "198.51.100.7, not-an-ip",
+        },
+      })
+    ).json()) as Record<string, string | null>;
+    expect(invalidXffHop["cfConnectingIp"]).toBe("127.0.0.1");
+
+    // Multi-element Forwarded where proto & host appear on a later trusted element (not element 0)
+    // still resolves the https:// origin accurately.
+    const laterForwardedElem = (await (
+      await fetch(`${trustedCidr.url}/echo`, {
+        headers: {
+          Forwarded: "for=203.0.113.9, for=10.0.0.5;proto=https;host=chat.example.com",
+        },
+      })
+    ).json()) as Record<string, string | null>;
+    expect(laterForwardedElem["url"]).toBe("https://chat.example.com/echo");
+    expect(laterForwardedElem["cfConnectingIp"]).toBe("203.0.113.9");
+
+    // 2-hop trusted chain ["127.0.0.0/8", "10.0.0.0/8"]:
+    // - RFC 7239 Forwarded binds `for` to `proto`/`host` per hop, so the verified outer edge element
+    //   resolves https://edge.example.com while ignoring any client-prepended 3rd element.
+    const twoHopForwarded = (await (
+      await fetch(`${trustedCidr.url}/echo`, {
+        headers: {
+          Forwarded:
+            "proto=http;host=evil.example, for=203.0.113.9;proto=https;host=edge.example.com, for=10.0.0.5;proto=http;host=internal.local",
+        },
+      })
+    ).json()) as Record<string, string | null>;
+    expect(twoHopForwarded["url"]).toBe("https://edge.example.com/echo");
+    expect(twoHopForwarded["cfConnectingIp"]).toBe("203.0.113.9");
+
+    // - X-Forwarded-Proto/Host do NOT infer provenance from X-Forwarded-For hop count; even with
+    //   2 XFF hops, a client-prepended X-Forwarded-Host cannot be selected over the direct peer's entry.
+    const twoHopXForwarded = (await (
+      await fetch(`${trustedCidr.url}/echo`, {
+        headers: {
+          "X-Forwarded-For": "203.0.113.9, 10.0.0.5",
+          "X-Forwarded-Proto": "https, http",
+          "X-Forwarded-Host": "evil.example, chat.example.com",
+        },
+      })
+    ).json()) as Record<string, string | null>;
+    expect(twoHopXForwarded["url"]).toBe("http://chat.example.com/echo");
+    expect(twoHopXForwarded["cfConnectingIp"]).toBe("203.0.113.9");
+
+    // Single trusted loopback proxy appending forwarded values: client-prepended proto/host
+    // cannot spoof https:// or hijack the host origin.
+    const loopbackOnlyEcho = trackServer(
+      await createNodeServer({
+        port: 0,
+        trustProxy: "loopback",
+        hostOptions: {
+          workerModule: echoWorker,
+          autoMigrate: false,
+          syncSearchSqlBridge: false,
+        },
+      }),
+    );
+    const spoofedXForwarded = (await (
+      await fetch(`${loopbackOnlyEcho.url}/echo`, {
+        headers: {
+          "X-Forwarded-For": "203.0.113.9",
+          "X-Forwarded-Proto": "https, http",
+          "X-Forwarded-Host": "evil.example, chat.example.com",
+        },
+      })
+    ).json()) as Record<string, string | null>;
+    expect(spoofedXForwarded["url"]).toBe("http://chat.example.com/echo");
+
+    const spoofedRfcForwarded = (await (
+      await fetch(`${loopbackOnlyEcho.url}/echo`, {
+        headers: {
+          Forwarded: "proto=https;host=evil.example, for=203.0.113.9;proto=http;host=chat.example.com",
+        },
+      })
+    ).json()) as Record<string, string | null>;
+    expect(spoofedRfcForwarded["url"]).toBe("http://chat.example.com/echo");
+
+    const loopbackLaterElem = (await (
+      await fetch(`${loopbackOnlyEcho.url}/echo`, {
+        headers: {
+          Forwarded: "for=203.0.113.9, for=10.0.0.5;proto=https;host=chat.example.com",
+        },
+      })
+    ).json()) as Record<string, string | null>;
+    expect(loopbackLaterElem["url"]).toBe("https://chat.example.com/echo");
+
+    // Unterminated quote in client-supplied Forwarded prefix is rejected with 400 (never merges
+    // proxy-appended element into client's forged host/proto/for).
+    const unbalancedQuote = await fetch(`${loopbackOnlyEcho.url}/echo`, {
+      headers: {
+        Forwarded:
+          'for=198.51.100.7;proto=https;host=evil.example;x=", for=203.0.113.9;proto=http;host=chat.example.com',
+      },
+    });
+    expect(unbalancedQuote.status).toBe(400);
+    await unbalancedQuote.body?.cancel();
+
+    // Conflicting Forwarded and X-Forwarded-Proto/Host headers are rejected with 400 in both
+    // directions, while matching headers succeed cleanly.
+    const conflictXOverFwd = await fetch(`${loopbackOnlyEcho.url}/echo`, {
+      headers: {
+        Forwarded: "for=203.0.113.9;proto=https;host=chat.example.com",
+        "X-Forwarded-Proto": "http",
+        "X-Forwarded-Host": "evil.example",
+      },
+    });
+    expect(conflictXOverFwd.status).toBe(400);
+    await conflictXOverFwd.body?.cancel();
+
+    const conflictFwdOverX = await fetch(`${loopbackOnlyEcho.url}/echo`, {
+      headers: {
+        Forwarded: "for=203.0.113.9;host=evil.example",
+        "X-Forwarded-Proto": "https",
+        "X-Forwarded-Host": "chat.example.com",
+      },
+    });
+    expect(conflictFwdOverX.status).toBe(400);
+    await conflictFwdOverX.body?.cancel();
+
+    const matchingBothFamilies = (await (
+      await fetch(`${loopbackOnlyEcho.url}/echo`, {
+        headers: {
+          Forwarded: "for=203.0.113.9;proto=https;host=chat.example.com",
+          "X-Forwarded-Proto": "https",
+          "X-Forwarded-Host": "chat.example.com",
+          "X-Forwarded-For": "203.0.113.9",
+        },
+      })
+    ).json()) as Record<string, string | null>;
+    expect(matchingBothFamilies["url"]).toBe("https://chat.example.com/echo");
+    expect(matchingBothFamilies["cfConnectingIp"]).toBe("203.0.113.9");
+
+    // Equivalent IPv6 spellings across X-Forwarded-For and Forwarded canonicalize and agree.
+    const equivalentIpv6 = (await (
+      await fetch(`${loopbackOnlyEcho.url}/echo`, {
+        headers: {
+          Forwarded: 'for="[2001:db8::42]:443"',
+          "X-Forwarded-For": "2001:0DB8:0000:0000:0000:0000:0000:0042",
+        },
+      })
+    ).json()) as Record<string, string | null>;
+    expect(equivalentIpv6["cfConnectingIp"]).toBe("2001:db8::42");
+
+    // Conflicting X-Forwarded-For and Forwarded `for` are rejected with 400 (never fall back
+    // to the proxy's peer IP, which would let a banned client bypass IP bans).
+    const conflictIpFamilies = await fetch(`${loopbackOnlyEcho.url}/echo`, {
+      headers: {
+        Forwarded: "for=203.0.113.9",
+        "X-Forwarded-For": "198.51.100.7",
+      },
+    });
+    expect(conflictIpFamilies.status).toBe(400);
+    await conflictIpFamilies.body?.cancel();
+
+    // Even when publicOrigin is set (bypassing Forwarded origin parsing), conflicting or malformed
+    // forwarded IP headers are still rejected with 400 instead of falling back to peerIp.
+    const publicOriginProxyEcho = trackServer(
+      await createNodeServer({
+        port: 0,
+        publicOrigin: "https://chat.example.com",
+        trustProxy: "loopback",
+        hostOptions: {
+          workerModule: echoWorker,
+          autoMigrate: false,
+          syncSearchSqlBridge: false,
+        },
+      }),
+    );
+    const conflictWithPublicOrigin = await fetch(`${publicOriginProxyEcho.url}/echo`, {
+      headers: {
+        Forwarded: "for=198.51.100.7",
+        "X-Forwarded-For": "203.0.113.9",
+      },
+    });
+    expect(conflictWithPublicOrigin.status).toBe(400);
+    await conflictWithPublicOrigin.body?.cancel();
+
+    const malformedWithPublicOrigin = await fetch(`${publicOriginProxyEcho.url}/echo`, {
+      headers: {
+        Forwarded: 'for=198.51.100.7;x="',
+      },
+    });
+    expect(malformedWithPublicOrigin.status).toBe(400);
+    await malformedWithPublicOrigin.body?.cancel();
+
+    const rejectedWsConflict = await expectRejectedWs(
+      `ws://127.0.0.1:${publicOriginProxyEcho.port}/echo`,
+      {
+        Forwarded: "for=198.51.100.7",
+        "X-Forwarded-For": "203.0.113.9",
+      },
+    );
+    expect(rejectedWsConflict.statusCode).toBe(400);
   });
 });

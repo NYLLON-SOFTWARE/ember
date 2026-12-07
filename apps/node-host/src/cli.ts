@@ -2,8 +2,14 @@ import { randomBytes } from "node:crypto";
 import { realpathSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { createNodeServer } from "./server.ts";
-import type { NodeDurableObjectNamespace, NodeHostOptions, NodeServer, StorageBackend } from "./types.ts";
+import { createNodeServer, createTrustedProxyMatcher, parsePublicOrigin } from "./server.ts";
+import type {
+  NodeDurableObjectNamespace,
+  NodeHostOptions,
+  NodeServer,
+  StorageBackend,
+  TrustProxySetting,
+} from "./types.ts";
 
 const WORKER_STRING_VARS = [
   "CLIENT_IP_HEADER",
@@ -47,6 +53,8 @@ export interface CliConfig {
   readonly hostname: string;
   readonly port: number;
   readonly assetsDir?: string;
+  readonly publicOrigin?: string;
+  readonly trustProxy?: TrustProxySetting;
   readonly hostOptions: NodeHostOptions;
   readonly ephemeralSessionSecret: boolean;
 }
@@ -79,14 +87,60 @@ function parseStorageBackend(raw: string | undefined): StorageBackend {
   );
 }
 
+function parseTrustProxyEnv(raw: string | undefined): TrustProxySetting | undefined {
+  if (raw === undefined || raw.trim() === "") {
+    return undefined;
+  }
+  const trimmed = raw.trim();
+  const lower = trimmed.toLowerCase();
+  if (lower === "false" || lower === "0") {
+    return false;
+  }
+  if (lower === "true" || lower === "1") {
+    return true;
+  }
+  if (lower === "loopback") {
+    return "loopback";
+  }
+  const parts = trimmed
+    .split(",")
+    .map((part) => part.trim())
+    .filter((part) => part.length > 0);
+  if (parts.length === 0) {
+    return undefined;
+  }
+  // Eagerly validate every entry so misconfigured TRUST_PROXY fails fast at startup.
+  createTrustedProxyMatcher(parts);
+  return parts;
+}
+
+function parseDoStatePathEnv(raw: string | undefined): string | null | undefined {
+  if (raw === undefined || raw.trim() === "") {
+    return undefined;
+  }
+  const trimmed = raw.trim();
+  const lower = trimmed.toLowerCase();
+  if (lower === "off" || lower === "none" || lower === "false") {
+    return null;
+  }
+  return trimmed;
+}
+
 export function parseCliOptions(env: NodeJS.ProcessEnv = process.env): CliConfig {
   const port = parsePort(env["PORT"]);
   const hostname = env["HOST"]?.trim() || "127.0.0.1";
   const storageBackend = parseStorageBackend(env["STORAGE_BACKEND"]);
   const databaseUrl = env["DB_URL"]?.trim() || ":memory:";
   const searchDatabaseUrl = env["SEARCH_DB_URL"]?.trim() || undefined;
+  const doStatePath = parseDoStatePathEnv(env["DO_STATE_PATH"]);
   const filesDir = env["FILES_DIR"]?.trim() || undefined;
   const assetsDir = env["ASSETS_DIR"]?.trim() || undefined;
+  const rawPublicOrigin = env["PUBLIC_ORIGIN"]?.trim();
+  const publicOrigin =
+    rawPublicOrigin !== undefined && rawPublicOrigin.length > 0
+      ? parsePublicOrigin(rawPublicOrigin)
+      : undefined;
+  const trustProxy = parseTrustProxyEnv(env["TRUST_PROXY"]);
 
   const vars: Record<string, unknown> = {};
   const providedSecret = env["SESSION_SECRET"];
@@ -111,6 +165,7 @@ export function parseCliOptions(env: NodeJS.ProcessEnv = process.env): CliConfig
     vars,
     host: { secretsLocation: "in the Node server's environment" },
     ...(searchDatabaseUrl !== undefined ? { searchDatabaseUrl } : {}),
+    ...(doStatePath !== undefined ? { doStatePath } : {}),
     ...(filesDir !== undefined ? { filesDir } : {}),
     ...(assetsDir !== undefined ? { assetsDir } : {}),
   };
@@ -121,6 +176,8 @@ export function parseCliOptions(env: NodeJS.ProcessEnv = process.env): CliConfig
     hostOptions,
     ephemeralSessionSecret,
     ...(assetsDir !== undefined ? { assetsDir } : {}),
+    ...(publicOrigin !== undefined ? { publicOrigin } : {}),
+    ...(trustProxy !== undefined ? { trustProxy } : {}),
   };
 }
 
@@ -138,7 +195,11 @@ async function isSetupPending(server: NodeServer): Promise<boolean> {
   return (await workspaces.getByName("workspace").account()) === null;
 }
 
-export async function printSetupInstructions(server: NodeServer, setupToken: string | undefined): Promise<void> {
+export async function printSetupInstructions(
+  server: NodeServer,
+  setupToken: string | undefined,
+  publicOrigin?: string,
+): Promise<void> {
   if (!(await isSetupPending(server))) {
     return;
   }
@@ -150,11 +211,13 @@ export async function printSetupInstructions(server: NodeServer, setupToken: str
     return;
   }
 
-  const link = new URL("/first_run", server.url);
-  if (link.hostname === "0.0.0.0") {
-    link.hostname = "127.0.0.1";
-  } else if (link.hostname === "[::]") {
-    link.hostname = "[::1]";
+  const link = new URL("/first_run", publicOrigin ?? server.url);
+  if (publicOrigin === undefined) {
+    if (link.hostname === "0.0.0.0") {
+      link.hostname = "127.0.0.1";
+    } else if (link.hostname === "[::]") {
+      link.hostname = "[::1]";
+    }
   }
   link.hash = `token=${setupToken}`;
   process.stdout.write(`Set up Ember at ${link.href}\n`);
@@ -177,6 +240,8 @@ export async function runCli(env: NodeJS.ProcessEnv = process.env): Promise<Node
     hostOptions: config.hostOptions,
     handleSignals: false,
     ...(config.assetsDir !== undefined ? { assetsDir: config.assetsDir } : {}),
+    ...(config.publicOrigin !== undefined ? { publicOrigin: config.publicOrigin } : {}),
+    ...(config.trustProxy !== undefined ? { trustProxy: config.trustProxy } : {}),
   });
 
   let shuttingDown = false;
@@ -204,7 +269,7 @@ export async function runCli(env: NodeJS.ProcessEnv = process.env): Promise<Node
 
   process.stdout.write(`Ember listening on ${server.url}\n`);
   if (needsSetupCredential) {
-    await printSetupInstructions(server, setupToken).catch(() => {
+    await printSetupInstructions(server, setupToken, config.publicOrigin).catch(() => {
       process.stderr.write(
         "Could not read Ember's setup status. Set EMBER_SETUP_TOKEN or EMBER_SETUP_PASSWORD if setup is needed.\n",
       );

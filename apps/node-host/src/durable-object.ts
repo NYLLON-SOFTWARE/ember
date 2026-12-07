@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomBytes } from "node:crypto";
 import { types } from "node:util";
+import { serializeDoKvValue, type DurableObjectStateStore } from "./do-state-store.ts";
 import { NodeRequest, NodeResponse, NodeWebSocketRequestResponsePair } from "./globals.ts";
 import { WaitUntilTracker, suppressPromiseRejection } from "./runtime-shim.ts";
 import type {
@@ -83,8 +84,10 @@ interface DoIdEntry {
 
 interface DoStorageHooks {
   readonly hasAlarm: () => boolean;
-  readonly claimAlarm: (requireDue: boolean) => boolean;
+  readonly claimAlarm: (requireDue: boolean) => number | null;
+  readonly completeClaimedAlarm: (generation: number) => void;
   readonly rearmDueAlarmIfUnarmed: (useMinFloor?: boolean) => void;
+  readonly armRestoredAlarm: () => void;
   readonly dispose: () => void;
 }
 
@@ -640,6 +643,8 @@ Object.defineProperty(NodeDurableObjectIdImpl.prototype, kDoIdBrand, {
 interface StorageInternalOptions {
   namespaceName: string;
   idHex: string;
+  idName?: string;
+  stateStore?: DurableObjectStateStore;
   createSqlStorage?: (id: string) => NodeSyncSqlStorage | undefined;
   onMutate: () => void;
   onDeleteAll: () => void;
@@ -649,6 +654,8 @@ interface StorageInternalOptions {
 export class NodeDurableObjectStorageImpl implements NodeDurableObjectStorage {
   readonly #namespaceName: string;
   readonly #idHex: string;
+  readonly #idName: string | undefined;
+  readonly #stateStore: DurableObjectStateStore | undefined;
   readonly #createSqlStorage: ((id: string) => NodeSyncSqlStorage | undefined) | undefined;
   readonly #onMutate: () => void;
   readonly #onDeleteAll: () => void;
@@ -656,6 +663,7 @@ export class NodeDurableObjectStorageImpl implements NodeDurableObjectStorage {
 
   readonly #kv = new Map<string, unknown>();
   #alarmTime: number | null = null;
+  #alarmGeneration = 0;
   #alarmTimer: ReturnType<typeof setTimeout> | null = null;
   #alarmClearTimer: typeof clearTimeout | null = null;
   #alarmScheduledAtNow = 0;
@@ -666,14 +674,30 @@ export class NodeDurableObjectStorageImpl implements NodeDurableObjectStorage {
   constructor(options: StorageInternalOptions) {
     this.#namespaceName = options.namespaceName;
     this.#idHex = options.idHex;
+    this.#idName = options.idName;
+    this.#stateStore = options.stateStore;
     this.#createSqlStorage = options.createSqlStorage;
     this.#onMutate = options.onMutate;
     this.#onDeleteAll = options.onDeleteAll;
     this.#onAlarmDue = options.onAlarmDue;
+
+    if (this.#stateStore !== undefined) {
+      const persisted = this.#stateStore.loadObject(this.#namespaceName, this.#idHex);
+      for (const [key, value] of persisted.entries) {
+        this.#kv.set(key, value);
+      }
+      this.#alarmTime = persisted.alarmTime;
+      if (persisted.exists) {
+        this.#onMutate();
+      }
+    }
+
     doStorageHooks.set(this, {
       hasAlarm: () => this.#hasAlarm(),
       claimAlarm: (requireDue) => this.#claimAlarm(requireDue),
+      completeClaimedAlarm: (generation) => this.#completeClaimedAlarm(generation),
       rearmDueAlarmIfUnarmed: (useMinFloor) => this.#rearmDueAlarmIfUnarmed(useMinFloor),
+      armRestoredAlarm: () => this.#armRestoredAlarm(),
       dispose: () => this.#dispose(),
     });
   }
@@ -725,6 +749,12 @@ export class NodeDurableObjectStorageImpl implements NodeDurableObjectStorage {
   ): Promise<void> {
     if (typeof keyOrEntries === "string") {
       const cloned = structuredClone(valueOrOptions);
+      if (this.#stateStore !== undefined && !this.#disposed) {
+        const encoded = serializeDoKvValue(cloned);
+        this.#stateStore.putEntries(this.#namespaceName, this.#idHex, this.#idName, [
+          [keyOrEntries, encoded],
+        ]);
+      }
       this.#kv.set(keyOrEntries, cloned);
       this.#onMutate();
       return;
@@ -734,6 +764,13 @@ export class NodeDurableObjectStorageImpl implements NodeDurableObjectStorage {
       const pairs: Array<[string, unknown]> = [];
       for (const [key, value] of Object.entries(keyOrEntries)) {
         pairs.push([key, structuredClone(value)]);
+      }
+      if (pairs.length > 0 && this.#stateStore !== undefined && !this.#disposed) {
+        const encodedPairs: Array<readonly [string, Uint8Array]> = pairs.map(([key, value]) => [
+          key,
+          serializeDoKvValue(value),
+        ]);
+        this.#stateStore.putEntries(this.#namespaceName, this.#idHex, this.#idName, encodedPairs);
       }
       for (const [key, value] of pairs) {
         this.#kv.set(key, value);
@@ -754,6 +791,10 @@ export class NodeDurableObjectStorageImpl implements NodeDurableObjectStorage {
     _options?: DurableObjectStorageOptions,
   ): Promise<boolean | number> {
     if (typeof keyOrKeys === "string") {
+      const existed = this.#kv.has(keyOrKeys);
+      if (existed && this.#stateStore !== undefined && !this.#disposed) {
+        this.#stateStore.deleteKeys(this.#namespaceName, this.#idHex, [keyOrKeys]);
+      }
       return this.#kv.delete(keyOrKeys);
     }
 
@@ -763,13 +804,21 @@ export class NodeDurableObjectStorageImpl implements NodeDurableObjectStorage {
           throw new TypeError("storage.delete() keys must be strings.");
         }
       }
-      let deleted = 0;
+      const seen = new Set<string>();
+      const keysToDelete: string[] = [];
       for (const key of keyOrKeys) {
-        if (this.#kv.delete(key)) {
-          deleted += 1;
+        if (!seen.has(key) && this.#kv.has(key)) {
+          seen.add(key);
+          keysToDelete.push(key);
         }
       }
-      return deleted;
+      if (keysToDelete.length > 0 && this.#stateStore !== undefined && !this.#disposed) {
+        this.#stateStore.deleteKeys(this.#namespaceName, this.#idHex, keysToDelete);
+      }
+      for (const key of keysToDelete) {
+        this.#kv.delete(key);
+      }
+      return keysToDelete.length;
     }
 
     throw new TypeError("storage.delete() expects a string key or an array of string keys.");
@@ -842,6 +891,10 @@ export class NodeDurableObjectStorageImpl implements NodeDurableObjectStorage {
   }
 
   async deleteAll(_options?: DurableObjectStorageOptions): Promise<void> {
+    if (this.#stateStore !== undefined && !this.#disposed) {
+      this.#stateStore.deleteObject(this.#namespaceName, this.#idHex);
+    }
+    this.#alarmGeneration += 1;
     this.#kv.clear();
     this.#clearAlarmInternal();
 
@@ -887,6 +940,10 @@ export class NodeDurableObjectStorageImpl implements NodeDurableObjectStorage {
       );
     }
 
+    if (this.#stateStore !== undefined && !this.#disposed) {
+      this.#stateStore.setAlarm(this.#namespaceName, this.#idHex, this.#idName, targetMs);
+    }
+    this.#alarmGeneration += 1;
     this.#cancelAlarmTimer();
     this.#alarmTime = targetMs;
     this.#onMutate();
@@ -897,6 +954,10 @@ export class NodeDurableObjectStorageImpl implements NodeDurableObjectStorage {
   }
 
   async deleteAlarm(_options?: DurableObjectStorageOptions): Promise<void> {
+    if (this.#stateStore !== undefined && !this.#disposed) {
+      this.#stateStore.setAlarm(this.#namespaceName, this.#idHex, this.#idName, null);
+    }
+    this.#alarmGeneration += 1;
     this.#clearAlarmInternal();
   }
 
@@ -934,9 +995,9 @@ export class NodeDurableObjectStorageImpl implements NodeDurableObjectStorage {
     return !this.#disposed && this.#alarmTime !== null;
   }
 
-  #claimAlarm(requireDue: boolean): boolean {
+  #claimAlarm(requireDue: boolean): number | null {
     if (this.#disposed || this.#alarmTime === null) {
-      return false;
+      return null;
     }
     if (requireDue && this.#alarmTime > alarmClockNow()) {
       if (this.#alarmTimer === null) {
@@ -944,11 +1005,23 @@ export class NodeDurableObjectStorageImpl implements NodeDurableObjectStorage {
           Math.max(MIN_ALARM_DELAY_MS, this.#alarmTime - alarmClockNow()),
         );
       }
-      return false;
+      return null;
     }
     this.#cancelAlarmTimer();
     this.#alarmTime = null;
-    return true;
+    // Keep the alarm persisted until alarm() completes cleanly so a process stop
+    // or failure mid-execution retries on the next restart.
+    return this.#alarmGeneration;
+  }
+
+  #completeClaimedAlarm(claimedGeneration: number): void {
+    if (
+      !this.#disposed &&
+      this.#stateStore !== undefined &&
+      this.#alarmGeneration === claimedGeneration
+    ) {
+      this.#stateStore.setAlarm(this.#namespaceName, this.#idHex, this.#idName, null);
+    }
   }
 
   #rearmDueAlarmIfUnarmed(useMinFloor = false): void {
@@ -960,6 +1033,13 @@ export class NodeDurableObjectStorageImpl implements NodeDurableObjectStorage {
       ? Math.max(FROZEN_CLOCK_REARM_MS, remaining)
       : Math.max(1, remaining);
     this.#scheduleAlarmTimer(delay);
+  }
+
+  #armRestoredAlarm(): void {
+    if (this.#disposed || this.#alarmTime === null || this.#alarmTimer !== null) {
+      return;
+    }
+    this.#scheduleAlarmTimer(Math.max(MIN_ALARM_DELAY_MS, this.#alarmTime - alarmClockNow()));
   }
 
   #dispose(): void {
@@ -1608,6 +1688,7 @@ interface NamespaceState {
   readonly isShuttingDown: (() => boolean) | undefined;
   readonly waitUntilTracker: WaitUntilTracker;
   readonly records: Map<string, DurableObjectRecord>;
+  stateStore: DurableObjectStateStore | undefined;
   wrapExecution: NamespaceExecutionWrapper | undefined;
   disposed: boolean;
 }
@@ -1647,6 +1728,12 @@ class DurableObjectRecord {
     return this.#storageHooks.hasAlarm();
   }
 
+  armRestoredAlarm(): void {
+    if (!this.disposed && !this.namespace.disposed) {
+      this.#storageHooks.armRestoredAlarm();
+    }
+  }
+
   get #isAlarmRunning(): boolean {
     return this.#activeAlarmToken !== null;
   }
@@ -1658,6 +1745,8 @@ class DurableObjectRecord {
     const storage = new NodeDurableObjectStorageImpl({
       namespaceName: namespace.name,
       idHex: this.idHex,
+      ...(id.name !== undefined ? { idName: id.name } : {}),
+      ...(namespace.stateStore !== undefined ? { stateStore: namespace.stateStore } : {}),
       createSqlStorage: namespace.createSqlStorage,
       onMutate: () => {
         if (!this.disposed) {
@@ -1894,20 +1983,22 @@ class DurableObjectRecord {
   async #runAlarmInternal(requireDue: boolean): Promise<boolean> {
     const entry = await this.enterInstance<{
       readonly token: symbol;
+      readonly claimedGeneration: number;
       readonly raw: void | Promise<void>;
     } | null>(
       (rawInstance) => {
         if (this.disposed || this.namespace.disposed || this.#isAlarmRunning) {
           return null;
         }
-        if (!this.#storageHooks.claimAlarm(requireDue)) {
+        const claimedGeneration = this.#storageHooks.claimAlarm(requireDue);
+        if (claimedGeneration === null) {
           return null;
         }
         const token = Symbol("alarm-run");
         this.#activeAlarmToken = token;
         try {
           const raw = (rawInstance as NodeDurableObjectInstance).alarm?.();
-          return { token, raw };
+          return { token, claimedGeneration, raw };
         } catch (error) {
           if (this.#activeAlarmToken === token) {
             this.#activeAlarmToken = null;
@@ -1929,9 +2020,12 @@ class DurableObjectRecord {
       return false;
     }
 
-    const { token, raw } = entry.value;
+    const { token, claimedGeneration, raw } = entry.value;
     try {
       await raw;
+      if (!this.disposed && !this.namespace.disposed && this.#activeAlarmToken === token) {
+        this.#storageHooks.completeClaimedAlarm(claimedGeneration);
+      }
     } finally {
       if (this.#activeAlarmToken === token) {
         this.#activeAlarmToken = null;
@@ -2207,6 +2301,7 @@ export class NodeDurableObjectNamespace<
       isShuttingDown: options.isShuttingDown,
       waitUntilTracker: new WaitUntilTracker({ isShuttingDown: options.isShuttingDown }),
       records: new Map(),
+      stateStore: undefined,
       wrapExecution: undefined,
       disposed: false,
     });
@@ -2281,6 +2376,7 @@ export class NodeDurableObjectNamespace<
     for (const record of records) {
       record.dispose();
     }
+    state.stateStore?.clearNamespace(state.name);
     state.waitUntilTracker.reset();
   }
 
@@ -2381,4 +2477,36 @@ export function setNamespaceExecutionWrapper(
 ): void {
   const state = getNamespaceState(namespace);
   state.wrapExecution = wrapper;
+}
+
+/**
+ * Internal host hook to attach a persistent SQLite KV/alarm store to a namespace.
+ */
+export function setNamespaceStateStore(
+  namespace: NodeDurableObjectNamespace<object, unknown>,
+  store: DurableObjectStateStore | undefined,
+): void {
+  const state = getNamespaceState(namespace);
+  state.stateStore = store;
+}
+
+/**
+ * Internal host hook invoked at startup to hydrate persisted Durable Object records
+ * (KV, listed state, and pending alarms) and arm timers for pending alarms without
+ * eagerly constructing DO class instances.
+ */
+export function restoreNamespacePersistedState(
+  namespace: NodeDurableObjectNamespace<object, unknown>,
+): void {
+  const state = getNamespaceState(namespace);
+  if (state.disposed || state.stateStore === undefined) {
+    return;
+  }
+  const persistedObjects = state.stateStore.listObjects(state.name);
+  for (const persisted of persistedObjects) {
+    const record = getOrCreateRecord(state, persisted.idHex, persisted.idName);
+    if (record.hasAlarm) {
+      record.armRestoredAlarm();
+    }
+  }
 }

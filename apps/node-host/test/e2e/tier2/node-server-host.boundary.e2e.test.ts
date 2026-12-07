@@ -205,6 +205,7 @@ describe("Tier 2 Area E: Node Server & Standalone Loader Boundary & Corner Cases
 
   it("T2-E4: NodeServer honors CLIENT_IP_HEADER (trimmed first comma-separated IP) for sign-in rate limiting", async () => {
     const server = await serverTracker.startServer({
+      trustProxy: "loopback",
       env: {
         CLIENT_IP_HEADER: "X-Forwarded-For",
       },

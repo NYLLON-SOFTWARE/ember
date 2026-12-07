@@ -135,6 +135,7 @@ describe("Tier 4 Scenario 5: Static Web Assets, run_worker_first Routing, Host/I
       assetsDir: distDir,
       hostInfo,
       directUploads: planner,
+      trustProxy: "loopback",
       env: {
         CLIENT_IP_HEADER: "X-Forwarded-For",
         APP_VERSION: "2.5.0-node",
