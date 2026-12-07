@@ -10,8 +10,15 @@ const WEB_DIST_DIR = path.join(REPO_ROOT, "apps/web/dist");
 const DAEMON_DIR = path.join(VERCEL_APP_DIR, "daemon");
 const DAEMON_OUTFILE = path.join(DAEMON_DIR, "dist/daemon.mjs");
 const DAEMON_WEB_DIST = path.join(DAEMON_DIR, "web-dist");
+const GATEWAY_DIST_DIR = path.join(VERCEL_APP_DIR, "dist");
+const HTTP_GATEWAY_ENTRY = path.join(VERCEL_APP_DIR, "api/http.ts");
+const HTTP_GATEWAY_OUTFILE = path.join(GATEWAY_DIST_DIR, "vercel-http.mjs");
+const WS_GATEWAY_ENTRY = path.join(VERCEL_APP_DIR, "api/ws.ts");
+const WS_GATEWAY_OUTFILE = path.join(GATEWAY_DIST_DIR, "vercel-ws.mjs");
 const PUBLIC_DIR = path.join(VERCEL_APP_DIR, "public");
 const RUNTIME_SHIM_PATH = path.join(REPO_ROOT, "apps/node-host/src/runtime-shim.ts");
+const NODE_ESM_REQUIRE_BANNER =
+  'import { createRequire as __emberCreateRequire } from "node:module"; const require = __emberCreateRequire(import.meta.url);';
 
 /**
  * Exact static-asset allowlist mirrored from `wrangler.jsonc` `run_worker_first`
@@ -97,6 +104,22 @@ const daemonBundlePlugin = {
   },
 };
 
+async function buildGatewayFunction(entryPoint, outfile, extraExternal = []) {
+  await build({
+    entryPoints: [entryPoint],
+    bundle: true,
+    platform: "node",
+    target: "node22",
+    format: "esm",
+    outfile,
+    sourcemap: true,
+    external: extraExternal,
+    banner: {
+      js: NODE_ESM_REQUIRE_BANNER,
+    },
+  });
+}
+
 function stageStaticAssets() {
   rmSync(DAEMON_WEB_DIST, { recursive: true, force: true });
   rmSync(PUBLIC_DIR, { recursive: true, force: true });
@@ -131,32 +154,39 @@ function stageStaticAssets() {
 
 async function main() {
   mkdirSync(path.dirname(DAEMON_OUTFILE), { recursive: true });
+  mkdirSync(GATEWAY_DIST_DIR, { recursive: true });
 
-  await build({
-    stdin: {
-      contents: BUNDLED_DAEMON_ENTRY,
-      resolveDir: VERCEL_APP_DIR,
-      sourcefile: "daemon-bundle-entry.ts",
-      loader: "ts",
-    },
-    bundle: true,
-    platform: "node",
-    target: "node22",
-    format: "esm",
-    outfile: DAEMON_OUTFILE,
-    sourcemap: true,
-    loader: {
-      ".sql": "text",
-      ".html": "text",
-    },
-    banner: {
-      js: 'import { createRequire as __emberCreateRequire } from "node:module"; const require = __emberCreateRequire(import.meta.url);',
-    },
-    plugins: [daemonBundlePlugin],
-  });
+  await Promise.all([
+    build({
+      stdin: {
+        contents: BUNDLED_DAEMON_ENTRY,
+        resolveDir: VERCEL_APP_DIR,
+        sourcefile: "daemon-bundle-entry.ts",
+        loader: "ts",
+      },
+      bundle: true,
+      platform: "node",
+      target: "node22",
+      format: "esm",
+      outfile: DAEMON_OUTFILE,
+      sourcemap: true,
+      loader: {
+        ".sql": "text",
+        ".html": "text",
+      },
+      banner: {
+        js: NODE_ESM_REQUIRE_BANNER,
+      },
+      plugins: [daemonBundlePlugin],
+    }),
+    buildGatewayFunction(HTTP_GATEWAY_ENTRY, HTTP_GATEWAY_OUTFILE),
+    buildGatewayFunction(WS_GATEWAY_ENTRY, WS_GATEWAY_OUTFILE, ["bufferutil", "utf-8-validate"]),
+  ]);
 
   stageStaticAssets();
-  console.log(`[build-daemon] wrote ${path.relative(REPO_ROOT, DAEMON_OUTFILE)}`);
+  console.log(
+    `[build-daemon] wrote ${path.relative(REPO_ROOT, DAEMON_OUTFILE)}, ${path.relative(REPO_ROOT, HTTP_GATEWAY_OUTFILE)}, ${path.relative(REPO_ROOT, WS_GATEWAY_OUTFILE)}`,
+  );
 }
 
 main().catch((error) => {

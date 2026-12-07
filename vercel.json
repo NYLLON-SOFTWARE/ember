@@ -4,10 +4,10 @@
   "buildCommand": "pnpm --filter @ember/web build && REQUIRE_WEB_DIST=1 pnpm --filter @ember/vercel build",
   "outputDirectory": "apps/vercel/public",
   "functions": {
-    "api/vercel-ws.ts": {
+    "api/vercel-ws.mjs": {
       "maxDuration": 800
     },
-    "api/vercel-http.ts": {
+    "api/vercel-http.mjs": {
       "maxDuration": 300
     }
   },
