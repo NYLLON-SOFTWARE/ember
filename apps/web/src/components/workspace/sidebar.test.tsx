@@ -181,7 +181,7 @@ describe("Unread rooms", () => {
     expect(general).toHaveAccessibleName("general");
     expect(general).toHaveAccessibleDescription(`Unread ${HELP}`);
     expect(general!.lastElementChild).toHaveAttribute("aria-hidden", "true");
-    expect(general!.lastElementChild).toHaveClass("ml-auto", "size-[7px]", "rounded-full", "bg-foreground");
+    expect(general!.lastElementChild).toHaveClass("ml-auto", "size-[7px]", "rounded-full", "bg-negative");
 
     expect(random).not.toHaveClass("font-[650]");
     expect(random).toHaveAccessibleDescription(HELP);
@@ -544,12 +544,14 @@ describe("Threads, over the rooms", () => {
     expect(location.pathname).toBe("/threads");
   });
 
-  it("turns bold with NO count pill for ordinary unread thread replies, and adds a mention pill only when threadMentions > 0", () => {
+  it("turns bold with a red dot for ordinary unread thread replies, and replaces it with a mention pill when threadMentions > 0", () => {
     const { rerender } = renderSidebar({ unreadThreads: 3, threadMentions: 0 });
     const row = threadsRow()!;
     expect(row).toHaveClass("font-[650]");
     expect(row).toHaveAccessibleName("Threads, unread");
-    expect(row.querySelector(".rounded-full")).toBeNull();
+    const dot = row.lastElementChild;
+    expect(dot).toHaveAttribute("aria-hidden", "true");
+    expect(dot).toHaveClass("ml-auto", "size-[7px]", "rounded-full", "bg-negative");
 
     rerender({ unreadThreads: 3, threadMentions: 1 });
     expect(row).toHaveClass("font-[650]");
@@ -557,6 +559,7 @@ describe("Threads, over the rooms", () => {
     const one = within(row).getByText("1");
     expect(one).toHaveAttribute("aria-hidden", "true");
     expect(one).toHaveClass("ml-auto", "rounded-full", "bg-mention", "text-mention-foreground", "tabular-nums");
+    expect(row.querySelector(".size-\\[7px\\]")).toBeNull();
 
     rerender({ unreadThreads: 5, threadMentions: 120 });
     expect(row).toHaveAccessibleName("Threads, 120 mentions");
@@ -1025,7 +1028,7 @@ describe("Unread rooms", () => {
     const [unread, read] = directRows();
     expect(unread).toHaveClass("font-[650]");
     expect(unread).toHaveAccessibleDescription("Unread");
-    expect(unread!.lastElementChild).toHaveClass("size-[7px]", "rounded-full", "bg-foreground");
+    expect(unread!.lastElementChild).toHaveClass("size-[7px]", "rounded-full", "bg-negative");
     expect(read).not.toHaveClass("font-[650]");
     expect(read).toHaveAccessibleDescription("");
 
@@ -1046,7 +1049,7 @@ describe("Unread rooms", () => {
     expect(within(many!).getByText("99+")).toHaveClass("rounded-full");
     expect(many).toHaveAccessibleDescription("120 unread messages");
     // A DM marked before it counted shows the dot.
-    expect(uncounted!.lastElementChild).toHaveClass("size-[7px]", "rounded-full", "bg-foreground");
+    expect(uncounted!.lastElementChild).toHaveClass("size-[7px]", "rounded-full", "bg-negative");
     expect(uncounted).toHaveAccessibleDescription("Unread");
   });
 });

@@ -222,7 +222,7 @@ export function Sidebar({
         {mentions !== undefined ? (
           <MentionCount count={mentions} wordsId={mentionsWordsId} className={cn(!huddle && "ml-auto")} />
         ) : (
-          unread && <span aria-hidden="true" className={cn("size-[7px] shrink-0 rounded-full bg-foreground", !huddle && "ml-auto")} />
+          unread && <span aria-hidden="true" className={cn("size-[7px] shrink-0 rounded-full bg-negative", !huddle && "ml-auto")} />
         )}
         {star && <StarSolid aria-label="Favorite" className={cn("size-3.5 shrink-0 text-muted-foreground/65", !huddle && !unread && "ml-auto")} />}
       </a>
@@ -347,9 +347,9 @@ function SectionRooms({ section, folded, onFold, children }: SectionRoomsProps) 
 }
 
 /**
- * Threads: a row as a room's is, with the speech bubble, which goes to the Threads page. Bold while any
- * followed thread has an unread reply, with no count pill for ordinary replies, and a mention badge pill
- * only when an unread reply mentions you, as Slack's Threads row works.
+ * Threads: a row as a room's is, with the speech bubble, which goes to the Threads page. Bold with a red
+ * unread dot while any followed thread has an unread reply, and a mention badge pill instead of the dot
+ * when an unread reply mentions you.
  */
 function ThreadsRow({ current, unread, mentions }: { current: boolean; unread: number; mentions: number }) {
   const hasUnread = unread > 0 || mentions > 0;
@@ -364,10 +364,12 @@ function ThreadsRow({ current, unread, mentions }: { current: boolean; unread: n
     >
       <MessageText className="w-[18px] shrink-0 text-muted-foreground" />
       <span className="truncate">Threads</span>
-      {mentions > 0 && (
+      {mentions > 0 ? (
         <span aria-hidden="true" className={cn(COUNT, "ml-auto bg-mention text-mention-foreground")}>
           {shownCount(mentions)}
         </span>
+      ) : (
+        hasUnread && <span aria-hidden="true" className="ml-auto size-[7px] shrink-0 rounded-full bg-negative" />
       )}
     </PageLink>
   );
@@ -543,7 +545,7 @@ function DirectRow({ room, meId, current, unreadId, mutedId, huddle, onClick }: 
           {isWithAgent(room) && <AgentBadge className="ms-0.5" />}
         </span>
         {huddle && <HuddleMark huddle={huddle} meId={meId} wordsId={inHuddleId} />}
-        {count !== undefined ? <UnreadCount count={count} /> : unreadId && <span aria-hidden="true" className="size-[7px] shrink-0 rounded-full bg-foreground" />}
+        {count !== undefined ? <UnreadCount count={count} /> : unreadId && <span aria-hidden="true" className="size-[7px] shrink-0 rounded-full bg-negative" />}
       </a>
       {/* Outside the row, so they're no part of its text. */}
       {presenceWords && (

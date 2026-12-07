@@ -3858,4 +3858,35 @@ describe("Threads", () => {
     await workspaceSends({ type: "threads.changed" });
     await waitFor(() => expect(threadRequests).toBe(afterCounts + 1));
   });
+
+  it("shows a red unread dot on the mobile drawer button and tab favicon while unread messages wait, and clears both when read", async () => {
+    vi.stubGlobal("WebSocket", WorkspaceSocket);
+    document.head.insertAdjacentHTML("beforeend", '<link rel="icon" type="image/svg+xml" href="/logos/app-icon.svg">');
+    try {
+      const initial = roomList(rooms);
+      serve({
+        "GET /api/sidebar": () =>
+          Response.json({
+            ...initial,
+            rooms: initial.rooms.map((r, i) => (i === 1 ? { ...r, unread: true } : r)),
+          }),
+      });
+
+      showWorkspace("/rooms/general");
+      await screen.findByRole("heading", { level: 1, name: "general" });
+
+      const drawerButton = screen.getByRole("button", { name: "Open conversations" });
+      await waitFor(() => expect(drawerButton).toHaveAccessibleDescription("Unread messages"));
+      expect(drawerButton.querySelector("[data-unread-dot]")).toHaveClass("rounded-full", "bg-negative");
+      const icon = document.head.querySelector<HTMLLinkElement>('link[rel="icon"]')!;
+      expect(icon.getAttribute("href")?.startsWith("data:image/svg+xml,")).toBe(true);
+
+      await workspaceSends({ type: "room.read", roomId: "random" });
+      await waitFor(() => expect(drawerButton).not.toHaveAccessibleDescription());
+      expect(drawerButton.querySelector("[data-unread-dot]")).toBeNull();
+      expect(icon).toHaveAttribute("href", "/logos/app-icon.svg");
+    } finally {
+      for (const link of document.head.querySelectorAll('link[rel="icon"]')) link.remove();
+    }
+  });
 });
