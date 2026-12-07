@@ -1766,4 +1766,114 @@ describe("createNodeHost", () => {
       [],
     );
   });
+
+  it("retries alarms interrupted by dispose() or errors on restart and preserves replacement alarms set during execution", async () => {
+    const dir = await createTempDir("ember-do-alarm-interrupted-");
+    const dbUrl = pathToFileURL(path.join(dir, "main.db")).href;
+    const searchUrl = pathToFileURL(path.join(dir, "search.db")).href;
+
+    let mode: "hang" | "throw" | "reschedule" | "complete" = "hang";
+    let hangStartedResolve: (() => void) | null = null;
+    const hangStarted = new Promise<void>((resolve) => {
+      hangStartedResolve = resolve;
+    });
+    const events: string[] = [];
+
+    class DurableAlarmDo extends DurableObject {
+      override async fetch(request: Request): Promise<Response> {
+        const url = new URL(request.url);
+        if (url.pathname === "/arm") {
+          const delayMs = Number(url.searchParams.get("delayMs") ?? "30");
+          await this.ctx.storage.setAlarm(Date.now() + delayMs);
+          return new Response("armed");
+        }
+        return new Response("not found", { status: 404 });
+      }
+
+      override async alarm(): Promise<void> {
+        events.push(`start:${mode}`);
+        if (mode === "hang") {
+          hangStartedResolve?.();
+          await new Promise<void>(() => {});
+          return;
+        }
+        if (mode === "throw") {
+          throw new Error("simulated delivery failure");
+        }
+        if (mode === "reschedule") {
+          await this.ctx.storage.setAlarm(Date.now() + 250);
+          events.push("rescheduled");
+          return;
+        }
+        events.push("completed");
+      }
+    }
+
+    class IdleDo extends DurableObject {}
+
+    const miniMod: WorkerModule = {
+      default: {
+        fetch(request, env) {
+          const roomEnv = env as NodeHostEnv;
+          return roomEnv.CHAT_ROOM.getByName("room-durable").fetch(request);
+        },
+      },
+      ChatRoom: DurableAlarmDo,
+      Workspace: IdleDo,
+      SearchIndex: IdleDo,
+      PasswordHasher: IdleDo,
+      Unfurler: IdleDo,
+      AppConnector: IdleDo,
+      OutsideAi: IdleDo,
+    };
+
+    const openHost = () =>
+      createNodeHost({
+        workerModule: miniMod,
+        databaseUrl: dbUrl,
+        searchDatabaseUrl: searchUrl,
+        syncSearchSqlBridge: false,
+        autoMigrate: false,
+      });
+
+    // 1. Alarm starts running and is interrupted mid-flight by dispose().
+    const host1 = await trackHost(await openHost());
+    await host1.fetch("http://127.0.0.1/arm?delayMs=25");
+    await hangStarted;
+    expect(events).toEqual(["start:hang"]);
+
+    activeHosts.delete(host1);
+    await host1.dispose();
+
+    // 2. Restarting restores the interrupted alarm; this attempt throws, so it stays persisted too.
+    mode = "throw";
+    const host2 = await trackHost(await openHost());
+    await pollUntil(async () => (events.includes("start:throw") ? true : false), 5_000, 25);
+    await sleep(50);
+    activeHosts.delete(host2);
+    await host2.dispose();
+
+    // 3. Restarting again retries the failed alarm; this run sets a replacement alarm 250ms ahead
+    //    and succeeds. Completing must NOT wipe the replacement alarm.
+    mode = "reschedule";
+    const host3 = await trackHost(await openHost());
+    await pollUntil(async () => (events.includes("rescheduled") ? true : false), 5_000, 25);
+    activeHosts.delete(host3);
+    await host3.dispose();
+
+    // 4. Restarting restores the replacement alarm, which completes cleanly and clears persistence.
+    mode = "complete";
+    const host4 = await trackHost(await openHost());
+    await pollUntil(async () => (events.includes("completed") ? true : false), 5_000, 25);
+    activeHosts.delete(host4);
+    await host4.dispose();
+
+    // 5. Final restart must NOT re-fire the completed alarm.
+    const countBefore = events.length;
+    const host5 = await trackHost(await openHost());
+    await sleep(150);
+    expect(events).toHaveLength(countBefore);
+    activeHosts.delete(host5);
+    await host5.dispose();
+  });
 });

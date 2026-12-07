@@ -2760,5 +2760,105 @@ describe("reverse proxy HTTPS origin & client IP trust", () => {
       string | null
     >;
     expect(noFwd["cfConnectingIp"]).toBe("127.0.0.1");
+
+    // Fail closed when any hop before reaching an untrusted client IP cannot be parsed (`for=unknown`,
+    // malformed XFF, or trailing Forwarded element missing `for`) — never cross into client-prepended
+    // entries or fall back to client-forged CF-Connecting-IP.
+    const unknownHop = (await (
+      await fetch(`${trustedCidr.url}/echo`, {
+        headers: {
+          "CF-Connecting-IP": "9.9.9.9",
+          Forwarded: "for=198.51.100.7, for=unknown",
+        },
+      })
+    ).json()) as Record<string, string | null>;
+    expect(unknownHop["cfConnectingIp"]).toBe("127.0.0.1");
+
+    const missingTrailingFor = (await (
+      await fetch(`${trustedCidr.url}/echo`, {
+        headers: {
+          "CF-Connecting-IP": "9.9.9.9",
+          Forwarded: "for=198.51.100.7, proto=https;host=chat.example.com",
+        },
+      })
+    ).json()) as Record<string, string | null>;
+    expect(missingTrailingFor["cfConnectingIp"]).toBe("127.0.0.1");
+
+    const invalidXffHop = (await (
+      await fetch(`${trustedCidr.url}/echo`, {
+        headers: {
+          "CF-Connecting-IP": "9.9.9.9",
+          "X-Forwarded-For": "198.51.100.7, not-an-ip",
+        },
+      })
+    ).json()) as Record<string, string | null>;
+    expect(invalidXffHop["cfConnectingIp"]).toBe("127.0.0.1");
+
+    // Multi-element Forwarded where proto & host appear on a later trusted element (not element 0)
+    // still resolves the https:// origin accurately.
+    const laterForwardedElem = (await (
+      await fetch(`${trustedCidr.url}/echo`, {
+        headers: {
+          Forwarded: "for=203.0.113.9, for=10.0.0.5;proto=https;host=chat.example.com",
+        },
+      })
+    ).json()) as Record<string, string | null>;
+    expect(laterForwardedElem["url"]).toBe("https://chat.example.com/echo");
+    expect(laterForwardedElem["cfConnectingIp"]).toBe("203.0.113.9");
+
+    // 2-hop trusted chain ["127.0.0.0/8", "10.0.0.0/8"] trusts the rightmost 2 X-Forwarded-Proto/Host
+    // values (edge proxy + local proxy) while ignoring client-prepended spoofed values.
+    const twoHopChain = (await (
+      await fetch(`${trustedCidr.url}/echo`, {
+        headers: {
+          "X-Forwarded-For": "203.0.113.9, 10.0.0.5",
+          "X-Forwarded-Proto": "http, https, http",
+          "X-Forwarded-Host": "evil.example, edge.example.com, internal.local",
+        },
+      })
+    ).json()) as Record<string, string | null>;
+    expect(twoHopChain["url"]).toBe("https://edge.example.com/echo");
+
+    // Single trusted loopback proxy appending forwarded values: client-prepended proto/host
+    // cannot spoof https:// or hijack the host origin.
+    const loopbackOnlyEcho = trackServer(
+      await createNodeServer({
+        port: 0,
+        trustProxy: "loopback",
+        hostOptions: {
+          workerModule: echoWorker,
+          autoMigrate: false,
+          syncSearchSqlBridge: false,
+        },
+      }),
+    );
+    const spoofedXForwarded = (await (
+      await fetch(`${loopbackOnlyEcho.url}/echo`, {
+        headers: {
+          "X-Forwarded-For": "203.0.113.9",
+          "X-Forwarded-Proto": "https, http",
+          "X-Forwarded-Host": "evil.example, chat.example.com",
+        },
+      })
+    ).json()) as Record<string, string | null>;
+    expect(spoofedXForwarded["url"]).toBe("http://chat.example.com/echo");
+
+    const spoofedRfcForwarded = (await (
+      await fetch(`${loopbackOnlyEcho.url}/echo`, {
+        headers: {
+          Forwarded: "proto=https;host=evil.example, for=203.0.113.9;proto=http;host=chat.example.com",
+        },
+      })
+    ).json()) as Record<string, string | null>;
+    expect(spoofedRfcForwarded["url"]).toBe("http://chat.example.com/echo");
+
+    const loopbackLaterElem = (await (
+      await fetch(`${loopbackOnlyEcho.url}/echo`, {
+        headers: {
+          Forwarded: "for=203.0.113.9, for=10.0.0.5;proto=https;host=chat.example.com",
+        },
+      })
+    ).json()) as Record<string, string | null>;
+    expect(loopbackLaterElem["url"]).toBe("https://chat.example.com/echo");
   });
 });
