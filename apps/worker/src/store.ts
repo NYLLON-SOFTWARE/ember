@@ -12,13 +12,13 @@ import {
   type User,
   type UserId,
 } from "@ember/protocol";
-import type { MessageHuddle } from "@ember/protocol/huddles";
+import type { MessageHang } from "@ember/protocol/hangs";
 import { hasLinkable, type PreparedBody } from "@ember/richtext";
 import { statement, type Db, type Statement } from "./db";
 import { fileSigner, type FileUrls } from "./files/addresses";
 import { deletingAllFiles, deletingFilesOf, type AttachedFile } from "./files/blobs";
 import { sortableId } from "./ids";
-import { logEvent, logHuddle, logHuddlesOver, logIndexing, logIndexingEach, logIndexingReplies, logParentThreadChanged, logThreadChanged, logThreadsChanged, logThreadsEmptied, logThreadsGone } from "./room-log";
+import { logEvent, logHang, logHangsOver, logIndexing, logIndexingEach, logIndexingReplies, logParentThreadChanged, logThreadChanged, logThreadsChanged, logThreadsEmptied, logThreadsGone } from "./room-log";
 import type { IndexedMessage, SearchFacts } from "./search-index";
 
 // Messages for one room, kept in the room's Durable Object SQLite storage or in D1 (see db.ts), each
@@ -27,7 +27,7 @@ import type { IndexedMessage, SearchFacts } from "./search-index";
 // whose addresses are signed as it's read, so they're always signed under the secret Ember has now, and a
 // bot's message its cards (migrations/0034_message_cards.sql). A reply in a thread names its parent, and shows
 // in the room's timeline only when it was also sent there, and a parent is read with its thread's summary
-// (migrations/0044_threads.sql). A huddle's message keeps what it says of its huddle
+// (migrations/0044_threads.sql). A hang's message keeps what it says of its hang
 // (migrations/0066_huddle_messages.sql), and a join line says who joined the room
 // (migrations/0094_join_lines.sql).
 
@@ -71,8 +71,8 @@ interface MessageRow {
   /** For a reply, the start of its parent's plain text, or null once the parent is deleted. */
   parent_text?: string | null;
   /**
-   * What a huddle's message says of its huddle, as JSON (`MessageHuddle`), or null for any other message,
-   * or missing from a row the search index kept before huddles had messages.
+   * What a hang's message says of its hang, as JSON (`MessageHang`), or null for any other message,
+   * or missing from a row the search index kept before hangs had messages.
    */
   huddle?: string | null;
   /** 1 for a join line, 0 for any other message, or missing from a row the search index kept before join lines. */
@@ -159,7 +159,7 @@ interface DeletingRow {
   id: string;
   parent_id: string | null;
   deleted: number;
-  /** 1 when it says what a huddle's message says of its huddle, as one kept for its thread no longer does. */
+  /** 1 when it says what a hang's message says of its hang, as one kept for its thread no longer does. */
   huddle: number;
   /** 1 when its thread has replies left once the messages being deleted have gone. */
   replies_left: number;
@@ -167,7 +167,7 @@ interface DeletingRow {
 
 /**
  * Of the messages a JSON array ?3 names that room ?1 has, whose replies each is, whether it's been kept for
- * its thread already, whether it's a huddle's, and whether its thread has replies other than those a JSON
+ * its thread already, whether it's a hang's, and whether its thread has replies other than those a JSON
  * array ?2 names.
  */
 const REPLIES_LEFT = `SELECT id, parent_id, deleted, huddle IS NOT NULL AS huddle, EXISTS (
@@ -175,7 +175,7 @@ const REPLIES_LEFT = `SELECT id, parent_id, deleted, huddle IS NOT NULL AS huddl
   ) AS replies_left
   FROM messages WHERE room_id = ?1 AND id IN (SELECT value FROM json_each(?3))`;
 
-/** Keeps the messages of room `?` a JSON array names for their threads, at a time, without their text, file, cards, huddle or join, notifying nobody. */
+/** Keeps the messages of room `?` a JSON array names for their threads, at a time, without their text, file, cards, hang or join, notifying nobody. */
 const KEEP_FOR_THREADS = `UPDATE messages SET body = '', plain_text = '', mentions = '[]', notifies = NULL, attachment = NULL, cards = NULL, huddle = NULL, joined = 0, deleted = 1, updated_at = ?3
   WHERE room_id = ?1 AND id IN (SELECT value FROM json_each(?2))`;
 
@@ -282,7 +282,7 @@ function toMessage(row: MessageRow): Message {
     // A row the search index kept from before threads has none of their columns.
     ...(row.parent_id != null && { parentId: row.parent_id, alsoSent: row.in_room === 1, parentText: row.parent_text ?? "" }),
     ...(thread && { thread }),
-    ...(row.huddle != null && { huddle: JSON.parse(row.huddle) as MessageHuddle }),
+    ...(row.huddle != null && { huddle: JSON.parse(row.huddle) as MessageHang }),
     ...(row.joined === 1 && { joined: true as const }),
     ...(row.deleted === 1 && { deleted: true }),
   };
@@ -455,15 +455,15 @@ export interface Changed {
 /**
  * What deleting messages did: the ids of those deleted, their deletions numbered from `seq` in that order,
  * and after them the messages changed, each kept without its text for its thread, or a parent whose
- * thread lost replies, whether any of them all was a huddle's message, which the Workspace's list of
- * the huddles that are over may have to hear of, and whether any thread went, lost its last reply, or
+ * thread lost replies, whether any of them all was a hang's message, which the Workspace's list of
+ * the hangs that are over may have to hear of, and whether any thread went, lost its last reply, or
  * changed while replies remain, which the Workspace's thread follows have to hear of.
  */
 export interface Deletion {
   deletedIds: string[];
   changed: Changed[];
   seq: number;
-  huddles: boolean;
+  hangs: boolean;
   threads: boolean;
 }
 
@@ -710,7 +710,7 @@ export class MessageStore {
    * change's number. A file message posts `posted`'s file, recording that its upload has finished in
    * the same transaction. A reply in a thread, `inThread`, changes its parent's thread too, as the change
    * after it, logging the parent for the search index, whose results show its thread, and answers the
-   * parent as it is then. A parent that says its huddle is over is logged for the Workspace's list of
+   * parent as it is then. A parent that says its hang is over is logged for the Workspace's list of
    * those too, which counts its replies.
    */
   async create(
@@ -750,7 +750,7 @@ export class MessageStore {
         logIndexing(this.roomId, id),
         ...(posted ? [posted.finished(id)] : []),
         ...(inThread ? [this.numbered(inThread.parent.id, seq + 1), logIndexing(this.roomId, inThread.parent.id)] : []),
-        ...(inThread?.parent.huddle ? [logHuddlesOver(this.roomId, JSON.stringify([inThread.parent.id]))] : []),
+        ...(inThread?.parent.huddle ? [logHangsOver(this.roomId, JSON.stringify([inThread.parent.id]))] : []),
       ],
       inThread ? 2 : 1,
     );
@@ -780,12 +780,12 @@ export class MessageStore {
   }
 
   /**
-   * Stores the message of a huddle `starter` started, in their name, which says `huddle` of it and whose
+   * Stores the message of a hang `starter` started, in their name, which says `hang` of it and whose
    * text is `body`, and answers it with the change's number. It's logged for the search index, as any
-   * message is, and not for the Workspace: a huddle's start marks no room unread, and reaches nobody as
-   * a push or a webhook. One written as its huddle is over is logged for the Workspace's list of those.
+   * message is, and not for the Workspace: a hang's start marks no room unread, and reaches nobody as
+   * a push or a webhook. One written as its hang is over is logged for the Workspace's list of those.
    */
-  async createHuddle(id: string, starter: User, body: StoredBody, huddle: MessageHuddle, now: string): Promise<{ message: Message; seq: number }> {
+  async createHang(id: string, starter: User, body: StoredBody, hang: MessageHang, now: string): Promise<{ message: Message; seq: number }> {
     const clientMessageId = crypto.randomUUID();
     const seq = await this.change((seq) => [
       statement(
@@ -802,12 +802,12 @@ export class MessageStore {
         now,
         now,
         seq,
-        JSON.stringify(huddle),
+        JSON.stringify(hang),
       ),
       logIndexing(this.roomId, id),
-      ...(huddle.endedAt === undefined ? [] : [logHuddle(this.roomId, id)]),
+      ...(hang.endedAt === undefined ? [] : [logHang(this.roomId, id)]),
     ]);
-    const message = { id, clientMessageId, roomId: this.roomId, creator: starter, body: body.html, plainText: body.plainText, mentions: body.mentions, createdAt: now, updatedAt: now, editedAt: null, boosts: [], huddle };
+    const message = { id, clientMessageId, roomId: this.roomId, creator: starter, body: body.html, plainText: body.plainText, mentions: body.mentions, createdAt: now, updatedAt: now, editedAt: null, boosts: [], huddle: hang };
     return { message, seq };
   }
 
@@ -855,17 +855,17 @@ export class MessageStore {
   }
 
   /**
-   * Has `message`, a huddle's, say `huddle` of it from now, as its huddle ends, or goes on after all,
-   * logging it for the search index, whose results show it, and for the Workspace's list of the huddles
+   * Has `message`, a hang's, say `hang` of it from now, as its hang ends, or goes on after all,
+   * logging it for the search index, whose results show it, and for the Workspace's list of the hangs
    * that are over, and answers the message as it is now with the change's number.
    */
-  async updateHuddle(message: Message, huddle: MessageHuddle, now: string): Promise<{ message: Message; seq: number }> {
+  async updateHang(message: Message, hang: MessageHang, now: string): Promise<{ message: Message; seq: number }> {
     const seq = await this.change((seq) => [
-      statement(`UPDATE messages SET huddle = ?, updated_at = ?, change_seq = ? WHERE room_id = ? AND id = ?`, JSON.stringify(huddle), now, seq, this.roomId, message.id),
+      statement(`UPDATE messages SET huddle = ?, updated_at = ?, change_seq = ? WHERE room_id = ? AND id = ?`, JSON.stringify(hang), now, seq, this.roomId, message.id),
       logIndexing(this.roomId, message.id),
-      logHuddle(this.roomId, message.id),
+      logHang(this.roomId, message.id),
     ]);
-    return { message: { ...message, huddle, updatedAt: now }, seq };
+    return { message: { ...message, huddle: hang, updatedAt: now }, seq };
   }
 
   /** The message `creator`'s tab sent as `clientMessageId`, or null when the room has none. */
@@ -1000,7 +1000,7 @@ export class MessageStore {
    * marked deleted first, for the room to purge. The ids deleted stay with their deletions' numbers, and
    * the deletions that fall out of the latest `CHANGES_KEPT` go, and the messages deleted, kept or changed
    * are logged for the search index, with the replies to those kept, whose results show none of their
-   * text now, and those of them that say their huddles are over for the Workspace's list of those. The
+   * text now, and those of them that say their hangs are over for the Workspace's list of those. The
    * ids go as JSON values, which a page of them can fill.
    */
   async delete(ids: string[]): Promise<Deletion> {
@@ -1019,16 +1019,16 @@ export class MessageStore {
     const threadsEmptied = parents.filter((row) => row.deleted === 0 && row.replies_left === 0).map((row) => row.id);
     const threadsChanged = [...kept, ...parents.filter((row) => row.replies_left === 1).map((row) => row.id)];
     const count = deletedIds.length + changedIds.length;
-    if (count === 0) return { deletedIds, changed: [], seq: (await this.latestChange()) + 1, huddles: false, threads: false };
+    if (count === 0) return { deletedIds, changed: [], seq: (await this.latestChange()) + 1, hangs: false, threads: false };
     const [deletedList, keptList, changedList] = [deletedIds, kept, changedIds].map((list) => JSON.stringify(list)) as [string, string, string];
     const goneOrKept = JSON.stringify([...deletedIds, ...kept]);
     const unindexed = JSON.stringify([...deletedIds, ...changedIds]);
     const now = new Date().toISOString();
     const seq = await this.change(
       (seq) => [
-        // First, while the messages kept still name their files, and say their huddles.
+        // First, while the messages kept still name their files, and say their hangs.
         deletingFilesOf(this.roomId, goneOrKept, now),
-        logHuddlesOver(this.roomId, unindexed),
+        logHangsOver(this.roomId, unindexed),
         statement(`DELETE FROM messages WHERE room_id = ? AND id IN (SELECT value FROM json_each(?))`, this.roomId, deletedList),
         statement(`INSERT INTO message_deletions (room_id, seq, message_id) SELECT ?, ? + key, value FROM json_each(?)`, this.roomId, seq, deletedList),
         statement(`DELETE FROM message_deletions WHERE room_id = ? AND seq <= ?`, this.roomId, seq + count - 1 - CHANGES_KEPT),
@@ -1044,9 +1044,9 @@ export class MessageStore {
       count,
     );
     const changed = new Map((await this.withIds(changedIds)).map((message) => [message.id, message]));
-    const huddles = [...named, ...parents].some((row) => row.huddle === 1);
+    const hangs = [...named, ...parents].some((row) => row.huddle === 1);
     const threads = threadsGone.length > 0 || threadsEmptied.length > 0 || threadsChanged.length > 0;
-    return { deletedIds, changed: changedIds.map((id, index) => ({ message: changed.get(id)!, seq: seq + deletedIds.length + index })), seq, huddles, threads };
+    return { deletedIds, changed: changedIds.map((id, index) => ({ message: changed.get(id)!, seq: seq + deletedIds.length + index })), seq, hangs, threads };
   }
 
   /**

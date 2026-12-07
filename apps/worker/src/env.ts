@@ -152,9 +152,9 @@ export interface Env {
    */
   EMBER_MODELS_URL?: string;
   /**
-   * Where the Realtime SFU's API is, which huddles run through, for the browser tests' stand-in, which only
+   * Where the Realtime SFU's API is, which hangs run through, for the browser tests' stand-in, which only
    * a loopback address can be: `http://127.0.0.1:8794` has Ember ask
-   * `http://127.0.0.1:8794/v1/apps/<id>/...` (huddles/sfu.ts).
+   * `http://127.0.0.1:8794/v1/apps/<id>/...` (hangs/sfu.ts).
    */
   REALTIME_SFU_URL?: string;
   /**

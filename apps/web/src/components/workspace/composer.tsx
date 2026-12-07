@@ -29,7 +29,7 @@ import { ScheduledDialog, ScheduledLine } from "./scheduled-messages";
 import { ShortcutTooltip } from "./shortcut-tooltip";
 import { SnippetDialog } from "./snippet-dialog";
 
-// The clips' recorders, which load with the pages few visits need (pages.ts), whose huddles' cameras they share.
+// The clips' recorders, which load with the pages few visits need (pages.ts), whose hangs' cameras they share.
 const VideoClipDialog = lazy(() => import("./pages").then((pages) => ({ default: pages.VideoClipDialog })));
 const AudioClipRecorder = lazy(() => import("./pages").then((pages) => ({ default: pages.AudioClipRecorder })));
 
@@ -76,7 +76,7 @@ const TOOL = cn(BUTTON, "rounded-[7px] hover:not-active:brightness-85 [@media(ho
 /**
  * Record video clip and Record audio clip, and the line before them, which give way on touch screens, and in a
  * card narrower than the row's eight buttons and its two lines, 292px, or where there's no Run shortcut, as in
- * a huddle's thread, seven buttons and a line: 247px. A line, as the formatting row's, takes 11px, and isn't
+ * a hang's thread, seven buttons and a line: 247px. A line, as the formatting row's, takes 11px, and isn't
  * drawn for fingers, whose row keeps to its buttons, as Slack's apps' does.
  */
 const CLIP_BUTTON = "touch:hidden @max-[18.25rem]:hidden";
@@ -143,8 +143,8 @@ function keepDraft(key: string, body: string | null): boolean {
 
 /**
  * The composers showing each draft, by its key, as what has each look again at what's kept of it. A
- * thread's draft shows twice where its room's huddle is opened over the thread: beside the room, and in
- * the huddle, which alone can be written in while it covers the other.
+ * thread's draft shows twice where its room's hang is opened over the thread: beside the room, and in
+ * the hang, which alone can be written in while it covers the other.
  */
 const showing = new Map<string, Set<() => void>>();
 
@@ -648,7 +648,7 @@ export function Composer({
     keep(body);
   };
 
-  // Another composer of this draft has gone, as a thread's in its huddle goes from over the thread's own,
+  // Another composer of this draft has gone, as a thread's in its hang goes from over the thread's own,
   // beside its room. Where it left the draft other than this one has it, what it left is what's written
   // here: the editor opens again with it, as it opened with the draft it found. It may have put drafts
   // aside, or opened them, too.
@@ -1222,7 +1222,7 @@ export function Composer({
             {/* For fingers, the box sits far enough into its label for a fingertip on it to land on the label. Where
                 the buttons would leave the label too little room, it takes a line of its own above them, with its
                 box over the middle of +: under 34.625rem, with the clips' two more, the lines and Schedule for
-                later's chevron, as in a thread beside its room, and a huddle's, which leaves room for fingers'
+                later's chevron, as in a thread beside its room, and a hang's, which leaves room for fingers'
                 bigger buttons too, as on a phone held upright. A button added to the row takes room from the
                 label, so this grows with it, as for Manage drafts, whose room is kept while it isn't there, so the
                 label doesn't move as it comes. */}

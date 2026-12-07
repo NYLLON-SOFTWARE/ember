@@ -1,7 +1,7 @@
 # Ember for desktop
 
 Ember's app for Mac, Windows and Linux. It opens each Ember server's own web app in windows of its own,
-so an Ember lives in the Dock or taskbar, with menus, huddles, notifications and a count of what's
+so an Ember lives in the Dock or taskbar, with menus, hangs, notifications and a count of what's
 unread, wherever the server is hosted. The
 app holds no Ember of its own: each server serves its pages as it does to a browser, so the app shows
 each server as up to date as the server is.
@@ -46,7 +46,7 @@ removes the one in front, which forgets its address and your sign-in there.
   Memberful's members a code itself asks for it on its own sign-in page, with no link to follow, so
   signing in stays on the server. A server that moves to its custom domain is followed there. A page of
   the server that opens in a new tab opens in a window of its own, which is the server's too.
-- The server's own pages may use the camera, microphone and speakers for huddles, notifications, the
+- The server's own pages may use the camera, microphone and speakers for hangs, notifications, the
   clipboard, full screen and keeping the screen awake, and nothing else. On a Mac, macOS asks once whether Ember
   may use the camera and microphone, and the app says where in System Settings to allow them if not.
 - Downloads ask where to save, starting in your Downloads folder.
@@ -58,7 +58,7 @@ removes the one in front, which forgets its address and your sign-in there.
   as you click the notification that says it's ready. **Check for Updates…** in the Ember menu looks
   now, and turns into **Restart to Update** once a version is ready. Other builds are updated by hand.
 
-Not yet: sharing a screen in a huddle, and links that open the app.
+Not yet: sharing a screen in a hang, and links that open the app.
 
 ## Opening a build that isn't signed
 

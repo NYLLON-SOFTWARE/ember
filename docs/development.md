@@ -63,6 +63,28 @@ Where messages live, each room's Durable Object SQLite or one D1 database, is a 
 [Storage](self-hosting.md#storage-durable-object-sqlite-or-d1) in the self-hosting guide says how each
 works, and [`docs/database.md`](database.md) compares the schema with Campfire's.
 
+## Hangs were huddles
+
+Hangs were called huddles until December 2026. What people see says hang, and so do the code's own
+names, but what reaches past one deploy of one object keeps the old name, since renaming it would
+break what's already out:
+
+- What's stored: the tables and columns (`past_huddles`, `changed_huddles`, `messages.huddle`,
+  `rooms.huddles_allowed`, the `huddle_*` columns), released migrations, and the account settings'
+  JSON (`huddles`, `huddle_cameras`, `huddle_screens`, `huddle_video`).
+- What the browser and the Worker say to each other, which a tab left open across a deploy, and an
+  object still on the old code for minutes after one, speak too: frame types (`huddle.*`,
+  `huddles.changed`, `room.huddle`), JSON fields (`huddles`, `huddle`, `huddleCameras`,
+  `canChangeHuddles` and the like), the `/api` addresses that end in `huddle`, `huddles` or
+  `huddle-sounds`, and the Worker's `X-Ember-Huddle` header to rooms.
+- What outlives a deploy in an object or a browser: a hang's sockets' tag and attachment, which
+  hibernation keeps, the room's storage keys (`huddleMessage`, `huddleUnclosed`, `huddleRoom`), and
+  the browser's `ember:huddle-*` keys.
+- The Workspace's methods that rooms and the Worker call, such as `reportHuddle` and `pastHuddles`.
+
+The addresses of links shared before, `/huddles`, `/rooms/<id>/huddle` and `#huddles-settings`, still
+open what's at `/hangs`, `/rooms/<id>/hang` and `#hangs-settings` now.
+
 ## Browser tests
 
 `e2e/` drives the production build in Chromium, and in Safari's engine, WebKit, against
@@ -106,9 +128,9 @@ where they pass.
 Before the other suites start, the `first-run` project sets up the test server through the Set up
 Ember page, as its first visitor would. The `workspace-settings` suites, which change the whole
 workspace, get a second server, over HTTPS, which the same first run sets up. Their browsers have a
-made-up microphone, camera and screen to share, for the huddles spec, whose stand-in for Cloudflare's
+made-up microphone, camera and screen to share, for the hangs spec, whose stand-in for Cloudflare's
 Realtime SFU (`e2e/tests/workspace-settings/fake-sfu.ts`) passes what each browser says and shows on
-to the others through a page of its own, so a huddle there is heard and seen for real, each camera
+to the others through a page of its own, so a hang there is heard and seen for real, each camera
 in whichever of its sizes the room asks for. It answers for Cloudflare's TURN service too, with
 servers at an address where nothing listens, so the spec sees which servers each tab's connections
 go by, and nothing is relayed. The ways-to-join spec runs there before the rest, since Ember stops
@@ -190,6 +212,6 @@ are named like `desktop/v1.0.0`, which no `v*` pattern matches.
 ## Performance
 
 `pnpm perf` load-tests the Worker under `wrangler dev` on both storage backends (latency,
-throughput, fan-out, room size, history paging, search, huddles) and measures how the web app loads
+throughput, fan-out, room size, history paging, search, hangs) and measures how the web app loads
 and renders a busy room. `perf/README.md` explains the scenarios and how to compare two runs; the numbers the
 suite started with are in `perf/baseline/report.md`.

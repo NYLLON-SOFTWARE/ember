@@ -5,7 +5,7 @@ import { MENTION_CONTENT_TYPE, ROOM_MENTION_CONTENT_TYPE, writtenBody } from "@e
 // Slack's names and in its words, with a room where Slack has a channel. Any message that starts with a
 // / is a command, as Slack has it, so one that names none isn't sent.
 
-export type CommandName = "darkmode" | "dm" | "huddle" | "invite" | "leave" | "msg" | "mute" | "remove" | "rename" | "search" | "shortcuts" | "shrug" | "snippet";
+export type CommandName = "darkmode" | "dm" | "hang" | "invite" | "leave" | "msg" | "mute" | "remove" | "rename" | "search" | "shortcuts" | "shrug" | "snippet";
 
 /** A command, as / lists it: its name, what follows the name, with what's optional in brackets as Slack writes it, and what it does. */
 export interface SlashCommand {
@@ -18,7 +18,7 @@ export interface SlashCommand {
 export const SLASH_COMMANDS: readonly SlashCommand[] = [
   { name: "darkmode", usage: "", description: "Turn dark mode on or off" },
   { name: "dm", usage: "", description: "View your DMs" },
-  { name: "huddle", usage: "", description: "Start a huddle" },
+  { name: "hang", usage: "", description: "Start a hang" },
   { name: "invite", usage: "[@someone] [#room]", description: "Add someone to a room" },
   { name: "leave", usage: "", description: "Leave the current room" },
   { name: "msg", usage: "[@someone or #room] [your message]", description: "Send a DM, or a message to a room" },
@@ -38,13 +38,13 @@ const ALIASES: Partial<Record<string, CommandName>> = { kick: "remove" };
 export const SHRUG = "¯\\_(ツ)_/¯";
 
 /**
- * The commands / lists in `room`: all of them, but /huddle where the room has no huddles, those about who's
+ * The commands / lists in `room`: all of them, but /hang where the room has no hangs, those about who's
  * in a room only in a private room, as an open room has everyone in it, and /rename but in a DM, which is
  * named after its people.
  */
-export function commandsIn(room: Room, huddles: boolean): SlashCommand[] {
+export function commandsIn(room: Room, hangs: boolean): SlashCommand[] {
   return SLASH_COMMANDS.filter(({ name }) => {
-    if (name === "huddle") return huddles;
+    if (name === "hang") return hangs;
     if (name === "invite" || name === "remove" || name === "leave") return room.kind === "closed";
     if (name === "rename") return room.kind !== "direct";
     return true;
