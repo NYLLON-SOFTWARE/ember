@@ -470,11 +470,12 @@ interface Props {
   defaultAlsoSend?: boolean;
   /**
    * Sends a message, its body markup, answering how to add the preview of a link in it that comes once
-   * it has gone, `true` when sent without post-send preview updates, null when it didn't go, or a
-   * Promise settling to `true` once stored, a refusal reason to show above the card, or `false` when
-   * failed (keeping what's written and its draft intact until stored).
+   * it has gone, `true` when sent without post-send preview updates, a refusal reason string to show above
+   * the card without clearing, null when it didn't go, or a Promise settling to `true` once stored, a
+   * refusal reason to show above the card, or `false` when failed (keeping what's written and its draft
+   * intact until stored).
    */
-  onSend: (body: string, alsoSend: boolean) => AddPreview | true | null | Promise<boolean | string>;
+  onSend: (body: string, alsoSend: boolean) => AddPreview | true | string | null | Promise<boolean | string>;
   /** Sends files, each as a message of its own, before the message written with them. */
   onSendFiles: (files: File[], alsoSend: boolean) => void;
   onTyping?: (active: boolean) => void;
@@ -750,6 +751,10 @@ export function Composer({
       // One the room won't take, as when it's too long, stays to be cut down.
       const sent = onSend(body, sendAlso);
       if (!sent) return;
+      if (typeof sent === "string") {
+        setRefusal({ key, why: sent });
+        return;
+      }
       if (sent instanceof Promise) {
         // Cancel any in-flight link preview for this message so a late embed cannot alter editor markup before send resolves.
         linkPreviews.dropped();

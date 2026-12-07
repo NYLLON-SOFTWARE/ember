@@ -10,11 +10,22 @@ import { isTooLong, pendingMessage } from "@/hooks/use-room";
 import { roomPath, threadPath } from "@/hooks/use-route";
 import { saveThreadFollow, ThreadFollowBusContext, UNFOLLOW_THREAD_LABEL } from "@/hooks/use-thread-follows";
 import { useTitle } from "@/hooks/use-title";
-import { ApiError, fetchThreadReplies, fetchThreads, isSignedOut, markAllThreadsRead, markThreadRead, postThreadReply } from "@/lib/api";
+import { fetchThreadReplies, fetchThreads, isSignedOut, markAllThreadsRead, markThreadRead } from "@/lib/api";
 import { roomName } from "@/lib/directs";
 import { isHidden } from "@/lib/involvement";
 import { timeline } from "@/lib/messages";
-import type { PendingMessage, Typist } from "@/lib/room-state";
+import { isPending, type PendingMessage, type Typist } from "@/lib/room-state";
+import {
+  discardQueuedThreadReply,
+  hasQueuedThreadReplies,
+  hasThreadOutboxSubscribers,
+  loadThreadOutbox,
+  reconcileThreadOutbox,
+  retryQueuedThreadReply,
+  sendQueuedThreadReply,
+  subscribeThreadOutbox,
+  type QueuedThreadReply,
+} from "@/lib/thread-outbox";
 import { UPLOAD_FAILED, UploadError, uploadFile } from "@/lib/uploads";
 import { Composer, hasThreadDraft } from "./composer";
 import { MessageItem, repliesLabel, type MessageEditors, type ThreadPlace } from "./message-item";
@@ -32,82 +43,15 @@ const NO_TYPISTS: Typist[] = [];
 /** Stable key for a thread across rooms. */
 const threadKey = (roomId: RoomId, threadId: string) => `${roomId}:${threadId}`;
 
-/**
- * An inline reply sent without Ember answering, as a lost connection leaves one, which the room may have
- * posted. Sent again the same way, it's the same reply; sent to the room too, or no longer, it's another,
- * which the room posts as asked.
- */
-interface UnconfirmedReply {
-  body: string;
-  alsoSend: boolean;
-  clientMessageId: string;
-}
-
-/**
- * Where `userId`'s unanswered reply in thread `threadId` of room `roomId` is kept in this browser, beside
- * the draft its composer keeps, so sending the draft again after a reload goes as the same reply.
- */
-const unconfirmedKey = (userId: string, roomId: RoomId, threadId: string) => `composer-unconfirmed-${userId}-${roomId}/threads/${threadId}`;
-
-/**
- * Unanswered replies by their `unconfirmedKey` that this browser couldn't keep, as where storage is
- * unavailable or full, for as long as the page is open: newer than any it kept, until it keeps one again.
- */
-const unconfirmedReplies = new Map<string, UnconfirmedReply>();
-
-const isUnconfirmedReply = (value: unknown): value is UnconfirmedReply => {
-  const reply = value as Partial<UnconfirmedReply> | null;
-  return (
-    typeof reply === "object" &&
-    reply !== null &&
-    typeof reply.body === "string" &&
-    typeof reply.alsoSend === "boolean" &&
-    typeof reply.clientMessageId === "string"
-  );
-};
-
-/** `userId`'s unanswered reply in thread `threadId` of room `roomId`, as this page, or one before it here, sent it. */
-function unconfirmedReply(userId: string, roomId: RoomId, threadId: string): UnconfirmedReply | undefined {
-  const key = unconfirmedKey(userId, roomId, threadId);
-  const unkept = unconfirmedReplies.get(key);
-  if (unkept) return unkept;
-  try {
-    const kept: unknown = JSON.parse(localStorage.getItem(key) ?? "null");
-    return isUnconfirmedReply(kept) ? kept : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-/** Keeps `reply` as `userId`'s unanswered reply in thread `threadId` of room `roomId`, or none once it's null. */
-function keepUnconfirmedReply(userId: string, roomId: RoomId, threadId: string, reply: UnconfirmedReply | null): void {
-  const key = unconfirmedKey(userId, roomId, threadId);
-  try {
-    if (reply) localStorage.setItem(key, JSON.stringify(reply));
-    else localStorage.removeItem(key);
-    unconfirmedReplies.delete(key);
-  } catch {
-    // Storage can be unavailable, as in some private windows, which only means a reload forgets the reply.
-    if (reply) unconfirmedReplies.set(key, reply);
-    else unconfirmedReplies.delete(key);
-  }
-}
-
-/**
- * The client id to send `body` with, as `userId`'s reply in thread `threadId` of room `roomId`: the one it
- * went with before, when the same reply went unanswered, for the room to find it rather than post it twice.
- */
-function replyIdFor(userId: string, roomId: RoomId, threadId: string, body: string, alsoSend: boolean): string {
-  const unconfirmed = unconfirmedReply(userId, roomId, threadId);
-  if (unconfirmed?.body === body && unconfirmed.alsoSend === alsoSend) return unconfirmed.clientMessageId;
-  const clientMessageId = crypto.randomUUID();
-  keepUnconfirmedReply(userId, roomId, threadId, { body, alsoSend, clientMessageId });
-  return clientMessageId;
-}
-
-/** Forgets the unanswered reply that went as `clientMessageId`, once the room has said it has it. */
-function confirmReply(userId: string, roomId: RoomId, threadId: string, clientMessageId: string): void {
-  if (unconfirmedReply(userId, roomId, threadId)?.clientMessageId === clientMessageId) keepUnconfirmedReply(userId, roomId, threadId, null);
+/** One queued inline reply as the thread card shows it until the server confirms or the writer discards it. */
+function toPendingReply(entry: QueuedThreadReply, me: Me): PendingMessage {
+  const { plainText, mentions } = writtenBody(entry.body);
+  return {
+    ...pendingMessage(entry.clientMessageId, entry.roomId, me, entry.body, plainText, mentions, entry.createdAt),
+    parentId: entry.parentId,
+    alsoSent: entry.alsoSend,
+    ...(entry.error !== null && { failed: true, failedReason: entry.error }),
+  };
 }
 
 /** `replies` with `reply` in place of the copy they have of it, or else before the first that came after it. */
@@ -160,8 +104,9 @@ function vanishedFromRefreshedRange(previous: FollowedThread, fresh: readonly Fo
  *   `!updated.hasMore` (complete thread), replies replace directly so deleted replies vanish immediately;
  *   when `updated.hasMore` is true and the user had expanded earlier replies, older replies are kept while
  *   the expanded range refreshes in the background (unless reply count already proves an older deletion).
- * - Existing threads absent from `fresh` stay mounted if their inline composer is open, or if they could
- *   have been pushed past `refreshedNext`; otherwise they vanished from the refreshed range and are dropped.
+ * - Existing threads absent from `fresh` stay mounted if their inline composer is open, if they still have
+ *   queued or failed replies in the outbox, or if they could have been pushed past `refreshedNext`; otherwise
+ *   they vanished from the refreshed range and are dropped.
  */
 function mergeRefreshedPages(
   current: readonly FollowedThread[],
@@ -169,6 +114,7 @@ function mergeRefreshedPages(
   refreshedNext: string | null,
   expandedPages: ReadonlyMap<string, number>,
   activeComposers: ReadonlySet<string>,
+  hasQueued: (roomId: RoomId, threadId: string) => boolean,
 ): FollowedThread[] {
   const currentKeys = new Set(current.map((thread) => threadKey(thread.roomId, thread.parent.id)));
   const freshByKey = new Map(fresh.map((thread) => [threadKey(thread.roomId, thread.parent.id), thread]));
@@ -203,7 +149,11 @@ function mergeRefreshedPages(
           kept.push({ ...updated, replies, hasMore: expandedOlder ? previous.hasMore : updated.hasMore });
         }
       }
-    } else if (activeComposers.has(key) || !vanishedFromRefreshedRange(previous, fresh, refreshedNext)) {
+    } else if (
+      activeComposers.has(key) ||
+      hasQueued(previous.roomId, previous.parent.id) ||
+      !vanishedFromRefreshedRange(previous, fresh, refreshedNext)
+    ) {
       kept.push(previous.unread > 0 && allUnreadInFresh ? { ...previous, unread: 0, mentions: 0 } : previous);
     }
   }
@@ -226,8 +176,6 @@ function participantsOf(parent: Message, replies: readonly Message[], nameOf: (u
   }
   return names.join(", ");
 }
-
-const reasonFor = (error: unknown) => (error instanceof ApiError ? error.message : "Couldn't reach Ember. Check your connection and try again.");
 
 interface Props {
   me: Me;
@@ -374,7 +322,14 @@ export function ThreadsPage({ me, rooms, unreadThreads = 0, changes, onFailed }:
 
       setThreads((current) =>
         current
-          ? mergeRefreshedPages(current, collected, nextCursor, expandedPagesRef.current, activeComposersRef.current)
+          ? mergeRefreshedPages(
+              current,
+              collected,
+              nextCursor,
+              expandedPagesRef.current,
+              activeComposersRef.current,
+              (roomId, threadId) => hasQueuedThreadReplies(me.id, roomId, threadId),
+            )
           : collected,
       );
       setNext(nextCursor);
@@ -423,7 +378,7 @@ export function ThreadsPage({ me, rooms, unreadThreads = 0, changes, onFailed }:
     return () => {
       stopped = true;
     };
-  }, [roomIds, changes, onFailed, recordBookmarks]);
+  }, [me.id, roomIds, changes, onFailed, recordBookmarks]);
 
   // Drop cards immediately when unfollowed from another tab or panel.
   useEffect(() => {
@@ -699,13 +654,15 @@ function ThreadCard({
 
   const readMarkerRef = useRef<HTMLDivElement>(null);
   const [composerOpen, setComposerOpen] = useState(false);
-  const [alsoSendAtOpen, setAlsoSendAtOpen] = useState(false);
   const [hasDraft, setHasDraft] = useState(() => hasThreadDraft(me.id, room.id, parent.id));
   const [loadingEarlier, setLoadingEarlier] = useState(false);
-  const [pendingReplies, setPendingReplies] = useState<PendingMessage[]>([]);
+  const [pendingUploads, setPendingUploads] = useState<PendingMessage[]>([]);
+  const [queuedReplies, setQueuedReplies] = useState<QueuedThreadReply[]>(() => loadThreadOutbox(me.id, room.id, parent.id));
   const [intersecting, setIntersecting] = useState(false);
   const [tabVisible, setTabVisible] = useState(() => document.visibilityState === "visible");
   const lastMarkedRef = useRef<string | null>(null);
+  const repliedAtRef = useRef(repliedAt);
+  repliedAtRef.current = repliedAt;
   const unmounted = useRef(false);
 
   useEffect(() => {
@@ -714,6 +671,28 @@ function ThreadCard({
       unmounted.current = true;
     };
   }, []);
+
+  // Hydrate and subscribe to the per-user, per-thread outbox so in-flight replies stay live across unmounts.
+  useEffect(() => {
+    setQueuedReplies(loadThreadOutbox(me.id, room.id, parent.id));
+    return subscribeThreadOutbox(me.id, room.id, parent.id, (event) => {
+      if (unmounted.current) return;
+      setQueuedReplies(event.entries);
+      if (event.type === "confirmed") {
+        if (event.created.message.createdAt >= repliedAtRef.current) {
+          lastMarkedRef.current = event.created.message.createdAt;
+        }
+        onReplyAdded(room.id, parent.id, event.created.message, event.created.parent);
+      } else if (event.type === "failed" && event.signedOut) {
+        onFailed(event.error);
+      }
+    });
+  }, [me.id, room.id, parent.id, onReplyAdded, onFailed]);
+
+  // Auto-reconcile any queued outbox reply that already arrived from the server.
+  useEffect(() => {
+    reconcileThreadOutbox(me.id, room.id, parent.id, replies);
+  }, [me.id, room.id, parent.id, replies]);
 
   // Re-check local draft presence if the composer closes.
   useEffect(() => {
@@ -796,32 +775,32 @@ function ThreadCard({
   };
 
   const openComposer = () => {
-    // As the reply that went unanswered went, which a reload forgets, for it to go the same way again.
-    setAlsoSendAtOpen(unconfirmedReply(me.id, room.id, parent.id)?.alsoSend ?? false);
     setComposerOpen(true);
     onComposerOpened(room.id, parent.id);
   };
 
-  // Keep the reply in Composer + localStorage draft until the server confirms it so failures or navigation never drop text.
-  const sendReply = async (body: string, alsoSend: boolean): Promise<boolean | string> => {
+  // Notify workspace on 401 even if this card unmounted before the POST settled (when mounted, the subscriber handles it).
+  const handleOutboxSignedOut = useCallback(
+    (error: unknown) => {
+      if (!hasThreadOutboxSubscribers(me.id, room.id, parent.id)) onFailed(error);
+    },
+    [me.id, room.id, parent.id, onFailed],
+  );
+
+  // Queue optimistically into localStorage and return true synchronously so Composer clears at 0ms.
+  const sendReply = (body: string, alsoSend: boolean): true | string => {
     const { plainText } = writtenBody(body);
     if (isTooLong(body, plainText)) return MESSAGE_TOO_LONG;
-    const clientMessageId = replyIdFor(me.id, room.id, parent.id, body, alsoSend);
-    try {
-      const created = await postThreadReply(room.id, parent.id, { clientMessageId, body, alsoSend });
-      confirmReply(me.id, room.id, parent.id, clientMessageId);
-      if (!unmounted.current) {
-        lastMarkedRef.current = created.message.createdAt > repliedAt ? created.message.createdAt : repliedAt;
-        onReplyAdded(room.id, parent.id, created.message, created.parent);
-      }
-      return true;
-    } catch (error) {
-      if (isSignedOut(error) || unmounted.current) {
-        onFailed(error);
-        return false;
-      }
-      return reasonFor(error);
-    }
+    sendQueuedThreadReply(me.id, room.id, parent.id, body, alsoSend, { onSignedOut: handleOutboxSignedOut });
+    return true;
+  };
+
+  const retryReply = (clientMessageId: string) => {
+    retryQueuedThreadReply(me.id, room.id, parent.id, clientMessageId, { onSignedOut: handleOutboxSignedOut });
+  };
+
+  const discardReply = (clientMessageId: string) => {
+    discardQueuedThreadReply(me.id, room.id, parent.id, clientMessageId);
   };
 
   const sendFiles = async (files: File[], alsoSend: boolean) => {
@@ -834,7 +813,7 @@ function ThreadCard({
         alsoSent: alsoSend,
         upload: { name: file.name, size: file.size, percent: 0 },
       };
-      setPendingReplies((current) => [...current, optimistic]);
+      setPendingUploads((current) => [...current, optimistic]);
       try {
         const created = await uploadFile(
           room.id,
@@ -842,31 +821,36 @@ function ThreadCard({
           clientMessageId,
           (percent) =>
             !unmounted.current &&
-            setPendingReplies((current) =>
+            setPendingUploads((current) =>
               current.map((item) => (item.clientMessageId === clientMessageId && item.upload ? { ...item, upload: { ...item.upload, percent } } : item)),
             ),
           { parentId: parent.id, alsoSend },
         );
         if (unmounted.current) return;
-        setPendingReplies((current) => current.filter((item) => item.clientMessageId !== clientMessageId));
-        lastMarkedRef.current = created.createdAt > repliedAt ? created.createdAt : repliedAt;
+        setPendingUploads((current) => current.filter((item) => item.clientMessageId !== clientMessageId));
+        if (created.createdAt >= repliedAtRef.current) lastMarkedRef.current = created.createdAt;
         onReplyAdded(room.id, parent.id, created, null);
       } catch (error) {
         if (unmounted.current) return;
         if (isSignedOut(error)) {
-          setPendingReplies((current) => current.filter((item) => item.clientMessageId !== clientMessageId));
+          setPendingUploads((current) => current.filter((item) => item.clientMessageId !== clientMessageId));
           return onFailed(error);
         }
         const message = error instanceof UploadError ? error.message : UPLOAD_FAILED;
-        setPendingReplies((current) =>
+        setPendingUploads((current) =>
           current.map((item) => (item.clientMessageId === clientMessageId && item.upload ? { ...item, failed: true, upload: { ...item.upload, error: message } } : item)),
         );
       }
     }
   };
 
-  const storedClientIds = new Set(replies.map((reply) => reply.clientMessageId));
-  const shownReplies: Array<Message | PendingMessage> = [...replies, ...pendingReplies.filter((pending) => !storedClientIds.has(pending.clientMessageId))];
+  const pendingQueued = useMemo(() => queuedReplies.map((entry) => toPendingReply(entry, me)), [queuedReplies, me]);
+  const queuedByClientId = useMemo(() => new Map(queuedReplies.map((entry) => [entry.clientMessageId, entry])), [queuedReplies]);
+  const storedClientIds = new Set(replies.filter((reply) => reply.creator.id === me.id).map((reply) => reply.clientMessageId));
+  const pendingAll = [...pendingQueued, ...pendingUploads]
+    .filter((pending) => !storedClientIds.has(pending.clientMessageId))
+    .sort((a, b) => (a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : 0));
+  const shownReplies: Array<Message | PendingMessage> = [...replies, ...pendingAll];
   const items = timeline(shownReplies);
   const effectiveBookmark = bookmark ?? (unread > 0 ? { unreadMessageId: thread.unreadMessageId, unreadAt: thread.unreadAt } : null);
   const newLineAt = effectiveBookmark ? firstUnreadMessage(replies, hasMore, me.id, effectiveBookmark.unreadMessageId, effectiveBookmark.unreadAt) : null;
@@ -951,6 +935,7 @@ function ThreadCard({
           const { message, threaded } = item;
           const isFirstNew = message === newLineAt;
           const key = `${message.creator.id}:${message.clientMessageId}`;
+          const failedEntry = isPending(message) && message.failed && !message.upload ? queuedByClientId.get(message.clientMessageId) : undefined;
           return (
             <div key={key} data-message-id={message.id}>
               {isFirstNew && (
@@ -967,6 +952,8 @@ function ThreadCard({
                 editors={NO_EDITORS}
                 thread={place}
                 roomName={name}
+                onRetry={failedEntry?.retryable ? () => retryReply(failedEntry.clientMessageId) : undefined}
+                onDiscard={failedEntry ? () => discardReply(failedEntry.clientMessageId) : undefined}
               />
             </div>
           );
@@ -984,7 +971,6 @@ function ThreadCard({
           typing={NO_TYPISTS}
           disabled={false}
           threadId={parent.id}
-          defaultAlsoSend={alsoSendAtOpen}
           autoFocus
           onSend={sendReply}
           onSendFiles={(files, alsoSend) => void sendFiles(files, alsoSend)}

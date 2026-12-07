@@ -1,4 +1,17 @@
-import type { DirectoryUser, FollowedThread, FollowedThreads, Me, Message, SidebarRoom, ThreadRepliesPage, ThreadReplyBody, ThreadReplyCreated, User } from "@ember/protocol";
+import {
+  MAX_MESSAGE_LENGTH,
+  MESSAGE_TOO_LONG,
+  type DirectoryUser,
+  type FollowedThread,
+  type FollowedThreads,
+  type Me,
+  type Message,
+  type SidebarRoom,
+  type ThreadRepliesPage,
+  type ThreadReplyBody,
+  type ThreadReplyCreated,
+  type User,
+} from "@ember/protocol";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -6,6 +19,7 @@ import { Sheet } from "@/components/ui/sheet";
 import { BlockingContext } from "@/hooks/use-blocking";
 import { PeopleContext } from "@/hooks/use-directory";
 import { ThreadFollowBusContext, threadFollowBus, UNFOLLOW_THREAD_LABEL } from "@/hooks/use-thread-follows";
+import { resetThreadOutbox, threadOutboxKey } from "@/lib/thread-outbox";
 import { READ_DWELL_MS, ThreadsPage } from "./threads-page";
 
 const ada: Me = { id: "ada", name: "Ada Lovelace", administrator: false };
@@ -187,11 +201,13 @@ function showPage(initial: ShowOptions = {}, modules = PAGE_MODULES) {
 beforeEach(() => {
   FakeIntersectionObserver.instances = [];
   vi.stubGlobal("IntersectionObserver", FakeIntersectionObserver);
+  resetThreadOutbox();
   localStorage.clear();
   history.replaceState(null, "", "/threads");
 });
 
 afterEach(() => {
+  resetThreadOutbox();
   vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -302,9 +318,10 @@ describe("ThreadsPage", () => {
     await user.click(within(cards[0]!).getByRole("checkbox", { name: "Also send to #general" }));
     await user.type(box, "Shipped it!{Enter}");
 
-    await waitFor(() => expect(within(cards[0]!).getByText("Shipped it!")).toBeInTheDocument());
+    expect(within(cards[0]!).getByText("Shipped it!")).toBeInTheDocument();
+    expect(box).toHaveValue("");
+    await waitFor(() => expect(within(cards[0]!).getByText("3 replies")).toBeInTheDocument());
     expect(postedBody).toMatchObject({ body: "<p>Shipped it!</p>", alsoSend: true });
-    expect(within(cards[0]!).getByText("3 replies")).toBeInTheDocument();
   });
 
   it("keeps a card whose unfollow was answered after a newer follow of its thread was heard", async () => {
@@ -618,65 +635,102 @@ describe("ThreadsPage", () => {
     expect(within(afterNewUnread[1]!).getByRole("textbox", { name: "Write a reply" })).toHaveValue("Still typing");
   });
 
-  it("keeps reply text and saved draft intact when an inline reply fails or the page unmounts before failure, and blocks duplicate sends while in flight", async () => {
+  it("shows an optimistic bubble immediately on Send, clears composer and draft at 0ms, and confirms on 201", async () => {
     const draftKey = "composer-draft-ada-general/threads/m1";
-    let attempts = 0;
+    const outboxKey = threadOutboxKey("ada", "general", "m1");
+    let posted!: ThreadReplyBody;
     let resolvePost!: (response: Response) => void;
     serve({
       "GET /api/threads": () => Response.json({ threads: [unreadThread], next: null } satisfies FollowedThreads),
-      "POST /api/rooms/general/threads/m1/replies": () => {
-        attempts++;
+      "POST /api/rooms/general/threads/m1/replies": (_path, init) => {
+        posted = JSON.parse(String(init?.body)) as ThreadReplyBody;
         return new Promise<Response>((resolve) => {
           resolvePost = resolve;
         });
       },
     });
 
-    const { user, unmount, onFailed } = showPage({ unreadThreads: 1 });
+    const { user } = showPage({ unreadThreads: 1 });
     const card = await screen.findByRole("listitem");
     await user.click(within(card).getByRole("button", { name: /Reply…/ }));
     const box = await within(card).findByRole("textbox", { name: "Write a reply" });
     const alsoSend = within(card).getByRole("checkbox", { name: "Also send to #general" });
     await user.click(alsoSend);
-    await user.type(box, "Important reply");
-    expect(localStorage.getItem(draftKey)).toBe("<p>Important reply</p>");
+    await user.type(box, "Optimistic reply");
+    expect(localStorage.getItem(draftKey)).toBe("<p>Optimistic reply</p>");
 
-    // Submitting keeps the text & draft intact while in flight and disables duplicate submissions.
+    // Optimistic bubble appears immediately while composer, draft, and alsoSend clear at 0ms.
     await user.keyboard("{Enter}");
-    expect(attempts).toBe(1);
-    expect(box).toHaveValue("Important reply");
-    expect(localStorage.getItem(draftKey)).toBe("<p>Important reply</p>");
-    expect(within(card).getByRole("button", { name: "Send Message" })).toBeDisabled();
-    await user.keyboard("{Enter}");
-    expect(attempts).toBe(1);
+    expect(box).toHaveValue("");
+    expect(alsoSend).not.toBeChecked();
+    expect(localStorage.getItem(draftKey)).toBeNull();
+    expect(localStorage.getItem(outboxKey)).not.toBeNull();
 
-    // Server refusal leaves text, alsoSend, and draft intact and displays the error above the composer.
-    act(() => resolvePost(Response.json({ error: "That word isn't allowed." }, { status: 422 })));
-    await waitFor(() => expect(within(card).getByRole("alert")).toHaveTextContent("That word isn't allowed."));
-    expect(box).toHaveValue("Important reply");
-    expect(alsoSend).toBeChecked();
-    expect(localStorage.getItem(draftKey)).toBe("<p>Important reply</p>");
-    expect(within(card).getByRole("button", { name: "Send Message" })).toBeEnabled();
+    const optimisticArticle = within(card).getByText("Optimistic reply").closest("article")!;
+    expect(optimisticArticle).toHaveAttribute("aria-busy", "true");
+    expect(optimisticArticle).toHaveClass("opacity-60");
+    // Pending bubbles do not disturb NewSeparator or the dwell read marker.
+    expect(within(card).getByRole("separator", { name: "New messages" }).closest("[data-message-id]")).toHaveAttribute("data-message-id", "r2");
+    expect(card.querySelector("[data-thread-read-marker]")).not.toBeNull();
 
-    // Starting another send and navigating away before failure preserves the saved draft and notifies onFailed.
-    await user.keyboard("{Enter}");
-    expect(attempts).toBe(2);
-    unmount();
-    act(() => resolvePost(Response.json({ error: "Server busy" }, { status: 503 })));
-    await waitFor(() => expect(onFailed).toHaveBeenCalledTimes(1));
-    expect(localStorage.getItem(draftKey)).toBe("<p>Important reply</p>");
+    // Confirming with 201 replaces the optimistic bubble in place and removes the outbox key.
+    const confirmed = msg("r-confirmed", "Optimistic reply", {
+      clientMessageId: posted.clientMessageId,
+      body: posted.body,
+      creator: ada,
+      parentId: "m1",
+      alsoSent: true,
+      createdAt: "2026-11-17T10:10:00.000Z",
+    });
+    const updatedParent = { ...unreadThread.parent, thread: { count: 3, latestAt: confirmed.createdAt, people: [grace, ada] } };
+    act(() => resolvePost(Response.json({ message: confirmed, parent: updatedParent } satisfies ThreadReplyCreated, { status: 201 })));
+
+    await waitFor(() => expect(within(card).getByText("3 replies")).toBeInTheDocument());
+    const confirmedArticle = within(card).getByText("Optimistic reply").closest("article")!;
+    expect(confirmedArticle).not.toHaveAttribute("aria-busy");
+    expect(confirmedArticle).not.toHaveClass("opacity-60");
+    expect(confirmedArticle.closest("[data-message-id]")).toHaveAttribute("data-message-id", "r-confirmed");
+    expect(localStorage.getItem(outboxKey)).toBeNull();
   });
 
-  it("sends an inline reply again with the client id it went with when Ember didn't answer, so the room posts it once", async () => {
-    const sent: string[] = [];
+  it("refuses a too-long reply synchronously without clearing the composer or queuing an outbox entry", async () => {
+    const fetchMock = serve({
+      "GET /api/threads": () => Response.json({ threads: [readThread], next: null } satisfies FollowedThreads),
+    });
+
+    const { user } = showPage();
+    const card = await screen.findByRole("listitem");
+    await user.click(within(card).getByRole("button", { name: /Reply…/ }));
+    const box = await within(card).findByRole("textbox", { name: "Write a reply" });
+    const tooLong = "x".repeat(MAX_MESSAGE_LENGTH + 1);
+    await user.click(box);
+    await user.paste(tooLong);
+    await user.keyboard("{Enter}");
+
+    expect(within(card).getByRole("alert")).toHaveTextContent(MESSAGE_TOO_LONG);
+    expect(box).toHaveValue(tooLong);
+    expect(localStorage.getItem(threadOutboxKey("ada", "design", "m2"))).toBeNull();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows Retry and Discard on transient failure, retries with the exact same clientMessageId, and clears localStorage on 201", async () => {
+    const sent: ThreadReplyBody[] = [];
     serve({
       "GET /api/threads": () => Response.json({ threads: [readThread], next: null } satisfies FollowedThreads),
       "POST /api/rooms/design/threads/m2/replies": async (_path, init) => {
-        const { clientMessageId, body, alsoSend } = JSON.parse(String(init?.body)) as ThreadReplyBody;
-        sent.push(clientMessageId);
-        // The first goes without an answer, as when the connection drops after the room posted it.
+        const reply = JSON.parse(String(init?.body)) as ThreadReplyBody;
+        sent.push(reply);
         if (sent.length === 1) throw new TypeError("Failed to fetch");
-        const created = msg(`r-${sent.length}`, "Reply", { roomId: "design", clientMessageId, body, parentId: "m2", alsoSent: alsoSend, createdAt: "2026-11-17T10:10:00.000Z" });
+        if (sent.length === 2) return Response.json({ error: "Server busy" }, { status: 503 });
+        const created = msg(`r-${sent.length}`, "Reply", {
+          roomId: "design",
+          clientMessageId: reply.clientMessageId,
+          body: reply.body,
+          plainText: "On it",
+          parentId: "m2",
+          alsoSent: reply.alsoSend,
+          createdAt: "2026-11-17T10:10:00.000Z",
+        });
         return Response.json({ message: created, parent: readThread.parent } satisfies ThreadReplyCreated, { status: 201 });
       },
     });
@@ -685,28 +739,170 @@ describe("ThreadsPage", () => {
     const card = await screen.findByRole("listitem");
     await user.click(within(card).getByRole("button", { name: /Reply…/ }));
     const box = await within(card).findByRole("textbox", { name: "Write a reply" });
+    await user.click(within(card).getByRole("checkbox", { name: "Also send to #Design" }));
     await user.type(box, "On it{Enter}");
+    expect(box).toHaveValue("");
+
+    // Network error keeps optimistic bubble with reason + Retry & Discard.
     await waitFor(() => expect(within(card).getByRole("alert")).toHaveTextContent("Couldn't reach Ember."));
+    expect(within(card).getByRole("button", { name: "Retry" })).toBeInTheDocument();
+    expect(within(card).getByRole("button", { name: "Discard" })).toBeInTheDocument();
 
-    await user.keyboard("{Enter}");
-    await waitFor(() => expect(box).toHaveValue(""));
-    expect(sent).toEqual([sent[0], sent[0]]);
+    // First Retry hits 503 -> still retryable with the server reason.
+    await user.click(within(card).getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(within(card).getByRole("alert")).toHaveTextContent("Server busy"));
 
-    // The next reply is a new one, with an id of its own.
+    // Second Retry succeeds with 201 -> replaces bubble, clears localStorage, reuses exact clientMessageId & alsoSend.
+    await user.click(within(card).getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(within(card).queryByRole("button", { name: "Retry" })).not.toBeInTheDocument());
+    expect(within(card).getByText("On it").closest("[data-message-id]")).toHaveAttribute("data-message-id", "r-3");
+    expect(sent.map(({ clientMessageId, alsoSend }) => [clientMessageId, alsoSend])).toEqual([
+      [sent[0]!.clientMessageId, true],
+      [sent[0]!.clientMessageId, true],
+      [sent[0]!.clientMessageId, true],
+    ]);
+    expect(localStorage.getItem(threadOutboxKey("ada", "design", "m2"))).toBeNull();
+
+    // The next reply gets a fresh clientMessageId.
     await user.type(box, "On it{Enter}");
-    await waitFor(() => expect(sent).toHaveLength(3));
-    expect(sent[2]).not.toBe(sent[0]);
+    await waitFor(() => expect(sent).toHaveLength(4));
+    expect(sent[3]!.clientMessageId).not.toBe(sent[0]!.clientMessageId);
   });
 
-  it("sends an unanswered inline reply's draft with the client id it went with after the page is loaded again", async () => {
+  it("shows refusal reason and Discard only (no Retry) on permanent 4xx errors and clears localStorage on Discard", async () => {
+    serve({
+      "GET /api/threads": () => Response.json({ threads: [readThread], next: null } satisfies FollowedThreads),
+      "POST /api/rooms/design/threads/m2/replies": () => Response.json({ error: "This thread was deleted." }, { status: 404 }),
+    });
+
+    const { user } = showPage();
+    const card = await screen.findByRole("listitem");
+    await user.click(within(card).getByRole("button", { name: /Reply…/ }));
+    const box = await within(card).findByRole("textbox", { name: "Write a reply" });
+    await user.type(box, "Too late{Enter}");
+
+    await waitFor(() => expect(within(card).getByRole("alert")).toHaveTextContent("This thread was deleted."));
+    expect(within(card).getByText("Too late")).toBeInTheDocument();
+    expect(within(card).queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+    const discard = within(card).getByRole("button", { name: "Discard" });
+    expect(localStorage.getItem(threadOutboxKey("ada", "design", "m2"))).not.toBeNull();
+
+    await user.click(discard);
+    expect(within(card).queryByText("Too late")).not.toBeInTheDocument();
+    expect(localStorage.getItem(threadOutboxKey("ada", "design", "m2"))).toBeNull();
+  });
+
+  it("keeps a reply safe in user-scoped localStorage and notifies onFailed on 401 signed out", async () => {
+    serve({
+      "GET /api/threads": () => Response.json({ threads: [readThread], next: null } satisfies FollowedThreads),
+      "POST /api/rooms/design/threads/m2/replies": () => Response.json({ error: "Please sign in." }, { status: 401 }),
+    });
+
+    const { user, onFailed } = showPage();
+    const card = await screen.findByRole("listitem");
+    await user.click(within(card).getByRole("button", { name: /Reply…/ }));
+    const box = await within(card).findByRole("textbox", { name: "Write a reply" });
+    await user.type(box, "Draft before expiry{Enter}");
+
+    await waitFor(() => expect(onFailed).toHaveBeenCalledTimes(1));
+    expect(within(card).getByRole("alert")).toHaveTextContent("Please sign in.");
+    expect(within(card).getByRole("button", { name: "Retry" })).toBeInTheDocument();
+    expect(localStorage.getItem(threadOutboxKey("ada", "design", "m2"))).not.toBeNull();
+  });
+
+  it("handles navigating away during an in-flight POST: auto-reconciles confirmed replies, keeps failures for Retry, and updates live if still in flight", async () => {
+    const outboxKey = threadOutboxKey("ada", "design", "m2");
+    const sent: ThreadReplyBody[] = [];
+    let currentThread: FollowedThread = readThread;
+    let resolvePost!: (response: Response) => void;
+    serve({
+      "GET /api/threads": () => Response.json({ threads: [currentThread], next: null } satisfies FollowedThreads),
+      "POST /api/rooms/design/threads/m2/replies": (_path, init) => {
+        sent.push(JSON.parse(String(init?.body)) as ThreadReplyBody);
+        return new Promise<Response>((resolve) => {
+          resolvePost = resolve;
+        });
+      },
+    });
+
+    // (a) Server already saved the reply and GET /api/threads returns it on remount -> auto-reconciles with zero duplicates.
+    const first = showPage();
+    const card1 = await screen.findByRole("listitem");
+    await first.user.click(within(card1).getByRole("button", { name: /Reply…/ }));
+    await first.user.type(await within(card1).findByRole("textbox", { name: "Write a reply" }), "Saved on server{Enter}");
+    const firstClientId = sent[0]!.clientMessageId;
+    first.unmount();
+
+    const savedOnServer = msg("r-saved", "Saved on server", {
+      roomId: "design",
+      clientMessageId: firstClientId,
+      creator: ada,
+      parentId: "m2",
+      alsoSent: false,
+      createdAt: "2026-11-17T10:10:00.000Z",
+    });
+    currentThread = { ...readThread, replies: [...readThread.replies, savedOnServer], repliedAt: savedOnServer.createdAt };
+    const second = showPage();
+    const card2 = await screen.findByRole("listitem");
+    expect(within(card2).getAllByText("Saved on server")).toHaveLength(1);
+    await waitFor(() => expect(localStorage.getItem(outboxKey)).toBeNull());
+    second.unmount();
+
+    // (b) POST fails while away -> remount shows Retry/Discard and retries with original clientMessageId.
+    const third = showPage();
+    const card3 = await screen.findByRole("listitem");
+    await third.user.click(within(card3).getByRole("button", { name: /Reply…/ }));
+    await third.user.type(await within(card3).findByRole("textbox", { name: "Write a reply" }), "Failed while away{Enter}");
+    const failedClientId = sent[1]!.clientMessageId;
+    third.unmount();
+
+    act(() => resolvePost(Response.json({ error: "Server busy" }, { status: 503 })));
+    await waitFor(() => expect(JSON.parse(localStorage.getItem(outboxKey)!)[0].error).toBe("Server busy"));
+
+    const fourth = showPage();
+    const card4 = await screen.findByRole("listitem");
+    expect(within(card4).getByText("Failed while away")).toBeInTheDocument();
+    expect(within(card4).getByRole("alert")).toHaveTextContent("Server busy");
+    await fourth.user.click(within(card4).getByRole("button", { name: "Retry" }));
+    expect(sent[2]!.clientMessageId).toBe(failedClientId);
+    // Remounting while that retry is STILL in flight shows it as sending (not failed!) and updates live on 201.
+    fourth.unmount();
+
+    const fifth = showPage();
+    const card5 = await screen.findByRole("listitem");
+    const sendingArticle = within(card5).getByText("Failed while away").closest("article")!;
+    expect(sendingArticle).toHaveAttribute("aria-busy", "true");
+    expect(within(card5).queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+
+    const retriedConfirmed = msg("r-retried", "Failed while away", {
+      roomId: "design",
+      clientMessageId: failedClientId,
+      creator: ada,
+      parentId: "m2",
+      alsoSent: false,
+      createdAt: "2026-11-17T10:15:00.000Z",
+    });
+    act(() => resolvePost(Response.json({ message: retriedConfirmed, parent: readThread.parent } satisfies ThreadReplyCreated, { status: 201 })));
+    await waitFor(() => expect(within(card5).getByText("Failed while away").closest("[data-message-id]")).toHaveAttribute("data-message-id", "r-retried"));
+    expect(localStorage.getItem(outboxKey)).toBeNull();
+  });
+
+  it("flips an orphaned mid-flight outbox reply to retryable Not sent after a page reload and retries with the same clientMessageId", async () => {
     const sent: ThreadReplyBody[] = [];
     serve({
       "GET /api/threads": () => Response.json({ threads: [readThread], next: null } satisfies FollowedThreads),
       "POST /api/rooms/design/threads/m2/replies": async (_path, init) => {
         const reply = JSON.parse(String(init?.body)) as ThreadReplyBody;
         sent.push(reply);
-        if (sent.length === 1) throw new TypeError("Failed to fetch");
-        const created = msg("r-1", "Reply", { roomId: "design", clientMessageId: reply.clientMessageId, body: reply.body, parentId: "m2", alsoSent: true, createdAt: "2026-11-17T10:10:00.000Z" });
+        if (sent.length === 1) return new Promise<Response>(() => {});
+        const created = msg("r-reloaded", "After reload", {
+          roomId: "design",
+          clientMessageId: reply.clientMessageId,
+          body: reply.body,
+          parentId: "m2",
+          alsoSent: reply.alsoSend,
+          createdAt: "2026-11-17T10:10:00.000Z",
+        });
         return Response.json({ message: created, parent: readThread.parent } satisfies ThreadReplyCreated, { status: 201 });
       },
     });
@@ -714,21 +910,19 @@ describe("ThreadsPage", () => {
     const first = showPage();
     const card = await screen.findByRole("listitem");
     await first.user.click(within(card).getByRole("button", { name: /Reply…/ }));
-    const written = await within(card).findByRole("textbox", { name: "Write a reply" });
     await first.user.click(within(card).getByRole("checkbox", { name: "Also send to #Design" }));
-    await first.user.type(written, "On it{Enter}");
-    await waitFor(() => expect(within(card).getByRole("alert")).toHaveTextContent("Couldn't reach Ember."));
+    await first.user.type(await within(card).findByRole("textbox", { name: "Write a reply" }), "After reload{Enter}");
+    expect(sent).toHaveLength(1);
     first.unmount();
 
-    // Loaded again, the page has only what this browser kept: the draft, and how it went, to the room too.
+    // Full page reload clears module-level inFlight while localStorage retains the unconfirmed entry.
     const { user } = showPage({}, await reloadedModules());
     const reloaded = await screen.findByRole("listitem");
-    await user.click(within(reloaded).getByRole("button", { name: /Reply…/ }));
-    const box = await within(reloaded).findByRole("textbox", { name: "Write a reply" });
-    expect(box).toHaveValue("On it");
-    expect(within(reloaded).getByRole("checkbox", { name: "Also send to #Design" })).toBeChecked();
-    await user.type(box, "{Enter}");
-    await waitFor(() => expect(box).toHaveValue(""));
+    expect(within(reloaded).getByText("After reload")).toBeInTheDocument();
+    expect(within(reloaded).getByRole("alert")).toHaveTextContent("Not sent");
+    await user.click(within(reloaded).getByRole("button", { name: "Retry" }));
+
+    await waitFor(() => expect(within(reloaded).queryByRole("button", { name: "Retry" })).not.toBeInTheDocument());
     expect(sent.map(({ clientMessageId, alsoSend }) => [clientMessageId, alsoSend])).toEqual([
       [sent[0]!.clientMessageId, true],
       [sent[0]!.clientMessageId, true],
@@ -736,51 +930,50 @@ describe("ThreadsPage", () => {
     expect(localStorage.length).toBe(0);
   });
 
-  it("sends an unanswered inline reply again with the client id it went with when this browser couldn't keep it over an older one", async () => {
+  it("falls back to in-memory outbox when storage is full so Retry still reuses the original clientMessageId", async () => {
     const sent: string[] = [];
     serve({
       "GET /api/threads": () => Response.json({ threads: [readThread], next: null } satisfies FollowedThreads),
       "POST /api/rooms/design/threads/m2/replies": async (_path, init) => {
         const { clientMessageId, body, alsoSend } = JSON.parse(String(init?.body)) as ThreadReplyBody;
         sent.push(clientMessageId);
-        if (sent.length < 3) throw new TypeError("Failed to fetch");
-        const created = msg("r-1", "Reply", { roomId: "design", clientMessageId, body, parentId: "m2", alsoSent: alsoSend, createdAt: "2026-11-17T10:10:00.000Z" });
+        if (sent.length === 1) throw new TypeError("Failed to fetch");
+        const created = msg("r-quota", "Done", {
+          roomId: "design",
+          clientMessageId,
+          body,
+          parentId: "m2",
+          alsoSent: alsoSend,
+          createdAt: "2026-11-17T10:10:00.000Z",
+        });
         return Response.json({ message: created, parent: readThread.parent } satisfies ThreadReplyCreated, { status: 201 });
       },
     });
 
-    const { user } = showPage();
-    const card = await screen.findByRole("listitem");
-    await user.click(within(card).getByRole("button", { name: /Reply…/ }));
-    const box = await within(card).findByRole("textbox", { name: "Write a reply" });
-    await user.type(box, "On it{Enter}");
-    await waitFor(() => expect(sent).toHaveLength(1));
-    await waitFor(() => expect(within(card).getByRole("alert")).toHaveTextContent("Couldn't reach Ember."));
-
-    // Storage fills up, keeping the first reply, which the next isn't kept over.
     vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
       throw new DOMException("Storage is full", "QuotaExceededError");
     });
-    await user.clear(box);
-    await user.type(box, "Done{Enter}");
-    await waitFor(() => expect(sent).toHaveLength(2));
+
+    const { user } = showPage();
+    const card = await screen.findByRole("listitem");
+    await user.click(within(card).getByRole("button", { name: /Reply…/ }));
+    await user.type(await within(card).findByRole("textbox", { name: "Write a reply" }), "Done{Enter}");
     await waitFor(() => expect(within(card).getByRole("alert")).toHaveTextContent("Couldn't reach Ember."));
-    await user.type(box, "{Enter}");
-    await waitFor(() => expect(box).toHaveValue(""));
-    expect(sent).toEqual([sent[0], sent[1], sent[1]]);
-    expect(sent[1]).not.toBe(sent[0]);
+
+    await user.click(within(card).getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(within(card).queryByRole("button", { name: "Retry" })).not.toBeInTheDocument());
+    expect(sent).toEqual([sent[0], sent[0]]);
   });
 
-  it("sends an unanswered inline reply as another once Also send is ticked, so the room posts it there as asked", async () => {
-    const sent: ThreadReplyBody[] = [];
+  it("keeps multiple rapid replies in the same thread ordered and independent when one fails and retries", async () => {
+    const resolvers: Array<{ body: ThreadReplyBody; resolve: (response: Response) => void }> = [];
     serve({
       "GET /api/threads": () => Response.json({ threads: [readThread], next: null } satisfies FollowedThreads),
-      "POST /api/rooms/design/threads/m2/replies": async (_path, init) => {
-        const reply = JSON.parse(String(init?.body)) as ThreadReplyBody;
-        sent.push(reply);
-        if (sent.length === 1) throw new TypeError("Failed to fetch");
-        const created = msg("r-1", "Reply", { roomId: "design", clientMessageId: reply.clientMessageId, body: reply.body, parentId: "m2", alsoSent: reply.alsoSend, createdAt: "2026-11-17T10:10:00.000Z" });
-        return Response.json({ message: created, parent: readThread.parent } satisfies ThreadReplyCreated, { status: 201 });
+      "POST /api/rooms/design/threads/m2/replies": (_path, init) => {
+        const body = JSON.parse(String(init?.body)) as ThreadReplyBody;
+        return new Promise<Response>((resolve) => {
+          resolvers.push({ body, resolve });
+        });
       },
     });
 
@@ -788,24 +981,119 @@ describe("ThreadsPage", () => {
     const card = await screen.findByRole("listitem");
     await user.click(within(card).getByRole("button", { name: /Reply…/ }));
     const box = await within(card).findByRole("textbox", { name: "Write a reply" });
-    await user.type(box, "On it{Enter}");
-    await waitFor(() => expect(within(card).getByRole("alert")).toHaveTextContent("Couldn't reach Ember."));
 
-    await user.click(within(card).getByRole("checkbox", { name: "Also send to #Design" }));
-    await user.type(box, "{Enter}");
-    await waitFor(() => expect(box).toHaveValue(""));
-    expect(sent.map(({ alsoSend }) => alsoSend)).toEqual([false, true]);
-    expect(sent[1]!.clientMessageId).not.toBe(sent[0]!.clientMessageId);
+    await user.type(box, "First rapid{Enter}");
+    await user.type(box, "Second rapid{Enter}");
+    await user.type(box, "Third rapid{Enter}");
+    expect(resolvers).toHaveLength(3);
+    expect([...card.querySelectorAll("[data-message-id]")].map((el) => el.getAttribute("data-message-id"))).toEqual([
+      "r3",
+      resolvers[0]!.body.clientMessageId,
+      resolvers[1]!.body.clientMessageId,
+      resolvers[2]!.body.clientMessageId,
+    ]);
+
+    // First and third succeed while second fails independently.
+    const firstConfirmed = msg("r-first", "First rapid", {
+      roomId: "design",
+      clientMessageId: resolvers[0]!.body.clientMessageId,
+      parentId: "m2",
+      alsoSent: false,
+      createdAt: "2026-11-17T10:11:00.000Z",
+    });
+    const thirdConfirmed = msg("r-third", "Third rapid", {
+      roomId: "design",
+      clientMessageId: resolvers[2]!.body.clientMessageId,
+      parentId: "m2",
+      alsoSent: false,
+      createdAt: "2026-11-17T10:13:00.000Z",
+    });
+    act(() => {
+      resolvers[0]!.resolve(Response.json({ message: firstConfirmed, parent: readThread.parent } satisfies ThreadReplyCreated, { status: 201 }));
+      resolvers[1]!.resolve(Response.json({ error: "Temporary outage" }, { status: 503 }));
+      resolvers[2]!.resolve(Response.json({ message: thirdConfirmed, parent: readThread.parent } satisfies ThreadReplyCreated, { status: 201 }));
+    });
+
+    await waitFor(() => expect(within(card).getByRole("alert")).toHaveTextContent("Temporary outage"));
+    expect(within(card).getByText("First rapid").closest("[data-message-id]")).toHaveAttribute("data-message-id", "r-first");
+    expect(within(card).getByText("Third rapid").closest("[data-message-id]")).toHaveAttribute("data-message-id", "r-third");
+
+    // Retrying only the second reply sends its exact clientMessageId and settles cleanly.
+    await user.click(within(card).getByRole("button", { name: "Retry" }));
+    expect(resolvers).toHaveLength(4);
+    expect(resolvers[3]!.body.clientMessageId).toBe(resolvers[1]!.body.clientMessageId);
+    const secondConfirmed = msg("r-second", "Second rapid", {
+      roomId: "design",
+      clientMessageId: resolvers[1]!.body.clientMessageId,
+      parentId: "m2",
+      alsoSent: false,
+      createdAt: "2026-11-17T10:12:00.000Z",
+    });
+    act(() => resolvers[3]!.resolve(Response.json({ message: secondConfirmed, parent: readThread.parent } satisfies ThreadReplyCreated, { status: 201 })));
+
+    await waitFor(() => expect(within(card).queryByRole("button", { name: "Retry" })).not.toBeInTheDocument());
+    expect([...card.querySelectorAll("[data-message-id]")].map((el) => el.getAttribute("data-message-id"))).toEqual([
+      "r3",
+      "r-first",
+      "r-second",
+      "r-third",
+    ]);
+  });
+
+  it("keeps a card with queued or failed outbox replies mounted during a background refresh even when its composer is closed", async () => {
+    const outboxKey = threadOutboxKey("ada", "design", "m2");
+    localStorage.setItem(
+      outboxKey,
+      JSON.stringify([
+        {
+          clientMessageId: "c-failed-closed",
+          roomId: "design",
+          parentId: "m2",
+          body: "<p>Unsent after reload</p>",
+          alsoSend: false,
+          createdAt: "2026-11-17T10:10:00.000Z",
+          error: "Server busy",
+          retryable: true,
+        },
+      ]),
+    );
+    let page: FollowedThreads = { threads: [readThread], next: null };
+    serve({
+      "GET /api/threads": () => Response.json(page),
+    });
+
+    const { user, show } = showPage();
+    const card = await screen.findByRole("listitem");
+    expect(within(card).queryByRole("textbox", { name: "Write a reply" })).not.toBeInTheDocument();
+    expect(within(card).getByText("Unsent after reload")).toBeInTheDocument();
+    expect(within(card).getByRole("button", { name: "Retry" })).toBeInTheDocument();
+
+    // Background refresh omits m2 (e.g. thread deleted/emptied/shifted): card must stay mounted while outbox entry exists.
+    page = { threads: [], next: null };
+    show({ changes: 1 });
+    await act(async () => {});
+    expect(screen.getByRole("listitem")).toHaveAttribute("data-thread-card", "m2");
+    expect(screen.getByText("Unsent after reload")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Discard" })).toBeInTheDocument();
+
+    // Once discarded, the next background refresh drops the vanished card cleanly.
+    await user.click(screen.getByRole("button", { name: "Discard" }));
+    expect(localStorage.getItem(outboxKey)).toBeNull();
+    show({ changes: 2 });
+    expect(await screen.findByText("No threads yet. Threads you start, reply to, or follow show up here.")).toBeInTheDocument();
   });
 
   it("keeps a newer reply unread when a refresh brings it before the card's own reply is answered", async () => {
-    const mine = msg("r-mine", "Mine", { creator: ada, parentId: "m1", alsoSent: false, createdAt: "2026-11-17T10:10:00.000Z" });
     const newer = msg("r-newer", "Newer from Grace", { creator: grace, parentId: "m1", alsoSent: false, createdAt: "2026-11-17T10:12:00.000Z" });
     let page: FollowedThreads = { threads: [{ ...unreadThread, unread: 0, unreadAt: null, unreadMessageId: null }], next: null };
+    let postedClientId!: string;
     let answer!: (response: Response) => void;
     serve({
       "GET /api/threads": () => Response.json(page),
-      "POST /api/rooms/general/threads/m1/replies": () => new Promise<Response>((resolve) => (answer = resolve)),
+      "POST /api/rooms/general/threads/m1/replies": (_path, init) => {
+        postedClientId = (JSON.parse(String(init?.body)) as ThreadReplyBody).clientMessageId;
+        return new Promise<Response>((resolve) => (answer = resolve));
+      },
     });
 
     const { user, show } = showPage();
@@ -814,7 +1102,14 @@ describe("ThreadsPage", () => {
     const box = await within(card).findByRole("textbox", { name: "Write a reply" });
     await user.type(box, "Mine{Enter}");
 
-    // While it goes, a refresh brings it with Grace's newer reply, unread.
+    // While it goes, a refresh brings it (matching clientMessageId) with Grace's newer reply, unread.
+    const mine = msg("r-mine", "Mine", {
+      clientMessageId: postedClientId,
+      creator: ada,
+      parentId: "m1",
+      alsoSent: false,
+      createdAt: "2026-11-17T10:10:00.000Z",
+    });
     page = {
       threads: [
         {
@@ -831,10 +1126,12 @@ describe("ThreadsPage", () => {
     show({ changes: 1 });
     await within(card).findByText("Newer from Grace");
     expect(screen.getByRole("button", { name: "Mark all read" })).toBeInTheDocument();
+    // Auto-reconciled immediately with no duplicate optimistic bubble.
+    expect([...card.querySelectorAll("[data-message-id]")].map((reply) => reply.getAttribute("data-message-id"))).toEqual(["r1", "r2", "r-mine", "r-newer"]);
 
     const parent = { ...unreadThread.parent, thread: { count: 3, latestAt: mine.createdAt, people: [grace, ada] } };
     act(() => answer(Response.json({ message: mine, parent } satisfies ThreadReplyCreated, { status: 201 })));
-    await waitFor(() => expect(box).toHaveValue(""));
+    await act(async () => {});
     expect(screen.getByRole("button", { name: "Mark all read" })).toBeInTheDocument();
     expect([...card.querySelectorAll("[data-message-id]")].map((reply) => reply.getAttribute("data-message-id"))).toEqual(["r1", "r2", "r-mine", "r-newer"]);
   });

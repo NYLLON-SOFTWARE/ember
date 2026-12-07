@@ -13,6 +13,8 @@ export const MAX_MESSAGES_LEEWAY = 20;
 export interface PendingMessage extends Message {
   pending: true;
   failed?: boolean;
+  /** Why the message couldn't be sent, when more specific than "Not sent". */
+  failedReason?: string;
   /** Written without a connection, to send once the room lets one in again, unless the page goes offline first. */
   queued?: boolean;
   /** Which of the connections the room let this page in on, as `connections` counts them, it went over. */
