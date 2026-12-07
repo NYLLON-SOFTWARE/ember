@@ -38,3 +38,28 @@ export {
 } from "./turso/db-driver.ts";
 
 export { TursoDoStateStore } from "./turso/do-state-store.ts";
+
+export {
+  createLazyBlobStream,
+  formatRangeHeader,
+  getBlobStreamDescriptor,
+  type BlobStreamDescriptor,
+  type ByteRangeSpec,
+} from "./blob/stream-descriptor.ts";
+
+export {
+  VercelBlobFileStore,
+  createSdkBlobBackend,
+  type BlobHeadInfo,
+  type BlobPutResult,
+  type FinalizeDirectUploadInput,
+  type SdkBlobBackendOptions,
+  type VercelBlobBackend,
+  type VercelBlobFileStoreOptions,
+} from "./blob/file-store.ts";
+
+export {
+  DEFAULT_PRESIGN_TTL_MS,
+  VercelBlobDirectUploadPlanner,
+  type VercelBlobDirectUploadPlannerOptions,
+} from "./blob/direct-uploads.ts";
