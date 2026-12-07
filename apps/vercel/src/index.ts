@@ -63,3 +63,75 @@ export {
   VercelBlobDirectUploadPlanner,
   type VercelBlobDirectUploadPlannerOptions,
 } from "./blob/direct-uploads.ts";
+
+export {
+  CONTROL_CHANNEL,
+  MAX_GATEWAY_BODY_BYTES,
+  RELAY_CHUNK_BYTES,
+  STREAM_IN,
+  headersToPairs,
+  isBodylessStatus,
+  isValidWireCloseCode,
+  pairsToHeaders,
+  pubsubOf,
+  sanitizeStatusMessage,
+  seqKeyOf,
+  streamOutOf,
+  truncateCloseReason,
+  writeHeaderPairsToResponse,
+  type ControlEnvelope,
+  type HeaderPair,
+  type RelayInEnvelope,
+  type RelayOutEnvelope,
+} from "./relay/protocol.ts";
+
+export {
+  InMemoryRelay,
+  RedisRelay,
+  parsePubSubFrame,
+  parseStreamEntry,
+  type ConsumeOptions,
+  type EmberRelay,
+} from "./relay/redis-relay.ts";
+
+export {
+  INTERNAL_CLIENT_IP_HEADER,
+  buildForwardHeaders,
+  extractTrustedClientIp,
+  normalizeIpAddress,
+  reconstructRequestUrl,
+  type GatewayRequestOptions,
+} from "./gateway/client-ip.ts";
+
+export {
+  EmberHttpGateway,
+  isAllowedBlobUrl,
+  type EmberHttpGatewayOptions,
+} from "./gateway/http-gateway.ts";
+
+export {
+  DEFAULT_WS_CUTOFF_MAX_MS,
+  DEFAULT_WS_CUTOFF_MIN_MS,
+  EmberWsGateway,
+  LOCAL_PING_PAYLOAD,
+  LOCAL_PONG_PAYLOAD,
+  MAX_ROOM_FRAME_BYTES,
+  MAX_WORKSPACE_FRAME_BYTES,
+  classifyWsPath,
+  type EmberWsGatewayOptions,
+  type WsRouteKind,
+  type WsRouteSpec,
+} from "./gateway/ws-gateway.ts";
+
+export {
+  EmberVercelDaemon,
+  createVercelHostInfo,
+  type EmberVercelDaemonOptions,
+} from "./daemon/host.ts";
+
+export {
+  collectPassthroughEnvVars,
+  startDaemonProcess,
+  type RunningDaemonProcess,
+  type StartDaemonProcessOptions,
+} from "./daemon/runtime.ts";

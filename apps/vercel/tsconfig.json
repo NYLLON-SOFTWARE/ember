@@ -8,5 +8,5 @@
     "lib": ["ES2024"],
     "types": ["node"]
   },
-  "include": ["src", "vitest.config.ts"]
+  "include": ["src", "api", "../../api", "vitest.config.ts"]
 }

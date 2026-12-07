@@ -14,3 +14,9 @@ apps/desktop/release/
 
 # What `pnpm run deploy` deploys a Worker on DO SQLite from, beside its wrangler config, while it deploys.
 *.deploy.json
+
+# Generated @ember/vercel Daemon bundle and staged CDN static assets.
+apps/vercel/daemon/dist/
+apps/vercel/daemon/web-dist/
+apps/vercel/public/
+

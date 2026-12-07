@@ -1,0 +1,855 @@
+import { randomUUID } from "node:crypto";
+import type http from "node:http";
+import type { IncomingMessage } from "node:http";
+import type { Duplex } from "node:stream";
+import { WebSocket as WsWebSocket, WebSocketServer, type RawData } from "ws";
+import {
+  isBodylessStatus,
+  isValidWireCloseCode,
+  sanitizeStatusMessage,
+  truncateCloseReason,
+  type ControlEnvelope,
+  type HeaderPair,
+  type RelayOutEnvelope,
+} from "../relay/protocol.ts";
+import type { EmberRelay } from "../relay/redis-relay.ts";
+import { buildForwardHeaders, reconstructRequestUrl } from "./client-ip.ts";
+
+/** Exact ping/pong contract configured via `setWebSocketAutoResponse` in ChatRoom and Workspace. */
+export const LOCAL_PING_PAYLOAD = '{"type":"ping"}';
+export const LOCAL_PONG_PAYLOAD = '{"type":"pong"}';
+
+/** Matches `apps/worker/src/sockets.ts` (`MAX_WORKSPACE_FRAME_SIZE`, `MAX_ROOM_FRAME_SIZE`). */
+export const MAX_WORKSPACE_FRAME_BYTES = 1 << 10; // 1 KiB
+export const MAX_ROOM_FRAME_BYTES = 1 << 20; // 1 MiB
+
+/** Set above 1 MiB so oversized frames reach our clean `1009 "Message too big"` handler. */
+const WS_SERVER_MAX_PAYLOAD_BYTES = 2 * 1024 * 1024;
+
+export const DEFAULT_WS_CUTOFF_MIN_MS = 680_000;
+export const DEFAULT_WS_CUTOFF_MAX_MS = 740_000;
+const DEFAULT_OPEN_TIMEOUT_MS = 15_000;
+const DEFAULT_FAILOVER_STAGGER_MIN_MS = 250;
+const DEFAULT_FAILOVER_STAGGER_MAX_MS = 4_000;
+const DEFAULT_FAILOVER_STAGGER_LARGE_MAX_MS = 8_000;
+const LARGE_STAGGER_SOCKET_THRESHOLD = 25;
+
+const ROOM_SOCKET_RE = /^\/api\/rooms\/[^/]+\/socket$/;
+const ROOM_HUDDLE_RE = /^\/api\/rooms\/[^/]+\/huddle$/;
+const WS_KEY_RE = /^[+/0-9A-Za-z]{22}==$/;
+const CRLF_RE = /[\r\n]/g;
+
+const SKIPPED_UPGRADE_HEADERS = new Set([
+  "upgrade",
+  "connection",
+  "sec-websocket-accept",
+  "sec-websocket-extensions",
+  "content-length",
+  "transfer-encoding",
+]);
+
+export type WsRouteKind = "workspace" | "room" | "huddle";
+
+export interface WsRouteSpec {
+  readonly kind: WsRouteKind;
+  readonly maxFrameBytes: number;
+}
+
+export function classifyWsPath(pathname: string): WsRouteSpec | null {
+  if (pathname === "/api/socket") {
+    return { kind: "workspace", maxFrameBytes: MAX_WORKSPACE_FRAME_BYTES };
+  }
+  if (ROOM_SOCKET_RE.test(pathname)) {
+    return { kind: "room", maxFrameBytes: MAX_ROOM_FRAME_BYTES };
+  }
+  if (ROOM_HUDDLE_RE.test(pathname)) {
+    return { kind: "huddle", maxFrameBytes: MAX_ROOM_FRAME_BYTES };
+  }
+  return null;
+}
+
+export interface EmberWsGatewayOptions {
+  readonly relay: EmberRelay;
+  readonly gatewayId?: string;
+  readonly openTimeoutMs?: number;
+  /** Minimum socket lifetime before proactive `1012` rotation (default 680 s). */
+  readonly cutoffMinMs?: number;
+  /** Maximum socket lifetime before proactive `1012` rotation (default 740 s). */
+  readonly cutoffMaxMs?: number;
+  /** Minimum stagger delay before `1012` rotation on `host.started` failover (default 250 ms). */
+  readonly failoverStaggerMinMs?: number;
+  /** Maximum stagger delay on `host.started` failover with < 25 sockets (default 4,000 ms). */
+  readonly failoverStaggerMaxMs?: number;
+  /** Maximum stagger delay on `host.started` failover with >= 25 sockets (default 8,000 ms). */
+  readonly failoverStaggerLargeMaxMs?: number;
+  readonly defaultProto?: "http" | "https";
+  readonly trustSocketRemoteAddress?: boolean;
+  /** Optional random source `[0, 1)` for deterministic jitter testing. */
+  readonly random?: () => number;
+}
+
+interface BufferedFrame {
+  readonly encoding: "utf8" | "base64";
+  readonly data: string;
+}
+
+interface BufferedClose {
+  readonly code: number;
+  readonly reason: string;
+  readonly wasClean: boolean;
+}
+
+interface ManagedSocket {
+  readonly socketId: string;
+  readonly kind: WsRouteKind;
+  readonly maxFrameBytes: number;
+  readonly rawSocket: Duplex;
+  state: "opening" | "upgrading" | "open" | "closed";
+  leaseGen: number;
+  ws: WsWebSocket | null;
+  openTimer: ReturnType<typeof setTimeout> | null;
+  cutoffTimer: ReturnType<typeof setTimeout> | null;
+  failoverTimer: ReturnType<typeof setTimeout> | null;
+  closedByDaemon: boolean;
+  closedByFailover: boolean;
+  publishChain: Promise<void>;
+  readonly bufferedFrames: BufferedFrame[];
+  bufferedClose: BufferedClose | null;
+  resolveOpen: ((result: OpenOutcome) => void) | null;
+  readonly onRawSocketClosed: () => void;
+}
+
+type OpenOutcome =
+  | { readonly ok: true; readonly leaseGen: number; readonly headers: readonly HeaderPair[] }
+  | {
+      readonly ok: false;
+      readonly status: number;
+      readonly statusText?: string;
+      readonly headers: readonly HeaderPair[];
+      readonly bodyB64?: string;
+    };
+
+function rawDataByteLength(data: RawData): number {
+  if (Buffer.isBuffer(data)) return data.byteLength;
+  if (Array.isArray(data)) {
+    let total = 0;
+    for (const part of data) total += part.byteLength;
+    return total;
+  }
+  return data.byteLength;
+}
+
+function rawDataToBuffer(data: RawData): Buffer {
+  if (Buffer.isBuffer(data)) return data;
+  if (Array.isArray(data)) return Buffer.concat(data);
+  return Buffer.from(data);
+}
+
+function safeCloseWs(ws: WsWebSocket, code: number, reason: string, wasClean: boolean): void {
+  if (ws.readyState === WsWebSocket.CLOSED || ws.readyState === WsWebSocket.CLOSING) {
+    return;
+  }
+  try {
+    if (!wasClean) {
+      if (isValidWireCloseCode(code)) {
+        ws.close(code, truncateCloseReason(reason));
+      } else {
+        ws.terminate();
+      }
+      return;
+    }
+    if (code === 1005) {
+      ws.close();
+      return;
+    }
+    if (isValidWireCloseCode(code)) {
+      ws.close(code, truncateCloseReason(reason));
+    } else {
+      ws.close(1000);
+    }
+  } catch {
+    try {
+      ws.terminate();
+    } catch {
+      // Ignore secondary teardown errors.
+    }
+  }
+}
+
+function writeRawHttpResponse(
+  socket: Duplex,
+  status: number,
+  statusText: string | undefined,
+  headers: readonly HeaderPair[],
+  body?: Buffer,
+): void {
+  if (socket.destroyed || !socket.writable) {
+    socket.destroy();
+    return;
+  }
+  const bodyBuf = body && !isBodylessStatus(status) ? body : Buffer.alloc(0);
+  const cleanStatus = sanitizeStatusMessage(statusText, status);
+  const lines: string[] = [`HTTP/1.1 ${status} ${cleanStatus}`];
+  const setCookies: string[] = [];
+
+  for (const [rawName, rawValue] of headers) {
+    const cleanName = rawName.replace(CRLF_RE, "").trim();
+    if (!cleanName) continue;
+    const lower = cleanName.toLowerCase();
+    if (
+      lower === "connection" ||
+      lower === "transfer-encoding" ||
+      lower === "content-length"
+    ) {
+      continue;
+    }
+    const cleanValue = rawValue.replace(CRLF_RE, "");
+    if (lower === "set-cookie") {
+      setCookies.push(cleanValue);
+      continue;
+    }
+    lines.push(`${cleanName}: ${cleanValue}`);
+  }
+  for (const cookie of setCookies) {
+    lines.push(`Set-Cookie: ${cookie}`);
+  }
+  if (!isBodylessStatus(status)) {
+    lines.push(`Content-Length: ${bodyBuf.byteLength}`);
+  }
+  lines.push("Connection: close");
+
+  socket.once("finish", () => {
+    socket.destroy();
+  });
+  socket.write(`${lines.join("\r\n")}\r\n\r\n`);
+  if (bodyBuf.byteLength > 0) {
+    socket.end(bodyBuf);
+  } else {
+    socket.end();
+  }
+}
+
+function formatExtraUpgradeHeaders(headers: readonly HeaderPair[]): string[] {
+  const lines: string[] = [];
+  for (const [rawName, rawValue] of headers) {
+    const cleanName = rawName.replace(CRLF_RE, "").trim();
+    if (!cleanName) continue;
+    const lower = cleanName.toLowerCase();
+    if (SKIPPED_UPGRADE_HEADERS.has(lower)) continue;
+    const cleanValue = rawValue.replace(CRLF_RE, "");
+    lines.push(`${cleanName}: ${cleanValue}`);
+  }
+  return lines;
+}
+
+/**
+ * Fluid Compute WebSocket gateway (`maxDuration: 800`):
+ * - validates upgrade routes and defers `wss.handleUpgrade` until Daemon approves (`ws.opened`)
+ * - buffers early frames & `closedAtOnce(4004)` closes across `wss.handleUpgrade`
+ * - answers exact `{"type":"ping"}` locally with `{"type":"pong"}` (0 Redis commands)
+ * - enforces per-route frame-size limits (`1009`) before publishing to Redis
+ * - rotates sockets proactively with jittered `1012` closes (680–740 s) and staggered `1012` on failover.
+ */
+export class EmberWsGateway {
+  readonly gatewayId: string;
+  readonly #relay: EmberRelay;
+  readonly #openTimeoutMs: number;
+  readonly #cutoffMinMs: number;
+  readonly #cutoffMaxMs: number;
+  readonly #failoverStaggerMinMs: number;
+  readonly #failoverStaggerMaxMs: number;
+  readonly #failoverStaggerLargeMaxMs: number;
+  readonly #defaultProto: "http" | "https";
+  readonly #trustSocketRemoteAddress: boolean;
+  readonly #random: () => number;
+
+  readonly #wss: WebSocketServer;
+  readonly #extraUpgradeHeaders = new WeakMap<IncomingMessage, readonly string[]>();
+  readonly #abort = new AbortController();
+  readonly #sockets = new Map<string, ManagedSocket>();
+  #startPromise: Promise<void> | null = null;
+  #closed = false;
+  #highestLeaseGen = 0;
+
+  constructor(options: EmberWsGatewayOptions) {
+    this.#relay = options.relay;
+    this.gatewayId = options.gatewayId ?? `gw-ws-${randomUUID()}`;
+    this.#openTimeoutMs = options.openTimeoutMs ?? DEFAULT_OPEN_TIMEOUT_MS;
+    this.#cutoffMinMs = options.cutoffMinMs ?? DEFAULT_WS_CUTOFF_MIN_MS;
+    this.#cutoffMaxMs = Math.max(this.#cutoffMinMs, options.cutoffMaxMs ?? DEFAULT_WS_CUTOFF_MAX_MS);
+    this.#failoverStaggerMinMs = options.failoverStaggerMinMs ?? DEFAULT_FAILOVER_STAGGER_MIN_MS;
+    this.#failoverStaggerMaxMs = Math.max(
+      this.#failoverStaggerMinMs,
+      options.failoverStaggerMaxMs ?? DEFAULT_FAILOVER_STAGGER_MAX_MS,
+    );
+    this.#failoverStaggerLargeMaxMs = Math.max(
+      this.#failoverStaggerMaxMs,
+      options.failoverStaggerLargeMaxMs ?? DEFAULT_FAILOVER_STAGGER_LARGE_MAX_MS,
+    );
+    this.#defaultProto = options.defaultProto ?? "https";
+    this.#trustSocketRemoteAddress = options.trustSocketRemoteAddress ?? false;
+    this.#random = options.random ?? Math.random;
+
+    this.#wss = new WebSocketServer({
+      noServer: true,
+      maxPayload: WS_SERVER_MAX_PAYLOAD_BYTES,
+    });
+    this.#wss.on("headers", (headers: string[], req: IncomingMessage) => {
+      const extra = this.#extraUpgradeHeaders.get(req);
+      if (extra) {
+        this.#extraUpgradeHeaders.delete(req);
+        headers.push(...extra);
+      }
+    });
+  }
+
+  get activeSockets(): number {
+    return this.#sockets.size;
+  }
+
+  get highestLeaseGen(): number {
+    return this.#highestLeaseGen;
+  }
+
+  attachToServer(server: http.Server): void {
+    server.on("upgrade", (req, socket, head) => {
+      void this.handleUpgrade(req, socket, head);
+    });
+  }
+
+  start(): Promise<void> {
+    if (this.#closed) {
+      return Promise.reject(new Error("EmberWsGateway has been closed."));
+    }
+    if (this.#startPromise !== null) {
+      return this.#startPromise;
+    }
+
+    this.#startPromise = new Promise<void>((resolve) => {
+      let remaining = 2;
+      const markReady = () => {
+        remaining -= 1;
+        if (remaining <= 0) resolve();
+      };
+
+      void this.#relay
+        .consumeOut(this.gatewayId, this.#abort.signal, (msg) => this.#onRelayOut(msg), {
+          onReady: markReady,
+        })
+        .catch(() => {});
+
+      void this.#relay
+        .subscribeControl(this.#abort.signal, (msg) => this.#onControl(msg), {
+          onReady: markReady,
+        })
+        .catch(() => {});
+    });
+
+    return this.#startPromise;
+  }
+
+  async close(): Promise<void> {
+    if (this.#closed) return;
+    this.#closed = true;
+    this.#abort.abort();
+
+    for (const entry of [...this.#sockets.values()]) {
+      this.#clearTimers(entry);
+      entry.rawSocket.off("close", entry.onRawSocketClosed);
+      if (entry.resolveOpen) {
+        const resolve = entry.resolveOpen;
+        entry.resolveOpen = null;
+        resolve({
+          ok: false,
+          status: 503,
+          headers: [["Retry-After", "2"]],
+          bodyB64: Buffer.from("Service Unavailable").toString("base64"),
+        });
+      }
+      entry.state = "closed";
+      if (entry.ws) {
+        safeCloseWs(entry.ws, 1012, "Service Restart", true);
+      } else if (!entry.rawSocket.destroyed) {
+        entry.rawSocket.destroy();
+      }
+    }
+    this.#sockets.clear();
+    await new Promise<void>((resolve) => this.#wss.close(() => resolve()));
+  }
+
+  async handleUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer): Promise<void> {
+    if (this.#closed) {
+      writeRawHttpResponse(
+        socket,
+        503,
+        "Service Unavailable",
+        [
+          ["Content-Type", "text/plain; charset=utf-8"],
+          ["Retry-After", "2"],
+        ],
+        Buffer.from("Service Unavailable"),
+      );
+      return;
+    }
+
+    const parsedUrl = reconstructRequestUrl(req, { defaultProto: this.#defaultProto });
+    if (parsedUrl === null) {
+      writeRawHttpResponse(socket, 400, "Bad Request", [], Buffer.from("Bad Request"));
+      return;
+    }
+
+    const route = classifyWsPath(parsedUrl.pathname);
+    if (route === null) {
+      writeRawHttpResponse(socket, 404, "Not Found", [], Buffer.from("Not Found"));
+      return;
+    }
+
+    const upgradeHeader = req.headers.upgrade;
+    const wsKey = req.headers["sec-websocket-key"];
+    if (
+      typeof upgradeHeader !== "string" ||
+      upgradeHeader.toLowerCase() !== "websocket" ||
+      typeof wsKey !== "string" ||
+      !WS_KEY_RE.test(wsKey)
+    ) {
+      writeRawHttpResponse(socket, 400, "Bad Request", [], Buffer.from("Invalid WebSocket upgrade"));
+      return;
+    }
+
+    await this.start();
+    if (socket.destroyed || this.#closed) {
+      return;
+    }
+
+    const headers = buildForwardHeaders(req, {
+      defaultProto: this.#defaultProto,
+      trustSocketRemoteAddress: this.#trustSocketRemoteAddress,
+      isWebSocket: true,
+    });
+
+    const socketId = randomUUID();
+    let resolveOpen!: (outcome: OpenOutcome) => void;
+    const openPromise = new Promise<OpenOutcome>((resolve) => {
+      resolveOpen = resolve;
+    });
+
+    const entry: ManagedSocket = {
+      socketId,
+      kind: route.kind,
+      maxFrameBytes: route.maxFrameBytes,
+      rawSocket: socket,
+      state: "opening",
+      leaseGen: this.#highestLeaseGen,
+      ws: null,
+      openTimer: null,
+      cutoffTimer: null,
+      failoverTimer: null,
+      closedByDaemon: false,
+      closedByFailover: false,
+      publishChain: Promise.resolve(),
+      bufferedFrames: [],
+      bufferedClose: null,
+      resolveOpen,
+      onRawSocketClosed: () => {
+        if (entry.state === "opening" || entry.state === "upgrading") {
+          this.#abortOpeningSocket(entry, "upgrade_aborted");
+        }
+      },
+    };
+
+    socket.once("close", entry.onRawSocketClosed);
+    this.#sockets.set(socketId, entry);
+
+    entry.openTimer = setTimeout(() => {
+      if (entry.state !== "opening") return;
+      const resolve = entry.resolveOpen;
+      entry.resolveOpen = null;
+      resolve?.({
+        ok: false,
+        status: 503,
+        statusText: "Service Unavailable",
+        headers: [
+          ["Content-Type", "text/plain; charset=utf-8"],
+          ["Retry-After", "2"],
+        ],
+        bodyB64: Buffer.from("Service Unavailable").toString("base64"),
+      });
+      void this.#relay
+        .publishIn({
+          type: "ws.close",
+          socketId,
+          gatewayId: this.gatewayId,
+          code: 1006,
+          reason: "open_timeout",
+          wasClean: false,
+        })
+        .catch(() => {});
+    }, this.#openTimeoutMs);
+    entry.openTimer.unref?.();
+
+    try {
+      await this.#relay.publishIn({
+        type: "ws.open",
+        socketId,
+        gatewayId: this.gatewayId,
+        url: parsedUrl.href,
+        headers,
+        sentAt: Date.now(),
+      });
+    } catch {
+      this.#cleanupSocket(entry);
+      writeRawHttpResponse(
+        socket,
+        503,
+        "Service Unavailable",
+        [["Retry-After", "2"]],
+        Buffer.from("Service Unavailable"),
+      );
+      return;
+    }
+
+    const outcome = await openPromise;
+    if (entry.state === "closed" || socket.destroyed) {
+      this.#cleanupSocket(entry);
+      return;
+    }
+
+    if (!outcome.ok) {
+      this.#cleanupSocket(entry);
+      writeRawHttpResponse(
+        socket,
+        outcome.status,
+        outcome.statusText,
+        outcome.headers,
+        outcome.bodyB64 ? Buffer.from(outcome.bodyB64, "base64") : undefined,
+      );
+      return;
+    }
+
+    entry.state = "upgrading";
+    entry.leaseGen = outcome.leaseGen;
+    const extraLines = formatExtraUpgradeHeaders(outcome.headers);
+    if (extraLines.length > 0) {
+      this.#extraUpgradeHeaders.set(req, extraLines);
+    }
+
+    try {
+      this.#wss.handleUpgrade(req, socket, head, (ws) => {
+        this.#onUpgraded(entry, ws);
+      });
+    } catch {
+      this.#extraUpgradeHeaders.delete(req);
+      this.#abortOpeningSocket(entry, "upgrade_failed");
+      if (!socket.destroyed) {
+        socket.destroy();
+      }
+    }
+  }
+
+  #abortOpeningSocket(entry: ManagedSocket, reason: string): void {
+    const resolve = entry.resolveOpen;
+    entry.resolveOpen = null;
+    this.#cleanupSocket(entry);
+    resolve?.({ ok: false, status: 499, headers: [] });
+    void this.#relay
+      .publishIn({
+        type: "ws.close",
+        socketId: entry.socketId,
+        gatewayId: this.gatewayId,
+        code: 1006,
+        reason,
+        wasClean: false,
+      })
+      .catch(() => {});
+  }
+
+  #onUpgraded(entry: ManagedSocket, ws: WsWebSocket): void {
+    entry.rawSocket.off("close", entry.onRawSocketClosed);
+    if (entry.state === "closed" || this.#closed) {
+      ws.terminate();
+      return;
+    }
+
+    entry.state = "open";
+    entry.ws = ws;
+
+    this.#scheduleCutoffRotation(entry);
+
+    ws.on("message", (data: RawData, isBinary: boolean) => {
+      if (entry.state !== "open") return;
+      const byteLength = rawDataByteLength(data);
+      if (byteLength > entry.maxFrameBytes) {
+        entry.closedByDaemon = true; // Prevent duplicate ws.close from ws.on("close").
+        safeCloseWs(ws, 1009, "Message too big", true);
+        this.#enqueuePublish(entry, () =>
+          this.#relay.publishIn({
+            type: "ws.close",
+            socketId: entry.socketId,
+            gatewayId: this.gatewayId,
+            code: 1009,
+            reason: "Message too big",
+            wasClean: true,
+          }),
+        );
+        this.#cleanupSocket(entry);
+        return;
+      }
+
+      if (!isBinary) {
+        const text = rawDataToBuffer(data).toString("utf8");
+        if (text === LOCAL_PING_PAYLOAD) {
+          if (ws.readyState === WsWebSocket.OPEN) {
+            try {
+              ws.send(LOCAL_PONG_PAYLOAD);
+            } catch {
+              // Ignore write failures; ws close/error will clean up.
+            }
+          }
+          return;
+        }
+        this.#enqueuePublish(entry, () =>
+          this.#relay.publishIn({
+            type: "ws.frame",
+            socketId: entry.socketId,
+            gatewayId: this.gatewayId,
+            encoding: "utf8",
+            data: text,
+          }),
+        );
+        return;
+      }
+
+      const b64 = rawDataToBuffer(data).toString("base64");
+      this.#enqueuePublish(entry, () =>
+        this.#relay.publishIn({
+          type: "ws.frame",
+          socketId: entry.socketId,
+          gatewayId: this.gatewayId,
+          encoding: "base64",
+          data: b64,
+        }),
+      );
+    });
+
+    ws.on("close", (code: number, reasonBuf: Buffer) => {
+      const reason = reasonBuf.toString("utf8");
+      const shouldNotifyDaemon = !entry.closedByDaemon && !entry.closedByFailover;
+      this.#cleanupSocket(entry);
+      if (shouldNotifyDaemon) {
+        this.#enqueuePublish(entry, () =>
+          this.#relay.publishIn({
+            type: "ws.close",
+            socketId: entry.socketId,
+            gatewayId: this.gatewayId,
+            code,
+            reason,
+            wasClean: code !== 1006,
+          }),
+        );
+      }
+    });
+
+    ws.on("error", () => {
+      // `ws` always emits `close` after `error`; ensure cleanup happens defensively.
+      if (entry.state === "open" && ws.readyState === WsWebSocket.CLOSED) {
+        this.#cleanupSocket(entry);
+      }
+    });
+
+    // Replay any Daemon frames or `closedAtOnce` close buffered during `wss.handleUpgrade`.
+    for (const frame of entry.bufferedFrames) {
+      this.#deliverFrameToWs(ws, frame.encoding, frame.data);
+    }
+    entry.bufferedFrames.length = 0;
+
+    if (entry.bufferedClose !== null) {
+      const pendingClose = entry.bufferedClose;
+      entry.bufferedClose = null;
+      entry.closedByDaemon = true;
+      safeCloseWs(ws, pendingClose.code, pendingClose.reason, pendingClose.wasClean);
+      this.#cleanupSocket(entry);
+    }
+  }
+
+  #scheduleCutoffRotation(entry: ManagedSocket): void {
+    const span = this.#cutoffMaxMs - this.#cutoffMinMs;
+    const delayMs = this.#cutoffMinMs + Math.floor(this.#random() * (span + 1));
+    entry.cutoffTimer = setTimeout(() => {
+      if (entry.state !== "open" || entry.ws === null) return;
+      const ws = entry.ws;
+      entry.closedByDaemon = true; // We send explicit gateway_cutoff close below.
+      this.#cleanupSocket(entry);
+      safeCloseWs(ws, 1012, "Service Restart", true);
+      this.#enqueuePublish(entry, () =>
+        this.#relay.publishIn({
+          type: "ws.close",
+          socketId: entry.socketId,
+          gatewayId: this.gatewayId,
+          code: 1001,
+          reason: "gateway_cutoff",
+          wasClean: true,
+        }),
+      );
+    }, delayMs);
+    entry.cutoffTimer.unref?.();
+  }
+
+  #enqueuePublish(entry: ManagedSocket, fn: () => Promise<unknown>): void {
+    entry.publishChain = entry.publishChain
+      .then(async () => {
+        await fn();
+      })
+      .catch(() => {});
+  }
+
+  #deliverFrameToWs(ws: WsWebSocket, encoding: "utf8" | "base64", data: string): void {
+    if (ws.readyState !== WsWebSocket.OPEN) return;
+    try {
+      if (encoding === "utf8") {
+        ws.send(data);
+      } else {
+        ws.send(Buffer.from(data, "base64"), { binary: true });
+      }
+    } catch {
+      // Transport errors are handled by ws's error/close lifecycle.
+    }
+  }
+
+  #clearTimers(entry: ManagedSocket): void {
+    if (entry.openTimer !== null) {
+      clearTimeout(entry.openTimer);
+      entry.openTimer = null;
+    }
+    if (entry.cutoffTimer !== null) {
+      clearTimeout(entry.cutoffTimer);
+      entry.cutoffTimer = null;
+    }
+    if (entry.failoverTimer !== null) {
+      clearTimeout(entry.failoverTimer);
+      entry.failoverTimer = null;
+    }
+  }
+
+  #cleanupSocket(entry: ManagedSocket): void {
+    if (entry.state === "closed") return;
+    entry.state = "closed";
+    this.#clearTimers(entry);
+    entry.rawSocket.off("close", entry.onRawSocketClosed);
+    this.#sockets.delete(entry.socketId);
+  }
+
+  #onControl(msg: ControlEnvelope): void {
+    if (msg.type !== "host.started") return;
+    if (msg.leaseGen <= this.#highestLeaseGen) return;
+    this.#highestLeaseGen = msg.leaseGen;
+
+    const stale = [...this.#sockets.values()].filter(
+      (s) => (s.state === "open" || s.state === "upgrading") && s.leaseGen < msg.leaseGen,
+    );
+    if (stale.length === 0) return;
+
+    const maxDelay =
+      stale.length >= LARGE_STAGGER_SOCKET_THRESHOLD
+        ? this.#failoverStaggerLargeMaxMs
+        : this.#failoverStaggerMaxMs;
+    const minDelay = Math.min(this.#failoverStaggerMinMs, maxDelay);
+
+    for (const entry of stale) {
+      if (entry.failoverTimer !== null) continue;
+      const delayMs = minDelay + Math.floor(this.#random() * (maxDelay - minDelay + 1));
+      entry.failoverTimer = setTimeout(() => {
+        if (entry.state === "closed") return;
+        entry.closedByFailover = true;
+        const ws = entry.ws;
+        this.#cleanupSocket(entry);
+        if (ws) {
+          safeCloseWs(ws, 1012, "Service Restart", true);
+        } else if (!entry.rawSocket.destroyed) {
+          entry.rawSocket.destroy();
+        }
+      }, delayMs);
+      entry.failoverTimer.unref?.();
+    }
+  }
+
+  #onRelayOut(msg: RelayOutEnvelope): void {
+    if (
+      msg.type !== "ws.opened" &&
+      msg.type !== "ws.rejected" &&
+      msg.type !== "ws.frame" &&
+      msg.type !== "ws.close"
+    ) {
+      return;
+    }
+
+    if (msg.leaseGen < this.#highestLeaseGen) {
+      return;
+    }
+    if (msg.leaseGen > this.#highestLeaseGen) {
+      this.#highestLeaseGen = msg.leaseGen;
+    }
+
+    const entry = this.#sockets.get(msg.socketId);
+    if (!entry || entry.state === "closed") {
+      return;
+    }
+
+    switch (msg.type) {
+      case "ws.opened": {
+        if (entry.state !== "opening") return;
+        this.#clearTimers(entry);
+        entry.leaseGen = msg.leaseGen;
+        const resolve = entry.resolveOpen;
+        entry.resolveOpen = null;
+        resolve?.({
+          ok: true,
+          leaseGen: msg.leaseGen,
+          headers: msg.headers ?? [],
+        });
+        return;
+      }
+
+      case "ws.rejected": {
+        if (entry.state !== "opening") return;
+        this.#clearTimers(entry);
+        const resolve = entry.resolveOpen;
+        entry.resolveOpen = null;
+        resolve?.({
+          ok: false,
+          status: msg.status,
+          statusText: msg.statusText,
+          headers: msg.headers,
+          bodyB64: msg.bodyB64,
+        });
+        return;
+      }
+
+      case "ws.frame": {
+        if (msg.leaseGen < entry.leaseGen) return;
+        if (entry.state === "opening" || entry.state === "upgrading") {
+          entry.bufferedFrames.push({ encoding: msg.encoding, data: msg.data });
+          return;
+        }
+        if (entry.ws) {
+          this.#deliverFrameToWs(entry.ws, msg.encoding, msg.data);
+        }
+        return;
+      }
+
+      case "ws.close": {
+        if (msg.leaseGen < entry.leaseGen) return;
+        if (entry.state === "opening" || entry.state === "upgrading") {
+          entry.bufferedClose = { code: msg.code, reason: msg.reason, wasClean: msg.wasClean };
+          return;
+        }
+        entry.closedByDaemon = true;
+        const ws = entry.ws;
+        this.#cleanupSocket(entry);
+        if (ws) {
+          safeCloseWs(ws, msg.code, msg.reason, msg.wasClean);
+        }
+        return;
+      }
+    }
+  }
+}
