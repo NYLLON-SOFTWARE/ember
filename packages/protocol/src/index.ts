@@ -187,6 +187,7 @@ export {
   signOutEndpointOf,
   type NotificationsPause,
   type NotificationsPaused,
+  type PushData,
   type PushSubscriptionKeys,
   type PushSubscriptions,
   type PushSubscriptionSave,

@@ -609,7 +609,7 @@ describe("Pushing an invitation into a huddle", () => {
       for (const [label, browser] of Object.entries(browsers)) {
         const { ttl, body } = pushed.find(({ endpoint }) => endpoint === `${PUSH_SERVICE}${label}`)!;
         expect(ttl).toBe("60");
-        expect(JSON.parse(await browser.open(body))).toEqual({ title: "Ada Lovelace", options: { body: "Invites you to a huddle", icon: "/account/logo", data: { path: `/rooms/${dm}`, badge: 0 } } });
+        expect(JSON.parse(await browser.open(body))).toEqual({ title: "Ada Lovelace", options: { body: "Invites you to a huddle", icon: "/account/logo", data: { path: `/rooms/${dm}`, badge: 0, huddle: true } } });
       }
     });
 

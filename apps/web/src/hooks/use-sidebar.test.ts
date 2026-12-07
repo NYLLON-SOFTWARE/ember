@@ -957,6 +957,20 @@ describe("Reports", () => {
     await settle();
     expect(result.current.reportsHeard).toBe(heard + 3);
   });
+
+  it("counts the lists that come, though they're the same, for the notifications of rooms read to be closed again", async () => {
+    const { result } = await showSidebar();
+    socket().connect();
+    await settle();
+    const heard = result.current.listsHeard;
+    socket().receive({ type: "reports.changed", open: 3 });
+    expect(result.current.listsHeard).toBe(heard);
+    socket().drop();
+    await wait(500);
+    socket().connect();
+    await settle();
+    expect(result.current.listsHeard).toBe(heard + 1);
+  });
 });
 
 describe("Welcome card for administrators, until they dismiss it", () => {

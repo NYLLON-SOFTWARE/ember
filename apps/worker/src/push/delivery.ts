@@ -34,8 +34,10 @@ export async function sendPushes(env: Env, pushes: Array<MessagePush | Invitatio
   const push = await webPush(env);
   if (!push.on) return [];
   const deliveries = pushes.flatMap((pushed) => {
-    const ttl = "ttl" in pushed ? pushed.ttl : TTL_SECONDS;
-    return pushed.deliveries.map((delivery) => ({ message: encodedPush(pushed.payload, delivery.badge), delivery, ttl }));
+    // Only an invitation's push has a time to live of its own.
+    const invitation = "ttl" in pushed;
+    const ttl = invitation ? pushed.ttl : TTL_SECONDS;
+    return pushed.deliveries.map((delivery) => ({ message: encodedPush(pushed.payload, delivery.badge, invitation), delivery, ttl }));
   });
   const gone: number[] = [];
   await eachAtMost(deliveries, PUSHES_AT_ONCE, async ({ message, delivery, ttl }) => {
