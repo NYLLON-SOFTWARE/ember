@@ -1,15 +1,12 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { EmberHttpGateway } from "../src/gateway/http-gateway.ts";
-import { RedisRelay } from "../src/relay/redis-relay.ts";
+import { RedisRelay, resolveRedisUrl } from "../src/relay/redis-relay.ts";
 
 let gateway: EmberHttpGateway | null = null;
 
 function getGateway(): EmberHttpGateway {
   if (gateway !== null) return gateway;
-  const redisUrl = process.env["REDIS_URL"]?.trim();
-  if (!redisUrl) {
-    throw new Error("Missing required environment variable: REDIS_URL");
-  }
+  const redisUrl = resolveRedisUrl(process.env);
   const relay = new RedisRelay(redisUrl);
   const blobToken = process.env["BLOB_READ_WRITE_TOKEN"]?.trim();
   const extraBlobOrigin = process.env["VERCEL_BLOB_API_URL"]?.trim();

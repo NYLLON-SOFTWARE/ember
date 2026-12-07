@@ -4,7 +4,7 @@ import {
   DEFAULT_WS_CUTOFF_MIN_MS,
   EmberWsGateway,
 } from "../src/gateway/ws-gateway.ts";
-import { RedisRelay } from "../src/relay/redis-relay.ts";
+import { RedisRelay, resolveRedisUrl } from "../src/relay/redis-relay.ts";
 
 let gateway: EmberWsGateway | null = null;
 
@@ -17,10 +17,7 @@ function parseEnvSeconds(name: string, fallbackMs: number): number {
 
 function getGateway(): EmberWsGateway {
   if (gateway !== null) return gateway;
-  const redisUrl = process.env["REDIS_URL"]?.trim();
-  if (!redisUrl) {
-    throw new Error("Missing required environment variable: REDIS_URL");
-  }
+  const redisUrl = resolveRedisUrl(process.env);
   const relay = new RedisRelay(redisUrl);
   gateway = new EmberWsGateway({
     relay,

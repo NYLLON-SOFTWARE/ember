@@ -18,6 +18,18 @@ const PUBLISH_DEDUP_TTL_SEC = 300;
 const CLOSE_QUIT_TIMEOUT_MS = 2_000;
 
 /**
+ * Resolves the Redis TCP/TLS connection URL from `REDIS_URL`, falling back to
+ * Upstash Marketplace's `KV_URL` alias when `REDIS_URL` is unset or empty.
+ */
+export function resolveRedisUrl(env: NodeJS.ProcessEnv = process.env): string {
+  const url = env["REDIS_URL"]?.trim() || env["KV_URL"]?.trim();
+  if (!url) {
+    throw new Error("Missing required environment variable: REDIS_URL (or KV_URL)");
+  }
+  return url;
+}
+
+/**
  * Compares two Redis Stream IDs (`"<ms>-<seq>"`) numerically.
  * Returns `< 0` if `a < b`, `0` if equal, `> 0` if `a > b`.
  */

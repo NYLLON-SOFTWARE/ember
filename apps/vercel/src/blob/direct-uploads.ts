@@ -1,6 +1,6 @@
 import { MAX_PREVIEW_SIZE } from "@ember/protocol";
 import type { DirectUploadPlan, DirectUploadPlanner } from "@ember/node-host";
-import type { VercelBlobFileStore } from "./file-store.ts";
+import { isReservedSystemKey, type VercelBlobFileStore } from "./file-store.ts";
 
 export const DEFAULT_PRESIGN_TTL_MS = 5 * 60 * 1_000;
 
@@ -48,6 +48,10 @@ export class VercelBlobDirectUploadPlanner implements DirectUploadPlanner {
     contentType: string;
     byteSize: number;
   }): Promise<DirectUploadPlan | null> {
+    if (isReservedSystemKey(input.objectKey) || isReservedSystemKey(input.previewKey)) {
+      throw new Error("Access to reserved system blob key is forbidden.");
+    }
+
     // Fall back to the tiny server-proxied path for 0-byte files so empty uploads work uniformly.
     if (input.byteSize <= 0) {
       return null;
@@ -96,6 +100,10 @@ export class VercelBlobDirectUploadPlanner implements DirectUploadPlanner {
     filename: string;
     byteSize: number;
   }): Promise<void> {
+    if (isReservedSystemKey(input.objectKey)) {
+      throw new Error("Access to reserved system blob key is forbidden.");
+    }
+
     const headInfo = await this.#fileStore.backend.head(input.objectKey);
     if (!headInfo) {
       throw new Error(`Direct upload object "${input.objectKey}" is missing from blob storage.`);

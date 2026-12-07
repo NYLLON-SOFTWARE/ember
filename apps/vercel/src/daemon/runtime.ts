@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import http from "node:http";
 import path from "node:path";
@@ -13,21 +13,29 @@ import {
 } from "@ember/node-host";
 import { VercelBlobDirectUploadPlanner } from "../blob/direct-uploads.ts";
 import {
+  SYSTEM_BLOB_PREFIX,
   VercelBlobFileStore,
   createSdkBlobBackend,
+  isBlobAlreadyExistsError,
   type VercelBlobBackend,
 } from "../blob/file-store.ts";
 import { INTERNAL_CLIENT_IP_HEADER } from "../gateway/client-ip.ts";
-import { RedisRelay, type EmberRelay } from "../relay/redis-relay.ts";
+import { RedisRelay, resolveRedisUrl, type EmberRelay } from "../relay/redis-relay.ts";
 import { TursoDbDriver } from "../turso/db-driver.ts";
 import { TursoDoStateStore } from "../turso/do-state-store.ts";
 import {
   DEFAULT_LEASE_RENEW_MS,
   DEFAULT_LEASE_TTL_MS,
   LeaseManager,
+  StaleLeaseError,
 } from "../turso/lease.ts";
 import { applyVercelMigrations } from "../turso/migrations.ts";
 import { EmberVercelDaemon, createVercelHostInfo } from "./host.ts";
+
+/** Private Vercel Blob pathname for an auto-bootstrapped `SESSION_SECRET` (kept outside Turso). */
+export const SESSION_SECRET_BLOB_KEY = `${SYSTEM_BLOB_PREFIX}session-secret`;
+const MIN_SESSION_SECRET_LENGTH = 32;
+const MAX_SESSION_SECRET_BLOB_BYTES = 4_096;
 
 /** Ember Worker environment variables forwarded untouched from Daemon process.env. */
 const PASSTHROUGH_ENV_VARS = [
@@ -106,6 +114,116 @@ function parsePortEnv(env: NodeJS.ProcessEnv, name: string, fallback: number): n
   return Number.isInteger(parsed) && parsed >= 0 && parsed <= 65_535 ? parsed : fallback;
 }
 
+async function readBoundedStreamText(
+  stream: ReadableStream<Uint8Array>,
+  maxBytes: number,
+): Promise<string> {
+  const reader = stream.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const bytes = value instanceof Uint8Array ? value : new Uint8Array(value);
+      total += bytes.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel("payload_too_large").catch(() => {});
+        throw new Error(`Persisted SESSION_SECRET exceeds maximum size of ${maxBytes} bytes.`);
+      }
+      chunks.push(bytes);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new TextDecoder().decode(merged);
+}
+
+export interface ResolveSessionSecretOptions {
+  readonly env: NodeJS.ProcessEnv;
+  readonly backend: VercelBlobBackend;
+  readonly client: Client;
+  readonly leaseManager: LeaseManager;
+  /** Optional CSPRNG override for deterministic tests. */
+  readonly generateSecret?: () => string;
+}
+
+/**
+ * Resolves `SESSION_SECRET` from `env` when explicitly configured, or loads/bootstraps a
+ * 32-byte random secret in Private Vercel Blob at `__system/session-secret` under the
+ * single-writer lease so one-click Deploy Button installs stay zero-config while keeping
+ * the sealing secret separated from Turso SQLite data.
+ */
+export async function resolveOrBootstrapSessionSecret(
+  options: ResolveSessionSecretOptions,
+): Promise<string> {
+  const explicit = options.env["SESSION_SECRET"]?.trim();
+  if (explicit) {
+    return explicit;
+  }
+
+  const readPersisted = async (): Promise<string | null> => {
+    const headInfo = await options.backend.head(SESSION_SECRET_BLOB_KEY, {
+      abortSignal: options.leaseManager.signal,
+    });
+    if (headInfo === null) {
+      return null;
+    }
+    const stream = await options.backend.openStream(
+      headInfo.url,
+      undefined,
+      options.leaseManager.signal,
+    );
+    const raw = (await readBoundedStreamText(stream, MAX_SESSION_SECRET_BLOB_BYTES)).trim();
+    if (raw.length < MIN_SESSION_SECRET_LENGTH) {
+      throw new Error(
+        `Persisted SESSION_SECRET at "${SESSION_SECRET_BLOB_KEY}" is invalid or truncated; set SESSION_SECRET explicitly.`,
+      );
+    }
+    return raw;
+  };
+
+  const existing = await readPersisted();
+  if (existing !== null) {
+    return existing;
+  }
+
+  await options.leaseManager.assertLeaseHeld(options.client);
+  const generated = (options.generateSecret?.() ?? randomBytes(32).toString("hex")).trim();
+  if (generated.length < MIN_SESSION_SECRET_LENGTH) {
+    throw new Error("Generated SESSION_SECRET is shorter than the minimum required length.");
+  }
+
+  try {
+    await options.backend.put(SESSION_SECRET_BLOB_KEY, new TextEncoder().encode(generated), {
+      contentType: "text/plain; charset=utf-8",
+      allowOverwrite: false,
+      abortSignal: options.leaseManager.signal,
+    });
+    return generated;
+  } catch (error) {
+    if (options.leaseManager.signal.aborted) {
+      throw new StaleLeaseError("Lease lost while persisting SESSION_SECRET");
+    }
+    if (isBlobAlreadyExistsError(error)) {
+      const raced = await readPersisted();
+      if (raced !== null) {
+        return raced;
+      }
+      throw new Error(
+        `SESSION_SECRET at "${SESSION_SECRET_BLOB_KEY}" already exists but could not be read back.`,
+      );
+    }
+    throw error;
+  }
+}
+
 export interface StartDaemonProcessOptions {
   readonly workerModule: WorkerModule;
   readonly migrations?: readonly D1Migration[];
@@ -137,8 +255,9 @@ export interface RunningDaemonProcess {
  * 3. Runs idempotent Ember main + FTS5 search migrations under the lease fence
  * 4. Preloads durable DO KV/alarm state from Turso
  * 5. Configures Private Vercel Blob `FileStore` + `DirectUploadPlanner`
- * 6. Instantiates `@ember/node-host` with `VERCEL_HOST_INFO` and bundled `web-dist`
- * 7. Starts `EmberVercelDaemon` relay consumer and announces `host.started`.
+ * 6. Resolves `SESSION_SECRET` (from env or Private Vercel Blob bootstrap)
+ * 7. Instantiates `@ember/node-host` with `VERCEL_HOST_INFO` and bundled `web-dist`
+ * 8. Starts `EmberVercelDaemon` relay consumer and announces `host.started`.
  */
 export async function startDaemonProcess(
   options: StartDaemonProcessOptions,
@@ -148,8 +267,7 @@ export async function startDaemonProcess(
   const tursoToken = env["TURSO_AUTH_TOKEN"]?.trim();
   const searchTursoUrl = env["TURSO_SEARCH_DATABASE_URL"]?.trim();
   const searchTursoToken = env["TURSO_SEARCH_AUTH_TOKEN"]?.trim() ?? tursoToken;
-  const redisUrl = requireEnvVar(env, "REDIS_URL");
-  const sessionSecret = requireEnvVar(env, "SESSION_SECRET");
+  const redisUrl = resolveRedisUrl(env);
 
   const port = options.healthPort ?? parsePortEnv(env, "PORT", 8080);
   const deploymentId = env["VERCEL_DEPLOYMENT_ID"]?.trim() || "local";
@@ -295,6 +413,12 @@ export async function startDaemonProcess(
           ...(readOidcTokenFile ? { getOidcToken: readOidcTokenFile } : {}),
           ...(blobApiUrl ? { apiUrl: blobApiUrl } : {}),
         });
+    const sessionSecret = await resolveOrBootstrapSessionSecret({
+      env,
+      backend,
+      client: mainClient,
+      leaseManager,
+    });
     const files = new VercelBlobFileStore({
       backend,
       client: mainClient,

@@ -16,6 +16,7 @@ import { VercelBlobDirectUploadPlanner } from "./direct-uploads.ts";
 import {
   VercelBlobFileStore,
   createSdkBlobBackend,
+  isReservedSystemKey,
   type BlobHeadInfo,
   type VercelBlobBackend,
 } from "./file-store.ts";
@@ -953,5 +954,61 @@ describe("VercelBlobFileStore & VercelBlobDirectUploadPlanner", () => {
       if (prevOidc === undefined) delete process.env.VERCEL_OIDC_TOKEN;
       else process.env.VERCEL_OIDC_TOKEN = prevOidc;
     }
+  });
+
+  it("isolates reserved __system/* keys from user-facing FileStore and DirectUploadPlanner operations", async () => {
+    expect(isReservedSystemKey("__system/session-secret")).toBe(true);
+    expect(isReservedSystemKey("/__system/session-secret")).toBe(true);
+    expect(isReservedSystemKey("../__system/session-secret")).toBe(true);
+    expect(isReservedSystemKey("files/../__system/session-secret")).toBe(true);
+    expect(isReservedSystemKey("files/../../__system/session-secret")).toBe(true);
+    expect(isReservedSystemKey("\\__system\\session-secret")).toBe(true);
+    expect(isReservedSystemKey("__mpu_aborted__/upload-1")).toBe(true);
+    expect(isReservedSystemKey("files/normal.txt")).toBe(false);
+
+    const { fileStore, planner, mock } = await openTestStore();
+    await mock.backend.put(
+      "__system/session-secret",
+      new TextEncoder().encode("s".repeat(64)),
+      { contentType: "text/plain", allowOverwrite: false },
+    );
+
+    expect(await fileStore.head("__system/session-secret")).toBeNull();
+    expect(await fileStore.head("/__system/session-secret")).toBeNull();
+    expect(await fileStore.get("__system/session-secret")).toBeNull();
+    expect(await fileStore.get("files/../__system/session-secret")).toBeNull();
+    expect((await fileStore.list({ prefix: "__system/" })).objects).toEqual([]);
+
+    await expect(fileStore.put("__system/session-secret", "overwrite")).rejects.toThrow(
+      /reserved system blob key/i,
+    );
+    await expect(fileStore.delete("__system/session-secret")).rejects.toThrow(
+      /reserved system blob key/i,
+    );
+    await expect(fileStore.createMultipartUpload("/__system/session-secret")).rejects.toThrow(
+      /reserved system blob key/i,
+    );
+    await expect(
+      planner.plan({
+        key: "k1",
+        objectKey: "__system/session-secret",
+        previewKey: "previews/k1",
+        filename: "secret.txt",
+        contentType: "text/plain",
+        byteSize: 64,
+      }),
+    ).rejects.toThrow(/reserved system blob key/i);
+    await expect(
+      planner.finalize({
+        key: "k1",
+        objectKey: "/__system/session-secret",
+        contentType: "text/plain",
+        filename: "secret.txt",
+        byteSize: 64,
+      }),
+    ).rejects.toThrow(/reserved system blob key/i);
+
+    // Underlying secret remains intact in Private Blob.
+    expect(await mock.backend.head("__system/session-secret")).not.toBeNull();
   });
 });

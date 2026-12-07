@@ -48,8 +48,11 @@ export {
 } from "./blob/stream-descriptor.ts";
 
 export {
+  SYSTEM_BLOB_PREFIX,
   VercelBlobFileStore,
   createSdkBlobBackend,
+  isBlobAlreadyExistsError,
+  isReservedSystemKey,
   type BlobHeadInfo,
   type BlobPutResult,
   type FinalizeDirectUploadInput,
@@ -93,6 +96,7 @@ export {
   compareStreamId,
   parsePubSubFrame,
   parseStreamEntry,
+  resolveRedisUrl,
   type ConsumeOptions,
   type EmberRelay,
 } from "./relay/redis-relay.ts";
@@ -138,8 +142,11 @@ export {
 } from "./daemon/host.ts";
 
 export {
+  SESSION_SECRET_BLOB_KEY,
   collectPassthroughEnvVars,
+  resolveOrBootstrapSessionSecret,
   startDaemonProcess,
+  type ResolveSessionSecretOptions,
   type RunningDaemonProcess,
   type StartDaemonProcessOptions,
 } from "./daemon/runtime.ts";

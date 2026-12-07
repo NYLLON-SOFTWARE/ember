@@ -1,3 +1,4 @@
+import path from "node:path";
 import type { Client, InStatement } from "@libsql/client";
 import {
   BlobNotFoundError,
@@ -36,6 +37,27 @@ const DEFAULT_BLOB_STORE_WILDCARD = "https://*.blob.vercel-storage.com";
 const BINARY_CONTENT_TYPE = "application/octet-stream";
 const DELETE_CHUNK_SIZE = 50;
 const ABORTED_MPU_PREFIX = "__mpu_aborted__/";
+export const SYSTEM_BLOB_PREFIX = "__system/";
+
+/**
+ * Returns true if `key` targets an internal reserved Blob namespace (`__system/*`
+ * or `__mpu_aborted__/*`), after normalizing leading slashes, backslashes, and `..` segments.
+ */
+export function isReservedSystemKey(key: string): boolean {
+  const normalized = path.posix.normalize(`/${key.replace(/\\/g, "/")}`).replace(/^\/+/, "");
+  return (
+    normalized === "__system" ||
+    normalized.startsWith(SYSTEM_BLOB_PREFIX) ||
+    normalized === "__mpu_aborted__" ||
+    normalized.startsWith(ABORTED_MPU_PREFIX)
+  );
+}
+
+function assertNotReservedSystemKey(key: string): void {
+  if (isReservedSystemKey(key)) {
+    throw new Error("Access to reserved system blob key is forbidden.");
+  }
+}
 
 function isPresignableKey(key: string): boolean {
   return key.startsWith("files/") || key.startsWith("previews/");
@@ -143,7 +165,7 @@ function resolveBlobConnectOrigins(apiUrl?: string): string[] {
   return [...origins];
 }
 
-function isBlobAlreadyExistsError(error: unknown): boolean {
+export function isBlobAlreadyExistsError(error: unknown): boolean {
   if (error instanceof BlobPreconditionFailedError) return true;
   const msg = error instanceof Error ? error.message : String(error);
   return /already exists|precondition failed|412/i.test(msg);
@@ -510,6 +532,7 @@ export class VercelBlobFileStore implements FileStore {
   }
 
   async head(key: string): Promise<StoredObject | null> {
+    if (isReservedSystemKey(key)) return null;
     const resolved = await this.#resolveObject(key);
     if (!resolved) return null;
     return toStoredObject(
@@ -522,6 +545,7 @@ export class VercelBlobFileStore implements FileStore {
   }
 
   async get(key: string, options?: FileGetOptions): Promise<StoredObjectBody | null> {
+    if (isReservedSystemKey(key)) return null;
     const resolved = await this.#resolveObject(key);
     if (!resolved) return null;
 
@@ -566,6 +590,7 @@ export class VercelBlobFileStore implements FileStore {
     value: ReadableStream | ArrayBuffer | ArrayBufferView | string | Blob | null,
     options?: FilePutOptions,
   ): Promise<StoredObject | null> {
+    assertNotReservedSystemKey(key);
     const conditionalCreate = isIfNoneMatchStar(options?.onlyIf);
     // Buffer caller stream BEFORE verifying lease ownership so slow stream reads cannot
     // outlive the lease check right before mutating Private Vercel Blob.
@@ -618,6 +643,9 @@ export class VercelBlobFileStore implements FileStore {
     if (listKeys.length === 0) return;
 
     const uniqueKeys = [...new Set(listKeys)];
+    for (const k of uniqueKeys) {
+      assertNotReservedSystemKey(k);
+    }
     const deleteTargets = new Set<string>();
     const nonPresignableKeys: string[] = [];
     const tombstoneKeys: string[] = [];
@@ -718,6 +746,7 @@ export class VercelBlobFileStore implements FileStore {
     key: string,
     options?: FilePutOptions,
   ): Promise<FileMultipartUpload> {
+    assertNotReservedSystemKey(key);
     await this.#leaseManager.assertLeaseHeld(this.#client);
 
     const contentType = options?.httpMetadata?.contentType ?? BINARY_CONTENT_TYPE;
@@ -752,6 +781,7 @@ export class VercelBlobFileStore implements FileStore {
   }
 
   resumeMultipartUpload(key: string, uploadId: string): FileMultipartUpload {
+    assertNotReservedSystemKey(key);
     const { o, k, u, c, f } = decodeMultipartId(uploadId);
     if (o !== key) {
       throw new Error("Multipart upload identifier does not match object key.");
@@ -776,7 +806,10 @@ export class VercelBlobFileStore implements FileStore {
           });
 
     return {
-      objects: rs.rows.map((row) => ({ key: String(row[0] ?? "") })),
+      objects: rs.rows
+        .map((row) => String(row[0] ?? ""))
+        .filter((key) => !isReservedSystemKey(key))
+        .map((key) => ({ key })),
     };
   }
 
@@ -785,6 +818,8 @@ export class VercelBlobFileStore implements FileStore {
    * tombstones `previewKey` if no validated preview was persisted prior to finalization.
    */
   async finalizeDirectUpload(input: FinalizeDirectUploadInput): Promise<void> {
+    assertNotReservedSystemKey(input.objectKey);
+    assertNotReservedSystemKey(input.previewKey);
     const uploadedAtMs = input.uploadedAt.getTime();
     const now = this.#now();
 
