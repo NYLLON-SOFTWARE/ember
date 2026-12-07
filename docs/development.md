@@ -79,7 +79,7 @@ break what's already out:
   `huddle-sounds`, and the Worker's `X-Ember-Huddle` header to rooms.
 - What outlives a deploy in an object or a browser: a hang's sockets' tag and attachment, which
   hibernation keeps, the room's storage keys (`huddleMessage`, `huddleUnclosed`, `huddleRoom`), and
-  the browser's `ember:huddle-*` keys.
+  the browser's `ember:huddle-*` keys and the `ember-huddle-ring` lock its tabs take turns ringing by.
 - The Workspace's methods that rooms and the Worker call, such as `reportHuddle` and `pastHuddles`.
 
 The addresses of links shared before, `/huddles`, `/rooms/<id>/huddle` and `#huddles-settings`, still

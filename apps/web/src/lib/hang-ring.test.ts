@@ -174,10 +174,11 @@ describe("The tabs of a browser", () => {
   });
 
   it("ring one at a time, by a lock they share, the next once the one ringing has stopped", async () => {
-    const { ringForHang, RING_LOCK } = await inNewPage();
+    const { ringForHang } = await inNewPage();
     const [stopFirst, stopSecond] = [ringForHang(), ringForHang()];
     await settled();
-    expect(locks.asked).toEqual([RING_LOCK, RING_LOCK]);
+    // The name tabs opened before hangs were renamed take, too.
+    expect(locks.asked).toEqual(["ember-huddle-ring", "ember-huddle-ring"]);
     expect(played).toHaveLength(1);
 
     stopFirst();

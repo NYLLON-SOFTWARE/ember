@@ -2,8 +2,11 @@ import { sound } from "./hang-sounds";
 // A file of its own, as the hang's other sounds are (hang-sounds.ts).
 import invitedUrl from "./hang-sounds/invited.mp3?no-inline";
 
-/** The lock a tab holds for as long as it rings, which the tabs of a browser share. */
-export const RING_LOCK = "ember-hang-ring";
+/**
+ * The lock a tab holds for as long as it rings, which the tabs of a browser share. Its name keeps
+ * "huddle", so that a tab opened before hangs were renamed rings in turn with one opened after.
+ */
+export const RING_LOCK = "ember-huddle-ring";
 
 /**
  * How long a tab is given to start the ring before it gives its turn up: Chrome starts no sound in a
