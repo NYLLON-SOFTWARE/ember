@@ -51,6 +51,7 @@ interface ActiveHttpRequest {
   readonly abort: AbortController;
   bodyController: ReadableStreamDefaultController<Uint8Array> | null;
   bodyClosed: boolean;
+  expectedReqSeq: number;
   headersSent: boolean;
   streamEnded: boolean;
   abortSent: boolean;
@@ -145,12 +146,12 @@ export class EmberVercelDaemon {
       return lease;
     }
 
-    await new Promise<void>((resolve) => {
+    await new Promise<void>((resolve, reject) => {
       void this.#relay
         .consumeIn(this.#consumeAbort.signal, (msg) => this.#onRelayIn(msg), {
           onReady: resolve,
         })
-        .catch(() => {});
+        .then(resolve, reject);
     });
 
     if (this.#stopping) {
@@ -336,6 +337,7 @@ export class EmberVercelDaemon {
       abort,
       bodyController: null,
       bodyClosed: true,
+      expectedReqSeq: 0,
       headersSent: false,
       streamEnded: false,
       abortSent: false,
@@ -377,6 +379,7 @@ export class EmberVercelDaemon {
       abort,
       bodyController: controllerRef,
       bodyClosed: false,
+      expectedReqSeq: 0,
       headersSent: false,
       streamEnded: false,
       abortSent: false,
@@ -398,6 +401,22 @@ export class EmberVercelDaemon {
   #handleChunkedHttpReqChunk(msg: Extract<RelayInEnvelope, { type: "http.req.chunk" }>): void {
     const active = this.#activeRequests.get(msg.reqId);
     if (!active || active.bodyClosed || !active.bodyController) return;
+    if (msg.seq !== active.expectedReqSeq) {
+      active.bodyClosed = true;
+      active.abort.abort();
+      try {
+        active.bodyController.error(new Error("Request chunk sequence gap"));
+      } catch {
+        // Stream already closed.
+      }
+      const leaseGen =
+        active.leaseGen > 0 ? active.leaseGen : (this.#leaseManager.currentLease?.generation ?? 0);
+      if (leaseGen > 0) {
+        void this.#publishStreamAbort(active, leaseGen, "request_sequence_gap");
+      }
+      return;
+    }
+    active.expectedReqSeq = msg.seq + 1;
     try {
       const buf = Buffer.from(msg.dataB64, "base64");
       active.bodyController.enqueue(new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength));
@@ -410,6 +429,20 @@ export class EmberVercelDaemon {
     const active = this.#activeRequests.get(msg.reqId);
     if (!active || active.bodyClosed || !active.bodyController) return;
     active.bodyClosed = true;
+    if (msg.seq !== active.expectedReqSeq) {
+      active.abort.abort();
+      try {
+        active.bodyController.error(new Error("Request end sequence gap"));
+      } catch {
+        // Stream already closed.
+      }
+      const leaseGen =
+        active.leaseGen > 0 ? active.leaseGen : (this.#leaseManager.currentLease?.generation ?? 0);
+      if (leaseGen > 0) {
+        void this.#publishStreamAbort(active, leaseGen, "request_sequence_gap");
+      }
+      return;
+    }
     try {
       active.bodyController.close();
     } catch {
@@ -567,6 +600,10 @@ export class EmberVercelDaemon {
 
       // 4. Buffered inline vs chunked response (<= 192 KiB fits in 1 Redis RTT).
       const reader = response.body.getReader();
+      const onAbort = () => {
+        void reader.cancel().catch(() => {});
+      };
+      active.abort.signal.addEventListener("abort", onAbort, { once: true });
       const buffered: Buffer[] = [];
       let bufferedLen = 0;
       let startedChunked = false;
@@ -629,6 +666,7 @@ export class EmberVercelDaemon {
           }
         }
       } finally {
+        active.abort.signal.removeEventListener("abort", onAbort);
         reader.releaseLock();
       }
 

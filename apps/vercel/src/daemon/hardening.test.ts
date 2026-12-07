@@ -1,5 +1,5 @@
 import http from "node:http";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -12,6 +12,7 @@ import {
   type WorkerModule,
 } from "@ember/node-host";
 import { afterEach, describe, expect, it } from "vitest";
+import { createSdkBlobBackend } from "../blob/file-store.ts";
 import { EmberHttpGateway } from "../gateway/http-gateway.ts";
 import { EmberWsGateway, LOCAL_PING_PAYLOAD, LOCAL_PONG_PAYLOAD } from "../gateway/ws-gateway.ts";
 import { InMemoryRelay } from "../relay/redis-relay.ts";
@@ -360,5 +361,162 @@ describe("EmberVercelDaemon & runtime hardening", () => {
     await new Promise((r) => setTimeout(r, 40));
     await daemon.shutdown("done");
     expect(unhandled).toHaveLength(0);
+  });
+
+  it("supports VERCEL_OIDC_TOKEN_FILE with dynamic rotation, rolls back nodeHost on start failure, settles start() on abort, and cancels non-SSE readers on abort", async () => {
+    const tmpDir = mkdtempSync(path.join(os.tmpdir(), "ember-vercel-oidc-file-"));
+    cleanups.push(() => rmSync(tmpDir, { recursive: true, force: true }));
+    const oidcFile = path.join(tmpDir, "oidc.token");
+    writeFileSync(oidcFile, "oidc-token-v1\n", "utf8");
+
+    // 1. Dynamic getOidcToken picks up rotated file contents across requests.
+    const seenAuth: string[] = [];
+    const sdkBackend = createSdkBlobBackend({
+      storeId: "store_test_123",
+      getOidcToken: () => readFileSync(oidcFile, "utf8").trim(),
+      fetchImpl: (async (_url, init) => {
+        const headers = new Headers(init?.headers);
+        seenAuth.push(headers.get("authorization") ?? "");
+        return new Response("ok");
+      }) as typeof fetch,
+    });
+    await (await sdkBackend.openStream("https://store.private.blob.vercel-storage.com/files/a")).cancel();
+    writeFileSync(oidcFile, "oidc-token-v2\n", "utf8");
+    await (await sdkBackend.openStream("https://store.private.blob.vercel-storage.com/files/a")).cancel();
+    expect(seenAuth).toEqual(["Bearer oidc-token-v1", "Bearer oidc-token-v2"]);
+
+    // 2. startDaemonProcess accepts BLOB_STORE_ID + VERCEL_OIDC_TOKEN_FILE (without BLOB_READ_WRITE_TOKEN)
+    //    AND cleanly rolls back nodeHost/daemon if daemon.start() fails (consumeIn rejects).
+    class EmptyDo {
+      fetch(): Response {
+        return new Response("ok");
+      }
+    }
+    const minimalModule: WorkerModule = {
+      default: { fetch: () => new Response("ok") },
+      ChatRoom: EmptyDo as unknown as WorkerModule["ChatRoom"],
+      Workspace: EmptyDo as unknown as WorkerModule["Workspace"],
+      SearchIndex: EmptyDo as unknown as WorkerModule["SearchIndex"],
+      PasswordHasher: EmptyDo as unknown as WorkerModule["PasswordHasher"],
+      Unfurler: EmptyDo as unknown as WorkerModule["Unfurler"],
+      AppConnector: EmptyDo as unknown as WorkerModule["AppConnector"],
+      OutsideAi: EmptyDo as unknown as WorkerModule["OutsideAi"],
+    };
+
+    const failingRelay = new InMemoryRelay();
+    failingRelay.consumeIn = async () => {
+      throw new Error("redis consumeIn rejected");
+    };
+    const dbUrl = pathToFileURL(path.join(tmpDir, "rollback.db")).href;
+    await expect(
+      startDaemonProcess({
+        workerModule: minimalModule,
+        migrations: [],
+        searchMigrations: [],
+        healthPort: 0,
+        webDistDir: tmpDir,
+        attachSignalHandlers: false,
+        createDbClient: (cfg) => createClient(cfg),
+        createRelay: () => failingRelay,
+        env: {
+          TURSO_DATABASE_URL: dbUrl,
+          REDIS_URL: "redis://unused",
+          SESSION_SECRET: "secret",
+          BLOB_STORE_ID: "store_test_123",
+          VERCEL_OIDC_TOKEN_FILE: oidcFile,
+        },
+      }),
+    ).rejects.toThrow(/redis consumeIn rejected/);
+
+    // Verify lease was released cleanly during rollback so a new LeaseManager can acquire immediately.
+    const checkClient = createClient({ url: dbUrl });
+    cleanups.push(() => checkClient.close());
+    const nextLease = new LeaseManager({
+      client: checkClient,
+      holder: "daemon-after-rollback",
+      ttlMs: 30_000,
+      renewIntervalMs: 60_000,
+    });
+    const acquired = await nextLease.start();
+    expect(acquired.holder).toBe("daemon-after-rollback");
+    cleanups.push(() => nextLease.shutdown());
+
+    // 3. EmberVercelDaemon.start() rejects promptly if shutdown() aborts before consumeIn calls onReady.
+    const slowRelay = new InMemoryRelay();
+    slowRelay.consumeIn = async (signal) => {
+      await new Promise<void>((resolve) => {
+        if (signal.aborted) return resolve();
+        signal.addEventListener("abort", () => resolve(), { once: true });
+      });
+    };
+    let readerCancelled = false;
+    const streamingMod: WorkerModule = {
+      ...minimalModule,
+      default: {
+        fetch() {
+          const stream = new ReadableStream<Uint8Array>({
+            cancel() {
+              readerCancelled = true;
+            },
+          });
+          return new Response(stream, {
+            status: 200,
+            headers: { "Content-Type": "application/octet-stream" },
+          });
+        },
+      },
+    };
+    const host1 = await createNodeHost({ workerModule: streamingMod, autoMigrate: false });
+    const daemonAbortingStart = new EmberVercelDaemon({
+      host: host1,
+      relay: slowRelay,
+      leaseManager: nextLease,
+      deploymentId: "dpl-abort-start",
+      drainTimeoutMs: 500,
+    });
+    const startP = daemonAbortingStart.start();
+    await new Promise((r) => setTimeout(r, 10));
+    void daemonAbortingStart.shutdown("cancel_start");
+    await expect(startP).rejects.toThrow(/stopped during startup/i);
+
+    // 4. Non-SSE response stream reader cancels immediately when http.req.abort arrives.
+    const lease2 = new LeaseManager({
+      client: checkClient,
+      holder: "daemon-cancel-reader",
+      ttlMs: 30_000,
+      renewIntervalMs: 60_000,
+    });
+    await lease2.start();
+    cleanups.push(() => lease2.shutdown());
+    const host2 = await createNodeHost({ workerModule: streamingMod, autoMigrate: false });
+    const liveRelay = new InMemoryRelay();
+    cleanups.push(() => liveRelay.close());
+    const daemon2 = new EmberVercelDaemon({
+      host: host2,
+      relay: liveRelay,
+      leaseManager: lease2,
+      deploymentId: "dpl-cancel-reader",
+      drainTimeoutMs: 500,
+    });
+    await daemon2.start();
+    await liveRelay.publishIn({
+      type: "http.req",
+      reqId: "req-cancel-non-sse",
+      gatewayId: "gw-cancel",
+      method: "GET",
+      url: "https://example.test/slow-binary",
+      headers: [],
+      sentAt: Date.now(),
+    });
+    await new Promise((r) => setTimeout(r, 25));
+    await liveRelay.publishIn({
+      type: "http.req.abort",
+      reqId: "req-cancel-non-sse",
+      gatewayId: "gw-cancel",
+      reason: "client_closed",
+    });
+    await new Promise((r) => setTimeout(r, 30));
+    expect(readerCancelled).toBe(true);
+    await daemon2.shutdown("done");
   });
 });

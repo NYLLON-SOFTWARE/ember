@@ -14,6 +14,8 @@ import type { EmberRelay } from "../relay/redis-relay.ts";
 import { buildForwardHeaders, reconstructRequestUrl } from "./client-ip.ts";
 
 const DEFAULT_REQUEST_TIMEOUT_MS = 25_000;
+/** Default per-request cap on queued unread relay response chunks (4 MiB). */
+export const DEFAULT_MAX_HTTP_QUEUED_BYTES = 4 * 1024 * 1024;
 const DEFAULT_ALLOWED_BLOB_ORIGINS: readonly string[] = [
   "https://*.blob.vercel-storage.com",
   "https://vercel.com",
@@ -32,6 +34,8 @@ export interface EmberHttpGatewayOptions {
   readonly requestTimeoutMs?: number;
   /** Maximum HTTP request body size accepted by the gateway (default 4.5 MB). */
   readonly maxBodyBytes?: number;
+  /** Maximum unread response bytes queued per slow HTTP reader before aborting (default 4 MiB). */
+  readonly maxQueuedResponseBytes?: number;
   /** Default URL scheme when `x-forwarded-proto` is absent (default `"https"`). */
   readonly defaultProto?: "http" | "https";
   /** Fall back to socket remoteAddress for client IP when `x-vercel-forwarded-for` is absent (tests only). */
@@ -51,6 +55,8 @@ interface PendingHttpRequest {
   boundLeaseGen: number | null;
   headersSent: boolean;
   relayStreaming: boolean;
+  expectedResSeq: number;
+  queuedWriteBytes: number;
   settled: boolean;
   aborted: boolean;
   publishedToRelay: boolean;
@@ -194,6 +200,7 @@ export class EmberHttpGateway {
   readonly #allowedBlobOrigins: readonly string[];
   readonly #requestTimeoutMs: number;
   readonly #maxBodyBytes: number;
+  readonly #maxQueuedResponseBytes: number;
   readonly #defaultProto: "http" | "https";
   readonly #trustSocketRemoteAddress: boolean;
 
@@ -213,6 +220,10 @@ export class EmberHttpGateway {
     this.#allowedBlobOrigins = options.allowedBlobOrigins ?? DEFAULT_ALLOWED_BLOB_ORIGINS;
     this.#requestTimeoutMs = options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
     this.#maxBodyBytes = options.maxBodyBytes ?? MAX_GATEWAY_BODY_BYTES;
+    this.#maxQueuedResponseBytes = Math.max(
+      1024,
+      options.maxQueuedResponseBytes ?? DEFAULT_MAX_HTTP_QUEUED_BYTES,
+    );
     this.#defaultProto = options.defaultProto ?? "https";
     this.#trustSocketRemoteAddress = options.trustSocketRemoteAddress ?? false;
   }
@@ -326,6 +337,8 @@ export class EmberHttpGateway {
       boundLeaseGen: null,
       headersSent: false,
       relayStreaming: false,
+      expectedResSeq: 0,
+      queuedWriteBytes: 0,
       settled: false,
       aborted: false,
       publishedToRelay: false,
@@ -416,10 +429,43 @@ export class EmberHttpGateway {
   #finishPending(pending: PendingHttpRequest): void {
     if (pending.settled) return;
     pending.settled = true;
+    // Wake any in-flight chunked upload reader immediately if the Daemon replied early.
+    if (!pending.requestAbort.signal.aborted) {
+      pending.requestAbort.abort();
+    }
     this.#clearHeaderTimeout(pending);
     pending.res.off("close", pending.onClientClose);
     this.#pending.delete(pending.reqId);
     pending.resolveDone();
+  }
+
+  #abortResponseStream(
+    pending: PendingHttpRequest,
+    reason: string,
+    notifyDaemon: boolean,
+  ): void {
+    if (pending.settled) return;
+    const shouldNotify = notifyDaemon && pending.publishedToRelay;
+    const activeReqId = pending.reqId;
+    pending.aborted = true;
+    this.#finishPending(pending);
+    if (!pending.res.destroyed && !pending.res.writableEnded) {
+      if (!pending.res.headersSent) {
+        sendGatewayError(pending.res, 502, "Bad Gateway");
+      } else {
+        pending.res.destroy();
+      }
+    }
+    if (shouldNotify) {
+      void this.#relay
+        .publishIn({
+          type: "http.req.abort",
+          reqId: activeReqId,
+          gatewayId: this.gatewayId,
+          reason,
+        })
+        .catch(() => {});
+    }
   }
 
   #abortSupersededRelayStreams(newLeaseGen: number): void {
@@ -493,9 +539,11 @@ export class EmberHttpGateway {
       let chain: Promise<void> = Promise.resolve();
       let failed = false;
 
-      const onAbort = () => {
-        cleanup();
-        reject(new RequestAbortedError());
+      const drainSilently = () => {
+        if (!req.readableEnded && !req.destroyed) {
+          req.on("error", () => {});
+          req.resume();
+        }
       };
 
       const cleanup = () => {
@@ -512,12 +560,16 @@ export class EmberHttpGateway {
         reject(error);
       };
 
+      const onAbort = () => {
+        if (failed) return;
+        failed = true;
+        cleanup();
+        drainSilently();
+        reject(new RequestAbortedError());
+      };
+
       const onData = (rawChunk: Buffer | string) => {
         if (failed || pending.aborted || pending.settled) return;
-        if (oversized) {
-          // Drain remaining bytes silently without destroying the socket before 413 flushes.
-          return;
-        }
         const chunk = Buffer.isBuffer(rawChunk) ? rawChunk : Buffer.from(rawChunk);
         totalLen += chunk.byteLength;
         if (totalLen > this.#maxBodyBytes) {
@@ -534,6 +586,8 @@ export class EmberHttpGateway {
               })
               .catch(() => {});
           }
+          fail(new PayloadTooLargeError());
+          drainSilently();
           return;
         }
 
@@ -594,6 +648,10 @@ export class EmberHttpGateway {
         fail(error);
       };
 
+      if (pending.requestAbort.signal.aborted) {
+        onAbort();
+        return;
+      }
       pending.requestAbort.signal.addEventListener("abort", onAbort, { once: true });
       req.on("data", onData);
       req.on("end", onEnd);
@@ -749,21 +807,38 @@ export class EmberHttpGateway {
 
       case "http.res.chunk": {
         if (!pending.headersSent) return;
+        if (msg.seq !== pending.expectedResSeq) {
+          this.#abortResponseStream(pending, "sequence_gap", true);
+          return;
+        }
+        pending.expectedResSeq = msg.seq + 1;
         const buf = Buffer.from(msg.dataB64, "base64");
+        pending.queuedWriteBytes += buf.byteLength;
+        if (pending.queuedWriteBytes > this.#maxQueuedResponseBytes) {
+          this.#abortResponseStream(pending, "slow_reader", true);
+          return;
+        }
         pending.writeChain = pending.writeChain
           .then(async () => {
             if (pending.aborted || pending.res.destroyed || pending.res.writableEnded) return;
             await writeChunkWithBackpressure(pending.res, buf);
           })
-          .catch(() => {});
+          .catch(() => {})
+          .finally(() => {
+            pending.queuedWriteBytes = Math.max(0, pending.queuedWriteBytes - buf.byteLength);
+          });
         return;
       }
 
       case "http.res.end": {
         if (!pending.headersSent) return;
+        if (msg.seq !== pending.expectedResSeq) {
+          this.#abortResponseStream(pending, "sequence_gap", false);
+          return;
+        }
         pending.writeChain = pending.writeChain
           .then(() => {
-            if (!pending.res.destroyed && !pending.res.writableEnded) {
+            if (!pending.aborted && !pending.res.destroyed && !pending.res.writableEnded) {
               pending.res.end();
             }
           })
@@ -775,20 +850,8 @@ export class EmberHttpGateway {
       }
 
       case "http.res.abort": {
-        pending.writeChain = pending.writeChain
-          .then(() => {
-            if (!pending.res.destroyed && !pending.res.writableEnded) {
-              if (!pending.res.headersSent) {
-                sendGatewayError(pending.res, 502, "Bad Gateway");
-              } else {
-                pending.res.destroy();
-              }
-            }
-          })
-          .catch(() => {})
-          .finally(() => {
-            this.#finishPending(pending);
-          });
+        // Destroy and settle immediately outside writeChain so an abort never stalls behind a slow client's drain.
+        this.#abortResponseStream(pending, msg.reason ?? "daemon_abort", false);
         return;
       }
     }

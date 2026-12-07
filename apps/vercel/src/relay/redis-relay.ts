@@ -1,7 +1,9 @@
+import { randomUUID } from "node:crypto";
 import { Redis } from "ioredis";
 import {
   CONTROL_CHANNEL,
   STREAM_IN,
+  dedupKeyOf,
   pubsubOf,
   seqKeyOf,
   streamOutOf,
@@ -12,6 +14,8 @@ import {
 
 const STREAM_MAXLEN = 20_000;
 const GATEWAY_OUT_TTL_SEC = 86_400;
+const PUBLISH_DEDUP_TTL_SEC = 300;
+const CLOSE_QUIT_TIMEOUT_MS = 2_000;
 
 /**
  * Compares two Redis Stream IDs (`"<ms>-<seq>"`) numerically.
@@ -32,16 +36,24 @@ export function compareStreamId(a: string, b: string): number {
 
 /**
  * Atomically appends to the durable Redis Stream with a monotonic sequence number AND
- * publishes the payload on Pub/Sub in one RTT. Avoids Upstash's XREAD BLOCK polling
- * latency while preserving full ordered Redis Streams catch-up on any Pub/Sub gap.
+ * publishes the payload on Pub/Sub in one RTT, guarded by an idempotent per-publish
+ * deduplication key (`KEYS[4]`) so ioredis retries after a lost reply never duplicate entries.
  */
-const PUBLISH_STREAM_LUA = `
+export const PUBLISH_STREAM_LUA = `
+local existing = redis.call('GET', KEYS[4])
+if existing then
+  return existing
+end
 local seq = redis.call('INCR', KEYS[3])
 local id = redis.call('XADD', KEYS[1], 'MAXLEN', '~', ARGV[1], '*', 's', tostring(seq), 'p', ARGV[2])
 local ttl = tonumber(ARGV[3])
 if ttl and ttl > 0 then
   redis.call('EXPIRE', KEYS[1], ttl)
   redis.call('EXPIRE', KEYS[3], ttl)
+end
+local dedupTtl = tonumber(ARGV[4])
+if dedupTtl and dedupTtl > 0 then
+  redis.call('SET', KEYS[4], id, 'EX', dedupTtl)
 end
 redis.call('PUBLISH', KEYS[2], tostring(seq) .. '\\t' .. id .. '\\t' .. ARGV[2])
 return id
@@ -121,9 +133,11 @@ type RedisWithPublish = Redis & {
     streamKey: string,
     pubsubChannel: string,
     seqKey: string,
+    dedupKey: string,
     maxLen: string,
     payload: string,
     ttlSec: string,
+    dedupTtlSec: string,
   ): Promise<string>;
 };
 
@@ -143,7 +157,7 @@ function createRedisConnection(url: string, label: string): Redis {
 }
 
 /**
- * Production Upstash Redis Lua hybrid relay: 1-RTT Lua `INCR + XADD + PUBLISH`,
+ * Production Upstash Redis Lua hybrid relay: 1-RTT idempotent Lua `INCR + XADD + PUBLISH`,
  * Pub/Sub fast path, monotonic sequence gap detection with on-demand `XREAD` catch-up,
  * and automatic post-reconnect stream drain.
  */
@@ -156,20 +170,23 @@ export class RedisRelay implements EmberRelay {
     this.#redisUrl = redisUrl;
     const pub = createRedisConnection(redisUrl, "pub") as RedisWithPublish;
     pub.defineCommand("publishStream", {
-      numberOfKeys: 3,
+      numberOfKeys: 4,
       lua: PUBLISH_STREAM_LUA,
     });
     this.#pub = pub;
   }
 
   async #publishStream(streamKey: string, payload: unknown, ttlSec = 0): Promise<string> {
+    const publishId = randomUUID();
     const id = await this.#pub.publishStream(
       streamKey,
       pubsubOf(streamKey),
       seqKeyOf(streamKey),
+      dedupKeyOf(streamKey, publishId),
       String(STREAM_MAXLEN),
       JSON.stringify(payload),
       String(ttlSec),
+      String(PUBLISH_DEDUP_TTL_SEC),
     );
     return String(id);
   }
@@ -484,10 +501,25 @@ export class RedisRelay implements EmberRelay {
       sub.disconnect();
     }
     this.#subs.clear();
+    if (this.#pub.status !== "ready") {
+      this.#pub.disconnect();
+      return;
+    }
+    let timer: ReturnType<typeof setTimeout> | null = null;
     try {
-      await this.#pub.quit();
+      await Promise.race([
+        this.#pub.quit(),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error("Redis quit timeout")), CLOSE_QUIT_TIMEOUT_MS);
+          timer.unref?.();
+        }),
+      ]);
     } catch {
       this.#pub.disconnect();
+    } finally {
+      if (timer !== null) {
+        clearTimeout(timer);
+      }
     }
   }
 }
@@ -580,7 +612,9 @@ export class InMemoryRelay implements EmberRelay {
     this.publishedControl.push(msg);
     for (const listener of [...this.#controlListeners]) {
       queueMicrotask(() => {
-        void Promise.resolve(listener(msg)).catch(() => {});
+        void Promise.resolve()
+          .then(() => listener(msg))
+          .catch(() => {});
       });
     }
   }
@@ -714,7 +748,7 @@ export class InMemoryRelay implements EmberRelay {
     consumer.chain = consumer.chain
       .then(async () => {
         if (consumer.signal.aborted) return;
-        for (const entry of stream) {
+        for (const entry of [...stream]) {
           if (consumer.signal.aborted) return;
           if (entry.seq < consumer.expectedSeq) continue;
           consumer.expectedSeq = entry.seq + 1;

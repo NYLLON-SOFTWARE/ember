@@ -69,6 +69,7 @@ export {
   MAX_GATEWAY_BODY_BYTES,
   RELAY_CHUNK_BYTES,
   STREAM_IN,
+  dedupKeyOf,
   headersToPairs,
   isBodylessStatus,
   isValidWireCloseCode,
@@ -87,6 +88,7 @@ export {
 
 export {
   InMemoryRelay,
+  PUBLISH_STREAM_LUA,
   RedisRelay,
   compareStreamId,
   parsePubSubFrame,
@@ -105,6 +107,7 @@ export {
 } from "./gateway/client-ip.ts";
 
 export {
+  DEFAULT_MAX_HTTP_QUEUED_BYTES,
   EmberHttpGateway,
   isAllowedBlobUrl,
   type EmberHttpGatewayOptions,
@@ -113,6 +116,7 @@ export {
 export {
   DEFAULT_HEARTBEAT_FLUSH_MS,
   DEFAULT_MAX_WS_BUFFERED_BYTES,
+  DEFAULT_MAX_WS_INBOUND_BUFFERED_BYTES,
   DEFAULT_WS_CUTOFF_MAX_MS,
   DEFAULT_WS_CUTOFF_MIN_MS,
   EmberWsGateway,

@@ -1,6 +1,7 @@
 import http from "node:http";
 import { describe, expect, it } from "vitest";
 import {
+  dedupKeyOf,
   headersToPairs,
   isBodylessStatus,
   isValidWireCloseCode,
@@ -13,6 +14,7 @@ import {
 } from "./protocol.ts";
 import {
   InMemoryRelay,
+  PUBLISH_STREAM_LUA,
   compareStreamId,
   parsePubSubFrame,
   parseStreamEntry,
@@ -193,5 +195,47 @@ describe("relay/InMemoryRelay", () => {
     expect(compareStreamId("1700000000000-2", "1700000000000-10")).toBeLessThan(0);
     expect(compareStreamId("1700003600000-0", "1700000000000-99")).toBeGreaterThan(0);
     expect(compareStreamId("1700000000000-5", "1700000000000-5")).toBe(0);
+  });
+
+  it("guards PUBLISH_STREAM_LUA with an idempotent KEYS[4] dedup key and isolates sync control throws in InMemoryRelay", async () => {
+    expect(dedupKeyOf("ember:in", "pub-1")).toBe("dedup:ember:in:pub-1");
+    expect(PUBLISH_STREAM_LUA).toContain("redis.call('GET', KEYS[4])");
+    expect(PUBLISH_STREAM_LUA).toContain("redis.call('SET', KEYS[4], id, 'EX', dedupTtl)");
+
+    const relay = new InMemoryRelay();
+    const abort = new AbortController();
+    const seen: number[] = [];
+
+    await new Promise<void>((resolve) => {
+      void relay.subscribeControl(
+        abort.signal,
+        () => {
+          throw new Error("synchronous listener boom");
+        },
+        { onReady: resolve },
+      );
+    });
+    await new Promise<void>((resolve) => {
+      void relay.subscribeControl(
+        abort.signal,
+        (msg) => {
+          seen.push(msg.leaseGen);
+        },
+        { onReady: resolve },
+      );
+    });
+
+    await relay.publishControl({
+      type: "host.started",
+      holder: "daemon-1",
+      leaseGen: 7,
+      deploymentId: "dpl-7",
+      startedAt: Date.now(),
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    abort.abort();
+    await relay.close();
+
+    expect(seen).toEqual([7]);
   });
 });

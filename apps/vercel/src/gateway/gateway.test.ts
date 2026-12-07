@@ -987,4 +987,270 @@ describe("gateway/EmberWsGateway", () => {
     await new Promise((r) => setTimeout(r, 30));
     expect(daemonCloses.some((c) => c.reason === "slow_consumer")).toBe(true);
   });
+
+  it("bounds slow HTTP readers, rejects seq gaps, aborts immediately outside writeChain, returns immediate 413 on open oversized uploads, and unblocks paused uploads on early replies", async () => {
+    const relay = new InMemoryRelay();
+    const abort = new AbortController();
+    const daemonAborts: Array<{ reqId: string; reason: string }> = [];
+
+    await new Promise<void>((resolve) => {
+      void relay.consumeIn(
+        abort.signal,
+        async (msg) => {
+          if (msg.type === "http.req.abort") {
+            daemonAborts.push({ reqId: msg.reqId, reason: msg.reason ?? "" });
+            return;
+          }
+          if (msg.type === "http.req.start" && msg.url.includes("/early-401")) {
+            // Reply immediately before upload finishes!
+            await relay.publishOut(msg.gatewayId, {
+              type: "http.res",
+              reqId: msg.reqId,
+              leaseGen: 1,
+              status: 401,
+              headers: [["Content-Type", "text/plain"]],
+              bodyB64: Buffer.from("Unauthorized").toString("base64"),
+            });
+            return;
+          }
+          if (msg.type !== "http.req") return;
+
+          if (msg.url.includes("/slow-reader")) {
+            await relay.publishOut(msg.gatewayId, {
+              type: "http.res.start",
+              reqId: msg.reqId,
+              leaseGen: 1,
+              status: 200,
+              headers: [["Content-Type", "application/octet-stream"]],
+            });
+            // Flood chunks past maxQueuedResponseBytes (2048) before writeChain drains.
+            for (let seq = 0; seq < 6; seq += 1) {
+              await relay.publishOut(msg.gatewayId, {
+                type: "http.res.chunk",
+                reqId: msg.reqId,
+                leaseGen: 1,
+                seq,
+                dataB64: Buffer.alloc(1024, 65).toString("base64"),
+              });
+            }
+          } else if (msg.url.includes("/seq-gap")) {
+            await relay.publishOut(msg.gatewayId, {
+              type: "http.res.start",
+              reqId: msg.reqId,
+              leaseGen: 1,
+              status: 200,
+              headers: [["Content-Type", "text/plain"]],
+            });
+            await relay.publishOut(msg.gatewayId, {
+              type: "http.res.chunk",
+              reqId: msg.reqId,
+              leaseGen: 1,
+              seq: 0,
+              dataB64: Buffer.from("first").toString("base64"),
+            });
+            // Skip seq 1 -> gateway must abort instead of returning truncated data!
+            await relay.publishOut(msg.gatewayId, {
+              type: "http.res.chunk",
+              reqId: msg.reqId,
+              leaseGen: 1,
+              seq: 2,
+              dataB64: Buffer.from("third").toString("base64"),
+            });
+          } else if (msg.url.includes("/immediate-abort")) {
+            await relay.publishOut(msg.gatewayId, {
+              type: "http.res.start",
+              reqId: msg.reqId,
+              leaseGen: 1,
+              status: 200,
+              headers: [["Content-Type", "text/event-stream"]],
+            });
+            await relay.publishOut(msg.gatewayId, {
+              type: "http.res.abort",
+              reqId: msg.reqId,
+              leaseGen: 1,
+              reason: "daemon_shutdown",
+            });
+          }
+        },
+        { onReady: resolve },
+      );
+    });
+
+    const gw = new EmberHttpGateway({
+      relay,
+      maxBodyBytes: 256 * 1024,
+      maxQueuedResponseBytes: 2_048,
+      requestTimeoutMs: 2_000,
+      defaultProto: "http",
+    });
+
+    let lastHandlerPromise: Promise<void> | null = null;
+    const srv = await startServer((req, res) => {
+      const p = gw.handleRequest(req, res);
+      lastHandlerPromise = p;
+      void p;
+    });
+    cleanups.push(async () => {
+      abort.abort();
+      await gw.close();
+      await srv.close();
+      await relay.close();
+    });
+
+    // 1. Slow-reader byte cap aborts overloaded stream and notifies Daemon with slow_reader.
+    await expect(
+      fetch(`http://127.0.0.1:${srv.port}/slow-reader`).then((r) => r.text()),
+    ).rejects.toThrow();
+    await new Promise((r) => setTimeout(r, 30));
+    expect(daemonAborts.some((a) => a.reason === "slow_reader")).toBe(true);
+    expect(gw.pendingCount).toBe(0);
+
+    // 2. Sequence gap on chunked response destroys stream instead of delivering truncated body.
+    await expect(
+      fetch(`http://127.0.0.1:${srv.port}/seq-gap`).then((r) => r.text()),
+    ).rejects.toThrow();
+    await new Promise((r) => setTimeout(r, 30));
+    expect(daemonAborts.some((a) => a.reason === "sequence_gap")).toBe(true);
+    expect(gw.pendingCount).toBe(0);
+
+    // 3. http.res.abort destroys an already-started SSE stream and settles immediately without hanging.
+    const abortRes = await fetch(`http://127.0.0.1:${srv.port}/immediate-abort`);
+    expect(abortRes.status).toBe(200);
+    await expect(abortRes.text()).rejects.toThrow();
+    expect(gw.pendingCount).toBe(0);
+
+    // 4. Open oversized chunked upload gets immediate 413 WITHOUT waiting for req end or timeout.
+    const openOversizedStatus = await new Promise<number>((resolve, reject) => {
+      const req = http.request(
+        {
+          host: "127.0.0.1",
+          port: srv.port,
+          path: "/open-oversized",
+          method: "POST",
+          headers: { "Transfer-Encoding": "chunked" },
+        },
+        (res) => {
+          res.resume();
+          resolve(res.statusCode ?? 0);
+          req.destroy();
+        },
+      );
+      req.on("error", () => {});
+      // Write 300 KiB (> 256 KiB cap) and intentionally do NOT call req.end().
+      req.write(Buffer.alloc(300 * 1024, 120));
+      setTimeout(() => reject(new Error("Timed out waiting for immediate 413")), 800);
+    });
+    expect(openOversizedStatus).toBe(413);
+
+    // 5. Early Daemon reply (401) during chunked upload unblocks handleRequest() immediately.
+    const earlyResult = await new Promise<{ status: number; body: string }>((resolve, reject) => {
+      const req = http.request(
+        {
+          host: "127.0.0.1",
+          port: srv.port,
+          path: "/early-401",
+          method: "POST",
+          headers: { "Transfer-Encoding": "chunked" },
+        },
+        (res) => {
+          const chunks: Buffer[] = [];
+          res.on("data", (c: Buffer) => chunks.push(c));
+          res.on("end", () => {
+            resolve({ status: res.statusCode ?? 0, body: Buffer.concat(chunks).toString("utf8") });
+            req.end();
+          });
+        },
+      );
+      req.on("error", () => {});
+      // Send > 192 KiB so gateway enters chunked http.req.start mode, without calling req.end() yet!
+      req.write(Buffer.alloc(200 * 1024, 97));
+      setTimeout(() => reject(new Error("Timed out waiting for early 401")), 1_000);
+    });
+    expect(earlyResult).toEqual({ status: 401, body: "Unauthorized" });
+    // handleRequest() MUST resolve cleanly right away (not hang waiting on paused req).
+    await expect(
+      Promise.race([
+        lastHandlerPromise!,
+        new Promise((_, reject) => setTimeout(() => reject(new Error("handleRequest hung")), 500)),
+      ]),
+    ).resolves.toBeUndefined();
+    expect(gw.pendingCount).toBe(0);
+  });
+
+  it("bounds client-to-Redis WS publishChain bytes and disconnects flooding senders", async () => {
+    const relay = new InMemoryRelay();
+    const abort = new AbortController();
+    const daemonCloses: Array<{ code: number; reason: string }> = [];
+
+    let blockFrames = false;
+    let releaseBlocked!: () => void;
+    const blockedGate = new Promise<void>((r) => {
+      releaseBlocked = r;
+    });
+    const origPublishIn = relay.publishIn.bind(relay);
+    relay.publishIn = async (msg) => {
+      if (msg.type === "ws.frame" && blockFrames) {
+        await blockedGate;
+      }
+      return await origPublishIn(msg);
+    };
+
+    await new Promise<void>((resolve) => {
+      void relay.consumeIn(
+        abort.signal,
+        async (msg) => {
+          if (msg.type === "ws.open") {
+            await relay.publishOut(msg.gatewayId, {
+              type: "ws.opened",
+              socketId: msg.socketId,
+              leaseGen: 1,
+            });
+          } else if (msg.type === "ws.close") {
+            daemonCloses.push({ code: msg.code, reason: msg.reason });
+          }
+        },
+        { onReady: resolve },
+      );
+    });
+
+    const gw = new EmberWsGateway({
+      relay,
+      maxInboundBufferedBytes: 2_048,
+      cutoffMinMs: 60_000,
+      cutoffMaxMs: 60_000,
+      defaultProto: "http",
+    });
+    const srv = await startServer((_req, res) => {
+      res.writeHead(426);
+      res.end();
+    });
+    gw.attachToServer(srv.server);
+    cleanups.push(async () => {
+      releaseBlocked();
+      abort.abort();
+      await gw.close();
+      await srv.close();
+      await relay.close();
+    });
+
+    const ws = new WebSocket(`ws://127.0.0.1:${srv.port}/api/rooms/r1/socket`);
+    const closedP = new Promise<void>((resolve) => {
+      ws.on("close", () => resolve());
+      ws.on("error", () => resolve());
+    });
+    await new Promise<void>((resolve) => ws.once("open", resolve));
+
+    blockFrames = true;
+    // Send 4 x 900B frames (> 2048 inbound cap while publishIn is stalled).
+    for (let i = 0; i < 4; i += 1) {
+      if (ws.readyState === WebSocket.OPEN) {
+        ws.send("a".repeat(900));
+      }
+    }
+    await closedP;
+    releaseBlocked();
+    await new Promise((r) => setTimeout(r, 30));
+    expect(daemonCloses.some((c) => c.reason === "inbound_buffer_overflow")).toBe(true);
+    expect(gw.activeSockets).toBe(0);
+  });
 });

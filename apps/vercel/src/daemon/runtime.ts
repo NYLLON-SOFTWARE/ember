@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import type { Client } from "@libsql/client";
@@ -7,6 +8,7 @@ import {
   createAssetFetcher,
   createNodeHost,
   type D1Migration,
+  type NodeHost,
   type WorkerModule,
 } from "@ember/node-host";
 import { VercelBlobDirectUploadPlanner } from "../blob/direct-uploads.ts";
@@ -218,6 +220,7 @@ export async function startDaemonProcess(
   const healthPort = typeof addr === "object" && addr ? addr.port : port;
 
   let leaseManager: LeaseManager | null = null;
+  let nodeHostRef: NodeHost | null = null;
   let shutdownFn: ((reason?: string) => Promise<{ drainMs: number }>) | null = null;
 
   try {
@@ -264,13 +267,24 @@ export async function startDaemonProcess(
     const blobStoreId = env["BLOB_STORE_ID"]?.trim();
     const oidcToken = env["VERCEL_OIDC_TOKEN"]?.trim();
     const oidcTokenUrl = env["VERCEL_OIDC_TOKEN_URL"]?.trim();
+    const oidcTokenFile = env["VERCEL_OIDC_TOKEN_FILE"]?.trim();
     const blobApiUrl = env["VERCEL_BLOB_API_URL"]?.trim();
-    const hasOidcBlob = Boolean(blobStoreId && (oidcToken || oidcTokenUrl));
+    const hasOidcBlob = Boolean(blobStoreId && (oidcToken || oidcTokenUrl || oidcTokenFile));
     if (!blobToken && !hasOidcBlob && !options.createBlobBackend) {
       throw new Error(
         "Missing required Blob credentials: set BLOB_READ_WRITE_TOKEN (or BLOB_STORE_ID with Vercel OIDC).",
       );
     }
+
+    const readOidcTokenFile = oidcTokenFile
+      ? () => {
+          try {
+            return readFileSync(oidcTokenFile, "utf8").trim() || undefined;
+          } catch {
+            return undefined;
+          }
+        }
+      : undefined;
 
     const backend = options.createBlobBackend
       ? options.createBlobBackend(blobToken ?? "", blobApiUrl)
@@ -278,6 +292,7 @@ export async function startDaemonProcess(
           ...(blobToken ? { token: blobToken } : {}),
           ...(blobStoreId ? { storeId: blobStoreId } : {}),
           ...(oidcToken ? { oidcToken } : {}),
+          ...(readOidcTokenFile ? { getOidcToken: readOidcTokenFile } : {}),
           ...(blobApiUrl ? { apiUrl: blobApiUrl } : {}),
         });
     const files = new VercelBlobFileStore({
@@ -301,6 +316,7 @@ export async function startDaemonProcess(
       host: hostInfo,
       vars,
     });
+    nodeHostRef = nodeHost;
 
     const daemon = new EmberVercelDaemon({
       host: nodeHost,
@@ -370,8 +386,16 @@ export async function startDaemonProcess(
       shutdown,
     };
   } catch (error) {
-    if (leaseManager !== null) {
-      await leaseManager.shutdown().catch(() => {});
+    if (daemonRef !== null) {
+      await daemonRef.shutdown("startup_failed").catch(() => {});
+    } else {
+      if (nodeHostRef !== null) {
+        await nodeHostRef.drainWaitUntil({ timeoutMs: 2_000 }).catch(() => {});
+        await nodeHostRef.dispose().catch(() => {});
+      }
+      if (leaseManager !== null) {
+        await leaseManager.shutdown().catch(() => {});
+      }
     }
     await relay.close().catch(() => {});
     try {

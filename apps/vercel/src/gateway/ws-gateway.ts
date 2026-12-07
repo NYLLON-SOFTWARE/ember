@@ -35,6 +35,8 @@ const DEFAULT_FAILOVER_STAGGER_LARGE_MAX_MS = 8_000;
 const LARGE_STAGGER_SOCKET_THRESHOLD = 25;
 /** Default per-socket outbound buffer cap (4 MiB) before disconnecting a stalled client. */
 export const DEFAULT_MAX_WS_BUFFERED_BYTES = 4 * 1024 * 1024;
+/** Default per-socket inbound client-to-Redis queue cap (4 MiB) before disconnecting a flooding client. */
+export const DEFAULT_MAX_WS_INBOUND_BUFFERED_BYTES = 4 * 1024 * 1024;
 /** Default interval (20 s) for flushing batched `ws.heartbeat` liveness updates to the Daemon. */
 export const DEFAULT_HEARTBEAT_FLUSH_MS = 20_000;
 
@@ -88,6 +90,8 @@ export interface EmberWsGatewayOptions {
   readonly failoverStaggerLargeMaxMs?: number;
   /** Maximum outbound buffered bytes per client before disconnecting a slow consumer (default 4 MiB). */
   readonly maxBufferedBytes?: number;
+  /** Maximum queued inbound client-to-Redis bytes per socket before disconnecting a flooding client (default 4 MiB). */
+  readonly maxInboundBufferedBytes?: number;
   /** Interval for flushing batched `ws.heartbeat` updates to refresh Daemon autoResponseTimestamp (default 20 s). */
   readonly heartbeatFlushMs?: number;
   readonly defaultProto?: "http" | "https";
@@ -123,6 +127,7 @@ interface ManagedSocket {
   closedByDaemon: boolean;
   closedByFailover: boolean;
   publishChain: Promise<void>;
+  pendingPublishBytes: number;
   readonly bufferedFrames: BufferedFrame[];
   bufferedBytes: number;
   bufferedClose: BufferedClose | null;
@@ -302,6 +307,7 @@ export class EmberWsGateway {
   readonly #failoverStaggerMaxMs: number;
   readonly #failoverStaggerLargeMaxMs: number;
   readonly #maxBufferedBytes: number;
+  readonly #maxInboundBufferedBytes: number;
   readonly #heartbeatFlushMs: number;
   readonly #defaultProto: "http" | "https";
   readonly #trustSocketRemoteAddress: boolean;
@@ -336,6 +342,12 @@ export class EmberWsGateway {
     this.#maxBufferedBytes = Math.max(
       1024,
       options.maxBufferedBytes ?? DEFAULT_MAX_WS_BUFFERED_BYTES,
+    );
+    this.#maxInboundBufferedBytes = Math.max(
+      1024,
+      options.maxInboundBufferedBytes ??
+        options.maxBufferedBytes ??
+        DEFAULT_MAX_WS_INBOUND_BUFFERED_BYTES,
     );
     this.#heartbeatFlushMs = Math.max(
       50,
@@ -542,6 +554,7 @@ export class EmberWsGateway {
       closedByDaemon: false,
       closedByFailover: false,
       publishChain: Promise.resolve(),
+      pendingPublishBytes: 0,
       bufferedFrames: [],
       bufferedBytes: 0,
       bufferedClose: null,
@@ -771,8 +784,12 @@ export class EmberWsGateway {
         if (text === LOCAL_PING_PAYLOAD) {
           // Answer immediately at the edge (0 ms) and batch a lightweight liveness heartbeat
           // to the Daemon so `getWebSocketAutoResponseTimestamp()` stays fresh for presence/huddles.
-          this.#pendingHeartbeats.add(entry.socketId);
           if (ws.readyState === WsWebSocket.OPEN) {
+            if (ws.bufferedAmount + Buffer.byteLength(LOCAL_PONG_PAYLOAD) > this.#maxBufferedBytes) {
+              this.#disconnectSlowConsumer(entry, "slow_consumer");
+              return;
+            }
+            this.#pendingHeartbeats.add(entry.socketId);
             try {
               ws.send(LOCAL_PONG_PAYLOAD);
             } catch {
@@ -781,7 +798,8 @@ export class EmberWsGateway {
           }
           return;
         }
-        this.#enqueuePublish(entry, () =>
+        const frameBytes = Buffer.byteLength(text, "utf8");
+        this.#enqueueFramePublish(entry, frameBytes, () =>
           this.#relay.publishIn({
             type: "ws.frame",
             socketId: entry.socketId,
@@ -794,7 +812,7 @@ export class EmberWsGateway {
       }
 
       const b64 = rawDataToBuffer(data).toString("base64");
-      this.#enqueuePublish(entry, () =>
+      this.#enqueueFramePublish(entry, b64.length, () =>
         this.#relay.publishIn({
           type: "ws.frame",
           socketId: entry.socketId,
@@ -871,7 +889,28 @@ export class EmberWsGateway {
       .catch(() => {});
   }
 
-  #disconnectSlowConsumer(entry: ManagedSocket): void {
+  #enqueueFramePublish(
+    entry: ManagedSocket,
+    frameBytes: number,
+    fn: () => Promise<unknown>,
+  ): void {
+    if (entry.pendingPublishBytes + frameBytes > this.#maxInboundBufferedBytes) {
+      this.#disconnectSlowConsumer(entry, "inbound_buffer_overflow");
+      return;
+    }
+    entry.pendingPublishBytes += frameBytes;
+    entry.publishChain = entry.publishChain
+      .then(async () => {
+        if (entry.state === "closed") return;
+        await fn();
+      })
+      .catch(() => {})
+      .finally(() => {
+        entry.pendingPublishBytes = Math.max(0, entry.pendingPublishBytes - frameBytes);
+      });
+  }
+
+  #disconnectSlowConsumer(entry: ManagedSocket, reason = "slow_consumer"): void {
     entry.openAbort.abort();
     const resolve = entry.resolveOpen;
     entry.resolveOpen = null;
@@ -894,7 +933,7 @@ export class EmberWsGateway {
         socketId: entry.socketId,
         gatewayId: this.gatewayId,
         code: 1008,
-        reason: "slow_consumer",
+        reason,
         wasClean: false,
       }),
     );
@@ -938,6 +977,7 @@ export class EmberWsGateway {
   #cleanupSocket(entry: ManagedSocket): void {
     if (entry.state === "closed") return;
     entry.state = "closed";
+    entry.pendingPublishBytes = 0;
     this.#clearTimers(entry);
     entry.rawSocket.off("close", entry.onRawSocketClosed);
     this.#pendingHeartbeats.delete(entry.socketId);

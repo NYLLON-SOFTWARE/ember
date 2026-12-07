@@ -24,6 +24,10 @@ export function seqKeyOf(streamKey: string): string {
   return `seq:${streamKey}`;
 }
 
+export function dedupKeyOf(streamKey: string, publishId: string): string {
+  return `dedup:${streamKey}:${publishId}`;
+}
+
 export type HeaderPair = readonly [name: string, value: string];
 
 export type RelayInEnvelope =
