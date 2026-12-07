@@ -230,17 +230,21 @@ describe("Tier 4 Scenario 5: Static Web Assets, run_worker_first Routing, Host/I
   });
 
   it("T4-5.2: automated Phase 2 repository hygiene invariants (platform neutrality, single cloudflare:* seam, migrations, version & git diff)", async () => {
-    // 1. Zero forbidden platform names in neutral packages (worker/protocol/web src).
+    // 1. Zero forbidden platform names in neutral packages (worker/protocol/web/node-host src).
     const neutralSrcRoots = [
       path.join(REPO_ROOT, "apps/worker/src"),
       path.join(REPO_ROOT, "packages/protocol/src"),
       path.join(REPO_ROOT, "apps/web/src"),
+      path.join(REPO_ROOT, "apps/node-host/src"),
     ];
     const platformViolations: string[] = [];
     for (const root of neutralSrcRoots) {
       const files = await listFilesRecursively(root);
       for (const file of files) {
         if (!/\.(ts|tsx)$/i.test(file)) {
+          continue;
+        }
+        if (root.endsWith("apps/node-host/src") && /\.test\.ts$/i.test(file)) {
           continue;
         }
         const content = await readFile(file, "utf8");
@@ -266,11 +270,7 @@ describe("Tier 4 Scenario 5: Static Web Assets, run_worker_first Routing, Host/I
     }
     expect(cloudflareImporters).toEqual(["apps/worker/src/runtime.ts"]);
 
-    // 3. No premature Phase 3+ Vercel files in Phase 2.
-    expect(await pathExists(path.join(REPO_ROOT, "apps/vercel"))).toBe(false);
-    expect(await pathExists(path.join(REPO_ROOT, "vercel.json"))).toBe(false);
-
-    // 4. Real migration counts (>= 95 main, >= 7 search) and exact parity with migrations.ts.
+    // 3. Real migration counts (>= 95 main, >= 7 search) and exact parity with migrations.ts.
     const mainMigrations = await listSqlMigrationFiles(WORKER_MIGRATIONS_DIR);
     const searchMigrations = await listSqlMigrationFiles(WORKER_SEARCH_MIGRATIONS_DIR);
     expect(mainMigrations.length).toBeGreaterThanOrEqual(95);

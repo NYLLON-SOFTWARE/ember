@@ -15,7 +15,14 @@ export {
   NodeCloseEvent,
   NodeWebSocket,
   WebSocketPair,
+  attachWebSocketBridge,
 } from "./websockets.ts";
+
+export {
+  createSqliteDoStateStore,
+  deserializeDoKvValue,
+  serializeDoKvValue,
+} from "./do-state-store.ts";
 
 export {
   LibsqlDb,

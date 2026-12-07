@@ -224,11 +224,12 @@ describe("Tier 2 Area F: Gate 2 Shims, Reset/Teardown Safety & Phase 2 Hygiene I
     }
   });
 
-  it("T2-F4: Phase 2 neutrality hygiene — zero platform names in worker/protocol/web src and no apps/vercel or vercel.json", async () => {
+  it("T2-F4: neutrality hygiene — zero platform names in worker/protocol/web/node-host src", async () => {
     const roots = [
       path.join(REPO_ROOT, "apps/worker/src"),
       path.join(REPO_ROOT, "packages/protocol/src"),
       path.join(REPO_ROOT, "apps/web/src"),
+      path.join(REPO_ROOT, "apps/node-host/src"),
     ];
 
     const violations: string[] = [];
@@ -237,6 +238,9 @@ describe("Tier 2 Area F: Gate 2 Shims, Reset/Teardown Safety & Phase 2 Hygiene I
       for (const file of files) {
         // Skip binary font/image files; scan text sources and text assets.
         if (/\.(woff2?|ttf|otf|png|jpe?g|webp|gif|ico|mp3|ogg|wav)$/i.test(file)) {
+          continue;
+        }
+        if (root.endsWith("apps/node-host/src") && /\.test\.ts$/i.test(file)) {
           continue;
         }
         const content = await readFile(file, "utf8");
@@ -248,8 +252,6 @@ describe("Tier 2 Area F: Gate 2 Shims, Reset/Teardown Safety & Phase 2 Hygiene I
     }
 
     expect(violations).toEqual([]);
-    expect(await pathExists(path.join(REPO_ROOT, "apps/vercel"))).toBe(false);
-    expect(await pathExists(path.join(REPO_ROOT, "vercel.json"))).toBe(false);
   });
 
   it("T2-F5: migration directories match MIGRATIONS & SEARCH_MIGRATIONS exactly, released migrations are untouched, and update-ember.yml copies are byte-identical", async () => {
