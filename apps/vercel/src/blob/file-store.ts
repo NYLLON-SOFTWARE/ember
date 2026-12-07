@@ -117,6 +117,8 @@ export interface VercelBlobBackend {
 export interface SdkBlobBackendOptions {
   readonly token?: string;
   readonly oidcToken?: string;
+  /** Optional dynamic OIDC token supplier (e.g. reading a rotating `VERCEL_OIDC_TOKEN_FILE`). */
+  readonly getOidcToken?: () => string | undefined;
   readonly storeId?: string;
   readonly apiUrl?: string;
   readonly fetchImpl?: typeof fetch;
@@ -156,15 +158,22 @@ function isBlobNotFoundError(error: unknown): boolean {
 /** Creates the production Private Vercel Blob backend backed by `@vercel/blob`. */
 export function createSdkBlobBackend(options: SdkBlobBackendOptions = {}): VercelBlobBackend {
   const token = options.token?.trim() || process.env.BLOB_READ_WRITE_TOKEN?.trim() || undefined;
-  const oidcToken = options.oidcToken?.trim() || undefined;
+  const staticOidcToken = options.oidcToken?.trim() || undefined;
+  const getOidcToken = options.getOidcToken;
   const storeId = options.storeId?.trim() || undefined;
   const customFetch = options.fetchImpl;
   const connectOrigins = resolveBlobConnectOrigins(options.apiUrl);
 
-  const authOpts = {
-    ...(token ? { token } : {}),
-    ...(oidcToken ? { oidcToken } : {}),
-    ...(storeId ? { storeId } : {}),
+  const resolveOidcToken = (): string | undefined =>
+    getOidcToken?.()?.trim() || staticOidcToken;
+
+  const resolveAuthOpts = () => {
+    const liveOidc = resolveOidcToken();
+    return {
+      ...(token ? { token } : {}),
+      ...(liveOidc ? { oidcToken: liveOidc } : {}),
+      ...(storeId ? { storeId } : {}),
+    };
   };
 
   return {
@@ -177,7 +186,7 @@ export function createSdkBlobBackend(options: SdkBlobBackendOptions = {}): Verce
         allowOverwrite: opts.allowOverwrite,
         ...(opts.contentType ? { contentType: opts.contentType } : {}),
         ...(opts.abortSignal ? { abortSignal: opts.abortSignal } : {}),
-        ...authOpts,
+        ...resolveAuthOpts(),
       });
       return {
         url: result.url,
@@ -190,7 +199,7 @@ export function createSdkBlobBackend(options: SdkBlobBackendOptions = {}): Verce
       try {
         const info = await head(urlOrPathname, {
           ...(opts?.abortSignal ? { abortSignal: opts.abortSignal } : {}),
-          ...authOpts,
+          ...resolveAuthOpts(),
         });
         return {
           url: info.url,
@@ -209,7 +218,7 @@ export function createSdkBlobBackend(options: SdkBlobBackendOptions = {}): Verce
     async openStream(url, rangeHeader, abortSignal) {
       if (customFetch) {
         const headers = new Headers();
-        const bearer = token ?? oidcToken ?? process.env.VERCEL_OIDC_TOKEN?.trim();
+        const bearer = token ?? resolveOidcToken() ?? process.env.VERCEL_OIDC_TOKEN?.trim();
         if (bearer) headers.set("Authorization", `Bearer ${bearer}`);
         if (rangeHeader) headers.set("Range", rangeHeader);
         const response = await customFetch(url, {
@@ -229,7 +238,7 @@ export function createSdkBlobBackend(options: SdkBlobBackendOptions = {}): Verce
         access: "private",
         ...(rangeHeader ? { headers: { Range: rangeHeader } } : {}),
         ...(abortSignal ? { abortSignal } : {}),
-        ...authOpts,
+        ...resolveAuthOpts(),
       });
       if (result === null || result.statusCode !== 200 || result.stream === null) {
         throw new Error("Private blob fetch failed (404)");
@@ -241,7 +250,7 @@ export function createSdkBlobBackend(options: SdkBlobBackendOptions = {}): Verce
       if (urlsOrPathnames.length === 0) return;
       await del([...urlsOrPathnames], {
         ...(opts?.abortSignal ? { abortSignal: opts.abortSignal } : {}),
-        ...authOpts,
+        ...resolveAuthOpts(),
       });
     },
 
@@ -249,7 +258,7 @@ export function createSdkBlobBackend(options: SdkBlobBackendOptions = {}): Verce
       const result = await list({
         ...(opts?.prefix !== undefined ? { prefix: opts.prefix } : {}),
         ...(opts?.cursor !== undefined ? { cursor: opts.cursor } : {}),
-        ...authOpts,
+        ...resolveAuthOpts(),
       });
       return {
         blobs: result.blobs.map((b) => ({ pathname: b.pathname, url: b.url })),
@@ -265,7 +274,7 @@ export function createSdkBlobBackend(options: SdkBlobBackendOptions = {}): Verce
         allowOverwrite: opts.allowOverwrite,
         ...(opts.contentType ? { contentType: opts.contentType } : {}),
         ...(opts.abortSignal ? { abortSignal: opts.abortSignal } : {}),
-        ...authOpts,
+        ...resolveAuthOpts(),
       });
       return { uploadId: created.uploadId, key: created.key };
     },
@@ -278,7 +287,7 @@ export function createSdkBlobBackend(options: SdkBlobBackendOptions = {}): Verce
         partNumber: opts.partNumber,
         ...(opts.contentType ? { contentType: opts.contentType } : {}),
         ...(opts.abortSignal ? { abortSignal: opts.abortSignal } : {}),
-        ...authOpts,
+        ...resolveAuthOpts(),
       });
       return { partNumber: uploaded.partNumber, etag: uploaded.etag };
     },
@@ -294,7 +303,7 @@ export function createSdkBlobBackend(options: SdkBlobBackendOptions = {}): Verce
         key: opts.key,
         ...(opts.contentType ? { contentType: opts.contentType } : {}),
         ...(opts.abortSignal ? { abortSignal: opts.abortSignal } : {}),
-        ...authOpts,
+        ...resolveAuthOpts(),
       });
       return {
         url: completed.url,
@@ -309,7 +318,7 @@ export function createSdkBlobBackend(options: SdkBlobBackendOptions = {}): Verce
         operations: ["put"],
         validUntil,
         maximumSizeInBytes,
-        ...authOpts,
+        ...resolveAuthOpts(),
       });
       const signed = await presignUrl(signedToken, {
         operation: "put",

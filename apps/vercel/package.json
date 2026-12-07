@@ -7,7 +7,7 @@
     ".": "./src/index.ts"
   },
   "scripts": {
-    "build": "tsc -p .",
+    "build": "node scripts/build-daemon.mjs && tsc -p .",
     "typecheck": "tsc -p .",
     "test": "vitest run"
   },

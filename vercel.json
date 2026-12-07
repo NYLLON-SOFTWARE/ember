@@ -1,0 +1,77 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "regions": ["iad1"],
+  "buildCommand": "pnpm --filter @ember/web build && REQUIRE_WEB_DIST=1 pnpm --filter @ember/vercel build",
+  "outputDirectory": "apps/vercel/public",
+  "functions": {
+    "api/vercel-ws.ts": {
+      "maxDuration": 800
+    },
+    "api/vercel-http.ts": {
+      "maxDuration": 300
+    }
+  },
+  "headers": [
+    {
+      "source": "/assets/(.*)",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "public, max-age=31536000, immutable"
+        }
+      ]
+    },
+    {
+      "source": "/app-version.json",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "no-cache"
+        }
+      ]
+    }
+  ],
+  "rewrites": [
+    {
+      "source": "/api/socket",
+      "destination": "/api/vercel-ws"
+    },
+    {
+      "source": "/api/rooms/:roomId/socket",
+      "destination": "/api/vercel-ws"
+    },
+    {
+      "source": "/api/rooms/:roomId/huddle",
+      "destination": "/api/vercel-ws"
+    },
+    {
+      "source": "/(.*)",
+      "destination": "/api/vercel-http"
+    }
+  ],
+  "daemons": {
+    "ember-host": {
+      "root": "apps/vercel/daemon/",
+      "entrypoint": "Dockerfile",
+      "instances": {
+        "iad1": 1
+      },
+      "resources": {
+        "requests": {
+          "memory": "1Gi"
+        }
+      },
+      "livenessProbe": {
+        "httpGet": {
+          "port": 8080,
+          "path": "/health"
+        },
+        "initialDelaySeconds": 5,
+        "periodSeconds": 10,
+        "timeoutSeconds": 2,
+        "failureThreshold": 3
+      },
+      "terminationGracePeriodSeconds": 30
+    }
+  }
+}
