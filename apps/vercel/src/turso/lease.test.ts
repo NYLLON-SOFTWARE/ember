@@ -238,22 +238,21 @@ describe("Turso single-writer lease & atomic NOT NULL fencing", () => {
             stmts: Parameters<Client["batch"]>[0],
             mode?: Parameters<Client["batch"]>[1],
           ) => {
-            if (!secondCallBlocked && Array.isArray(stmts) && stmts.length === 2) {
-              const second = stmts[1];
-              if (
-                typeof second === "object" &&
-                second !== null &&
-                "sql" in second &&
-                second.sql.includes("slow-tag")
-              ) {
-                secondCallBlocked = true;
-                blockedEntered();
-                await blockedGate;
-                try {
-                  return await realBatch(stmts, mode);
-                } finally {
-                  blockedFinished = true;
-                }
+            if (
+              !secondCallBlocked &&
+              Array.isArray(stmts) &&
+              stmts.some(
+                (s) =>
+                  typeof s === "object" && s !== null && "sql" in s && s.sql.includes("slow-tag"),
+              )
+            ) {
+              secondCallBlocked = true;
+              blockedEntered();
+              await blockedGate;
+              try {
+                return await realBatch(stmts, mode);
+              } finally {
+                blockedFinished = true;
               }
             }
             return await realBatch(stmts, mode);
@@ -335,5 +334,40 @@ describe("Turso single-writer lease & atomic NOT NULL fencing", () => {
     // Calling start() after shutdown also rejects immediately.
     await expect(waitingMgr.start()).rejects.toThrow(/already stopped/i);
     expect((await readLease(raceClient))?.holder).toBe("holder-blocking");
+  });
+
+  it("rejects fenced batches when the lease row is missing and deduplicates concurrent start() calls", async () => {
+    const { client } = await openTempDb("missing-row-and-dedup.db");
+    await client.execute("CREATE TABLE IF NOT EXISTS items (id INTEGER PRIMARY KEY, val TEXT)");
+
+    // Concurrent start() calls must share one acquisition and produce generation 1.
+    const mgr = new LeaseManager({
+      client,
+      holder: "host-concurrent",
+      ttlMs: 10_000,
+      renewIntervalMs: 60_000,
+    });
+    const [leaseA, leaseB] = await Promise.all([mgr.start(), mgr.start()]);
+    expect(leaseA.generation).toBe(1);
+    expect(leaseB.generation).toBe(1);
+    expect((await readLease(client))?.generation).toBe(1);
+
+    await mgr.assertLeaseHeld();
+
+    // Delete the id = 1 lease row entirely: executeFencedBatch and assertLeaseHeld MUST reject!
+    await client.execute("DELETE FROM ember_vercel_lease WHERE id = 1");
+
+    await expect(
+      executeFencedBatch(client, leaseA, [
+        { sql: "INSERT INTO items (id, val) VALUES (?, ?)", args: [1, "must-rollback"] },
+      ]),
+    ).rejects.toBeInstanceOf(StaleLeaseError);
+
+    const rows = await client.execute("SELECT * FROM items");
+    expect(rows.rows).toHaveLength(0);
+
+    await expect(mgr.assertLeaseHeld()).rejects.toBeInstanceOf(StaleLeaseError);
+    expect(mgr.isLost).toBe(true);
+    await mgr.shutdown();
   });
 });

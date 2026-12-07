@@ -258,8 +258,24 @@ async function isLeaseFenceRejection(
 }
 
 /**
- * Executes `statements` atomically under `lease`. If the lease moved on or expired,
- * the fence aborts the transaction so zero statements commit and `StaleLeaseError` is thrown.
+ * Companion guard statement for `executeFencedBatch`: if `ember_vercel_lease` exists
+ * with no `id = 1` row, `fenceStatement`'s `UPDATE` matches 0 rows without erroring.
+ * This `INSERT ... SELECT 1, NULL ... WHERE NOT EXISTS` triggers a `NOT NULL` constraint
+ * failure whenever the `id = 1` row is missing, rolling back the entire batch.
+ */
+export function missingLeaseRowGuardStatement(): InStatement {
+  return {
+    sql: `INSERT INTO ${LEASE_TABLE} (id, holder, generation, expires_at)
+      SELECT 1, NULL, 0, 0
+      WHERE NOT EXISTS (SELECT 1 FROM ${LEASE_TABLE} WHERE id = 1)`,
+    args: [],
+  };
+}
+
+/**
+ * Executes `statements` atomically under `lease`. If the lease moved on, expired,
+ * or the `id = 1` row is missing, the fence aborts the transaction so zero statements
+ * commit and `StaleLeaseError` is thrown.
  */
 export async function executeFencedBatch(
   client: Client,
@@ -269,8 +285,11 @@ export async function executeFencedBatch(
 ): Promise<ResultSet[]> {
   if (statements.length === 0) return [];
   try {
-    const results = await client.batch([fenceStatement(lease, now), ...statements], "write");
-    return results.slice(1);
+    const results = await client.batch(
+      [fenceStatement(lease, now), missingLeaseRowGuardStatement(), ...statements],
+      "write",
+    );
+    return results.slice(2);
   } catch (error) {
     if (await isLeaseFenceRejection(client, lease, now, error)) {
       throw new StaleLeaseError();
@@ -331,6 +350,7 @@ export class LeaseManager {
   #renewTimer: ReturnType<typeof setInterval> | null = null;
   #renewInFlight: Promise<void> | null = null;
   #startAbort: AbortController | null = null;
+  #startPromise: Promise<LeaseState> | null = null;
   #startInFlight: Promise<unknown> | null = null;
   readonly #inFlight = new Set<Promise<unknown>>();
   #shutdownPromise: Promise<void> | null = null;
@@ -385,6 +405,28 @@ export class LeaseManager {
     }
     if (this.#lease !== null) {
       return Promise.resolve(this.#lease);
+    }
+    if (this.#startPromise !== null) {
+      if (!signal) {
+        return this.#startPromise;
+      }
+      if (signal.aborted) {
+        return Promise.reject(signal.reason ?? new Error("Lease acquisition aborted"));
+      }
+      return new Promise<LeaseState>((resolve, reject) => {
+        const onAbort = () => reject(signal.reason ?? new Error("Lease acquisition aborted"));
+        signal.addEventListener("abort", onAbort, { once: true });
+        this.#startPromise!.then(
+          (lease) => {
+            signal.removeEventListener("abort", onAbort);
+            resolve(lease);
+          },
+          (err) => {
+            signal.removeEventListener("abort", onAbort);
+            reject(err);
+          },
+        );
+      });
     }
 
     const internalAbort = new AbortController();
@@ -450,16 +492,58 @@ export class LeaseManager {
       }
     })();
 
+    this.#startPromise = work;
     const tracked = work.then(
       () => {},
       () => {},
     ).finally(() => {
+      if (this.#startPromise === work) {
+        this.#startPromise = null;
+      }
       if (this.#startInFlight === tracked) {
         this.#startInFlight = null;
       }
     });
     this.#startInFlight = tracked;
     return work;
+  }
+
+  /**
+   * Verifies atomically against `targetClient` that this manager still holds an unexpired
+   * lease before performing irreversible external side effects (e.g. Blob writes/deletes).
+   * Rejects with `StaleLeaseError` and fires `onLeaseLost` if the lease is gone or expired.
+   */
+  async assertLeaseHeld(targetClient: Client = this.#client): Promise<void> {
+    const lease = this.#lease;
+    if (lease === null || this.#lost || this.#stopping || lease.expiresAt <= this.#clockNow()) {
+      if (lease !== null && !this.#lost && !this.#stopping && lease.expiresAt <= this.#clockNow()) {
+        this.#handleLeaseLost("lease expired");
+      }
+      throw new StaleLeaseError("Lease is not active");
+    }
+
+    const explicitNow = this.#explicitNow();
+    const task = (async () => {
+      try {
+        await targetClient.batch(
+          [fenceStatement(lease, explicitNow), missingLeaseRowGuardStatement()],
+          "write",
+        );
+      } catch (error) {
+        if (await isLeaseFenceRejection(targetClient, lease, explicitNow, error)) {
+          this.#handleLeaseLost("lease verification rejected");
+          throw new StaleLeaseError();
+        }
+        throw error;
+      }
+    })();
+
+    this.#inFlight.add(task);
+    try {
+      await task;
+    } finally {
+      this.#inFlight.delete(task);
+    }
   }
 
   /**

@@ -1798,6 +1798,7 @@ interface NamespaceState {
   stateStore: DurableObjectStateStore | undefined;
   wrapExecution: NamespaceExecutionWrapper | undefined;
   disposed: boolean;
+  resetInFlight: Promise<void> | null;
 }
 
 type ConstructionOutcome =
@@ -2228,6 +2229,12 @@ function getNamespaceState(namespace: NodeDurableObjectNamespace<object, unknown
   return state;
 }
 
+async function waitForNamespaceReset(state: NamespaceState): Promise<void> {
+  while (state.resetInFlight !== null) {
+    await state.resetInFlight.catch(() => {});
+  }
+}
+
 function getOrCreateRecord(
   state: NamespaceState,
   hex: string,
@@ -2235,6 +2242,9 @@ function getOrCreateRecord(
 ): DurableObjectRecord {
   if (state.disposed) {
     throw new Error(`Durable Object namespace "${state.name}" has been disposed.`);
+  }
+  if (state.resetInFlight !== null) {
+    throw new Error(`Durable Object namespace "${state.name}" is resetting.`);
   }
   let record = state.records.get(hex);
   if (!record) {
@@ -2274,6 +2284,9 @@ function createStub<TInstance extends object>(
   ): Promise<Response> => {
     const request =
       isRequestInstance(input) && init === undefined ? input : new Request(input, init);
+    if (namespace.resetInFlight !== null) {
+      await waitForNamespaceReset(namespace);
+    }
     const record = getOrCreateRecord(namespace, hex, name);
     const entry = await record.enterInstance((rawInstance) => {
       const instance = rawInstance as NodeDurableObjectInstance;
@@ -2330,6 +2343,9 @@ function createStub<TInstance extends object>(
       if (wrapper === undefined) {
         wrapper = async (...args: unknown[]): Promise<unknown> => {
           const clonedArgs = args.map((arg) => cloneRpcValue(arg));
+          if (namespace.resetInFlight !== null) {
+            await waitForNamespaceReset(namespace);
+          }
           const record = getOrCreateRecord(namespace, hex, name);
           const entry = await record.enterInstance((instance) => {
             const fn = (instance as Record<string, unknown>)[prop];
@@ -2415,6 +2431,7 @@ export class NodeDurableObjectNamespace<
       stateStore: undefined,
       wrapExecution: undefined,
       disposed: false,
+      resetInFlight: null,
     });
   }
 
@@ -2463,6 +2480,9 @@ export class NodeDurableObjectNamespace<
 
   async listIds(): Promise<NodeDurableObjectId[]> {
     const state = getNamespaceState(this);
+    if (state.resetInFlight !== null) {
+      await waitForNamespaceReset(state);
+    }
     const ids: NodeDurableObjectId[] = [];
     for (const record of state.records.values()) {
       if (record.listed && !record.disposed) {
@@ -2475,6 +2495,9 @@ export class NodeDurableObjectNamespace<
   async evictAll(options?: DurableObjectEvictionOptions): Promise<void> {
     const mode = parseEvictionMode(options);
     const state = getNamespaceState(this);
+    if (state.resetInFlight !== null) {
+      await waitForNamespaceReset(state);
+    }
     for (const record of state.records.values()) {
       record.evict(mode);
     }
@@ -2482,20 +2505,38 @@ export class NodeDurableObjectNamespace<
 
   async resetAll(): Promise<void> {
     const state = getNamespaceState(this);
-    const records = [...state.records.values()];
-    state.records.clear();
-    for (const record of records) {
-      record.dispose();
+    const previous = state.resetInFlight;
+    const current = (async () => {
+      if (previous !== null) {
+        await previous.catch(() => {});
+      }
+      const records = [...state.records.values()];
+      state.records.clear();
+      for (const record of records) {
+        record.dispose();
+      }
+      await Promise.allSettled(records.map((record) => record.drainStateStore()));
+      await state.stateStore?.clearNamespace(state.name);
+      state.waitUntilTracker.reset();
+    })();
+
+    state.resetInFlight = current;
+    try {
+      await current;
+    } finally {
+      if (state.resetInFlight === current) {
+        state.resetInFlight = null;
+      }
     }
-    await Promise.allSettled(records.map((record) => record.drainStateStore()));
-    await state.stateStore?.clearNamespace(state.name);
-    state.waitUntilTracker.reset();
   }
 
   async disposeAll(): Promise<void> {
     const state = getNamespaceState(this);
     state.disposed = true;
     state.waitUntilTracker.setSuppressErrors(true);
+    if (state.resetInFlight !== null) {
+      await state.resetInFlight.catch(() => {});
+    }
     const records = [...state.records.values()];
     state.records.clear();
     for (const record of records) {
@@ -2530,6 +2571,9 @@ export async function runInDurableObject(
   const { namespace, hex, name } = resolveStub(stub, "runInDurableObject");
   if (typeof callback !== "function") {
     throw new TypeError("Failed to execute 'runInDurableObject': parameter 2 must be a function.");
+  }
+  if (namespace.resetInFlight !== null) {
+    await waitForNamespaceReset(namespace);
   }
   const record = getOrCreateRecord(namespace, hex, name);
   const entry = await record.enterInstance((instance) => callback(instance as never, record.state));

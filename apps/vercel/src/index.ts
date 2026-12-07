@@ -9,6 +9,7 @@ export {
   ensureLeaseTable,
   executeFencedBatch,
   fenceStatement,
+  missingLeaseRowGuardStatement,
   readLease,
   releaseLease,
   renewLease,

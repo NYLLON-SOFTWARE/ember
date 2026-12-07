@@ -2145,6 +2145,50 @@ describe("createNodeHost", () => {
     await hostResetDrain.reset();
     await inflightAssertion;
     expect(objects.size).toBe(0);
+
+    // 4. Existing stub fetch() invoked during async resetAll() waits for clearNamespace()
+    //    before recreating its record so it sees clean state and its writes are not wiped.
+    const existingStub = hostResetDrain.env.CHAT_ROOM.getByName("async-room");
+    await hostResetDrain.runInDurableObject(existingStub, async (_instance, state) => {
+      await state.storage.put("stale", "before-reset");
+    });
+    let releaseClear!: () => void;
+    const clearBlocked = new Promise<void>((resolve) => {
+      releaseClear = resolve;
+    });
+    const origClearNamespace = asyncStore.clearNamespace.bind(asyncStore);
+    asyncStore.clearNamespace = async (namespace: string) => {
+      if (namespace === "CHAT_ROOM") {
+        await clearBlocked;
+      }
+      await origClearNamespace(namespace);
+    };
+    const resetting = hostResetDrain.env.CHAT_ROOM.resetAll();
+    await sleep(5);
+    const duringResetFetch = existingStub.fetch("http://127.0.0.1/race");
+    // Must not resolve while clearNamespace() is still blocked.
+    let fetchFinishedEarly = false;
+    void duringResetFetch.then(() => {
+      fetchFinishedEarly = true;
+    });
+    await sleep(15);
+    expect(fetchFinishedEarly).toBe(false);
+
+    releaseClear();
+    await resetting;
+    const afterResetRes = await duringResetFetch;
+    expect(afterResetRes.status).toBe(200);
+    // Verify stale key was cleared and the post-reset write survived.
+    const postResetKeys = await hostResetDrain.runInDurableObject(
+      existingStub,
+      async (_instance, state) => ({
+        stale: await state.storage.get("stale"),
+        k: await state.storage.get("k"),
+      }),
+    );
+    expect(postResetKeys.stale).toBeUndefined();
+    expect(postResetKeys.k).toBe("second");
+
     activeHosts.delete(hostResetDrain);
     await hostResetDrain.dispose();
   });
