@@ -31,8 +31,8 @@ export const SLASH_COMMANDS: readonly SlashCommand[] = [
   { name: "snippet", usage: "", description: "Create a code or text snippet" },
 ];
 
-/** Slack's other names for its commands. */
-const ALIASES: Partial<Record<string, CommandName>> = { kick: "remove" };
+/** Other names for commands: Slack's /kick for /remove, and /huddle, Slack's and Ember's before hangs, for /hang. */
+const ALIASES: Partial<Record<string, CommandName>> = { kick: "remove", huddle: "hang" };
 
 /** What /shrug ends a message with. */
 export const SHRUG = "¯\\_(ツ)_/¯";

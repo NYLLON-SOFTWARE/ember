@@ -456,6 +456,29 @@ export function parsePublicOrigin(raw: string): string {
   return parsed.origin;
 }
 
+/**
+ * localhost, its subdomains and the loopback addresses, as a URL gives its hostname: where the Worker
+ * counts itself on this computer (apps/worker/src/loopback.ts), which nobody else can reach.
+ */
+const LOOPBACK_HOSTNAME_RE = /^(?:(?:.+\.)?localhost|127(?:\.\d{1,3}){3}|\[::1\])$/;
+
+/** Whether `url` is at localhost or a loopback address; null, for an address that doesn't parse, isn't. */
+function isLoopbackUrl(url: URL | null): boolean {
+  return url !== null && LOOPBACK_HOSTNAME_RE.test(url.hostname);
+}
+
+/**
+ * Whether Ember answers a request for `url`. Without a public origin, its address is the host each
+ * request names: where the links in its emails point and, at localhost, what it counts as this computer.
+ * So it answers then only at localhost, as `wrangler dev` does, and no request can name it another host.
+ */
+function isAnsweredAt(url: URL, urlContext: RequestUrlContext): boolean {
+  return urlContext.publicOrigin !== undefined || isLoopbackUrl(url);
+}
+
+/** What a request for any other host is told, with 421 Misdirected Request. */
+const MISDIRECTED = "Ember answers only at localhost until PUBLIC_ORIGIN gives the address it's reached at.\n";
+
 function joinedHeaderValue(value: string | string[] | undefined): string | null {
   if (value === undefined) {
     return null;
@@ -1660,6 +1683,13 @@ export async function createNodeServer(options?: NodeServerOptions): Promise<Nod
   const ownsHost = options?.host === undefined;
   const publicOrigin =
     options?.publicOrigin !== undefined ? parsePublicOrigin(options.publicOrigin) : undefined;
+  // Without one, Ember answers only requests naming localhost (`isAnsweredAt`), and counts them as
+  // from this computer: listening where other computers reach it, it would count theirs so too.
+  if (publicOrigin === undefined && !isLoopbackUrl(URL.parse(`http://${formatHostForUrl(hostname)}`))) {
+    throw new TypeError(
+      `Ember needs a publicOrigin (PUBLIC_ORIGIN), the address it's reached at, to listen on ${hostname}: without one it answers only at localhost.`,
+    );
+  }
   const proxyMatcher = createTrustedProxyMatcher(options?.trustProxy);
 
   const assetsDir = options?.assetsDir;
@@ -1802,6 +1832,14 @@ export async function createNodeServer(options?: NodeServerOptions): Promise<Nod
           res.end(method === "HEAD" ? undefined : "Bad Request");
           return;
         }
+        if (!isAnsweredAt(parsed.url, incoming.urlContext)) {
+          res.statusCode = 421;
+          res.setHeader("content-type", "text/plain; charset=utf-8");
+          res.setHeader("content-length", String(Buffer.byteLength(MISDIRECTED)));
+          res.setHeader("connection", "close");
+          res.end(method === "HEAD" ? undefined : MISDIRECTED);
+          return;
+        }
 
         const builtHeaders = buildHeadersFromIncoming(
           req,
@@ -1904,6 +1942,10 @@ export async function createNodeServer(options?: NodeServerOptions): Promise<Nod
         const parsed = parseIncomingRequestUrl(req, defaultAuthority, incoming.urlContext);
         if (!parsed.ok) {
           writeRawStatusToSocket(socket, 400, "Bad Request");
+          return;
+        }
+        if (!isAnsweredAt(parsed.url, incoming.urlContext)) {
+          writeRawStatusToSocket(socket, 421, MISDIRECTED);
           return;
         }
 

@@ -53,6 +53,7 @@ describe("/ commands", () => {
     expect(typedCommand("and/or")).toBeNull();
     expect(commandNamed("SHRUG")?.name).toBe("shrug");
     expect(commandNamed("kick")?.name).toBe("remove");
+    expect(commandNamed("huddle")?.name).toBe("hang");
     expect(commandNamed("r/programming")).toBeUndefined();
     expect(commandNamed("")).toBeUndefined();
   });

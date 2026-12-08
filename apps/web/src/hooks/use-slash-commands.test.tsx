@@ -153,10 +153,13 @@ describe("/ commands", () => {
     expect(onOpenShortcuts).toHaveBeenCalledOnce();
   });
 
-  it("offers the room's hang as its link does, and searches for what follows /search, or opens the search box", async () => {
+  it("offers the room's hang as its link does, by /hang or Slack's /huddle, and searches for what follows /search, or opens the search box", async () => {
     const { run, openSearch } = runIn(general);
     await run(written("/hang"));
     expect(navigate).toHaveBeenLastCalledWith(hangPath(general.id));
+    vi.mocked(navigate).mockClear();
+    expect(await run(written("/huddle"))).toBe(true);
+    expect(navigate).toHaveBeenCalledExactlyOnceWith(hangPath(general.id));
     await run(written("/search launch plans"));
     expect(navigate).toHaveBeenLastCalledWith(searchPath({ q: "launch plans" }));
     await run(written("/search"));
