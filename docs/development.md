@@ -83,7 +83,8 @@ break what's already out:
 - The Workspace's methods that rooms and the Worker call, such as `reportHuddle` and `pastHuddles`.
 
 The addresses of links shared before, `/huddles`, `/rooms/<id>/huddle` and `#huddles-settings`, still
-open what's at `/hangs`, `/rooms/<id>/hang` and `#hangs-settings` now.
+open what's at `/hangs`, `/rooms/<id>/hang` and `#hangs-settings` now, and the `/huddle` command, as
+Slack calls it, runs `/hang`.
 
 ## Browser tests
 
