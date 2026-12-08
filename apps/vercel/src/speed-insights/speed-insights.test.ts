@@ -1,10 +1,9 @@
 import { build } from "esbuild";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
 import { initVercelSpeedInsights } from "./client.ts";
 import {
-  injectSpeedInsightsTag,
   isLocalhostHostname,
   sanitizeSpeedInsightsEvent,
   speedInsightsRoute,
@@ -12,6 +11,7 @@ import {
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const CLIENT_ENTRY = path.join(HERE, "client.ts");
+const BUILD_DAEMON_URL = pathToFileURL(path.resolve(HERE, "../../scripts/build-daemon.mjs")).href;
 
 describe("Vercel Speed Insights", () => {
   it("normalizes dynamic Ember routes to low-cardinality templates", () => {
@@ -44,6 +44,7 @@ describe("Vercel Speed Insights", () => {
     expect(speedInsightsRoute("/session/new")).toBe("/session/new");
     expect(speedInsightsRoute("/join/secret-join-code")).toBe("/join/[code]");
     expect(speedInsightsRoute("/join/invitation")).toBe("/join/invitation");
+    expect(speedInsightsRoute("/join/email")).toBe("/join/email");
     expect(speedInsightsRoute("/session/transfers/secret-token")).toBe("/session/transfers/[token]");
     expect(speedInsightsRoute("/password_reset/secret-reset")).toBe("/password_reset/[token]");
   });
@@ -81,6 +82,17 @@ describe("Vercel Speed Insights", () => {
       url: "https://chat.example.com/join/[code]",
       route: "/join/[code]",
     });
+
+    expect(
+      sanitizeSpeedInsightsEvent({
+        type: "vital",
+        url: "https://chat.example.com/join/email?token=abc",
+      }),
+    ).toEqual({
+      type: "vital",
+      url: "https://chat.example.com/join/email",
+      route: "/join/email",
+    });
   });
 
   it("skips localhost and loopback hostnames", () => {
@@ -93,13 +105,16 @@ describe("Vercel Speed Insights", () => {
     expect(isLocalhostHostname("chat.example.com")).toBe(false);
   });
 
-  it("injects module script tag idempotently before </body> without affecting inline scripts", () => {
+  it("injects module script tag idempotently before </body> via build-daemon.mjs without affecting inline scripts", async () => {
+    const mod = (await import(/* @vite-ignore */ BUILD_DAEMON_URL)) as {
+      injectSpeedInsightsTag: (html: string, scriptPath: string) => string;
+    };
     const html = `<!doctype html><html><head><script>console.log(1)</script></head><body><div id="root"></div></body></html>`;
-    const once = injectSpeedInsightsTag(html, "/assets/vercel-speed-insights-a1b2c3d4.js");
+    const once = mod.injectSpeedInsightsTag(html, "/assets/vercel-speed-insights-a1b2c3d4.js");
     expect(once).toContain(
       '<script type="module" src="/assets/vercel-speed-insights-a1b2c3d4.js"></script>\n  </body>',
     );
-    expect(injectSpeedInsightsTag(once, "/assets/vercel-speed-insights-a1b2c3d4.js")).toBe(once);
+    expect(mod.injectSpeedInsightsTag(once, "/assets/vercel-speed-insights-a1b2c3d4.js")).toBe(once);
   });
 
   it("initializes Speed Insights on production hosts, forwards Resilient Intake config, and tracks History API routes", () => {

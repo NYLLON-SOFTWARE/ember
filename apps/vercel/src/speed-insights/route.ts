@@ -6,6 +6,8 @@ export interface SpeedInsightsVitalEvent {
   route?: string;
 }
 
+const STATIC_JOIN_PATHS = new Set(["/join", "/join/invitation", "/join/email"]);
+
 /**
  * Normalizes an Ember pathname into a low-cardinality Speed Insights route template
  * so Core Web Vitals aggregate cleanly by view rather than by room, message, or user ID.
@@ -73,7 +75,7 @@ export function speedInsightsRoute(pathname: string): string {
     }
   }
 
-  if (pathname === "/join" || pathname === "/join/invitation") return pathname;
+  if (STATIC_JOIN_PATHS.has(pathname)) return pathname;
   if (pathname.startsWith("/join/")) return "/join/[code]";
   if (pathname.startsWith("/session/transfers/")) return "/session/transfers/[token]";
   if (pathname.startsWith("/password_reset/")) return "/password_reset/[token]";
@@ -91,10 +93,7 @@ export function sanitizeSpeedInsightsEvent<T extends SpeedInsightsVitalEvent>(ev
     parsed.search = "";
     parsed.hash = "";
     // Never leak join/transfer/reset secrets in the reported pathname either.
-    if (
-      parsed.pathname.startsWith("/join/") &&
-      parsed.pathname !== "/join/invitation"
-    ) {
+    if (parsed.pathname.startsWith("/join/") && !STATIC_JOIN_PATHS.has(parsed.pathname)) {
       parsed.pathname = "/join/[code]";
     } else if (parsed.pathname.startsWith("/session/transfers/")) {
       parsed.pathname = "/session/transfers/[token]";
@@ -120,18 +119,4 @@ export function isLocalhostHostname(hostname: string): boolean {
     lower === "[::1]" ||
     lower.endsWith(".localhost")
   );
-}
-
-/**
- * Injects an external same-origin ES module `<script>` tag before `</body>` (idempotently).
- * Because it uses `src=` rather than an inline body, Ember's `script-src 'self'` CSP allows it
- * without modifying any inline script hashes.
- */
-export function injectSpeedInsightsTag(html: string, scriptPath: string): string {
-  const tag = `<script type="module" src="${scriptPath}"></script>`;
-  if (html.includes(tag)) return html;
-  if (/<\/body>/i.test(html)) {
-    return html.replace(/<\/body>/i, `  ${tag}\n  </body>`);
-  }
-  return `${html}\n${tag}\n`;
 }

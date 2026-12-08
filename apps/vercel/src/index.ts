@@ -154,7 +154,6 @@ export {
 } from "./daemon/runtime.ts";
 
 export {
-  injectSpeedInsightsTag,
   isLocalhostHostname,
   sanitizeSpeedInsightsEvent,
   speedInsightsRoute,

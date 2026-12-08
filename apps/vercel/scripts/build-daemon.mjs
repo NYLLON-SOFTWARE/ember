@@ -150,7 +150,7 @@ async function buildSpeedInsightsAsset() {
   return { filename, scriptPath: `/assets/${filename}`, contents };
 }
 
-function injectSpeedInsightsTag(html, scriptPath) {
+export function injectSpeedInsightsTag(html, scriptPath) {
   const tag = `<script type="module" src="${scriptPath}"></script>`;
   if (html.includes(tag)) return html;
   if (/<\/body>/i.test(html)) {
@@ -239,7 +239,9 @@ async function main() {
   );
 }
 
-main().catch((error) => {
-  console.error("[build-daemon] failed:", error);
-  process.exit(1);
-});
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main().catch((error) => {
+    console.error("[build-daemon] failed:", error);
+    process.exit(1);
+  });
+}
