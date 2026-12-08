@@ -2,6 +2,7 @@ import type { Bootstrap, HostInfo } from "@ember/protocol";
 import type { Session, StressEmberClient } from "./client.ts";
 import { createFakeUserSpecs, createSolidPng, type FakeUserSpec } from "./fixtures.ts";
 import { assert, type CheckRunner } from "./stats.ts";
+import { hydrateFakeUserSpec, loadUsersCache, saveUsersCache } from "./users-cache.ts";
 
 export interface SetupConfig {
   readonly tag: string;
@@ -9,6 +10,7 @@ export interface SetupConfig {
   readonly setupPassword?: string;
   readonly adminEmail?: string;
   readonly adminPassword?: string;
+  readonly usersFile?: string;
   readonly expectVercelHost?: boolean;
   readonly joinConcurrency?: number;
 }
@@ -26,6 +28,8 @@ export interface SetupContext {
   readonly users: ProvisionedUser[];
   /** Extra disposable users dedicated to destructive revocation tests (admin remove + self-delete). */
   readonly disposableUsers: ProvisionedUser[];
+  /** How many pool users were reused from `--users-file` cache without re-joining. */
+  readonly reusedFromCache: number;
 }
 
 async function runPool<T, R>(
@@ -44,6 +48,16 @@ async function runPool<T, R>(
   const lanes = Array.from({ length: Math.min(concurrency, items.length) }, () => lane());
   await Promise.all(lanes);
   return results;
+}
+
+async function isSessionAlive(client: StressEmberClient, session: Session): Promise<boolean> {
+  const res = await client.request("/api/me", {
+    method: "GET",
+    session,
+    expected: [200, 401],
+  });
+  await res.text();
+  return res.status === 200;
 }
 
 export async function runPreflight(
@@ -119,6 +133,7 @@ export async function runSetupAndProvisioning(
   config: SetupConfig,
 ): Promise<SetupContext> {
   const { bootstrap } = preflight;
+  const cached = config.usersFile ? loadUsersCache(config.usersFile, client.origin) : null;
   let admin: Session | null = null;
 
   if (bootstrap.setup === "pending") {
@@ -151,11 +166,17 @@ export async function runSetupAndProvisioning(
       assert(admin.user.administrator, "first-run user must be an administrator");
       return `created admin ${admin.user.id}`;
     });
+  } else if (cached?.admin && (await isSessionAlive(client, cached.admin))) {
+    await runner.check("Phase 1", "Bootstrap & Auth", "Reuse cached admin session from --users-file", async () => {
+      admin = cached.admin;
+      assert(admin.user.administrator, `cached user ${admin.user.name} is not an administrator`);
+      return `reused admin ${admin.user.name} (${admin.user.id})`;
+    });
   } else {
     await runner.check("Phase 1", "Bootstrap & Auth", "Sign in as existing workspace administrator", async () => {
       assert(
         config.adminEmail && config.adminPassword,
-        "Workspace is already set up — provide EMBER_ADMIN_EMAIL and EMBER_ADMIN_PASSWORD",
+        "Workspace is already set up — provide EMBER_ADMIN_EMAIL and EMBER_ADMIN_PASSWORD (or a valid --users-file cache)",
       );
       admin = await client.signIn(config.adminEmail, config.adminPassword);
       assert(admin.user.administrator, `signed-in user ${admin.user.name} is not an administrator`);
@@ -181,18 +202,103 @@ export async function runSetupAndProvisioning(
     throw new Error("Cannot provision fake users without joinCode");
   }
 
-  // Provision main fake cast + 2 disposable users for destructive revocation checks.
-  const totalToCreate = Math.max(6, config.userCount) + 2;
-  const specs = createFakeUserSpecs(totalToCreate, config.tag);
-  let provisioned: ProvisionedUser[] = [];
+  const neededPoolUsers = Math.max(6, config.userCount);
+  const concurrency = config.joinConcurrency ?? 4;
+  const users: ProvisionedUser[] = [];
+  let reusedFromCache = 0;
 
+  if (cached && cached.users.length > 0) {
+    await runner.check(
+      "Phase 1",
+      "Fake Users",
+      `Validate & reuse cached fake users from --users-file`,
+      async () => {
+        const checks = await runPool(cached.users, 8, async (entry) => ({
+          entry,
+          alive: await isSessionAlive(client, entry.session),
+        }));
+        for (const { entry, alive } of checks) {
+          if (alive) {
+            users.push({
+              spec: hydrateFakeUserSpec(entry.spec),
+              session: entry.session,
+            });
+          }
+        }
+        reusedFromCache = users.length;
+        return `reused ${reusedFromCache}/${cached.users.length} active cached user sessions`;
+      },
+    );
+  }
+
+  const deficit = Math.max(0, neededPoolUsers - users.length);
+  const newlyProvisioned: ProvisionedUser[] = [];
+
+  if (deficit > 0) {
+    const maxIndex = users.reduce((max, u) => Math.max(max, u.spec.index), 0);
+    const poolTag = cached?.tag ?? config.tag;
+    const newSpecs = createFakeUserSpecs(deficit, poolTag, maxIndex + 1);
+
+    await runner.check(
+      "Phase 1",
+      "Fake Users",
+      `Provision ${deficit} ${reusedFromCache > 0 ? "additional " : ""}fake users with PNG avatars via POST /api/join/:code`,
+      async () => {
+        const created = await runPool(newSpecs, concurrency, async (spec) => {
+          const session = await client.join(
+            joinCode,
+            {
+              name: spec.name,
+              emailAddress: spec.emailAddress,
+              password: spec.password,
+            },
+            spec.avatar,
+          );
+          return { spec, session };
+        });
+        assert(created.length === deficit, `expected ${deficit} users, got ${created.length}`);
+        newlyProvisioned.push(...created);
+        users.push(...created);
+        return `${created.length} fake users joined cleanly (pool total=${users.length})`;
+      },
+    );
+
+    await runner.check(
+      "Phase 1",
+      "Fake Users",
+      "Configure profiles (username, bio, website) and themes on newly provisioned users",
+      async () => {
+        const sample = newlyProvisioned.slice(0, Math.min(10, newlyProvisioned.length));
+        await runPool(sample, 4, async ({ spec, session }) => {
+          await client.json(
+            "/api/users/me/profile",
+            "PATCH",
+            { username: spec.username, bio: spec.bio, website: spec.website },
+            { session, expected: [200] },
+          );
+          await client.json(
+            "/api/users/me/theme",
+            "PUT",
+            { theme: spec.theme },
+            { session, expected: [200] },
+          );
+        });
+        return `configured ${sample.length} profiles & themes`;
+      },
+    );
+  }
+
+  // Always mint 2 fresh disposable users for destructive revocation checks (admin remove + self-delete)
+  // so cached pool users stay intact across repeated stress runs.
+  const dispSuffix = `d${Date.now().toString(36).slice(-5)}${Math.floor(Math.random() * 100)}`;
+  const disposableSpecs = createFakeUserSpecs(2, dispSuffix, 1);
+  let disposableUsers: ProvisionedUser[] = [];
   await runner.check(
     "Phase 1",
     "Fake Users",
-    `Provision ${totalToCreate} fake users with PNG avatars via POST /api/join/:code`,
+    "Provision 2 fresh disposable users for revocation & self-delete checks",
     async () => {
-      const concurrency = config.joinConcurrency ?? 4;
-      provisioned = await runPool(specs, concurrency, async (spec) => {
+      disposableUsers = await runPool(disposableSpecs, 2, async (spec) => {
         const session = await client.join(
           joinCode,
           {
@@ -204,35 +310,7 @@ export async function runSetupAndProvisioning(
         );
         return { spec, session };
       });
-      assert(provisioned.length === totalToCreate, `expected ${totalToCreate} users, got ${provisioned.length}`);
-      return `${provisioned.length} fake users joined cleanly`;
-    },
-  );
-
-  const users = provisioned.slice(0, provisioned.length - 2);
-  const disposableUsers = provisioned.slice(provisioned.length - 2);
-
-  await runner.check(
-    "Phase 1",
-    "Fake Users",
-    "Configure profiles (username, bio, website) and themes across fake cast",
-    async () => {
-      const sample = users.slice(0, Math.min(10, users.length));
-      await runPool(sample, 4, async ({ spec, session }) => {
-        await client.json(
-          "/api/users/me/profile",
-          "PATCH",
-          { username: spec.username, bio: spec.bio, website: spec.website },
-          { session, expected: [200] },
-        );
-        await client.json(
-          "/api/users/me/theme",
-          "PUT",
-          { theme: spec.theme },
-          { session, expected: [200] },
-        );
-      });
-      return `configured ${sample.length} profiles & themes`;
+      return "2 disposable users ready";
     },
   );
 
@@ -294,6 +372,22 @@ export async function runSetupAndProvisioning(
     },
   );
 
+  // Persist pool AFTER sign-out/re-sign-in so users[0] always has its latest valid cookie saved.
+  if (config.usersFile) {
+    saveUsersCache(config.usersFile, {
+      version: 1,
+      origin: client.origin,
+      tag: cached?.tag ?? config.tag,
+      joinCode,
+      admin: adminSession,
+      users: users.map(({ spec, session }) => {
+        const { avatar: _omitAvatar, ...rest } = spec;
+        return { spec: rest, session };
+      }),
+      updatedAt: new Date().toISOString(),
+    });
+  }
+
   return {
     bootstrap,
     host: preflight.host,
@@ -301,5 +395,6 @@ export async function runSetupAndProvisioning(
     joinCode,
     users,
     disposableUsers,
+    reusedFromCache,
   };
 }

@@ -1124,12 +1124,13 @@ export async function runFeatureMatrix(
         await blockWaiter;
 
         // userE cannot start a brand-new group DM including userD while blocked
-        // (1:1 welcome DMs may already exist from joining, and existing DMs always reopen)
+        // (include a fresh per-run disposable user so repeated --users-file runs never reopen a prior DM)
+        const groupMembers = [userD.session.user.id, disposableUsers[0]!.session.user.id];
         const refusedDm = await client.request("/api/directs", {
           method: "POST",
           session: userE.session,
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ userIds: [userD.session.user.id, userC.session.user.id] }),
+          body: JSON.stringify({ userIds: groupMembers }),
           expected: [403],
         });
         await refusedDm.text();
@@ -1140,12 +1141,17 @@ export async function runFeatureMatrix(
           session: userD.session,
           expected: [200],
         });
-        await client.json(
+        const { data: createdDm } = await client.json<{ room: DirectRoom }>(
           "/api/directs",
           "POST",
-          { userIds: [userD.session.user.id, userC.session.user.id] },
+          { userIds: groupMembers },
           { session: userE.session, expected: [200, 201] },
         );
+        await client.request(`/api/rooms/${encodeURIComponent(createdDm.room.id)}`, {
+          method: "DELETE",
+          session: userE.session,
+          expected: [204],
+        });
       } finally {
         wsD.close();
       }

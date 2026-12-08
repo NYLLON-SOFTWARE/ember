@@ -20,4 +20,6 @@ apps/vercel/daemon/dist/
 apps/vercel/daemon/web-dist/
 apps/vercel/public/
 apps/vercel/.stress-results/
+apps/vercel/*.users.json
+.stress-users*.json
 

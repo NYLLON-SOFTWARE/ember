@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
@@ -21,6 +21,7 @@ import {
   sha256Hex,
 } from "./fixtures.ts";
 import { renderMarkdownReport, summarizeLatency, type StressReport } from "./stats.ts";
+import { loadUsersCache } from "./users-cache.ts";
 
 const SETUP_PASSWORD = "local-stress-setup-password-2026";
 const SESSION_SECRET = "vercel-stress-test-session-secret-0123456789";
@@ -363,14 +364,17 @@ describe("Vercel stress-test full soup-to-nuts run against local Ember Vercel Da
       rmSync(tmpDir, { recursive: true, force: true });
     });
 
+    const usersFile = path.join(tmpDir, "stress.users.json");
+
     const report = await runStressSuite({
       url: origin,
       scale: "light",
       tag: "local",
       setupPassword: SETUP_PASSWORD,
+      usersFile,
       expectVercelHost: true,
       expectDirectUploads: true,
-      outDir: path.join(tmpDir, "out"),
+      outDir: path.join(tmpDir, "out-1"),
       verbose: false,
       loadProfileOverride: {
         users: 6,
@@ -397,5 +401,43 @@ describe("Vercel stress-test full soup-to-nuts run against local Ember Vercel Da
     expect(report.load?.fanout.outOfOrder).toBe(0);
     expect(report.load?.reconnectStorm.missedMessages).toBe(0);
     expect(report.load?.reconnectStorm.duplicateMessages).toBe(0);
-  });
+
+    // Verify --users-file cache was saved with 0600 permissions and 6 pool users
+    const cache1 = loadUsersCache(usersFile, origin);
+    expect(cache1).not.toBeNull();
+    expect(cache1?.users).toHaveLength(6);
+    expect(statSync(usersFile).mode & 0o777).toBe(0o600);
+
+    // Second run: no setup/admin password supplied — reuses cached admin + 6 users and tops up 2 more (6 -> 8)
+    const report2 = await runStressSuite({
+      url: origin,
+      scale: "light",
+      tag: "local2",
+      usersFile,
+      skipLoad: true,
+      expectVercelHost: true,
+      expectDirectUploads: true,
+      outDir: path.join(tmpDir, "out-2"),
+      verbose: false,
+      loadProfileOverride: {
+        users: 8,
+      },
+    });
+    const failures2 = report2.checks.filter((c) => c.status === "fail");
+    expect(failures2, `Cached re-run failures:\n${JSON.stringify(failures2, null, 2)}`).toEqual([]);
+    expect(
+      report2.checks.some(
+        (c) => c.status === "pass" && c.name.includes("Reuse cached admin session"),
+      ),
+    ).toBe(true);
+    expect(
+      report2.checks.some(
+        (c) =>
+          c.status === "pass" &&
+          c.name.includes("Validate & reuse cached fake users") &&
+          (c.detail ?? "").includes("reused 6/6"),
+      ),
+    ).toBe(true);
+    expect(loadUsersCache(usersFile, origin)?.users).toHaveLength(8);
+  }, 90_000);
 });

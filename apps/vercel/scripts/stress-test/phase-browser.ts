@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import type { RoomId } from "@ember/protocol";
 import type { Session } from "./client.ts";
 import { createSolidPng } from "./fixtures.ts";
-import { assert, type CheckRunner } from "./stats.ts";
+import { assert, roundMs, summarizeLatency, type BrowserUnderLoadMetrics, type CheckRunner } from "./stats.ts";
 
 interface PlaywrightModule {
   chromium: {
@@ -27,6 +27,7 @@ interface PlaywrightPage {
   on(event: "console", listener: (msg: { type(): string; text(): string }) => void): void;
   on(event: "pageerror", listener: (err: Error) => void): void;
   goto(url: string, options?: { waitUntil?: "load" | "domcontentloaded" | "networkidle"; timeout?: number }): Promise<unknown>;
+  evaluate<R>(fn: string | (() => R)): Promise<R>;
   locator(selector: string): PlaywrightLocator;
   getByText(text: string | RegExp): PlaywrightLocator;
   waitForTimeout(ms: number): Promise<void>;
@@ -39,6 +40,21 @@ interface PlaywrightLocator {
   fill(value: string): Promise<void>;
   press(key: string): Promise<void>;
   setInputFiles(files: { name: string; mimeType: string; buffer: Buffer }): Promise<void>;
+}
+
+export interface BrowserObserverOptions {
+  readonly roomId: RoomId;
+  readonly userA: Session;
+  readonly userB: Session;
+  readonly tag: string;
+}
+
+export interface LiveBrowserObserver {
+  /** Sends a live composer message & uploads a PNG via `<input type="file">` while the room is active. */
+  verifyLiveActions(): Promise<{ liveSendReceiveMs: number; browserDirectUploadMs: number }>;
+  /** Confirms the burst tail rendered in Browser B, stops rAF monitoring, and asserts 0 browser errors. */
+  finalizeAndVerify(expectedTailText?: string): Promise<BrowserUnderLoadMetrics>;
+  close(): Promise<void>;
 }
 
 async function loadPlaywright(): Promise<PlaywrightModule | null> {
@@ -64,23 +80,179 @@ function parseSessionCookie(cookieHeader: string): { name: string; value: string
   return { name: cookieHeader.slice(0, eq), value: cookieHeader.slice(eq + 1) };
 }
 
+const START_RAF_MONITOR_SCRIPT = `(() => {
+  const gaps = [];
+  let active = true;
+  let last = performance.now();
+  function tick(now) {
+    if (!active) return;
+    gaps.push(now - last);
+    last = now;
+    requestAnimationFrame(tick);
+  }
+  requestAnimationFrame(tick);
+  window.__emberStressRaf = {
+    stop() {
+      active = false;
+      return gaps;
+    }
+  };
+})()`;
+
+const STOP_RAF_MONITOR_SCRIPT = `(() => {
+  return window.__emberStressRaf ? window.__emberStressRaf.stop() : [];
+})()`;
+
 /**
- * Optional Phase 4 real-browser verification against the live Vercel URL using Playwright.
- * Confirms SPA rendering, live two-browser WebSocket delivery, direct-to-Private-Blob upload
- * under real browser CSP `connect-src`, and zero console/page/CSP errors.
+ * Launches two real headless Chromium tabs (`userA` and `userB`) inside `options.roomId` and starts a
+ * `requestAnimationFrame` smoothness monitor in Browser B so it can run *concurrently* during Phase 3's
+ * multi-user fanout storm. Returns `null` if Playwright is not installed.
+ */
+export async function openLiveBrowserObserver(
+  origin: string,
+  options: BrowserObserverOptions,
+): Promise<LiveBrowserObserver | null> {
+  const pw = await loadPlaywright();
+  if (!pw) return null;
+
+  const browser = await pw.chromium.launch({ headless: true });
+  const ctxA = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  const ctxB = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+
+  const consoleErrors: string[] = [];
+  const pageErrors: string[] = [];
+  let liveSendReceiveMs = 0;
+  let browserDirectUploadMs = 0;
+
+  try {
+    const cookieA = parseSessionCookie(options.userA.cookie);
+    const cookieB = parseSessionCookie(options.userB.cookie);
+    const isHttps = origin.startsWith("https://");
+    await ctxA.addCookies([{ ...cookieA, url: origin, httpOnly: true, secure: isHttps }]);
+    await ctxB.addCookies([{ ...cookieB, url: origin, httpOnly: true, secure: isHttps }]);
+
+    const pageA = await ctxA.newPage();
+    const pageB = await ctxB.newPage();
+
+    const attachListeners = (label: string, page: PlaywrightPage) => {
+      page.on("pageerror", (err) => pageErrors.push(`${label} pageerror: ${err.message}`));
+      page.on("console", (msg) => {
+        if (msg.type() === "error") {
+          consoleErrors.push(`${label} console.error: ${msg.text()}`);
+        }
+      });
+    };
+    attachListeners("userA", pageA);
+    attachListeners("userB", pageB);
+
+    const roomUrl = `${origin}/rooms/${encodeURIComponent(options.roomId)}`;
+    await Promise.all([
+      pageA.goto(roomUrl, { waitUntil: "domcontentloaded", timeout: 30_000 }),
+      pageB.goto(roomUrl, { waitUntil: "domcontentloaded", timeout: 30_000 }),
+    ]);
+
+    const composerA = pageA.locator('[contenteditable="true"], textarea').first();
+    await composerA.waitFor({ state: "visible", timeout: 25_000 });
+    await pageB.locator('[contenteditable="true"], textarea').first().waitFor({ state: "visible", timeout: 25_000 });
+
+    // Start measuring real UI main-thread frame smoothness in Browser B while load hits the room
+    await pageB.evaluate(START_RAF_MONITOR_SCRIPT);
+
+    let closed = false;
+    const close = async () => {
+      if (closed) return;
+      closed = true;
+      await ctxA.close().catch(() => {});
+      await ctxB.close().catch(() => {});
+      await browser.close().catch(() => {});
+    };
+
+    return {
+      async verifyLiveActions() {
+        // 1. Live composer message from Browser A -> rendered in Browser B under load
+        const liveText = `Playwright live WS under load ${options.tag}`;
+        const sendStart = performance.now();
+        await composerA.click();
+        await composerA.fill(liveText);
+        await composerA.press("Enter");
+        await pageB.getByText(liveText).first().waitFor({ state: "visible", timeout: 25_000 });
+        liveSendReceiveMs = roundMs(performance.now() - sendStart);
+
+        // 2. Real browser file upload (proves CSP connect-src allows direct Blob PUT under load)
+        const fileInput = pageA.locator('input[type="file"]').first();
+        const pngBuf = Buffer.from(createSolidPng(120, 90, 240, 120, 40));
+        const fileName = `browser-csp-${options.tag}.png`;
+        const upStart = performance.now();
+        await fileInput.setInputFiles({
+          name: fileName,
+          mimeType: "image/png",
+          buffer: pngBuf,
+        });
+        await pageB.locator(`img[alt*="${fileName}"], a:has-text("${fileName}")`).first().waitFor({
+          state: "visible",
+          timeout: 30_000,
+        });
+        browserDirectUploadMs = roundMs(performance.now() - upStart);
+
+        return { liveSendReceiveMs, browserDirectUploadMs };
+      },
+
+      async finalizeAndVerify(expectedTailText?: string): Promise<BrowserUnderLoadMetrics> {
+        let burstTailRendered = true;
+        if (expectedTailText) {
+          try {
+            await pageB.getByText(expectedTailText).first().waitFor({ state: "visible", timeout: 25_000 });
+          } catch {
+            burstTailRendered = false;
+          }
+        }
+        await pageA.waitForTimeout(400);
+
+        const gaps = (await pageB.evaluate<number[]>(STOP_RAF_MONITOR_SCRIPT)) ?? [];
+        const rafSummary = summarizeLatency(gaps);
+
+        const metrics: BrowserUnderLoadMetrics = {
+          consoleErrors: consoleErrors.length,
+          pageErrors: pageErrors.length,
+          maxFrameGapMs: rafSummary?.maxMs ?? 0,
+          p95FrameGapMs: rafSummary?.p95Ms ?? 0,
+          frameSamples: gaps.length,
+          liveSendReceiveMs,
+          browserDirectUploadMs,
+          burstTailRendered,
+        };
+
+        assert(
+          burstTailRendered,
+          `Browser B did not render fanout burst tail marker "${expectedTailText ?? ""}"`,
+        );
+        assert(
+          consoleErrors.length === 0 && pageErrors.length === 0,
+          `Browser errors observed: ${[...consoleErrors, ...pageErrors].join(" | ")}`,
+        );
+        return metrics;
+      },
+
+      close,
+    };
+  } catch (err) {
+    await ctxA.close().catch(() => {});
+    await ctxB.close().catch(() => {});
+    await browser.close().catch(() => {});
+    throw err;
+  }
+}
+
+/**
+ * Standalone Phase 4 real-browser check (used when `--browser` is combined with `--skip-load`).
  */
 export async function runBrowserPass(
   origin: string,
   runner: CheckRunner,
-  options: {
-    readonly roomId: RoomId;
-    readonly userA: Session;
-    readonly userB: Session;
-    readonly tag: string;
-  },
+  options: BrowserObserverOptions,
 ): Promise<void> {
-  const pw = await loadPlaywright();
-  if (!pw) {
+  const observer = await openLiveBrowserObserver(origin, options);
+  if (!observer) {
     runner.skip(
       "Phase 4",
       "Browser (Playwright)",
@@ -90,81 +262,18 @@ export async function runBrowserPass(
     return;
   }
 
-  const browser = await pw.chromium.launch({ headless: true });
   try {
     await runner.check(
       "Phase 4",
       "Browser (Playwright)",
       "Two-browser live message delivery, browser direct-Blob upload under CSP, zero console/page errors",
       async () => {
-        const errors: string[] = [];
-        const ctxA = await browser.newContext({ viewport: { width: 1280, height: 800 } });
-        const ctxB = await browser.newContext({ viewport: { width: 1280, height: 800 } });
-
-        try {
-          const cookieA = parseSessionCookie(options.userA.cookie);
-          const cookieB = parseSessionCookie(options.userB.cookie);
-          const isHttps = origin.startsWith("https://");
-          await ctxA.addCookies([{ ...cookieA, url: origin, httpOnly: true, secure: isHttps }]);
-          await ctxB.addCookies([{ ...cookieB, url: origin, httpOnly: true, secure: isHttps }]);
-
-          const pageA = await ctxA.newPage();
-          const pageB = await ctxB.newPage();
-
-          const attachListeners = (label: string, page: PlaywrightPage) => {
-            page.on("pageerror", (err) => errors.push(`${label} pageerror: ${err.message}`));
-            page.on("console", (msg) => {
-              if (msg.type() === "error") {
-                errors.push(`${label} console.error: ${msg.text()}`);
-              }
-            });
-          };
-          attachListeners("userA", pageA);
-          attachListeners("userB", pageB);
-
-          const roomUrl = `${origin}/rooms/${encodeURIComponent(options.roomId)}`;
-          await Promise.all([
-            pageA.goto(roomUrl, { waitUntil: "domcontentloaded", timeout: 30_000 }),
-            pageB.goto(roomUrl, { waitUntil: "domcontentloaded", timeout: 30_000 }),
-          ]);
-
-          // Wait for composer to mount in both tabs
-          const composerA = pageA.locator('[contenteditable="true"], textarea').first();
-          await composerA.waitFor({ state: "visible", timeout: 25_000 });
-          await pageB.locator('[contenteditable="true"], textarea').first().waitFor({ state: "visible", timeout: 25_000 });
-
-          // Type & send live message from Browser A -> verify Browser B renders it live
-          const liveText = `Playwright live WS check ${options.tag}`;
-          await composerA.click();
-          await composerA.fill(liveText);
-          await composerA.press("Enter");
-          await pageB.getByText(liveText).first().waitFor({ state: "visible", timeout: 20_000 });
-
-          // Upload a real PNG through the browser file input (proves browser CSP connect-src allows direct Blob PUT!)
-          const fileInput = pageA.locator('input[type="file"]').first();
-          const pngBuf = Buffer.from(createSolidPng(120, 90, 240, 120, 40));
-          const fileName = `browser-csp-${options.tag}.png`;
-          await fileInput.setInputFiles({
-            name: fileName,
-            mimeType: "image/png",
-            buffer: pngBuf,
-          });
-          // Wait for uploaded image message to appear in Browser B
-          await pageB.locator(`img[alt*="${fileName}"], a:has-text("${fileName}")`).first().waitFor({
-            state: "visible",
-            timeout: 25_000,
-          });
-
-          await pageA.waitForTimeout(500);
-          assert(errors.length === 0, `Browser errors observed: ${errors.join(" | ")}`);
-          return "2-browser live WS + direct Blob PUT under real CSP passed with 0 errors";
-        } finally {
-          await ctxA.close();
-          await ctxB.close();
-        }
+        await observer.verifyLiveActions();
+        const metrics = await observer.finalizeAndVerify();
+        return `send->render=${metrics.liveSendReceiveMs}ms, directBlobPUT=${metrics.browserDirectUploadMs}ms, rAF p95=${metrics.p95FrameGapMs}ms, 0 errors`;
       },
     );
   } finally {
-    await browser.close();
+    await observer.close();
   }
 }

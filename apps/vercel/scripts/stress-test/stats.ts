@@ -20,6 +20,17 @@ export interface CheckResult {
   readonly error?: string;
 }
 
+export interface BrowserUnderLoadMetrics {
+  readonly consoleErrors: number;
+  readonly pageErrors: number;
+  readonly maxFrameGapMs: number;
+  readonly p95FrameGapMs: number;
+  readonly frameSamples: number;
+  readonly liveSendReceiveMs: number;
+  readonly browserDirectUploadMs: number;
+  readonly burstTailRendered: boolean;
+}
+
 export interface LoadMetrics {
   readonly scale: "light" | "medium" | "heavy";
   readonly users: number;
@@ -62,6 +73,7 @@ export interface LoadMetrics {
     readonly errors: number;
     readonly unexpected5xx: number;
   };
+  readonly browserUnderLoad?: BrowserUnderLoadMetrics | null;
 }
 
 export interface StressReport {
@@ -261,6 +273,12 @@ export function renderMarkdownReport(report: StressReport): string {
     lines.push(
       `- **Mixed Workload Soak:** ${(l.soak.durationMs / 1000).toFixed(1)}s | ${l.soak.messagesSent} msgs + ${l.soak.searchesRun} searches | **Errors:** ${l.soak.errors} | **Unexpected 5xx:** ${l.soak.unexpected5xx}`,
     );
+    if (l.browserUnderLoad) {
+      const b = l.browserUnderLoad;
+      lines.push(
+        `- **Live Chromium Under Load:** live send→render ${b.liveSendReceiveMs}ms | browser direct Blob PUT ${b.browserDirectUploadMs}ms | rAF p95 gap ${b.p95FrameGapMs}ms (max ${b.maxFrameGapMs}ms, ${b.frameSamples} frames) | burst tail rendered: ${b.burstTailRendered} | console/page errors: ${b.consoleErrors}/${b.pageErrors}`,
+      );
+    }
     lines.push("");
     lines.push("| Metric | Samples | p50 | p95 | p99 | Max |");
     lines.push("| --- | ---: | ---: | ---: | ---: | ---: |");

@@ -201,18 +201,20 @@ const ROLES_BIO = [
 ];
 
 /** Creates `count` realistic fake user specs tagged with `tag` so test users are cleanly identifiable. */
-export function createFakeUserSpecs(count: number, tag: string): FakeUserSpec[] {
+export function createFakeUserSpecs(count: number, tag: string, startIndex = 1): FakeUserSpec[] {
   const cleanTag = tag.toLowerCase().replace(/[^a-z0-9]/g, "").slice(0, 12) || "st";
   const users: FakeUserSpec[] = [];
-  for (let i = 0; i < count; i++) {
+  for (let offset = 0; offset < count; offset++) {
+    const idx = startIndex + offset;
+    const i = idx - 1;
     const first = FIRST_NAMES[i % FIRST_NAMES.length]!;
     const last = LAST_NAMES[Math.floor(i / FIRST_NAMES.length) % LAST_NAMES.length]!;
-    const num = String(i + 1).padStart(3, "0");
+    const num = String(idx).padStart(3, "0");
     const r = (53 + i * 37) % 210;
     const g = (89 + i * 61) % 210;
     const b = (127 + i * 83) % 210;
     users.push({
-      index: i + 1,
+      index: idx,
       name: `${first} ${last} ${num}`,
       username: `${cleanTag}${num}`,
       emailAddress: `${cleanTag}.user${num}@stress.ember.test`,

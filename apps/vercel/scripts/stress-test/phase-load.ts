@@ -3,11 +3,13 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { searchQuery, type RoomId, type SearchResults, type ServerFrame, type SharedRoom } from "@ember/protocol";
 import type { RoomSocket, StressEmberClient, WorkspaceSocket } from "./client.ts";
 import { createPatternBuffer, createSolidPng, paragraph, sha256Hex } from "./fixtures.ts";
+import { openLiveBrowserObserver, type LiveBrowserObserver } from "./phase-browser.ts";
 import type { SetupContext } from "./phase-setup.ts";
 import {
   assert,
   roundMs,
   summarizeLatency,
+  type BrowserUnderLoadMetrics,
   type CheckRunner,
   type LoadMetrics,
 } from "./stats.ts";
@@ -114,6 +116,7 @@ export async function runLoadPhase(
   setup: SetupContext,
   profile: LoadProfile,
   tag: string,
+  options: { readonly browser?: boolean } = {},
 ): Promise<LoadMetrics> {
   const activeUsers = setup.users.slice(0, Math.min(profile.users, setup.users.length));
   const userCount = activeUsers.length;
@@ -132,6 +135,8 @@ export async function runLoadPhase(
   const roomSockets: RoomSocket[] = [];
   const workspaceSockets: WorkspaceSocket[] = [];
   const openLatencies: number[] = [];
+  let browserObserver: LiveBrowserObserver | null = null;
+  let browserUnderLoad: BrowserUnderLoadMetrics | null = null;
 
   // Map each room to its member sockets (each user joins loadRooms[i % rooms])
   const roomGroups = new Map<RoomId, RoomSocket[]>();
@@ -178,8 +183,26 @@ export async function runLoadPhase(
     // Let presence join broadcasts settle before measuring fanout
     await sleep(300);
 
+    // Optional: mount 2 live Chromium tabs inside the hot room BEFORE the fanout storm starts
+    if (options.browser) {
+      browserObserver = await openLiveBrowserObserver(client.origin, {
+        roomId: loadRooms[0]!.id,
+        userA: setup.users[0]!.session,
+        userB: setup.users[1]!.session,
+        tag,
+      });
+      if (!browserObserver) {
+        runner.skip(
+          "Phase 3",
+          "Load: Live Browser",
+          "2 real Chromium tabs open during fanout storm (live WS, CSP Blob PUT, rAF smoothness)",
+          "Playwright not installed (run `pnpm --filter @ember/e2e exec playwright install chromium`)",
+        );
+      }
+    }
+
     // =========================================================================
-    // 2. Broadcast Fanout Burst
+    // 2. Broadcast Fanout Burst (with live Chromium observer running alongside)
     // =========================================================================
     const ackLatencies: number[] = [];
     const deliveryLatencies: number[] = [];
@@ -188,6 +211,12 @@ export async function runLoadPhase(
     let receivedDeliveries = 0;
     let fanoutDeliveriesPerSec = 0;
     let fanoutOutOfOrder = 0;
+    const burstTailMarker = `load-burst-${tag} final-tail`;
+    const lastHotRoomIndex =
+      profile.fanoutMessages - 1 - ((profile.fanoutMessages - 1) % loadRooms.length);
+
+    let browserActionsPromise: Promise<void> | null = null;
+    let browserActionsError: unknown = null;
 
     await runner.check(
       "Phase 3",
@@ -213,6 +242,17 @@ export async function runLoadPhase(
           };
         }
 
+        // Kick off real Chromium composer send + direct-Blob upload concurrently during the burst
+        if (browserObserver) {
+          const obs = browserObserver;
+          browserActionsPromise = obs
+            .verifyLiveActions()
+            .then(() => {})
+            .catch((err: unknown) => {
+              browserActionsError = err;
+            });
+        }
+
         const burstStart = performance.now();
         const intervalMs = Math.max(1, 1000 / profile.fanoutRatePerSec);
         for (let i = 0; i < profile.fanoutMessages; i++) {
@@ -234,10 +274,14 @@ export async function runLoadPhase(
             count: 0,
             lastMs: 0,
           });
+          const bodyText =
+            i === lastHotRoomIndex
+              ? `${burstTailMarker} (#${i})`
+              : `load-burst-${tag} msg #${i} fanout check`;
           sender.send({
             type: "message.create",
             clientMessageId: cid,
-            body: paragraph(`load-burst-${tag} msg #${i} fanout check`),
+            body: paragraph(bodyText),
           });
         }
 
@@ -264,6 +308,23 @@ export async function runLoadPhase(
         return `${receivedDeliveries} deliveries (${fanoutDeliveriesPerSec}/s), p50=${deliv?.p50Ms ?? 0}ms, p95=${deliv?.p95Ms ?? 0}ms`;
       },
     );
+
+    if (browserObserver) {
+      const obs = browserObserver;
+      await runner.check(
+        "Phase 3",
+        "Load: Live Browser",
+        "2 real Chromium tabs during fanout storm: live composer WS, browser CSP direct Blob PUT, burst tail rendered, rAF smoothness, 0 errors",
+        async () => {
+          if (browserActionsPromise) await browserActionsPromise;
+          if (browserActionsError) throw browserActionsError;
+          browserUnderLoad = await obs.finalizeAndVerify(burstTailMarker);
+          return `send->render=${browserUnderLoad.liveSendReceiveMs}ms, directBlobPUT=${browserUnderLoad.browserDirectUploadMs}ms, rAF p95=${browserUnderLoad.p95FrameGapMs}ms (max ${browserUnderLoad.maxFrameGapMs}ms), 0 errors`;
+        },
+      );
+      await obs.close();
+      browserObserver = null;
+    }
 
     // =========================================================================
     // 3. Concurrent Direct-to-Blob Uploads + Range 206 Downloads
@@ -582,8 +643,10 @@ export async function runLoadPhase(
         errors: soakErrors,
         unexpected5xx: soak5xxDelta,
       },
+      ...(browserUnderLoad ? { browserUnderLoad } : {}),
     };
   } finally {
+    if (browserObserver) await browserObserver.close();
     for (const s of roomSockets) s.close();
     for (const w of workspaceSockets) w.close();
   }

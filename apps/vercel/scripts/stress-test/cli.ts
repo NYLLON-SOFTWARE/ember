@@ -19,6 +19,7 @@ export interface StressRunOptions {
   readonly setupPassword?: string;
   readonly adminEmail?: string;
   readonly adminPassword?: string;
+  readonly usersFile?: string;
   readonly outDir?: string;
   readonly loadProfileOverride?: Partial<LoadProfile>;
   readonly verbose?: boolean;
@@ -36,7 +37,9 @@ export async function runStressSuite(options: StressRunOptions): Promise<StressR
 
   if (verbose) {
     console.log(`\nEmber on Vercel Stress Test`);
-    console.log(`Target: ${client.origin} | Scale: ${options.scale} | Tag: ${options.tag}\n`);
+    console.log(
+      `Target: ${client.origin} | Scale: ${options.scale} | Tag: ${options.tag}${options.usersFile ? ` | Users cache: ${options.usersFile}` : ""}\n`,
+    );
   }
 
   let host: { readonly name: string; readonly dashboardUrl?: string } | null = null;
@@ -61,6 +64,7 @@ export async function runStressSuite(options: StressRunOptions): Promise<StressR
       ...(options.setupPassword ? { setupPassword: options.setupPassword } : {}),
       ...(options.adminEmail ? { adminEmail: options.adminEmail } : {}),
       ...(options.adminPassword ? { adminPassword: options.adminPassword } : {}),
+      ...(options.usersFile ? { usersFile: options.usersFile } : {}),
       expectVercelHost: options.expectVercelHost ?? true,
     });
 
@@ -72,10 +76,10 @@ export async function runStressSuite(options: StressRunOptions): Promise<StressR
 
     if (!options.skipLoad) {
       if (verbose) console.log("\n== Phase 3: Multi-User Concurrency & Load Stress ==");
-      loadMetrics = await runLoadPhase(client, runner, setup, profile, options.tag);
-    }
-
-    if (options.browser) {
+      loadMetrics = await runLoadPhase(client, runner, setup, profile, options.tag, {
+        browser: options.browser === true,
+      });
+    } else if (options.browser) {
       if (verbose) console.log("\n== Phase 4: Playwright Real-Browser Verification ==");
       await runBrowserPass(client.origin, runner, {
         roomId: features.openRoom.id,
@@ -138,6 +142,7 @@ function parseCliArgs(argv: readonly string[]): StressRunOptions | "help" {
   let browser = false;
   let expectVercelHost = true;
   let outDir: string | undefined;
+  let usersFile = process.env["EMBER_USERS_FILE"] || undefined;
 
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]!;
@@ -152,6 +157,8 @@ function parseCliArgs(argv: readonly string[]): StressRunOptions | "help" {
       scale = val;
     } else if (arg === "--tag" && argv[i + 1]) {
       tag = argv[++i]!;
+    } else if (arg === "--users-file" && argv[i + 1]) {
+      usersFile = path.resolve(argv[++i]!);
     } else if (arg === "--out" && argv[i + 1]) {
       outDir = argv[++i]!;
     } else if (arg === "--skip-load") {
@@ -182,6 +189,7 @@ function parseCliArgs(argv: readonly string[]): StressRunOptions | "help" {
     ...(process.env["EMBER_SETUP_PASSWORD"] ? { setupPassword: process.env["EMBER_SETUP_PASSWORD"] } : {}),
     ...(process.env["EMBER_ADMIN_EMAIL"] ? { adminEmail: process.env["EMBER_ADMIN_EMAIL"] } : {}),
     ...(process.env["EMBER_ADMIN_PASSWORD"] ? { adminPassword: process.env["EMBER_ADMIN_PASSWORD"] } : {}),
+    ...(usersFile ? { usersFile } : {}),
     outDir: resolvedOut,
     verbose: true,
   };
@@ -192,17 +200,19 @@ function printUsage(): void {
   pnpm --filter @ember/vercel stress --url <https://your-deployment.vercel.app> [options]
 
 Options:
-  --url <url>          Target Ember deployment URL (or EMBER_URL env var)
-  --scale <profile>    light (20 users, ~2m) | medium (50 users, ~5m) | heavy (100 users, ~12m)
-  --tag <prefix>       Short tag prefix for fake users & rooms (default: random)
-  --skip-load          Run Phase 0–2 feature verification only (skip Phase 3 concurrency stress)
-  --browser            Run optional Phase 4 Playwright headless Chromium pass
-  --no-vercel-host     Skip asserting bootstrap.host.name === "Vercel" and direct Blob uploads
-  --out <dir>          Output directory for stress-report.md and stress-report.json
+  --url <url>            Target Ember deployment URL (or EMBER_URL env var)
+  --scale <profile>      light (20 users, ~2m) | medium (50 users, ~5m) | heavy (100 users, ~12m)
+  --users-file <path>    Save & reuse fake-user cookies (chmod 600) across runs & scale-ups (or EMBER_USERS_FILE)
+  --tag <prefix>         Short tag prefix for fake users & rooms (default: random)
+  --skip-load            Run Phase 0–2 feature verification only (skip Phase 3 concurrency stress)
+  --browser              Keep 2 real Chromium tabs open DURING Phase 3 fanout storm (live WS, CSP Blob PUT, rAF jank)
+  --no-vercel-host       Skip asserting bootstrap.host.name === "Vercel" and direct Blob uploads
+  --out <dir>            Output directory for stress-report.md and stress-report.json
 
 Credentials (environment variables only — never passed on CLI):
   Fresh deployment:        EMBER_SETUP_PASSWORD=...
   Already set up:          EMBER_ADMIN_EMAIL=... EMBER_ADMIN_PASSWORD=...
+  Re-running with cache:   --users-file ./.stress-users.json (no password needed while cached admin cookie is valid)
 `);
 }
 
