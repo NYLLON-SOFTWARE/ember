@@ -64,9 +64,9 @@ export function RoomHeader({ room, name, meId, present, status, offline, favorit
     <PageHeader>
       <div className="flex min-w-0 flex-1 items-center gap-2.5 max-md:gap-[7px]">
         {direct ? (
-          <ChatBubbleEmpty className="size-5 shrink-0" />
+          <ChatBubbleEmpty className="size-5 shrink-0 max-[360px]:hidden" />
         ) : (
-          <RoomIcon icon={room.icon} size={22} className="shrink-0 text-[23px] text-muted-foreground" />
+          <RoomIcon icon={room.icon} size={22} className="shrink-0 text-[23px] text-muted-foreground max-[360px]:hidden" />
         )}
         <h1 className="truncate text-[18px] leading-[1.4] font-extrabold max-md:text-base">
           {direct ? (

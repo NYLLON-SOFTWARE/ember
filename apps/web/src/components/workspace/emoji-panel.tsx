@@ -1,6 +1,7 @@
 import { EmojiPicker as EmojiPickerPrimitive, useSkinTone, type SkinTone } from "frimousse";
 import { useEffect, useState } from "react";
 import { EmojiPicker, EmojiPickerContent, EmojiPickerFooter, EmojiPickerSearch } from "@/components/ui/emoji-picker";
+import { useMediaQuery } from "@/hooks/use-media-query";
 
 // The emoji picker, the composer's and a hang's reactions', a chunk of its own that loads as either first opens it.
 
@@ -51,8 +52,9 @@ interface Props {
  */
 export default function EmojiPanel({ onPick, autoFocus = true }: Props) {
   const [skinTone] = useState(keptSkinTone);
+  const narrow = useMediaQuery("(max-width: 319px)");
   return (
-    <EmojiPicker className="h-[min(380px,60dvh)]" columns={9} skinTone={skinTone} emojibaseUrl={EMOJIBASE_URL} onEmojiSelect={({ emoji }) => onPick(emoji)}>
+    <EmojiPicker className="h-[min(380px,60dvh)] max-h-(--radix-popover-content-available-height)" columns={narrow ? 7 : 9} skinTone={skinTone} emojibaseUrl={EMOJIBASE_URL} onEmojiSelect={({ emoji }) => onPick(emoji)}>
       <EmojiPickerSearch placeholder="Search all emoji" aria-label="Search all emoji" autoFocus={autoFocus} />
       <EmojiPickerContent />
       <EmojiPickerFooter>

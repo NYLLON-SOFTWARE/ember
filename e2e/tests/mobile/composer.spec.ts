@@ -128,15 +128,15 @@ test("Manage drafts is beside Send where the row has room for it, and in + on na
   await composer.tap();
   await page.keyboard.type("A thought");
   const button = (name: string) => page.locator("form.composer").getByRole("button", { name, exact: true, includeHidden: true });
-  // A phone 360px wide or less has a card narrower than seven fingertip-sized buttons, 320px, so room for six.
-  const inRow = page.viewportSize()!.width > 360;
-  await expect(button("Manage drafts")).toBeVisible({ visible: inRow });
-  for (const name of ["Attach", "Run shortcut", ...(inRow ? ["Manage drafts"] : []), "Send Message"]) {
-    expect((await button(name).boundingBox())!.y, name).toBe((await button("Show formatting").boundingBox())!.y);
+  const compact = page.viewportSize()!.width <= 400;
+  await expect(button("Manage drafts")).toBeVisible({ visible: !compact });
+  const tools = compact ? "Message tools" : "Show formatting";
+  for (const name of ["Attach", ...(compact ? [] : ["Run shortcut", "Manage drafts"]), "Send Message"]) {
+    expect((await button(name).boundingBox())!.y, name).toBe((await button(tools).boundingBox())!.y);
   }
   await screenIsFine();
 
-  await button(inRow ? "Manage drafts" : "Attach").tap();
+  await button(compact ? "Attach" : "Manage drafts").tap();
   await expect(page.getByRole("group", { name: "Drafts in this room" }).getByRole("menuitemradio")).toHaveText(["A thought"]);
   await screenIsFine();
   await page.getByRole("menuitem", { name: "Save as draft" }).tap();
@@ -145,6 +145,7 @@ test("Manage drafts is beside Send where the row has room for it, and in + on na
 });
 
 test("Manage drafts keeps its place beside Send in a card as narrow as fingers' seven buttons, as their row has no lines", async ({ page, room }) => {
+  await page.setViewportSize({ width: 430, height: 700 });
   await openRoom(page, room);
   await editorField(page, "Write a message").tap();
   await page.keyboard.type("A thought");
@@ -160,4 +161,70 @@ test("Manage drafts keeps its place beside Send in a card as narrow as fingers' 
   for (const name of ["Attach", "Run shortcut", "Manage drafts", "Send Message"]) {
     expect((await button(name).boundingBox())!.y, name).toBe((await button("Show formatting").boundingBox())!.y);
   }
+});
+
+test("a cover screen keeps the field and controls on one line and above a visual-only keyboard", async ({ page, room }) => {
+  const viewport = page.viewportSize()!;
+  test.skip(viewport.width > viewport.height, "Exercises the portrait cover screen");
+  await page.setViewportSize({ width: 280, height: 510 });
+  await page.addInitScript(() => localStorage.setItem("composer-formatting", "shown"));
+  await openRoom(page, room);
+  const field = editorField(page, "Write a message");
+  const tools = page.getByRole("button", { name: "Message tools" });
+  const send = page.getByRole("button", { name: "Send Message" });
+  await expect(tools).toBeEnabled();
+  await expect(page.getByRole("toolbar", { name: "Formatting" })).toBeHidden();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(280);
+  await field.tap();
+  await tools.tap();
+  const menu = page.getByRole("dialog", { name: "Message tools" });
+  for (const name of ["Emoji", "Mention someone", "Run shortcut", "Bold"]) {
+    await expect(menu.getByRole("button", { name, exact: true })).toBeInViewport({ ratio: 1 });
+  }
+  await menu.getByRole("button", { name: "Mention someone" }).tap();
+  await expect(menu).toBeHidden();
+  await expect(field).toHaveText("@");
+  await field.fill("");
+  await tools.tap();
+  await menu.getByRole("button", { name: "Emoji", exact: true }).tap();
+  const emoji = page.getByRole("dialog", { name: "Emoji", exact: true });
+  await emoji.getByRole("searchbox", { name: "Search all emoji" }).fill("party popper");
+  await expect(emoji).toBeInViewport({ ratio: 1 });
+  await emoji.getByRole("gridcell", { name: "Party popper", exact: true }).tap();
+  await expect(field).toHaveText("🎉");
+  await expect(field).toBeFocused();
+  await field.fill("");
+  await tools.tap();
+  await menu.getByRole("button", { name: "Bold", exact: true }).tap();
+  await expect(field).toBeFocused();
+  await page.keyboard.type("Hello");
+  await expect(field.locator("strong,b")).toHaveText("Hello");
+
+  await page.locator("form.composer input[type=file]").setInputFiles({ name: "preview.txt", mimeType: "text/plain", buffer: Buffer.from("preview") });
+  // Safari can reduce and pan the visible area while leaving the layout viewport unchanged.
+  await page.evaluate(() => {
+    Object.defineProperties(visualViewport!, {
+      height: { configurable: true, value: 190 },
+      offsetTop: { configurable: true, value: 25 },
+    });
+    visualViewport!.dispatchEvent(new Event("resize"));
+  });
+  expect((await page.getByRole("navigation", { name: "Page" }).boundingBox())!.y).toBe(25);
+  const box = (await field.boundingBox())!;
+  for (const control of [page.getByRole("button", { name: "Attach", exact: true }), tools, send]) {
+    const button = (await control.boundingBox())!;
+    expect(button.y).toBe(box.y);
+    expect(button.y + button.height).toBeLessThanOrEqual(215);
+  }
+  const file = page.getByRole("button", { name: "Remove preview.txt" });
+  expect((await file.boundingBox())!.y).toBeGreaterThanOrEqual(25);
+  await file.tap();
+  await send.tap();
+  await expect(page.getByRole("article").filter({ hasText: "Hello" })).toBeVisible();
+  await page.evaluate(() => {
+    Reflect.deleteProperty(visualViewport!, "height");
+    Reflect.deleteProperty(visualViewport!, "offsetTop");
+    visualViewport!.dispatchEvent(new Event("resize"));
+  });
+  expect((await send.boundingBox())!.y).toBeGreaterThan(400);
 });

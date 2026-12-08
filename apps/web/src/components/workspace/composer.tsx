@@ -2,7 +2,9 @@ import { lazy, Suspense, useContext, useEffect, useEffectEvent, useImperativeHan
 import { flushSync } from "react-dom";
 import { MAX_FILE_SIZE, THREAD_DELETED, type LinkPreview, type ScheduledMessage } from "@ember/protocol";
 import { hasPreview, linkedUrls, OPENGRAPH_EMBED_CONTENT_TYPE, previewContent, writtenBody } from "@ember/richtext/dom";
-import { AtSign, Microphone, Page, Send, SlashSquare, TextSquare, VideoCamera, XmarkCircle } from "@/components/icons/iconoir";
+import { AtSign, Emoji, Microphone, Page, Send, SlashSquare, TextSquare, VideoCamera, XmarkCircle } from "@/components/icons/iconoir";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { useMediaQuery } from "@/hooks/use-media-query";
 import { useNameOf } from "@/hooks/use-directory";
 import type { Scheduling } from "@/hooks/use-room";
 import { RoomsContext } from "@/hooks/use-rooms";
@@ -28,6 +30,8 @@ import { CustomTimeDialog, ScheduleMenu } from "./schedule-menu";
 import { ScheduledDialog, ScheduledLine } from "./scheduled-messages";
 import { ShortcutTooltip } from "./shortcut-tooltip";
 import { SnippetDialog } from "./snippet-dialog";
+
+const EmojiPanel = lazy(() => import("./emoji-panel"));
 
 // The clips' recorders, which load with the pages few visits need (pages.ts), whose hangs' cameras they share.
 const VideoClipDialog = lazy(() => import("./pages").then((pages) => ({ default: pages.VideoClipDialog })));
@@ -62,7 +66,7 @@ function TypingIndicator({ typists }: { typists: Typist[] }) {
 }
 
 /** The composer's place below the messages, which keeps clear of a phone's home bar. */
-const FOOTER = "bg-background px-[22px] pt-2.5 pb-[max(12px,env(safe-area-inset-bottom))] narrow:px-4 max-md:px-2.5 max-md:pt-2 max-md:pb-[max(10px,env(safe-area-inset-bottom))]";
+const FOOTER = "bg-background px-[22px] pt-2.5 pb-[max(12px,env(safe-area-inset-bottom))] narrow:px-4 max-md:px-2.5 max-md:pt-2 max-md:pb-[max(10px,var(--visible-bottom-inset,env(safe-area-inset-bottom)))]";
 
 /**
  * The buttons under the text, which darken on hover as Campfire's do (composer.css, buttons.css). A
@@ -197,7 +201,7 @@ const editorHeight = (belowFormatting: boolean) => (belowFormatting ? "min-h-[50
 /** What the composer shows while the editor loads: its placeholder, where Lexxy draws it. */
 function LoadingEditor({ placeholder, belowFormatting }: { placeholder: string; belowFormatting: boolean }) {
   return (
-    <p aria-hidden="true" className={cn("text-[14px] opacity-66 touch:text-[16px]", belowFormatting && "pt-1.5")}>
+    <p aria-hidden="true" className={cn("text-[14px] opacity-66 touch:text-[16px] [.composer[data-compact]_&]:truncate", belowFormatting && "pt-1.5")}>
       {placeholder}
     </p>
   );
@@ -406,7 +410,7 @@ function FileChip({ file, onRemove }: { file: File; onRemove: () => void }) {
   const [name, extension] = splitName(file.name);
   const tile = "aspect-[5/4] w-full shrink-0 rounded-[1em] border border-muted-foreground";
   return (
-    <button type="button" aria-label={`Remove ${file.name}`} onClick={onRemove} className="flex w-[100px] cursor-pointer flex-col items-center rounded-[1em]">
+    <button type="button" aria-label={`Remove ${file.name}`} onClick={onRemove} className="flex w-[100px] cursor-pointer flex-col items-center rounded-[1em] max-[400px]:h-11 max-[400px]:w-auto max-[400px]:max-w-full max-[400px]:flex-row max-[400px]:[&>:first-child]:size-9">
       {thumbnail ? (
         <img src={thumbnail} alt="" className={cn(tile, "object-cover")} />
       ) : (
@@ -568,7 +572,11 @@ export function Composer({
   const form = useRef<HTMLFormElement>(null);
   const formatting = useFormatting(editor);
   const rooms = useContext(RoomsContext);
-  const [formattingShown, showFormatting] = useFormattingShown();
+  const compact = useMediaQuery("(max-width: 400px)");
+  const [tools, setTools] = useState<"formatting" | "emoji" | null>(null);
+  const leavingTools = useRef(false);
+  const [formattingPreferred, showFormatting] = useFormattingShown();
+  const formattingShown = !compact && formattingPreferred;
   const [alsoSend, setAlsoSend] = useState(defaultAlsoSend);
   const key = draftKey(userId, roomId, threadId);
   const [draft, setDraft] = useState(() => readDraft(key));
@@ -1001,15 +1009,64 @@ export function Composer({
     submit();
   };
 
+  const insertTools = (
+    <>
+      {compact ? (
+        <button type="button" aria-label="Emoji" className={TOOL} onClick={() => setTools("emoji")}>
+          <Emoji className="size-[18px] opacity-70" />
+        </button>
+      ) : (
+        <EmojiButton
+          disabled={disabled || !editorReady}
+          onPick={(emoji) => editor.current?.insertText(emoji)}
+          onClosed={() => editor.current?.focus()}
+          className={TOOL}
+        />
+      )}
+      <ShortcutTooltip label="Mention someone">
+        <button
+          type="button"
+          disabled={disabled || !editorReady}
+          aria-label="Mention someone"
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={() => {
+            setTools(null);
+            editor.current?.startMention();
+          }}
+          className={TOOL}
+        >
+          <AtSign className="size-[18px] opacity-70" />
+        </button>
+      </ShortcutTooltip>
+    </>
+  );
+  const shortcut = onCommand && (
+    <ShortcutTooltip label="Run shortcut">
+      <button
+        type="button"
+        disabled={disabled || !editorReady}
+        aria-label="Run shortcut"
+        onMouseDown={(event) => event.preventDefault()}
+        onClick={() => {
+          setTools(null);
+          editor.current?.startCommand();
+        }}
+        className={TOOL}
+      >
+        <SlashSquare className="size-[18px] opacity-70" />
+      </button>
+    </ShortcutTooltip>
+  );
   const Shell = inline ? "div" : "footer";
   return (
     // A thread's panel is narrower than its room, and its composer keeps closer to its sides. Inline inside
     // a /threads card, it sits inside the card without a footer landmark or viewport bottom padding.
-    <Shell className={inline ? "px-4 pt-1.5 pb-3 max-md:px-3" : cn(FOOTER, threadId !== undefined && "px-4")}>
+    <Shell className={inline ? "px-4 pt-1.5 pb-3 max-md:px-3" : cn(FOOTER, threadId !== undefined && "px-4", compact && "flex min-h-0 flex-col")}>
       <form
         ref={form}
-        className="composer relative min-w-0 [contain:inline-size]"
+        className={cn("composer relative min-w-0 [contain:inline-size]", compact && "flex min-h-0 flex-col")}
         data-formatting={formattingShown || undefined}
+        data-compact={compact || undefined}
         onSubmit={(event) => {
           event.preventDefault();
           submit();
@@ -1027,6 +1084,7 @@ export function Composer({
         <div
           className={cn(
             "flex flex-wrap items-center gap-x-[1ch] gap-y-2",
+            compact && "max-h-[calc(var(--workspace-height,100dvh)*0.25)] overflow-y-auto",
             (scheduledHere.length > 0 || picked.files.length > 0 || picked.errors.length > 0 || usage || notACommand || notSaved || notScheduled) && "pb-2",
           )}
         >
@@ -1064,6 +1122,7 @@ export function Composer({
         <div
           className={cn(
             "@container relative flex min-h-[108px] min-w-0 flex-col rounded-[12px] border bg-surface p-3 max-md:min-h-[100px] max-md:p-2.5",
+            compact && "grid shrink-0 grid-cols-[auto_minmax(0,1fr)_auto_auto] items-end gap-x-0.5 max-md:min-h-0 max-md:p-1",
             // An audio clip being recorded takes the card's place, keeping what's under it, out of sight and reach.
             recordingClip === "audio" && "[&>:not([data-clip-recorder])]:invisible",
           )}
@@ -1083,7 +1142,7 @@ export function Composer({
           )}
           {/* The editor takes the card's padding and fills this, all the card above the buttons, and below the
               formatting row (rich-text-editor.css). */}
-          <div className={cn("flex min-w-0 flex-1 flex-col", editorHeight(formattingShown))}>
+          <div onFocusCapture={tools ? () => setTools(null) : undefined} className={cn("flex min-w-0 flex-1 flex-col", compact ? "col-start-2 row-start-2 min-h-11 justify-center" : editorHeight(formattingShown))}>
             <Suspense fallback={<LoadingEditor placeholder={placeholder} belowFormatting={formattingShown} />}>
               {editorShown ? (
                 <RichTextEditor
@@ -1116,7 +1175,7 @@ export function Composer({
               )}
             </Suspense>
           </div>
-          <div className="flex flex-none items-center gap-0.5 @max-[34.625rem]:flex-wrap">
+          <div className={compact ? "contents" : "flex flex-none items-center gap-0.5 @max-[34.625rem]:flex-wrap"}>
             {/* Upload from your computer's, and Cmd or Ctrl+O's, file picker. */}
             <input
               ref={fileField}
@@ -1142,47 +1201,80 @@ export function Composer({
               scheduleInRow={() => shownInRow(scheduleButton.current)}
               onClosed={() => editor.current?.focus()}
               // Slack's + sits in a circle of its own.
-              className={cn(BUTTON, "rounded-full bg-hover hover:not-active:brightness-95 aria-expanded:brightness-95")}
+              className={cn(BUTTON, compact && "col-start-1 row-start-2", "rounded-full bg-hover hover:not-active:brightness-95 aria-expanded:brightness-95")}
             />
-            <ShortcutTooltip label={formattingShown ? "Hide formatting" : "Show formatting"}>
-              <button
-                type="button"
-                disabled={disabled}
-                aria-label="Show formatting"
-                aria-pressed={formattingShown}
-                // Keep focus in the editor, so a phone's keyboard stays up, as Send does.
-                onMouseDown={(event) => event.preventDefault()}
-                onClick={() => {
-                  showFormatting(!formattingShown);
-                  editor.current?.focus();
+            {compact ? (
+              <Popover
+                open={tools !== null}
+                onOpenChange={(open) => {
+                  if (open) leavingTools.current = false;
+                  setTools(open ? "formatting" : null);
                 }}
-                className={TOOL}
               >
-                <TextSquare className="size-[18px] opacity-70" />
-              </button>
-            </ShortcutTooltip>
-            <EmojiButton
-              disabled={disabled || !editorReady}
-              onPick={(emoji) => editor.current?.insertText(emoji)}
-              onClosed={() => editor.current?.focus()}
-              className={TOOL}
-            />
-            <ShortcutTooltip label="Mention someone">
-              <button
-                type="button"
-                disabled={disabled || !editorReady}
-                aria-label="Mention someone"
-                onMouseDown={(event) => event.preventDefault()}
-                onClick={() => editor.current?.startMention()}
-                className={TOOL}
-              >
-                <AtSign className="size-[18px] opacity-70" />
-              </button>
-            </ShortcutTooltip>
+                <PopoverTrigger asChild>
+                  <button type="button" aria-label="Message tools" disabled={disabled || !editorReady} className={cn(TOOL, "col-start-3 row-start-2")}>
+                    <TextSquare className="size-[18px] opacity-70" />
+                  </button>
+                </PopoverTrigger>
+                <PopoverContent
+                  aria-label={tools === "emoji" ? "Emoji" : "Message tools"}
+                  side="top"
+                  align="end"
+                  collisionPadding={8}
+                  onInteractOutside={() => { leavingTools.current = true; }}
+                  onCloseAutoFocus={(event) => {
+                    event.preventDefault();
+                    if (!leavingTools.current) editor.current?.focus();
+                  }}
+                  className="max-h-(--radix-popover-content-available-height) max-w-(--radix-popover-content-available-width) overflow-y-auto p-1 data-[emoji]:w-fit data-[emoji]:p-0"
+                  data-emoji={tools === "emoji" || undefined}
+                >
+                  {tools === "emoji" ? (
+                    <Suspense fallback={<span role="status">Loading emoji…</span>}>
+                      <EmojiPanel
+                        onPick={(emoji) => {
+                          editor.current?.insertText(emoji);
+                          setTools(null);
+                        }}
+                      />
+                    </Suspense>
+                  ) : (
+                    <>
+                      <div className="flex gap-0.5 border-b">
+                        {insertTools}
+                        {shortcut}
+                      </div>
+                      <FormattingToolbar formatting={formatting} className="[&>span]:hidden" />
+                    </>
+                  )}
+                </PopoverContent>
+              </Popover>
+            ) : (
+              <>
+                <ShortcutTooltip label={formattingShown ? "Hide formatting" : "Show formatting"}>
+                  <button
+                    type="button"
+                    disabled={disabled}
+                    aria-label="Show formatting"
+                    aria-pressed={formattingShown}
+                    // Keep focus in the editor, so a phone's keyboard stays up, as Send does.
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={() => {
+                      showFormatting(!formattingShown);
+                      editor.current?.focus();
+                    }}
+                    className={TOOL}
+                  >
+                    <TextSquare className="size-[18px] opacity-70" />
+                  </button>
+                </ShortcutTooltip>
+                {insertTools}
+              </>
+            )}
             {/* The row has no room for these on touch screens, nor in a composer too narrow for its eight buttons,
                 where + has them, as Slack's apps' + does. A line parts each group of the row's buttons from the
                 one before, as in Slack's. */}
-            {clips && (
+            {!compact && clips && (
               <>
                 <Divider className={clipButton} />
                 <ShortcutTooltip label="Record video clip">
@@ -1204,21 +1296,8 @@ export function Composer({
                 </ShortcutTooltip>
               </>
             )}
-            {onCommand && <Divider className="touch:hidden" />}
-            {onCommand && (
-              <ShortcutTooltip label="Run shortcut">
-                <button
-                  type="button"
-                  disabled={disabled || !editorReady}
-                  aria-label="Run shortcut"
-                  onMouseDown={(event) => event.preventDefault()}
-                  onClick={() => editor.current?.startCommand()}
-                  className={TOOL}
-                >
-                  <SlashSquare className="size-[18px] opacity-70" />
-                </button>
-              </ShortcutTooltip>
-            )}
+            {!compact && onCommand && <Divider className="touch:hidden" />}
+            {!compact && shortcut}
             {/* For fingers, the box sits far enough into its label for a fingertip on it to land on the label. Where
                 the buttons would leave the label too little room, it takes a line of its own above them, with its
                 box over the middle of +: under 34.625rem, with the clips' two more, the lines and Schedule for
@@ -1227,7 +1306,7 @@ export function Composer({
                 label, so this grows with it, as for Manage drafts, whose room is kept while it isn't there, so the
                 label doesn't move as it comes. */}
             {threadId !== undefined && (
-              <label className="mr-2 ml-2.5 flex min-w-0 cursor-pointer items-center gap-[7px] text-[13px] leading-[18px] text-message-muted @max-[34.625rem]:order-first @max-[34.625rem]:mr-0 @max-[34.625rem]:ml-2 @max-[34.625rem]:min-h-7 @max-[34.625rem]:basis-full touch:ml-0 touch:min-h-11 touch:pl-3.5 touch:text-sm">
+              <label className="col-span-full row-start-1 mr-2 ml-2.5 flex min-w-0 cursor-pointer items-center gap-[7px] text-[13px] leading-[18px] text-message-muted @max-[34.625rem]:order-first @max-[34.625rem]:mr-0 @max-[34.625rem]:ml-2 @max-[34.625rem]:min-h-7 @max-[34.625rem]:basis-full touch:ml-0 touch:min-h-11 touch:pl-3.5 touch:text-sm">
                 <input
                   type="checkbox"
                   checked={alsoSend}
@@ -1246,9 +1325,9 @@ export function Composer({
                 </span>
               </label>
             )}
-            <div className="ml-auto flex items-center gap-0.5">
+            <div className="col-start-4 row-start-2 ml-auto flex items-center gap-0.5">
               {/* Once there's something written, or put aside, to list, as Slack's shows once something's written. */}
-              {drafts && (!blank || saved.length > 0) && (
+              {!compact && drafts && (!blank || saved.length > 0) && (
                 <DraftsMenu
                   ref={draftsButton}
                   drafts={drafts}
@@ -1271,14 +1350,14 @@ export function Composer({
                       // Slack's paper plane is grey, with nothing behind it, until there's something to send.
                       "data-empty:bg-transparent data-empty:text-muted-foreground data-empty:hover:not-active:brightness-100",
                       "disabled:pointer-events-none disabled:opacity-50 disabled:grayscale disabled:contrast-50",
-                      scheduling && (onCommand ? SEND_BESIDE_SCHEDULE : SEND_BESIDE_SCHEDULE_WITHOUT_SHORTCUT),
+                      !compact && scheduling && (onCommand ? SEND_BESIDE_SCHEDULE : SEND_BESIDE_SCHEDULE_WITHOUT_SHORTCUT),
                     )}
                   >
                     <Send className="size-[18px]" />
                     <span className="sr-only">Send Message</span>
                   </button>
                 </ShortcutTooltip>
-                {scheduling && (
+                {!compact && scheduling && (
                   <ScheduleMenu
                     ref={scheduleButton}
                     disabled={disabled || !schedulable}

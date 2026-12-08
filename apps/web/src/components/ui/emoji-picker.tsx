@@ -39,10 +39,14 @@ function EmojiPickerRow({ children, ...props }: EmojiPickerListRowProps) {
   );
 }
 
-function EmojiPickerEmoji({ emoji, className, ...props }: EmojiPickerListEmojiProps) {
+function EmojiPickerEmoji({ emoji, className, onPointerDown, ...props }: EmojiPickerListEmojiProps) {
   return (
     <button
       {...props}
+      // On iOS, cancelling a touch pointerdown suppresses the click that picks the emoji.
+      onPointerDown={(event) => {
+        if (event.pointerType !== "touch") onPointerDown?.(event);
+      }}
       className={cn("flex size-8 items-center justify-center rounded-[7px] text-[22px] leading-none data-[active]:bg-hover", className)}
       data-slot="emoji-picker-emoji"
     >
