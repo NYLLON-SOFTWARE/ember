@@ -116,6 +116,22 @@ function raceWithAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> 
   });
 }
 
+function withKnownContentLength(
+  method: string,
+  headers: readonly HeaderPair[],
+  bodyLen: number,
+): readonly HeaderPair[] {
+  if (bodyLen === 0 && method !== "PUT" && method !== "POST" && method !== "PATCH") {
+    return headers;
+  }
+  for (const [name] of headers) {
+    if (name.toLowerCase() === "content-length") {
+      return headers;
+    }
+  }
+  return [...headers, ["content-length", String(bodyLen)]];
+}
+
 /**
  * Validates that a zero-copy `blobUrl` matches one of the configured allowed origins
  * before attaching `Authorization: Bearer $BLOB_READ_WRITE_TOKEN`.
@@ -692,13 +708,14 @@ export class EmberHttpGateway {
     if (!chunked) {
       pending.publishedToRelay = true;
       const body = bufferedLen > 0 ? Buffer.concat(buffered, bufferedLen) : null;
+      const headers = withKnownContentLength(pending.method, pending.headers, bufferedLen);
       await this.#publishInBounded(pending, {
         type: "http.req",
         reqId: pending.reqId,
         gatewayId: this.gatewayId,
         method: pending.method,
         url: pending.url,
-        headers: pending.headers,
+        headers,
         ...(body !== null && body.byteLength > 0 ? { bodyB64: body.toString("base64") } : {}),
         sentAt: Date.now(),
       });

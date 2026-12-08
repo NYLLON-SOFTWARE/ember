@@ -41,6 +41,11 @@ export const DEFAULT_MAX_WS_INBOUND_BUFFERED_BYTES = 4 * 1024 * 1024;
 const MIN_QUEUED_FRAME_OVERHEAD_BYTES = 1_024;
 /** Default interval (20 s) for flushing batched `ws.heartbeat` liveness updates to the Daemon. */
 export const DEFAULT_HEARTBEAT_FLUSH_MS = 20_000;
+/**
+ * Default minimum delay (20 ms) after `wss.handleUpgrade` before sending a Daemon `ws.close`
+ * frame (e.g. `closedAtOnce(4004)`), giving edge WS proxies a tick to flush the `101` upgrade.
+ */
+export const DEFAULT_BUFFERED_CLOSE_DELAY_MS = 20;
 
 const ROOM_SOCKET_RE = /^\/api\/rooms\/[^/]+\/socket$/;
 const ROOM_HUDDLE_RE = /^\/api\/rooms\/[^/]+\/huddle$/;
@@ -96,6 +101,8 @@ export interface EmberWsGatewayOptions {
   readonly maxInboundBufferedBytes?: number;
   /** Interval for flushing batched `ws.heartbeat` updates to refresh Daemon autoResponseTimestamp (default 20 s). */
   readonly heartbeatFlushMs?: number;
+  /** Minimum delay after `wss.handleUpgrade` before sending a Daemon `ws.close` (default 20 ms). */
+  readonly bufferedCloseDelayMs?: number;
   readonly defaultProto?: "http" | "https";
   readonly trustSocketRemoteAddress?: boolean;
   /** Optional random source `[0, 1)` for deterministic jitter testing. */
@@ -122,6 +129,7 @@ interface ManagedSocket {
   state: "opening" | "upgrading" | "open" | "closed";
   leaseGen: number;
   ws: WsWebSocket | null;
+  upgradedAt: number;
   publishedOpen: boolean;
   openTimer: ReturnType<typeof setTimeout> | null;
   cutoffTimer: ReturnType<typeof setTimeout> | null;
@@ -318,6 +326,7 @@ export class EmberWsGateway {
   readonly #maxBufferedBytes: number;
   readonly #maxInboundBufferedBytes: number;
   readonly #heartbeatFlushMs: number;
+  readonly #bufferedCloseDelayMs: number;
   readonly #defaultProto: "http" | "https";
   readonly #trustSocketRemoteAddress: boolean;
   readonly #random: () => number;
@@ -326,6 +335,7 @@ export class EmberWsGateway {
   readonly #extraUpgradeHeaders = new WeakMap<IncomingMessage, readonly string[]>();
   readonly #abort = new AbortController();
   readonly #sockets = new Map<string, ManagedSocket>();
+  readonly #deferredCloses = new Map<ReturnType<typeof setTimeout>, WsWebSocket>();
   readonly #pendingHeartbeats = new Set<string>();
   #heartbeatTimer: ReturnType<typeof setInterval> | null = null;
   #startPromise: Promise<void> | null = null;
@@ -361,6 +371,10 @@ export class EmberWsGateway {
     this.#heartbeatFlushMs = Math.max(
       50,
       options.heartbeatFlushMs ?? DEFAULT_HEARTBEAT_FLUSH_MS,
+    );
+    this.#bufferedCloseDelayMs = Math.max(
+      0,
+      options.bufferedCloseDelayMs ?? DEFAULT_BUFFERED_CLOSE_DELAY_MS,
     );
     this.#defaultProto = options.defaultProto ?? "https";
     this.#trustSocketRemoteAddress = options.trustSocketRemoteAddress ?? false;
@@ -456,6 +470,16 @@ export class EmberWsGateway {
       this.#heartbeatTimer = null;
     }
     this.#pendingHeartbeats.clear();
+
+    for (const [timer, ws] of this.#deferredCloses) {
+      clearTimeout(timer);
+      try {
+        ws.terminate();
+      } catch {
+        // Ignore secondary teardown errors.
+      }
+    }
+    this.#deferredCloses.clear();
 
     for (const entry of [...this.#sockets.values()]) {
       entry.openAbort.abort();
@@ -557,6 +581,7 @@ export class EmberWsGateway {
       state: "opening",
       leaseGen: this.#highestLeaseGen,
       ws: null,
+      upgradedAt: 0,
       publishedOpen: false,
       openTimer: null,
       cutoffTimer: null,
@@ -760,13 +785,15 @@ export class EmberWsGateway {
     // If a newer Daemon started during the async `wss.handleUpgrade` handshake, rotate cleanly.
     if (entry.leaseGen < this.#highestLeaseGen) {
       entry.closedByFailover = true;
+      entry.dropQueuedFrames = true;
       this.#cleanupSocket(entry);
-      safeCloseWs(ws, 1012, "Service Restart", true);
+      this.#closeAfterUpgradeFlush(ws, 1012, "Service Restart", true, this.#bufferedCloseDelayMs);
       return;
     }
 
     entry.state = "open";
     entry.ws = ws;
+    entry.upgradedAt = performance.now();
 
     this.#scheduleCutoffRotation(entry);
 
@@ -864,9 +891,43 @@ export class EmberWsGateway {
       const pendingClose = entry.bufferedClose;
       entry.bufferedClose = null;
       entry.closedByDaemon = true;
-      safeCloseWs(ws, pendingClose.code, pendingClose.reason, pendingClose.wasClean);
+      entry.dropQueuedFrames = true;
       this.#cleanupSocket(entry);
+      this.#closeAfterUpgradeFlush(
+        ws,
+        pendingClose.code,
+        pendingClose.reason,
+        pendingClose.wasClean,
+        this.#bufferedCloseDelayMs,
+      );
     }
+  }
+
+  #closeAfterUpgradeFlush(
+    ws: WsWebSocket,
+    code: number,
+    reason: string,
+    wasClean: boolean,
+    delayMs: number,
+  ): void {
+    // Give the HTTP 101 Switching Protocols response a short tick to flush through
+    // edge proxies (e.g. Vercel's WS proxy) before sending the Close frame; writing
+    // 101 and Close in the same TCP segment can stall Close delivery.
+    if (delayMs <= 0) {
+      safeCloseWs(ws, code, reason, wasClean);
+      return;
+    }
+    const timer = setTimeout(() => {
+      this.#deferredCloses.delete(timer);
+      safeCloseWs(ws, code, reason, wasClean);
+    }, delayMs);
+    timer.unref?.();
+    this.#deferredCloses.set(timer, ws);
+    ws.once("close", () => {
+      if (this.#deferredCloses.delete(timer)) {
+        clearTimeout(timer);
+      }
+    });
   }
 
   #scheduleCutoffRotation(entry: ManagedSocket): void {
@@ -1123,10 +1184,15 @@ export class EmberWsGateway {
           return;
         }
         entry.closedByDaemon = true;
+        entry.dropQueuedFrames = true;
         const ws = entry.ws;
+        const remainingDelayMs = Math.max(
+          0,
+          Math.ceil(this.#bufferedCloseDelayMs - (performance.now() - entry.upgradedAt)),
+        );
         this.#cleanupSocket(entry);
         if (ws) {
-          safeCloseWs(ws, msg.code, msg.reason, msg.wasClean);
+          this.#closeAfterUpgradeFlush(ws, msg.code, msg.reason, msg.wasClean, remainingDelayMs);
         }
         return;
       }
