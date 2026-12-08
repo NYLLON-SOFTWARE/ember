@@ -155,7 +155,7 @@ describe("Add and edit a bot", () => {
       pickedRooms: null,
     });
     expect(bot.key).toMatch(new RegExp(`^${bot.id}-[A-Za-z0-9]{12}$`));
-    expect(await stored(bot.id)).toMatchObject({ name: "Build Bot", role: 2, status: 0, bot_token: tokenOf(bot) });
+    expect(await stored(bot.id)).toMatchObject({ name: "Build Bot", role: 2, status: 0, bot_token: `v2:${tokenOf(bot)}` });
     expect(await webhookOf(bot.id)).toMatchObject({ url: "https://ci.example.com/hooks/ember" });
     expect(await inDirectory(administrator, bot.id)).toEqual({ id: bot.id, name: "Build Bot", bio: null, role: "bot", status: "active", avatarUrl: bot.avatarUrl });
     expect(await showBot(administrator, bot.id).then(botOf)).toEqual(bot);
@@ -260,7 +260,7 @@ describe("Add and edit a bot", () => {
     expect(await changeBot(administrator, bot.id, { webhookUrl: "https://example.com/one" }).then(botOf)).toEqual({ ...bot, webhookUrl: "https://example.com/one" });
     const renamed = await changeBot(administrator, bot.id, { name: "Deploy Bot" }).then(botOf);
     expect(renamed).toEqual({ ...bot, name: "Deploy Bot", avatarUrl: expect.any(String), webhookUrl: "https://example.com/one" });
-    expect(await stored(bot.id)).toMatchObject({ name: "Deploy Bot", bot_token: tokenOf(bot) });
+    expect(await stored(bot.id)).toMatchObject({ name: "Deploy Bot", bot_token: `v2:${tokenOf(bot)}` });
 
     expect(await changeBot(administrator, bot.id, { name: "Deploy Bot", webhookUrl: "https://example.com/two" }).then(botOf)).toMatchObject({
       name: "Deploy Bot",
@@ -445,7 +445,7 @@ describe("Delete a bot", () => {
     expect(await listed(administrator)).toEqual([]);
     expect((await showBot(administrator, bot.id)).status).toBe(404);
     expect(await roomIdsOf(bot.id)).toEqual([dm.id]);
-    expect(await stored(bot.id)).toMatchObject({ role: 2, status: 1, bot_token: tokenOf(bot) });
+    expect(await stored(bot.id)).toMatchObject({ role: 2, status: 1, bot_token: `v2:${tokenOf(bot)}` });
     expect(await webhookOf(bot.id)).toMatchObject({ url: "https://example.com/hook" });
 
     expect((await deleteBot(administrator, bot.id)).status).toBe(404);
@@ -473,8 +473,47 @@ describe("Generate a new bot key", () => {
     expect(reset).toEqual({ ...bot, key: expect.any(String), avatarUrl: expect.any(String) });
     expect(reset.key).toMatch(new RegExp(`^${bot.id}-[A-Za-z0-9]{12}$`));
     expect(reset.key).not.toBe(bot.key);
-    expect((await stored(bot.id)).bot_token).toBe(tokenOf(reset));
+    expect((await stored(bot.id)).bot_token).toBe(`v2:${tokenOf(reset)}`);
     expect((await listed(administrator))[0]!.key).toBe(reset.key);
+  });
+
+  it("replaces an existing direct key even when the bot has no webhook", async () => {
+    const administrator = await setUp();
+    const bot = await added(administrator, { name: "Existing Bot" });
+    const [room] = await firstRooms();
+    await workspaceSql("UPDATE users SET bot_token = ? WHERE id = ?", "OldSeed12345", bot.id);
+
+    const replacement = await botOf(await showBot(administrator, bot.id));
+    expect(tokenOf(replacement)).toMatch(/^[a-f0-9]{32}$/);
+    expect((await listed(administrator))[0]!.key).toBe(replacement.key);
+    expect((await postAs(`${bot.id}-OldSeed12345`, room!.id, "old key")).status).toBe(401);
+    expect((await postAs(replacement.key, room!.id, "replacement key")).status).toBe(201);
+
+    const reset = await resetKey(administrator, bot.id).then(botOf);
+    expect((await postAs(replacement.key, room!.id, "previous key")).status).toBe(401);
+    expect((await postAs(reset.key, room!.id, "reset key")).status).toBe(201);
+  });
+
+  it("preserves a room-scoped callback issued before the direct key upgrade", async () => {
+    const administrator = await setUp();
+    const url = "https://bots.example.com/build";
+    const bot = await added(administrator, { name: "Existing Bot", webhookUrl: url });
+    const [room, other] = await firstRooms();
+    const legacy = "OldSeed12345";
+    await workspaceSql("UPDATE users SET bot_token = ? WHERE id = ?", legacy, bot.id);
+    const savedAt = (await webhookOf(bot.id))!.updated_at;
+
+    // Construct a callback as the previous release did, independently of the current token code.
+    const bytes = new TextEncoder();
+    const signingKey = await crypto.subtle.importKey("raw", bytes.encode("test-secret"), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+    const payload = JSON.stringify(["webhook", room!.id, bot.id, legacy, url, savedAt]);
+    const digest = await crypto.subtle.sign("HMAC", signingKey, bytes.encode(payload));
+    const scoped = Array.from(new Uint8Array(digest, 0, 16), (byte) => byte.toString(16).padStart(2, "0")).join("");
+    const key = `${bot.id}-${scoped}`;
+    expect((await postAs(key, room!.id, "existing callback")).status).toBe(201);
+    expect((await postAs(key, other!.id, "other room")).status).toBe(401);
+    await resetKey(administrator, bot.id);
+    expect((await postAs(key, room!.id, "reset callback")).status).toBe(401);
   });
 
   it("is only for administrators, and only for active bots", async () => {
@@ -487,8 +526,8 @@ describe("Generate a new bot key", () => {
     expect((await resetKey(null, bot.id)).status).toBe(401);
     expect((await resetKey(member, bot.id)).status).toBe(403);
     for (const id of [deleted.id, member.user.id, "nobody"]) expect((await resetKey(administrator, id)).status).toBe(404);
-    expect((await stored(bot.id)).bot_token).toBe(tokenOf(bot));
-    expect((await stored(deleted.id)).bot_token).toBe(tokenOf(deleted));
+    expect((await stored(bot.id)).bot_token).toBe(`v2:${tokenOf(bot)}`);
+    expect((await stored(deleted.id)).bot_token).toBe(`v2:${tokenOf(deleted)}`);
   });
 });
 

@@ -21,7 +21,7 @@ import { useMounted } from "@/hooks/use-mounted";
 import { ApiError, isSignedOut, saveSso } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { Actions } from "./assistant-setup";
-import { HIDDEN } from "./huddles-steps";
+import { HIDDEN } from "./hangs-steps";
 import { NOTE } from "./model-picker";
 import { DIALOG, DIALOG_BACKDROP, DIALOG_CLOSE, DIALOG_TITLE } from "./unsaved-changes";
 
@@ -30,7 +30,7 @@ import { DIALOG, DIALOG_BACKDROP, DIALOG_CLOSE, DIALOG_TITLE } from "./unsaved-c
 // issuer and the app's keys, in a dialog that the Single sign-on card of Membership's ways to join
 // opens. The Worker reads the provider's discovery document before keeping them, saying on the field
 // it's about why it didn't, if it didn't. While the deployment's secrets give the issuer and the app,
-// the dialog shows them as they are, and sets the rest. Styled as Set up huddles is.
+// the dialog shows them as they are, and sets the rest. Styled as Set up hangs is.
 
 /** Where it's at: the provider and its app, or done. */
 type Step = "provider" | "done";

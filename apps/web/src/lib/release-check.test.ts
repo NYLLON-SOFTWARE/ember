@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { ReleaseCheck } from "@ember/protocol";
 import { betaToTryOf, updateOf } from "./release-check";
 
-const RELEASES = "https://github.com/NYLLON-SOFTWARE/ember-cloudflare/releases/tag";
+const RELEASES = "https://github.com/NYLLON-SOFTWARE/ember/releases/tag";
 /** Ember `release`, or its beta, as the Worker names it, newer than this one or not. */
 const named = (release: string, version: string, newer: boolean) => ({ release, version, notes: `${RELEASES}/v${version}`, newer });
 /** What the Worker says of releases to an Ember on `release`, a beta or not, having heard from GitHub just now. */

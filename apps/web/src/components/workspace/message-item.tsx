@@ -7,20 +7,21 @@ import { useAccount } from "@/hooks/use-account";
 import { BlockingContext } from "@/hooks/use-blocking";
 import { ReportingContext } from "@/hooks/use-reporting";
 import { PeopleContext } from "@/hooks/use-directory";
-import { messagePath, permalinkOf, threadPath } from "@/hooks/use-route";
+import { usePersonCard } from "@/hooks/use-person-card";
+import { messagePath, permalinkOf, personPath, threadPath } from "@/hooks/use-route";
 import { cardsQuote, dateTimeLabel, lastReplyLabel, timeLabel } from "@/lib/messages";
 import { isPending, type PendingMessage } from "@/lib/room-state";
 import { cn } from "@/lib/utils";
 import { AgentBadge, isAgent } from "./agent-badge";
 import { Attachment } from "./attachment";
 import { BotCards } from "./bot-card";
-import { HuddleShown, HuddleSummary, HuddleTile, HuddleTitle, isLive } from "./huddle-message";
+import { HangShown, HangSummary, HangTile, HangTitle, isLive } from "./hang-message";
 import { MessageActionsMenu, type MessageActionsHandle } from "./message-actions-menu";
 import { MessageBody, shownBody } from "./message-body";
 import { MessageBoosts } from "./message-boosts";
 import { FixedMessageEditor, MessageEditor, type MessageEditorHandle } from "./message-editor";
 import { UploadCard } from "./upload-card";
-import { AvatarLink, UserAvatar, userTitle } from "./user-avatar";
+import { AvatarLink, UserAvatar } from "./user-avatar";
 
 export interface MessageActions {
   /** Returns whether the reaction was sent. */
@@ -74,6 +75,8 @@ interface Props {
   thread?: ThreadPlace;
   /** Whether the message's thread is open beside its room, which marks it there, as Slack does. */
   open?: boolean;
+  /** The name of the room the message is in, which a join line says its author joined, unless `thread` names it. */
+  roomName?: string;
 }
 
 /**
@@ -217,14 +220,17 @@ function BlockedMessage({ onShow, ...place }: StandInProps & { onShow: () => voi
 
 /**
  * The author's name as the people directory lists them now, which runs to an ellipsis rather than wrap,
- * and shows their bio on hover, then the agent badge for an AI agent.
+ * linking to their page and opening their card, as Slack's does, then the agent badge for an AI agent.
  */
 function Author({ user }: { user: User }) {
   const listed = useContext(PeopleContext).get(user.id) ?? user;
+  const opensCard = usePersonCard(user);
   return (
     <>
-      <strong title={userTitle(listed)} className="truncate font-bold text-message-ink">
-        {listed.name}
+      <strong className="truncate font-bold text-message-ink">
+        <PageLink href={personPath(user.id)} {...opensCard} className="hover:underline">
+          {listed.name}
+        </PageLink>
       </strong>
       {isAgent(listed) && <AgentBadge />}
     </>
@@ -241,7 +247,7 @@ export function JoinedItem({ user, at }: { user: User; at: string }) {
   const joined = new Date(at);
   return (
     <article className="relative grid grid-cols-[36px_minmax(0,1fr)] gap-x-2 px-5 pt-1 max-md:grid-cols-[30px_minmax(0,1fr)] max-md:gap-x-2.5 max-md:px-3">
-      <AvatarLink user={user} square className="mt-2 size-9 max-md:size-[30px]" />
+      <AvatarLink user={user} square card className="mt-2 size-9 max-md:size-[30px]" />
       <div className="col-start-2 min-w-0 py-1">
         <h3 className="flex min-h-[22px] items-baseline gap-2 text-[15px] leading-[22px] max-md:flex-wrap max-md:gap-x-2 max-md:gap-y-0.5">
           <Author user={user} />
@@ -269,7 +275,7 @@ export function EphemeralItem({ message, actions }: { message: EphemeralMessage;
   const shown = useMemo(() => shownBody(message.body, message.plainText), [message.body, message.plainText]);
   return (
     <article className="relative grid grid-cols-[36px_minmax(0,1fr)] gap-x-2 px-5 pt-1 max-md:grid-cols-[30px_minmax(0,1fr)] max-md:gap-x-2.5 max-md:px-3">
-      <AvatarLink user={message.creator} square className="mt-2 size-9 max-md:size-[30px]" />
+      <AvatarLink user={message.creator} square card className="mt-2 size-9 max-md:size-[30px]" />
       <div className="col-start-2 min-w-0 py-1">
         <h3 className="flex min-h-[22px] items-baseline gap-2 text-[15px] leading-[22px] max-md:flex-wrap max-md:gap-x-2 max-md:gap-y-0.5">
           <Author user={message.creator} />
@@ -286,10 +292,19 @@ export function EphemeralItem({ message, actions }: { message: EphemeralMessage;
 }
 
 /**
- * One message: a 36px avatar gutter, author and time, then the body. A huddle's message shows its huddle
- * where its author and its text would be (./huddle-message.tsx).
+ * What a join line says in place of its text (`Message.joined`): that its author joined the room, by the
+ * name it has now, as Slack's say who joined a channel, and as `JoinedItem` says who joined the workspace.
  */
-export const MessageItem = memo(function MessageItem({ message, me, threaded: follows, editing: editorOpen, actions, editors, thread, open }: Props) {
+function JoinedRoom({ roomName, className }: { roomName: string | undefined; className?: string }) {
+  return <p className={cn("text-[15px] leading-[22px] text-message-muted", className)}>{roomName === undefined ? "joined the room" : `joined #${roomName}`}</p>;
+}
+
+/**
+ * One message: a 36px avatar gutter, author and time, then the body. A hang's message shows its hang
+ * where its author and its text would be (./hang-message.tsx), and a join line says that its author
+ * joined the room in place of its text.
+ */
+export const MessageItem = memo(function MessageItem({ message, me, threaded: follows, editing: editorOpen, actions, editors, thread, open, roomName }: Props) {
   const article = useRef<HTMLElement>(null);
   const menu = useRef<MessageActionsHandle>(null);
   const attachEditor = useCallback((editor: MessageEditorHandle | null) => editors.attach(message.id, editor), [editors, message.id]);
@@ -302,7 +317,7 @@ export const MessageItem = memo(function MessageItem({ message, me, threaded: fo
   // The Custom reaction form goes as the editor opens, as the editor replaces the whole message.
   if (customizing && (editing || !actions)) setCustomizing(false);
   const mine = message.creator.id === me.id;
-  // Someone you've blocked's messages collapse until you show them, but for a huddle's, which is the room's.
+  // Someone you've blocked's messages collapse until you show them, but for a hang's and a join line, which are the room's.
   const blocking = useContext(BlockingContext);
   const openReport = useContext(ReportingContext);
   const blocked = !mine && blocking.blocked.has(message.creator.id);
@@ -350,7 +365,7 @@ export const MessageItem = memo(function MessageItem({ message, me, threaded: fo
   );
 
   if (message.deleted) return <DeletedMessage message={message} thread={thread} open={open} />;
-  if (blocked && !shownAnyway && !message.huddle) return <BlockedMessage message={message} thread={thread} open={open} onShow={() => setShownAnyway(true)} />;
+  if (blocked && !shownAnyway && !message.huddle && !message.joined) return <BlockedMessage message={message} thread={thread} open={open} onShow={() => setShownAnyway(true)} />;
   if (shown === null) return <UnrenderableMessage />;
 
   return (
@@ -367,20 +382,22 @@ export const MessageItem = memo(function MessageItem({ message, me, threaded: fo
         // messages in a row don't overlap.
         "touch:min-h-11",
         pending && !upload && "opacity-60",
-        // A huddle that's going on tints its message green, as Slack's does, unless its thread is open beside the room.
+        // A hang that's going on tints its message green, as Slack's does, unless its thread is open beside the room.
         message.huddle && isLive(message.huddle) && !open && "bg-positive/8 hover:bg-positive/8",
         open && "bg-hover",
       )}
     >
       {/* The avatar sits 8px down, level with the author's name, and 4px below where the editor starts. */}
-      {!threaded && (message.huddle ? <HuddleTile huddle={message.huddle} /> : <AvatarLink user={message.creator} square className="mt-2 size-9 max-md:size-[30px]" />)}
+      {!threaded && (message.huddle ? <HangTile hang={message.huddle} /> : <AvatarLink user={message.creator} square card className="mt-2 size-9 max-md:size-[30px]" />)}
 
-      {editing && (message.attachment || message.cards || message.huddle) ? (
+      {editing && (message.attachment || message.cards || message.huddle || message.joined) ? (
         <FixedMessageEditor ref={attachEditor} onDelete={() => actions.remove(message.id) && editors.returnFocus()} onClose={() => editors.close(message.id)}>
           {message.attachment ? (
             <Attachment file={message.attachment} />
           ) : message.huddle ? (
-            <HuddleShown huddle={message.huddle} roomId={message.roomId} meId={me.id} />
+            <HangShown hang={message.huddle} roomId={message.roomId} meId={me.id} />
+          ) : message.joined ? (
+            <JoinedRoom roomName={thread?.roomName ?? roomName} />
           ) : (
             message.body !== "" && <MessageBody nodes={shown} mentions={message.mentions} />
           )}
@@ -413,7 +430,7 @@ export const MessageItem = memo(function MessageItem({ message, me, threaded: fo
             <h3 className="contents text-[15px]">{permalink}</h3>
           ) : (
             <h3 className="flex min-h-[22px] items-baseline gap-2 text-[15px] leading-[22px] max-md:flex-wrap max-md:gap-x-2 max-md:gap-y-0.5 max-md:pr-[22px]">
-              {message.huddle ? <HuddleTitle huddle={message.huddle} /> : <Author user={message.creator} />}
+              {message.huddle ? <HangTitle hang={message.huddle} /> : <Author user={message.creator} />}
               {permalink}
               {edited}
             </h3>
@@ -423,14 +440,16 @@ export const MessageItem = memo(function MessageItem({ message, me, threaded: fo
           {/* A grouped message has no header, so its mark follows the text, or the file a bot replaced. Where
               Message options is 44px, the text stops 32px short of the row's end, clear of it. A file message
               shows its file in place of its text, and its upload's
-              card until the room has it, and a huddle's message what it says of its huddle. A bot's cards
-              follow, with no text before them where it sent none. */}
+              card until the room has it, a hang's message what it says of its hang, and a join line
+              that its author joined. A bot's cards follow, with no text before them where it sent none. */}
           {upload ? (
             <div className={threaded ? "col-start-1 row-start-1" : "touch:pr-8"}>
               <UploadCard upload={upload} />
             </div>
           ) : message.huddle ? (
-            <HuddleSummary huddle={message.huddle} roomId={message.roomId} meId={me.id} />
+            <HangSummary hang={message.huddle} roomId={message.roomId} meId={me.id} />
+          ) : message.joined ? (
+            <JoinedRoom roomName={thread?.roomName ?? roomName} className="touch:pr-8" />
           ) : message.attachment ? (
             <div dir="auto" className={threaded ? "col-start-1 row-start-1" : "touch:pr-8"}>
               <Attachment file={message.attachment} />
@@ -496,7 +515,7 @@ export const MessageItem = memo(function MessageItem({ message, me, threaded: fo
           onNewBoost={() => (customizing ? customField.current?.focus() : setCustomizing(true))}
           // As the message collapses, the composer takes focus, as it does once a message goes.
           block={
-            mine || message.huddle
+            mine || message.huddle || message.joined
               ? undefined
               : {
                   blocked,
@@ -507,7 +526,7 @@ export const MessageItem = memo(function MessageItem({ message, me, threaded: fo
                 }
           }
           // The composer takes focus once Report closes.
-          onReport={mine || message.huddle ? undefined : () => openReport({ kind: "message", message }, editors.returnFocus)}
+          onReport={mine || message.huddle || message.joined ? undefined : () => openReport({ kind: "message", message }, editors.returnFocus)}
         />
       )}
     </article>

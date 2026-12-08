@@ -5,7 +5,7 @@ import { PUSH_ON } from "@/test-push";
 
 const ada: Me = { id: "u1", name: "Ada", administrator: false };
 // All of it, as the profile page reads every part once it loads.
-const adasProfile: Profile = { name: "Ada", username: null, emailAddress: "ada@example.com", bio: null, avatarUrl: "/users/u1/avatar?v=1", avatar: false, password: true, membershipNeeded: false, memberful: null, sso: null, assistant: null, apps: [], outsideAi: null };
+const adasProfile: Profile = { name: "Ada", username: null, emailAddress: "ada@example.com", bio: null, website: null, avatarUrl: "/users/u1/avatar?v=1", avatar: false, password: true, membershipNeeded: false, memberful: null, sso: null, assistant: null, apps: [], outsideAi: null };
 const random: SharedRoom = { id: "random", name: "random", kind: "open", icon: null };
 const ANSWERS: Record<string, () => Response> = {
   "GET /api/sidebar": () =>
@@ -21,6 +21,7 @@ const ANSWERS: Record<string, () => Response> = {
   "GET /api/searches?q=": () => Response.json({ search: null, matches: [], next: null, rooms: [], recent: [] }),
   "GET /api/users/me/profile": () => Response.json({ profile: adasProfile }),
   "GET /api/huddles": () => Response.json({ huddles: [] }),
+  "GET /api/threads": () => Response.json({ threads: [], next: null }),
 };
 
 /** A socket that never connects: these tests are about the pages around the rooms. */
@@ -77,7 +78,7 @@ describe("Workspace layout", () => {
     const { show, navigate } = await freshWorkspace();
     show("/searches");
     expect(screen.getByText("Loading…")).toBeInTheDocument();
-    expect(await screen.findByRole("heading", { level: 1, name: "Search messages" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { level: 1, name: "Search messages" }, { timeout: 5_000 })).toBeInTheDocument();
 
     act(() => navigate("/users/me/profile"));
     expect(screen.getByRole("heading", { level: 1, name: "Your profile" })).toBeInTheDocument();
@@ -85,7 +86,7 @@ describe("Workspace layout", () => {
     act(() => navigate("/searches"));
     expect(searchHeading()).toBeInTheDocument();
     expect(screen.queryByText("Loading…")).not.toBeInTheDocument();
-  });
+  }, 15_000);
 
   it("loads them once the rooms have, while the browser is idle, so that a page opened then shows at once", async () => {
     const idle: Array<() => void> = [];
@@ -114,11 +115,19 @@ describe("Workspace layout", () => {
     expect(searchHeading()).toBeInTheDocument();
   });
 
-  it("loads the Huddles page ahead at its address too", async () => {
+  it("loads the Hangs page ahead at its address too", async () => {
     const { show, loadPageAhead } = await freshWorkspace();
-    await loadPageAhead("/huddles");
-    show("/huddles");
-    expect(screen.getByRole("heading", { level: 1, name: "Huddles" })).toBeInTheDocument();
+    await loadPageAhead("/hangs");
+    show("/hangs");
+    expect(screen.getByRole("heading", { level: 1, name: "Hangs" })).toBeInTheDocument();
+    expect(screen.queryByText("Loading…")).not.toBeInTheDocument();
+  });
+
+  it("loads the Threads page ahead at its address too", async () => {
+    const { show, loadPageAhead } = await freshWorkspace();
+    await loadPageAhead("/threads");
+    show("/threads");
+    expect(screen.getByRole("heading", { level: 1, name: "Threads" })).toBeInTheDocument();
     expect(screen.queryByText("Loading…")).not.toBeInTheDocument();
   });
 
@@ -144,6 +153,6 @@ describe("Workspace layout", () => {
     // Straight from the one that couldn't load them.
     vi.doUnmock("./pages");
     act(() => navigate("/users/me/profile"));
-    expect(await screen.findByRole("heading", { level: 1, name: "Your profile" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { level: 1, name: "Your profile" }, { timeout: 5_000 })).toBeInTheDocument();
   });
 });

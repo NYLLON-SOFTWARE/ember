@@ -47,8 +47,8 @@ export const test = base.extend<{ app: App }>({
       sites: () => (JSON.parse(fs.readFileSync(path.join(folder, "sites.json"), "utf8")) as { sites: Site[] }).sites,
       openedOutside: () => electron.evaluate(() => (globalThis as { openedOutside?: string[] }).openedOutside ?? []),
       async add(addSite, address) {
-        await addSite.getByLabel("Site address").fill(address);
-        const [window] = await Promise.all([electron.waitForEvent("window"), addSite.getByRole("button", { name: "Add site" }).click()]);
+        await addSite.getByLabel("Server address").fill(address);
+        const [window] = await Promise.all([electron.waitForEvent("window"), addSite.getByRole("button", { name: "Add server" }).click()]);
         await window.waitForLoadState("domcontentloaded");
         return window;
       },

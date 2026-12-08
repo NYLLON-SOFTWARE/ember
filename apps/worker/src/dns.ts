@@ -1,6 +1,6 @@
 // Looking names up with Cloudflare's DNS over HTTPS, in its JSON form
 // (https://developers.cloudflare.com/1.1.1.1/encryption/dns-over-https/make-api-requests/dns-json/), as
-// unfurling resolves a link's host, Set up email checks a domain Cloudflare Email Service sends from, and
+// unfurling resolves a link's host, Admin's Email tab checks a domain Cloudflare Email Service sends from, and
 // the Custom domain card finds where a domain's DNS is.
 
 /** Cloudflare's DNS over HTTPS, which `node:dns` also uses in a Worker. */

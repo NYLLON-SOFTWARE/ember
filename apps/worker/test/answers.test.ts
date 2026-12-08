@@ -703,6 +703,11 @@ describe("What people wrote in what @ember read", () => {
     const before = [message("0", "https://example.com/plan.png", { creator: { id: "grace", name: "Grace Hopper" } })];
     expect(writtenBy(people, { messages: conversation.slice(4), before }, true)).toEqual(["https://example.com/plan.png", "https://example.com/chart.png", "@Ember show me"]);
   });
+
+  it("leaves out join lines, which nobody wrote", () => {
+    const conversation = [message("1", "joined the room", { creator: { id: "grace", name: "Grace Hopper" }, joined: true }), message("2", "@Ember who's new?")];
+    expect(writtenBy(new Set(["ada", "grace"]), { messages: conversation }, false)).toEqual(["@Ember who's new?"]);
+  });
 });
 
 describe("What @ember asks its model", () => {
@@ -739,7 +744,7 @@ describe("What @ember asks its model", () => {
     expect(waiting(TOP_LEVELS)).toBeLessThan(15 * 60_000);
   });
 
-  it("reads each message after its writer's name, its own answers as its own, files by their names, and leaves out what's deleted or blank", () => {
+  it("reads each message after its writer's name, its own answers as its own, files by their names, and leaves out what's deleted or blank, and join lines", () => {
     const conversation = [
       message("1", "Who's in?"),
       message("2", "Me", { creator: { id: "grace", name: "Grace Hopper" } }),
@@ -747,7 +752,8 @@ describe("What @ember asks its model", () => {
       message("4", "plan.pdf", { body: "", attachment: { name: "plan.pdf" } as Message["attachment"] }),
       message("5", "", { deleted: true }),
       message("6", "  "),
-      message("7", "@Ember thanks!"),
+      message("7", "joined the room", { creator: { id: "lin", name: "Lin Wei" }, joined: true }),
+      message("8", "@Ember thanks!"),
     ];
     expect(questionFor(ASSISTANT, { messages: conversation }, ADA, IN_GENERAL, DEFAULT_LEVELS, NOW).turns).toEqual([
       { role: "user", text: "Ada Lovelace: Who's in?" },
@@ -1021,6 +1027,25 @@ describe("@ember's answer", () => {
     expect(answer.markup).toContain(`<a href="https://example.com/guide">the guide</a>`);
     expect(answer.cards).toEqual([{ source: "blocks", parts: [{ kind: "image", image: { url: "https://example.com/logo.png", alt: "our logo" } }] }, STATUS_CARD]);
     expect(answer.firstLink).toBe("https://example.com/guide");
+  });
+
+  it("ends a block at its closing fence though a citation follows on the fence's line, as GPT cites a card's page, and shows the citation under its words", () => {
+    const cited = "([example.com](https://example.com/news))";
+    // Last in the answer, where CommonMark would read the fence's line as more of the block's code.
+    expect(answerOf(`The headline is urgent.\n\n${slackBlock(STATUS)} ${cited}`)).toEqual({ markup: markdownHtml(`The headline is urgent.\n\n${cited}`), cards: [STATUS_CARD], firstLink: null });
+    // Words after it, and a block after them that ends as CommonMark's do, which the first would otherwise run on into.
+    const checks = { attachments: [{ color: "good", title: "Checks", text: "All green" }] };
+    const tildes = `~~~slack\n${JSON.stringify(STATUS)}\n~~~  ${cited}\nAsk me again tomorrow.`;
+    const answer = answerOf(`Two cards:\n\n${tildes}\n\n${slackBlock(checks)}`, [], ["News at https://example.com/news"]);
+    expect(answer.markup).toBe(markdownHtml(`Two cards:\n\n${cited}\nAsk me again tomorrow.`));
+    expect(answer.cards).toEqual([STATUS_CARD, { source: "attachment", color: "good", parts: [{ kind: "title", text: "Checks" }, { kind: "text", html: "<p>All green</p>" }] }]);
+    expect(answer.firstLink).toBe("https://example.com/news");
+    // A block that stays code ends at that fence too, and the citation shows after it.
+    const broken = '```slack\n{ "blocks": [ }\n```';
+    expect(answerOf(`Here:\n\n${broken} ${cited}`)).toEqual({ markup: markdownHtml(`Here:\n\n${broken}\n${cited}`), cards: [], firstLink: null });
+    // Another language's block is CommonMark's, run on to the end.
+    const other = `Here:\n\n${slackBlock(STATUS, "json")} ${cited}\n\nMore.`;
+    expect(answerOf(other)).toEqual({ markup: markdownHtml(other), cards: [], firstLink: null });
   });
 
   it("leaves a block as the code it's written as when its payload doesn't parse or posts no card the room keeps, or it's another language's, or in a list or a quote", () => {

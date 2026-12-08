@@ -2,11 +2,12 @@ name: Desktop
 
 # The desktop app (apps/desktop), which installs and builds apart from Ember's workspace: type-checked,
 # tested and packaged on macOS, Windows and Linux whenever it changes, with each system's packages kept
-# for a week. On main, the Mac app is also signed with NYLLON LLC's Developer ID and notarized by Apple,
-# once the desktop-signing environment holds them (apps/desktop/README.md#signing-the-mac-app), and in a
-# run from the Actions tab to publish it, put in Ember's downloads, which every copy updates itself from
-# (apps/desktop/README.md#publishing-the-mac-app). The rest aren't signed yet (the README says how to open
-# them), and none is released on GitHub (docs/development.md#releasing).
+# for a week. In a run from the Actions tab, main's Mac app is also signed with NYLLON LLC's Developer ID
+# and notarized by Apple, once one of the desktop-signing environment's reviewers approves the run
+# (apps/desktop/README.md#signing-the-mac-app), and in a run to publish it, put in Ember's downloads,
+# which every copy updates itself from (apps/desktop/README.md#publishing-the-mac-app). The rest aren't
+# signed yet (the README says how to open them), and none is released on GitHub
+# (docs/development.md#releasing).
 on:
   push:
     branches: [main]
@@ -20,7 +21,7 @@ on:
       - apps/desktop/**
       - apps/web/public/ember-icon.png
       - .github/workflows/desktop.yml
-  # To sign main's Mac app again from the Actions tab, as a run's packages last a week, or to publish it.
+  # The only runs that sign main's Mac app, and publish it when asked to.
   workflow_dispatch:
     inputs:
       publish:
@@ -32,15 +33,16 @@ on:
 permissions:
   contents: read
 
-# A newer push to a pull request stops the run of the one before.
+# A newer push to a pull request stops the run of the one before. Runs from the Actions tab wait apart
+# from main's pushes, since one holds its place until it's approved, which can take days.
 concurrency:
-  group: desktop-${{ github.ref }}
+  group: desktop-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   # Only in Ember's own repository and on pull requests to it, as CI's jobs.
   desktop:
-    if: github.repository == 'NYLLON-SOFTWARE/ember-cloudflare'
+    if: github.repository == 'NYLLON-SOFTWARE/ember'
     strategy:
       fail-fast: false
       matrix:
@@ -89,19 +91,17 @@ jobs:
         # With no Developer ID, which only the mac-signed job below has. A Mac's is signed ad hoc, without
         # the hardened runtime that needs a real signature, since an Apple silicon Mac opens no app that's
         # unsigned. electron-builder signs nothing for a pull request unless told to, to keep a real
-        # signature's secrets from one, and an ad hoc signature has none. A Mac's leaves its sign-ins
-        # unencrypted, too: macOS gives the keychain's key for them, without asking, only to the build that
-        # saved it, and to macOS each ad hoc build is another app, so it would ask for the keychain's
-        # password as each one starts.
+        # signature's secrets from one, and an ad hoc signature has none. Sign-ins stay encrypted; macOS
+        # may ask for the keychain's password as each ad hoc build starts because each has a new identity.
         env:
           CSC_FOR_PULL_REQUEST: true
         run: |
           if [ "$RUNNER_OS" = macOS ]; then
-            pnpm package -c.mac.identity=- -c.mac.hardenedRuntime=false -c.electronFuses.enableCookieEncryption=false
+            pnpm package -c.mac.identity=- -c.mac.hardenedRuntime=false
           else
             pnpm package
           fi
-      - name: Check the Mac app starts
+      - name: Check the Mac packages and startup
         if: runner.os == 'macOS'
         run: pnpm check:mac
       - uses: actions/upload-artifact@v6
@@ -116,23 +116,33 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  # Whether the desktop-signing environment holds what signing the Mac app takes yet: until it does,
-  # main's run says so, and mac-signed is skipped. Where it names Ember's downloads too, the signed app
-  # updates itself from them, and a run to publish it first checks that they take its version, since
-  # packaging it takes a while.
-  mac-signing:
-    # On another branch only to say that only main's app is published.
-    if: github.repository == 'NYLLON-SOFTWARE/ember-cloudflare' && (github.ref == 'refs/heads/main' || inputs.publish)
-    runs-on: ubuntu-latest
+  # Main's Mac app, signed with NYLLON LLC's Developer ID, with the hardened runtime and its sign-ins
+  # encrypted, and notarized by Apple, so that macOS opens it as any app from the internet, then checked
+  # and kept for a week, and in a run to publish it, published to Ember's downloads
+  # (apps/desktop/README.md#publishing-the-mac-app). Only in a run from the Actions tab, once the app's
+  # tests pass and one of the desktop-signing environment's reviewers approves the run, which is what
+  # gives it the environment's secrets. Only main may use them, so no pull request's code runs beside
+  # them (apps/desktop/README.md#signing-the-mac-app). It's one job, so that a run asks for one approval.
+  mac-signed:
+    needs: desktop
+    if: github.repository == 'NYLLON-SOFTWARE/ember' && github.event_name == 'workflow_dispatch'
+    runs-on: macos-latest
+    # Notarizing waits on Apple, usually for minutes.
+    timeout-minutes: 60
     environment:
       name: desktop-signing
       # Only for its secrets: nothing is deployed.
       deployment: false
-    outputs:
-      ready: ${{ steps.check.outputs.ready }}
-      feed: ${{ steps.check.outputs.feed }}
+    defaults:
+      run:
+        working-directory: apps/desktop
     steps:
-      - id: check
+      # Pinned to commits, not tags, because this job holds the Developer ID: a moved tag can't change
+      # what runs beside it. These are the commits the tags beside them pointed at.
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      # Where the environment names Ember's downloads, the signed app updates itself from them.
+      - name: Check the environment holds what signing takes
+        id: check
         env:
           MAC_CERTIFICATE: ${{ secrets.MAC_CERTIFICATE }}
           MAC_CERTIFICATE_PASSWORD: ${{ secrets.MAC_CERTIFICATE_PASSWORD }}
@@ -140,25 +150,17 @@ jobs:
           APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
           APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
           DESKTOP_DOWNLOADS_URL: ${{ vars.DESKTOP_DOWNLOADS_URL }}
-          PUBLISH: ${{ inputs.publish }}
         run: |
-          if [ "$PUBLISH" = true ] && [ "$GITHUB_REF" != refs/heads/main ]; then
-            echo "::error::Only main's Mac app is published."
+          if [ "$GITHUB_REF" != refs/heads/main ]; then
+            echo "::error::Only main's Mac app is signed."
             exit 1
           fi
           missing=()
           for name in MAC_CERTIFICATE MAC_CERTIFICATE_PASSWORD APPLE_API_KEY APPLE_API_KEY_ID APPLE_API_ISSUER; do
             if [ -z "${!name}" ]; then missing+=("$name"); fi
           done
-          if [ ${#missing[@]} -eq 0 ]; then
-            echo "ready=true" >> "$GITHUB_OUTPUT"
-          elif [ "$PUBLISH" = true ]; then
-            echo "::error::Only a signed Mac app is published, and the desktop-signing environment lacks ${missing[*]} (apps/desktop/README.md#signing-the-mac-app)."
-            exit 1
-          elif [ ${#missing[@]} -eq 5 ]; then
-            echo "::notice::The Mac app isn't signed: the desktop-signing environment has no Developer ID yet (apps/desktop/README.md#signing-the-mac-app)."
-          else
-            echo "::error::The desktop-signing environment lacks ${missing[*]}, so the Mac app can't be signed."
+          if [ ${#missing[@]} -gt 0 ]; then
+            echo "::error::The desktop-signing environment lacks ${missing[*]}, so the Mac app can't be signed (apps/desktop/README.md#signing-the-mac-app)."
             exit 1
           fi
           if [ -n "$DESKTOP_DOWNLOADS_URL" ]; then
@@ -169,46 +171,6 @@ jobs:
             # The folder scripts/publish-mac.ts publishes the app to.
             echo "feed=$DESKTOP_DOWNLOADS_URL/ember/mac" >> "$GITHUB_OUTPUT"
           fi
-      # Pinned to commits, as mac-signed's are, since this job holds the environment's secrets too.
-      - if: inputs.publish
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-      - if: inputs.publish
-        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
-        with:
-          node-version: 22
-      - name: Check Ember's downloads take this version
-        if: inputs.publish
-        working-directory: apps/desktop
-        env:
-          DESKTOP_DOWNLOADS_URL: ${{ vars.DESKTOP_DOWNLOADS_URL }}
-          R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
-          R2_BUCKET: ${{ vars.R2_BUCKET }}
-          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
-          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
-        run: node scripts/publish-mac.ts --check
-
-  # Main's Mac app, signed with NYLLON LLC's Developer ID, with the hardened runtime and its sign-ins
-  # encrypted, and notarized by Apple, so that macOS opens it as any app from the internet, then checked
-  # and kept for a week, and in a run to publish it, published to Ember's downloads
-  # (apps/desktop/README.md#publishing-the-mac-app). Its secrets are the desktop-signing environment's,
-  # which only main may use, so no pull request's code runs beside them
-  # (apps/desktop/README.md#signing-the-mac-app).
-  mac-signed:
-    needs: [desktop, mac-signing]
-    if: needs.mac-signing.outputs.ready == 'true'
-    runs-on: macos-latest
-    # Notarizing waits on Apple, usually for minutes.
-    timeout-minutes: 60
-    environment:
-      name: desktop-signing
-      deployment: false
-    defaults:
-      run:
-        working-directory: apps/desktop
-    steps:
-      # Pinned to commits, not tags, because this job holds the Developer ID: a moved tag can't change
-      # what runs beside it. These are the commits the tags beside them pointed at.
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
       - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5
         with:
           package_json_file: apps/desktop/package.json
@@ -217,6 +179,16 @@ jobs:
           node-version: 22
           cache: pnpm
           cache-dependency-path: apps/desktop/pnpm-lock.yaml
+      # Before packaging the app, which takes a while.
+      - name: Check Ember's downloads take this version
+        if: inputs.publish
+        env:
+          DESKTOP_DOWNLOADS_URL: ${{ vars.DESKTOP_DOWNLOADS_URL }}
+          R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
+          R2_BUCKET: ${{ vars.R2_BUCKET }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+        run: node scripts/publish-mac.ts --check
       - run: pnpm install --frozen-lockfile
       - name: Use Xcode 26, whose actool compiles the Mac app's icon
         shell: bash
@@ -238,7 +210,7 @@ jobs:
           APPLE_API_KEY_TEXT: ${{ secrets.APPLE_API_KEY }}
           APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
           APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
-          FEED: ${{ needs.mac-signing.outputs.feed }}
+          FEED: ${{ steps.check.outputs.feed }}
         run: |
           export APPLE_API_KEY="$RUNNER_TEMP/AuthKey_$APPLE_API_KEY_ID.p8"
           trap 'rm -f "$APPLE_API_KEY"' EXIT
@@ -248,7 +220,7 @@ jobs:
           pnpm package -c.mac.forceCodeSigning=true "${feed[@]}"
       - name: Check it's signed, notarized and starts
         env:
-          FEED: ${{ needs.mac-signing.outputs.feed }}
+          FEED: ${{ steps.check.outputs.feed }}
         run: pnpm check:mac --signed ${FEED:+--feed "$FEED"}
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:

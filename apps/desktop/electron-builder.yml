@@ -26,10 +26,9 @@ icon: icon.png
 # files as it starts.
 electronFuses:
   runAsNode: false
-  # Sign-ins are encrypted with a key the system keeps, as Chrome's are, except in a Mac build that
-  # isn't signed (.github/workflows/desktop.yml), since macOS would ask for the keychain's password
-  # as each new one starts. Turning this on keeps what was saved without it; turning it off loses
-  # what was saved with it.
+  # Sign-ins are encrypted with a key the system keeps, as Chrome's are. macOS may ask for the
+  # keychain's password when an ad hoc build starts because each build has a new identity. Turning
+  # this on keeps what was saved without it; turning it off loses what was saved with it.
   enableCookieEncryption: true
   enableNodeOptionsEnvironmentVariable: false
   enableNodeCliInspectArguments: false
@@ -49,8 +48,8 @@ mac:
   entitlements: build/entitlements.mac.plist
   entitlementsInherit: build/entitlements.mac.plist
   extendInfo:
-    NSCameraUsageDescription: Ember shows your camera in huddles when you turn it on.
-    NSMicrophoneUsageDescription: Ember lets people hear you in huddles.
+    NSCameraUsageDescription: Ember shows your camera in hangs when you turn it on.
+    NSMicrophoneUsageDescription: Ember lets people hear you in hangs.
 
 win:
   target:

@@ -1,7 +1,9 @@
 import { useRef, useState } from "react";
 import { CheckCircle } from "@/components/icons/iconoir";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { useMediaQuery } from "@/hooks/use-media-query";
 import { chooseAppearance, useAppearance } from "@/lib/appearance";
+import { safeAreaBoundary } from "@/lib/safe-area";
 import { NavigationIcon } from "./navigation-icon";
 
 const OPTIONS = [
@@ -19,12 +21,13 @@ const OPTIONS = [
 export function AppearanceMenu() {
   const appearance = useAppearance();
   const [open, setOpen] = useState(false);
+  const touch = useMediaQuery("(pointer: coarse)");
   const button = useRef<HTMLButtonElement>(null);
   const choices = useRef<HTMLFieldSetElement>(null);
   const { label } = OPTIONS.find((option) => option.value === appearance)!;
 
   return (
-    <Popover open={open} onOpenChange={setOpen}>
+    <Popover open={open} onOpenChange={setOpen} modal={touch}>
       <PopoverTrigger
         ref={button}
         className="flex size-9 shrink-0 items-center justify-center rounded-full border text-muted-foreground hover:bg-hover hover:text-foreground data-[state=open]:bg-hover data-[state=open]:text-foreground touch:size-11"
@@ -38,6 +41,7 @@ export function AppearanceMenu() {
         side="right"
         align="end"
         sideOffset={8}
+        collisionBoundary={safeAreaBoundary()}
         className="w-[190px] rounded-[12px] bg-background p-2 shadow-[0_8px_24px_#0002]"
         // Opening focuses the current choice, and Tab closes the dialog and goes on from its button.
         onOpenAutoFocus={(event) => {

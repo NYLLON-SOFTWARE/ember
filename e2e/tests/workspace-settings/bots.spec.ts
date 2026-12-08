@@ -62,7 +62,7 @@ async function addBot(page: Page, name: string, webhookUrl = "") {
 async function openGeneralFor(page: Page, name: string, webhookUrl?: string): Promise<string> {
   await openBots(page);
   await addBot(page, name, webhookUrl);
-  const command = (await botRoom(page, name, "general")).getByRole("textbox", { name: "curl command for posting messages" });
+  const command = (await botRoom(page, name, "general")).getByRole("textbox", { name: "Post a message" });
   const url = (await command.inputValue()).split(" ").at(-1)!;
   // The room the command posts to, open in the administrator's browser.
   await page.goto(new URL(url).pathname.replace(/\/[^/]+\/messages$/, ""));
@@ -132,9 +132,9 @@ test.describe("Add and edit a bot", () => {
     await expect(row).toHaveAccessibleDescription(/\S/);
     await expect(botNamed(page, name).getByRole("textbox")).toHaveCount(0);
     const general = await botRoom(page, name, "general");
-    await expect(general.getByRole("textbox", { name: "curl command for posting messages" })).toHaveValue(COMMAND);
-    await expect(general.getByRole("textbox", { name: "curl command for posting attachments" })).toHaveValue(/^curl -F "attachment=@\/path\/to\/file" https:/);
-    const command = await general.getByRole("textbox", { name: "curl command for posting messages" }).inputValue();
+    await expect(general.getByRole("textbox", { name: "Post a message" })).toHaveValue(COMMAND);
+    await expect(general.getByRole("textbox", { name: "Post a file" })).toHaveValue(/^curl -F "attachment=@\/path\/to\/file" https:/);
+    const command = await general.getByRole("textbox", { name: "Post a message" }).inputValue();
 
     await botNamed(page, name).getByRole("link", { name: `Edit ${name}` }).click();
     await expect(page).toHaveURL(/\/account\/bots\/[^/]+\/edit$/);
@@ -143,7 +143,7 @@ test.describe("Add and edit a bot", () => {
     // Its settings give the same commands, a room at a time.
     const incoming = page.getByRole("region", { name: "Incoming" });
     await incoming.getByRole("combobox", { name: "Room" }).selectOption({ label: "general" });
-    await expect(incoming.getByRole("group", { name: "general", exact: true }).getByRole("textbox", { name: "curl command for posting messages" })).toHaveValue(command);
+    await expect(incoming.getByRole("group", { name: "general", exact: true }).getByRole("textbox", { name: "Post a message" })).toHaveValue(command);
     const renamed = `Deploy Bot ${crypto.randomUUID().slice(0, 8)}`;
     await page.getByRole("textbox", { name: "Bot name" }).fill(renamed);
     await page.getByRole("button", { name: "Save changes" }).click();
@@ -165,9 +165,9 @@ test.describe("Add and edit a bot", () => {
     await expect(page).toHaveURL(/\/account\/bots$/);
 
     const row = botNamed(page, name).getByRole("button", { name, exact: true });
-    await expect(row).toHaveAccessibleDescription("random");
+    await expect(row).toHaveAccessibleDescription("In 1 room: random");
     const random = await botRoom(page, name, "random");
-    await expect(random.getByRole("textbox", { name: "curl command for posting messages" })).toHaveValue(COMMAND);
+    await expect(random.getByRole("textbox", { name: "Post a message" })).toHaveValue(COMMAND);
     await expect(botNamed(page, name).getByRole("button", { name: "general", exact: true })).toHaveCount(0);
 
     await botNamed(page, name).getByRole("link", { name: `Edit ${name}` }).click();
@@ -217,7 +217,7 @@ test.describe("Generate a new bot key", () => {
     await openBots(page);
     const name = `Build Bot ${crypto.randomUUID().slice(0, 8)}`;
     await addBot(page, name);
-    const command = (await botRoom(page, name, "general")).getByRole("textbox", { name: "curl command for posting messages" });
+    const command = (await botRoom(page, name, "general")).getByRole("textbox", { name: "Post a message" });
     const before = await command.inputValue();
 
     await botNamed(page, name).getByRole("link", { name: `Edit ${name}` }).click();
@@ -291,7 +291,7 @@ test.describe("Slack-compatible webhooks", () => {
     await openBots(page);
     const name = `Build Bot ${crypto.randomUUID().slice(0, 8)}`;
     await addBot(page, name);
-    const webhook = (await botRoom(page, name, "general")).getByRole("textbox", { name: "Slack-compatible webhook URL" });
+    const webhook = (await botRoom(page, name, "general")).getByRole("textbox", { name: "Slack-compatible webhook" });
     await expect(webhook).toHaveValue(/^https:\/\/127\.0\.0\.1:\d+\/rooms\/[^/]+\/[^/]+-[A-Za-z0-9]{12}\/slack$/);
     const url = await webhook.inputValue();
     await page.goto(new URL(url).pathname.replace(/\/[^/]+\/slack$/, ""));
@@ -319,7 +319,7 @@ test.describe("Bot cards", () => {
     expect(created.status(), await created.text()).toBe(201);
     const name = `Alert Bot ${crypto.randomUUID().slice(0, 8)}`;
     await addBot(page, name);
-    const webhook = (await botRoom(page, name, roomName)).getByRole("textbox", { name: "Slack-compatible webhook URL" });
+    const webhook = (await botRoom(page, name, roomName)).getByRole("textbox", { name: "Slack-compatible webhook" });
     const url = await webhook.inputValue();
     const room = new URL(url).pathname.replace(/\/[^/]+\/slack$/, "");
     await page.goto(room);
@@ -395,7 +395,7 @@ test.describe("Bot cards", () => {
     expect(created.status(), await created.text()).toBe(201);
     const name = `Deploy Bot ${crypto.randomUUID().slice(0, 8)}`;
     await addBot(page, name);
-    const webhook = (await botRoom(page, name, roomName)).getByRole("textbox", { name: "Slack-compatible webhook URL" });
+    const webhook = (await botRoom(page, name, roomName)).getByRole("textbox", { name: "Slack-compatible webhook" });
     const url = await webhook.inputValue();
     const room = new URL(url).pathname.replace(/\/[^/]+\/slack$/, "");
     await page.goto(room);

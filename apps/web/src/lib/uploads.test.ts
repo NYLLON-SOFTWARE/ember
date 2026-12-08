@@ -1,4 +1,4 @@
-import { FILE_TOO_LARGE, MAX_FILE_SIZE, uploadPartPath, uploadPreviewPath, uploadsPath, type Message } from "@ember/protocol";
+import { FILE_TOO_LARGE, MAX_FILE_SIZE, uploadCompletePath, uploadPartPath, uploadPreviewPath, uploadsPath, type Message } from "@ember/protocol";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { previewOf } from "./previews";
 import { CONNECTION_LOST, UPLOAD_FAILED, UploadError, uploadFile } from "./uploads";
@@ -17,6 +17,8 @@ class FakeRequest {
 
   method = "";
   url = "";
+  headers: Record<string, string> = {};
+  responseHeaders: Record<string, string> = {};
   body: Blob | null = null;
   status = 0;
   responseText = "";
@@ -32,6 +34,14 @@ class FakeRequest {
     this.url = url;
   }
 
+  setRequestHeader(name: string, value: string) {
+    this.headers[name] = value;
+  }
+
+  getResponseHeader(name: string) {
+    return this.responseHeaders[name.toLowerCase()] ?? null;
+  }
+
   addEventListener(type: string, listener: EventListener) {
     this.events.addEventListener(type, listener);
   }
@@ -45,9 +55,10 @@ class FakeRequest {
     this.upload.dispatchEvent(new ProgressEvent("progress", { lengthComputable: true, loaded, total: this.body!.size }));
   }
 
-  answer(status: number, text = "") {
+  answer(status: number, text = "", headers: Record<string, string> = {}) {
     this.status = status;
     this.responseText = text;
+    this.responseHeaders = Object.fromEntries(Object.entries(headers).map(([k, v]) => [k.toLowerCase(), v]));
     this.events.dispatchEvent(new Event("load"));
   }
 
@@ -284,5 +295,96 @@ describe("Upload progress", () => {
     Object.defineProperty(file, "size", { value: MAX_FILE_SIZE + 1 });
     await expect(uploadFile("r1", file, "c1", () => {})).rejects.toThrow(new UploadError(FILE_TOO_LARGE));
     expect(fetch).not.toHaveBeenCalled();
+  });
+});
+
+describe("Direct-to-storage uploads", () => {
+  it("uploads a file straight to direct.target with headers, sends direct.preview, and calls /complete", async () => {
+    const thumbnail = new Blob(["thumb"], { type: "image/webp" });
+    vi.mocked(previewOf).mockResolvedValueOnce(thumbnail);
+    const fetch = vi.fn(async (url: string) => {
+      if (url === uploadsPath("r1")) {
+        return Response.json(
+          {
+            id: "k1",
+            partSize: 10,
+            parts: 1,
+            direct: {
+              target: { url: "https://storage.test/files/k1", headers: { "x-token": "abc" } },
+              preview: { url: "https://storage.test/previews/k1", headers: { "x-preview": "1" } },
+            },
+          },
+          { status: 201 },
+        );
+      }
+      if (url === "https://storage.test/previews/k1") return new Response(null, { status: 200 });
+      if (url === uploadCompletePath("r1", "k1")) return Response.json(message, { status: 201 });
+      throw new Error(`Unexpected fetch ${url}`);
+    });
+    vi.stubGlobal("fetch", fetch);
+
+    const progress: number[] = [];
+    const uploading = uploadFile("r1", new File(["hello!"], "notes.txt", { type: "text/plain" }), "c1", (p) => progress.push(p));
+
+    const put = await part(1);
+    expect([put.method, put.url, put.headers, await put.body!.text()]).toEqual(["PUT", "https://storage.test/files/k1", { "x-token": "abc" }, "hello!"]);
+    put.sent(3);
+    put.answer(200);
+
+    expect(await uploading).toEqual(message);
+    expect(progress).toEqual([50, 100]);
+    expect(fetch).toHaveBeenCalledWith("https://storage.test/previews/k1", { method: "PUT", headers: { "x-preview": "1" }, body: thumbnail });
+    expect(fetch).toHaveBeenLastCalledWith(uploadCompletePath("r1", "k1"), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: "{}",
+    });
+  });
+
+  it("uploads parts directly and posts their ETags to /complete for direct multipart uploads", async () => {
+    const fetch = vi.fn(async (url: string) => {
+      if (url === uploadsPath("r1")) {
+        return Response.json(
+          {
+            id: "k2",
+            partSize: 5,
+            parts: 2,
+            direct: {
+              parts: [{ url: "https://storage.test/p1" }, { url: "https://storage.test/p2" }],
+            },
+          },
+          { status: 201 },
+        );
+      }
+      if (url === uploadCompletePath("r1", "k2")) return Response.json(message, { status: 201 });
+      throw new Error(`Unexpected fetch ${url}`);
+    });
+    vi.stubGlobal("fetch", fetch);
+
+    const progress: number[] = [];
+    const uploading = uploadFile("r1", new File(["abcdefgh"], "big.bin"), "c1", (p) => progress.push(p));
+
+    const p1 = await part(1);
+    expect([p1.url, await p1.body!.text()]).toEqual(["https://storage.test/p1", "abcde"]);
+    p1.sent(5);
+    p1.answer(200, "", { ETag: '"e1"' });
+
+    const p2 = await part(2);
+    expect([p2.url, await p2.body!.text()]).toEqual(["https://storage.test/p2", "fgh"]);
+    p2.sent(3);
+    p2.answer(200, "", { ETag: '"e2"' });
+
+    expect(await uploading).toEqual(message);
+    expect(progress).toEqual([62, 100]);
+    expect(fetch).toHaveBeenLastCalledWith(uploadCompletePath("r1", "k2"), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        parts: [
+          { partNumber: 1, etag: '"e1"' },
+          { partNumber: 2, etag: '"e2"' },
+        ],
+      }),
+    });
   });
 });

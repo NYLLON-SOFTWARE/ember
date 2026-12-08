@@ -1,13 +1,14 @@
 import { mailboxText, type Mailbox } from "@ember/protocol";
 import type { Env } from "./env";
 import { isLoopback } from "./loopback";
+import type { EmailSender } from "./runtime";
 
 // How Ember sends email: with Resend's API while it has an API key, the deployment's secret
-// `RESEND_API_KEY` or the one an administrator gave it in Set up email, or else with Cloudflare Email
+// `RESEND_API_KEY` or the one an administrator gave it under Email in Admin, or else with Cloudflare Email
 // Service's `send_email` binding, `EMAIL`
 // (https://developers.cloudflare.com/email-service/api/send-emails/workers-api/). Each email goes to one
 // address, as plain text with a simple HTML version and no tracking, from the address an administrator
-// gave in Membership. What a provider refuses is said in words an administrator can act on, and logged
+// gave under Email in Admin. What a provider refuses is said in words an administrator can act on, and logged
 // by its code alone, never by the address. Resend's API key never follows a redirect elsewhere.
 
 /** Where Resend's API takes an email (https://resend.com/docs/api-reference/emails/send-email). */
@@ -34,7 +35,7 @@ export interface ResendSender {
 }
 
 /** What sends Ember's email: Resend's API, or Cloudflare Email Service's binding. */
-export type Sender = ResendSender | { provider: "cloudflare"; binding: SendEmail };
+export type Sender = ResendSender | { provider: "cloudflare"; binding: EmailSender };
 
 /**
  * What sends Ember's email: Resend, with the deployment's secret `RESEND_API_KEY`, or else with
@@ -79,10 +80,10 @@ export interface KeyRefusal {
 }
 
 /**
- * Asks Resend whether it takes `apiKey`, as Set up email gives Ember one, answering null if it does, or
- * else why not. A key with full access lists the account's domains, and one that can only send, as Resend
- * suggests, is refused that as restricted (https://resend.com/docs/api-reference/errors), which says
- * Resend knows it.
+ * Asks Resend whether it takes `apiKey`, as Admin's Email tab gives Ember one, answering null if it
+ * does, or else why not. A key with full access lists the account's domains, and one that can only send,
+ * as Resend suggests, is refused that as restricted (https://resend.com/docs/api-reference/errors),
+ * which says Resend knows it.
  */
 export async function checkResendApiKey(env: Env, apiKey: string): Promise<KeyRefusal | null> {
   try {
@@ -125,7 +126,7 @@ const CLOUDFLARE_REFUSALS: Partial<Record<string, string>> = {
   E_INTERNAL_SERVER_ERROR: "Cloudflare Email Service isn't answering as it should. Try again later.",
 };
 
-async function sendWithCloudflare(binding: SendEmail, from: Mailbox, { to, subject, text, html }: Email): Promise<string | null> {
+async function sendWithCloudflare(binding: EmailSender, from: Mailbox, { to, subject, text, html }: Email): Promise<string | null> {
   try {
     await binding.send({ from: from.name === null ? from.address : { name: from.name, email: from.address }, to, subject, text, html });
     return null;
@@ -181,7 +182,7 @@ function resendRefusal(status: number, name: string | null, message: string | nu
   if (status === 401 || name === "missing_api_key" || name === "restricted_api_key" || name === "suspended_api_key")
     return secret
       ? "Resend doesn't take the API key in RESEND_API_KEY. Check it under API Keys in Resend, or make one that can send."
-      : "Resend doesn't take Ember's API key anymore. Make another under API Keys in Resend, and give it to Ember under Email in Membership.";
+      : "Resend doesn't take Ember's API key anymore. Make another under API Keys in Resend, and give it to Ember under Email in Admin.";
   if (name === "daily_quota_exceeded") return "Resend's daily sending quota is used up. It starts again at midnight UTC.";
   if (name === "monthly_quota_exceeded") return "Resend's monthly sending quota is used up.";
   if (status === 429) return "Resend is taking too many emails at once. Try again in a moment.";

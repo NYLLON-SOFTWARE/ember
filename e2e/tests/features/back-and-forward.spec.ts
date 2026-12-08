@@ -24,7 +24,9 @@ test.describe("Back and Forward", () => {
   test("step back and on through the rooms and pages shown, but never out of Ember", async ({ members, rooms }) => {
     const ada = await members.signIn("Ada");
     const { back, forward } = arrows(ada.page);
-    const heading = ada.page.getByRole("heading", { level: 1 });
+    // The page header's: a page of community settings has a second under it, and finding two fails a check
+    // made before Back has left that page, rather than waiting for it to.
+    const heading = ada.page.getByRole("navigation", { name: "Page" }).getByRole("heading", { level: 1 });
     await expect(heading).toHaveText("general");
     // The first page this tab showed of Ember has none of Ember's behind it.
     await expect(back).toBeDisabled();

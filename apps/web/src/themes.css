@@ -1,0 +1,823 @@
+/*
+ * Ember's themes. `<html data-theme="…">` picks one (lib/theme.ts). Basic, Ember as it looked before it
+ * had themes, white with gray sidebars, has none, so nothing here touches it.
+ *
+ * A theme colors the frame, the top bar, the rail and the conversations (`[data-frame]`, whose parts
+ * are `[data-on-frame]`), with a gradient and a little grain, and sets the page on it: a card floating
+ * on the frame, frosted glass, or flush beside it. The card is drawn behind the page's parts
+ * (`[data-page-grid]::before`), which sit within it (`[data-page]`, `[data-thread]`). The grid says
+ * whether a thread or community settings' links are among them (`[data-with-thread]`,
+ * `[data-with-navigation]`), which `:has()` would ask by looking through every message in the room again
+ * as each one comes. Each theme is a handful of knobs, in light and in dark, which the shared rules turn
+ * into Ember's own tokens, so menus, dialogs and settings follow it too:
+ *
+ *   --theme-frame          the frame's background: the gradient's layers over a base color
+ *   --theme-grain          how strongly the grain shows over the frame, 0 for none
+ *   --theme-ink / --theme-muted        the frame's text, and its quieter text
+ *   --theme-hover / --theme-current    a row on the frame under the pointer, and the row that's open
+ *   --theme-current-ink / --theme-current-shadow   the open row's text and its shadow
+ *   --theme-line           the frame's hairlines, the search field's border among them
+ *   --theme-field          the search field and the buttons on the frame
+ *   --theme-solid          a solid stand-in for the frame, around presence dots and badges cut out of it
+ *   --theme-page / --theme-page-surface / --theme-page-line / --theme-page-hover
+ *                          the page: its canvas, its surfaces, its borders and what's under the pointer
+ *   --theme-page-muted     the page's quieter text, a shade darker than Basic's for the tinted surfaces
+ *   --theme-accent / --theme-accent-ink   unread counts, Send and primary buttons
+ *   --theme-inset / --theme-radius        how far the card sits in from the window's edges, and its corners
+ *   --theme-card-shadow / --theme-card-fill / --theme-glass   the card's shadow, fill and backdrop
+ *
+ * None of it is in a layer, so it wins over Tailwind's utilities, which are.
+ */
+
+/* ---------- The themes ---------- */
+
+:root[data-theme],
+[data-theme-swatch] {
+  --theme-inset: 8px;
+  --theme-radius: 12px;
+  --theme-grain: 0;
+  --theme-current-ink: var(--theme-ink);
+  --theme-current-shadow: 0 1px 2px rgb(0 0 0 / 0.07), 0 0 0 0.5px rgb(0 0 0 / 0.05);
+  --theme-card-shadow: 0 0 0 0.5px rgb(0 0 0 / 0.07), 0 1px 2px rgb(0 0 0 / 0.05), 0 10px 30px -10px rgb(0 0 0 / 0.16);
+  --theme-card-fill: var(--theme-page);
+  --theme-glass: none;
+  --theme-page: #ffffff;
+  --theme-page-muted: #6e6e6e;
+  /* Unread counts on the frame, which a frame as bold as the accent turns white. */
+  --theme-frame-badge: var(--theme-accent);
+  --theme-frame-badge-ink: var(--theme-accent-ink);
+  --theme-grain-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='g'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.8' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Crect width='180' height='180' filter='url(%23g)'/%3E%3C/svg%3E");
+  --theme-page-texture: none;
+}
+/* In dark the card is darker than the frame, so it lies flat on it: a drop shadow and a lit edge made it look raised. */
+:root.dark[data-theme],
+.dark [data-theme-swatch] {
+  --theme-page-muted: #a3a3a3;
+  --theme-current-shadow: 0 0 0 0.5px rgb(255 255 255 / 0.05), 0 1px 2px rgb(0 0 0 / 0.25);
+  --theme-card-shadow: none;
+}
+
+/* Basic, for its swatch alone: the sidebars' gray beside the white page, as `index.css` has them. */
+[data-theme-swatch="basic"] {
+  --theme-inset: 0px;
+  --theme-radius: 0px;
+  --theme-card-shadow: -1px 0 0 #e5e5e5;
+  --theme-frame: #fafafa;
+  --theme-ink: #171717;
+  --theme-muted: #737373;
+  --theme-current: #f2f2f2;
+  --theme-current-shadow: none;
+  --theme-line: #e5e5e5;
+  --theme-field: #ffffff;
+  --theme-page: #ffffff;
+  --theme-page-line: #e5e5e5;
+  --theme-accent: #171717;
+  --theme-accent-ink: #fafafa;
+}
+.dark [data-theme-swatch="basic"] {
+  --theme-card-shadow: -1px 0 0 #343434;
+  --theme-frame: #1c1c1c;
+  --theme-ink: #f5f5f5;
+  --theme-muted: #a3a3a3;
+  --theme-current: #282828;
+  --theme-line: #343434;
+  --theme-field: #171717;
+  --theme-page: #171717;
+  --theme-page-line: #343434;
+  --theme-accent: #f5f5f5;
+  --theme-accent-ink: #171717;
+}
+
+/* Ember: the flame's sunset, apricot to coral to rose. */
+:root[data-theme="ember"],
+[data-theme-swatch="ember"] {
+  --theme-frame:
+    radial-gradient(90% 55% at 0% 0%, #ffeccc 0%, #ffecc000 70%), radial-gradient(70% 70% at 100% 100%, #f9c1dc 0%, #f9c1dc00 70%),
+    linear-gradient(165deg, #ffdcbc 0%, #ffcbbd 48%, #f8c3d4 100%);
+  --theme-grain: 0.22;
+  --theme-ink: #3d1d17;
+  --theme-muted: #7c4a3e;
+  --theme-hover: rgb(255 255 255 / 0.36);
+  --theme-current: rgb(255 255 255 / 0.86);
+  --theme-line: rgb(120 50 30 / 0.12);
+  --theme-field: rgb(255 255 255 / 0.55);
+  --theme-solid: #ffe6dc;
+  --theme-page-surface: #fff8f5;
+  --theme-page-line: #f1e1da;
+  --theme-page-hover: #fff6f2;
+  --theme-accent: #d43f1d;
+  --theme-accent-ink: #ffffff;
+}
+:root.dark[data-theme="ember"],
+.dark [data-theme-swatch="ember"] {
+  --theme-frame:
+    radial-gradient(80% 50% at 0% 0%, #ff7a3d59 0%, #ff7a3d00 70%), radial-gradient(70% 60% at 100% 100%, #c0306a40 0%, #c0306a00 70%),
+    linear-gradient(165deg, #3b1910 0%, #3a1322 52%, #261028 100%);
+  --theme-grain: 0.2;
+  --theme-ink: #fbe8e1;
+  --theme-muted: #e4bcb0;
+  --theme-hover: rgb(255 255 255 / 0.07);
+  --theme-current: rgb(255 220 200 / 0.14);
+  --theme-line: rgb(255 200 180 / 0.1);
+  --theme-field: rgb(255 230 220 / 0.08);
+  --theme-solid: #351519;
+  --theme-page: #1d1517;
+  --theme-page-surface: #241a1d;
+  --theme-page-line: #3a2a2e;
+  --theme-page-hover: #231a1c;
+  --theme-accent: #ff7a59;
+  --theme-accent-ink: #2a0e08;
+}
+
+/* Lagoon: shallow water, aqua into sky blue, without grain, the conversations on a frosted panel of their own. */
+:root[data-theme="lagoon"],
+[data-theme-swatch="lagoon"] {
+  --theme-frame: radial-gradient(80% 50% at 0% 0%, #d6fbf0 0%, #d6fbf000 70%), linear-gradient(170deg, #c9f1ea 0%, #c3e3f7 50%, #c2d2f7 100%);
+  --theme-ink: #0e2a38;
+  --theme-muted: #385b6d;
+  --theme-hover: rgb(255 255 255 / 0.4);
+  --theme-current: rgb(255 255 255 / 0.88);
+  --theme-line: rgb(20 70 100 / 0.12);
+  --theme-field: rgb(255 255 255 / 0.58);
+  --theme-solid: #d9f0f6;
+  --theme-panel: rgb(255 255 255 / 0.4);
+  --theme-panel-shadow: 0 0 0 0.5px rgb(20 70 100 / 0.1), 0 6px 20px -10px rgb(20 70 100 / 0.2);
+  --theme-page-surface: #f6fbfd;
+  --theme-page-line: #dceaf0;
+  --theme-page-hover: #f4fafc;
+  --theme-accent: #017bbc;
+  --theme-accent-ink: #ffffff;
+}
+:root.dark[data-theme="lagoon"],
+.dark [data-theme-swatch="lagoon"] {
+  --theme-frame:
+    radial-gradient(80% 50% at 0% 0%, #1fc8b04d 0%, #1fc8b000 70%), radial-gradient(60% 60% at 100% 100%, #2f6fd833 0%, #2f6fd800 70%),
+    linear-gradient(170deg, #0a2a2e 0%, #0b2135 55%, #0e1934 100%);
+  --theme-ink: #e2f4f8;
+  --theme-muted: #a7c9d5;
+  --theme-hover: rgb(255 255 255 / 0.07);
+  --theme-current: rgb(200 240 255 / 0.13);
+  --theme-line: rgb(180 230 255 / 0.1);
+  --theme-field: rgb(200 240 255 / 0.08);
+  --theme-solid: #0c2433;
+  --theme-panel: rgb(150 220 255 / 0.05);
+  --theme-panel-shadow: 0 0 0 0.5px rgb(180 230 255 / 0.09);
+  --theme-page: #0f171c;
+  --theme-page-surface: #142027;
+  --theme-page-line: #22323b;
+  --theme-page-hover: #131d23;
+  --theme-accent: #4cc3f0;
+  --theme-accent-ink: #04202e;
+}
+
+/* Lilac: a pastel mesh, lilac, pink and periwinkle drifting into each other, with grain and softer corners. */
+:root[data-theme="lilac"],
+[data-theme-swatch="lilac"] {
+  --theme-radius: 16px;
+  --theme-frame:
+    radial-gradient(55% 45% at 8% 0%, #ffd0e8 0%, #ffd0e800 72%), radial-gradient(60% 55% at 0% 62%, #cbbcff 0%, #cbbcff00 72%),
+    radial-gradient(70% 55% at 22% 108%, #b9d3ff 0%, #b9d3ff00 72%), radial-gradient(70% 60% at 100% 0%, #e7d3ff 0%, #e7d3ff00 72%), #e4dcff;
+  --theme-grain: 0.26;
+  --theme-ink: #281f47;
+  --theme-muted: #554b7a;
+  --theme-hover: rgb(255 255 255 / 0.38);
+  --theme-current: rgb(255 255 255 / 0.85);
+  --theme-line: rgb(60 40 120 / 0.11);
+  --theme-field: rgb(255 255 255 / 0.55);
+  --theme-solid: #ebe4ff;
+  --theme-page-surface: #faf8ff;
+  --theme-page-line: #e7e2f5;
+  --theme-page-hover: #f9f7ff;
+  --theme-accent: #7656ee;
+  --theme-accent-ink: #ffffff;
+}
+:root.dark[data-theme="lilac"],
+.dark [data-theme-swatch="lilac"] {
+  --theme-frame:
+    radial-gradient(55% 45% at 8% 0%, #6b2f6a80 0%, #6b2f6a00 72%), radial-gradient(60% 55% at 0% 62%, #3a2f8a80 0%, #3a2f8a00 72%),
+    radial-gradient(70% 55% at 22% 108%, #1f3f8a80 0%, #1f3f8a00 72%), radial-gradient(70% 60% at 100% 0%, #3b2a6680 0%, #3b2a6600 72%), #18142e;
+  --theme-grain: 0.24;
+  --theme-ink: #efeaff;
+  --theme-muted: #a99fd0;
+  --theme-hover: rgb(255 255 255 / 0.07);
+  --theme-current: rgb(230 220 255 / 0.14);
+  --theme-line: rgb(220 210 255 / 0.1);
+  --theme-field: rgb(230 220 255 / 0.08);
+  --theme-solid: #221c3f;
+  --theme-page: #16141f;
+  --theme-page-surface: #1d1a29;
+  --theme-page-line: #2d2940;
+  --theme-page-hover: #1b1826;
+  --theme-accent: #a58bff;
+  --theme-accent-ink: #160d33;
+}
+
+/* Moss: sage and fern, with the page on warm paper rather than white. */
+:root[data-theme="moss"],
+[data-theme-swatch="moss"] {
+  --theme-frame: radial-gradient(80% 50% at 0% 0%, #eef2e4 0%, #eef2e400 70%), linear-gradient(172deg, #dfe8d6 0%, #cfdcc6 52%, #bfd0b9 100%);
+  --theme-grain: 0.28;
+  --theme-ink: #1e2b1f;
+  --theme-muted: #475946;
+  --theme-hover: rgb(255 255 245 / 0.38);
+  --theme-current: rgb(255 255 248 / 0.86);
+  --theme-line: rgb(40 70 40 / 0.12);
+  --theme-field: rgb(255 255 248 / 0.55);
+  --theme-solid: #e4ecdc;
+  --theme-page: #fcfbf6;
+  --theme-page-surface: #f5f3ea;
+  --theme-page-line: #e6e2d3;
+  --theme-page-hover: #f7f5ee;
+  --theme-page-muted: #5f6a5c;
+  --theme-accent: #3b7a52;
+  --theme-accent-ink: #ffffff;
+}
+:root.dark[data-theme="moss"],
+.dark [data-theme-swatch="moss"] {
+  --theme-frame:
+    radial-gradient(80% 50% at 0% 0%, #5c8f5559 0%, #5c8f5500 70%), radial-gradient(70% 50% at 0% 100%, #3d6b5240 0%, #3d6b5200 70%),
+    linear-gradient(172deg, #1e2a20 0%, #19241c 52%, #131c16 100%);
+  --theme-grain: 0.24;
+  --theme-ink: #e5eee1;
+  --theme-muted: #aec1ae;
+  --theme-hover: rgb(230 255 230 / 0.06);
+  --theme-current: rgb(220 255 220 / 0.12);
+  --theme-line: rgb(200 240 200 / 0.09);
+  --theme-field: rgb(220 255 220 / 0.07);
+  --theme-solid: #1a231c;
+  --theme-page: #151a16;
+  --theme-page-surface: #1b211c;
+  --theme-page-line: #29322b;
+  --theme-page-hover: #191f1a;
+  --theme-accent: #7cc499;
+  --theme-accent-ink: #0d2416;
+}
+
+/* Aurora: green and violet light over a night sky that stays dark in either mode; at night the page turns to frosted glass. */
+:root[data-theme="aurora"],
+[data-theme-swatch="aurora"] {
+  --theme-frame:
+    radial-gradient(60% 42% at 12% 0%, #2fe3a560 0%, #2fe3a500 72%), radial-gradient(55% 48% at 70% 0%, #7a5cff6b 0%, #7a5cff00 72%),
+    radial-gradient(60% 60% at 0% 100%, #1e9bff47 0%, #1e9bff00 72%), radial-gradient(50% 55% at 100% 100%, #c04dff38 0%, #c04dff00 72%), #070b18;
+  --theme-grain: 0.14;
+  --theme-ink: #eaf1ff;
+  --theme-muted: #bcc8e1;
+  --theme-hover: rgb(255 255 255 / 0.07);
+  --theme-current: rgb(200 230 255 / 0.15);
+  --theme-current-shadow: 0 0 0 0.5px rgb(255 255 255 / 0.06);
+  --theme-line: rgb(190 220 255 / 0.1);
+  --theme-field: rgb(200 230 255 / 0.08);
+  --theme-solid: #0d1428;
+  --theme-card-shadow: 0 0 0 0.5px rgb(255 255 255 / 0.1), 0 16px 40px -12px rgb(0 0 0 / 0.6);
+  --theme-page-surface: #f6f8fc;
+  --theme-page-line: #e3e8f2;
+  --theme-page-hover: #f7f9fc;
+  --theme-accent: #008474;
+  --theme-accent-ink: #ffffff;
+  /* Unread counts on the night sky stay as bright as they are at night. */
+  --theme-frame-badge: #5eead4;
+  --theme-frame-badge-ink: #04211d;
+}
+:root.dark[data-theme="aurora"],
+.dark [data-theme-swatch="aurora"] {
+  --theme-current: rgb(200 230 255 / 0.13);
+  /* The page is solid where it's over anything, as menus and dialogs are, and glass on the frame. */
+  --theme-page: #0d1222;
+  --theme-page-surface: #131a2c;
+  --theme-page-line: #222c43;
+  --theme-page-hover: #111829;
+  --theme-card-fill: rgb(12 17 32 / 0.62);
+  --theme-glass: blur(30px) saturate(150%);
+  --theme-accent: #5eead4;
+  --theme-accent-ink: #04211d;
+}
+
+/* Graphite: no color at all, soft grays with grain and crisper corners, for whoever wants the shape without the hue. */
+:root[data-theme="graphite"],
+[data-theme-swatch="graphite"] {
+  --theme-radius: 8px;
+  --theme-inset: 6px;
+  --theme-frame: linear-gradient(180deg, #efeff1 0%, #e2e3e7 100%);
+  --theme-grain: 0.34;
+  --theme-ink: #1b1c1f;
+  --theme-muted: #5e6169;
+  --theme-hover: rgb(255 255 255 / 0.5);
+  --theme-current: #ffffff;
+  --theme-line: rgb(0 0 0 / 0.09);
+  --theme-field: rgb(255 255 255 / 0.65);
+  --theme-solid: #ebebee;
+  --theme-page-surface: #f8f8f9;
+  --theme-page-line: #e7e7ea;
+  --theme-page-hover: #f8f8f9;
+  --theme-accent: #1b1c1f;
+  --theme-accent-ink: #ffffff;
+}
+:root.dark[data-theme="graphite"],
+.dark [data-theme-swatch="graphite"] {
+  --theme-frame: linear-gradient(180deg, #252629 0%, #1b1c1f 100%);
+  --theme-grain: 0.28;
+  --theme-ink: #ececef;
+  --theme-muted: #9fa1a9;
+  --theme-hover: rgb(255 255 255 / 0.06);
+  --theme-current: rgb(255 255 255 / 0.11);
+  --theme-line: rgb(255 255 255 / 0.08);
+  --theme-field: rgb(255 255 255 / 0.06);
+  --theme-solid: #212225;
+  --theme-page: #131416;
+  --theme-page-surface: #1a1b1e;
+  --theme-page-line: #2a2b2f;
+  --theme-page-hover: #18191b;
+  --theme-accent: #ececef;
+  --theme-accent-ink: #131416;
+}
+
+/* Deep Sea: a deep navy frame with white text in either mode, the page flush beside it, and the open room filled with blue. */
+:root[data-theme="deep-sea"],
+[data-theme-swatch="deep-sea"] {
+  --theme-inset: 0px;
+  --theme-radius: 0px;
+  --theme-card-shadow: none;
+  --theme-frame: radial-gradient(80% 45% at 0% 0%, #3c6bd84d 0%, #3c6bd800 70%), linear-gradient(178deg, #1b2c57 0%, #18254e 50%, #1a1d45 100%);
+  --theme-grain: 0.12;
+  --theme-ink: #f2f5ff;
+  --theme-muted: #b8c6ea;
+  --theme-hover: rgb(255 255 255 / 0.08);
+  --theme-current: var(--theme-accent);
+  --theme-current-ink: #ffffff;
+  --theme-current-shadow: none;
+  --theme-line: rgb(255 255 255 / 0.12);
+  --theme-field: rgb(255 255 255 / 0.12);
+  --theme-solid: #1c2a55;
+  --theme-page-surface: #f7f8fb;
+  --theme-page-line: #e3e6ee;
+  --theme-page-hover: #f7f8fb;
+  --theme-accent: #3a68fb;
+  --theme-accent-ink: #ffffff;
+}
+:root.dark[data-theme="deep-sea"],
+.dark [data-theme-swatch="deep-sea"] {
+  --theme-card-shadow: none;
+  --theme-current-shadow: none;
+  --theme-frame: radial-gradient(80% 45% at 0% 0%, #2f5ad040 0%, #2f5ad000 70%), linear-gradient(178deg, #111d3d 0%, #0e1832 55%, #0d1430 100%);
+  --theme-grain: 0.12;
+  --theme-ink: #e9eeff;
+  --theme-muted: #95a3cb;
+  --theme-hover: rgb(255 255 255 / 0.07);
+  --theme-line: rgb(170 195 255 / 0.11);
+  --theme-field: rgb(170 195 255 / 0.09);
+  --theme-solid: #101b38;
+  --theme-page: #0e1220;
+  --theme-page-surface: #141a2b;
+  --theme-page-line: #222a3e;
+  --theme-page-hover: #121726;
+  --theme-accent: #476be8;
+  --theme-accent-ink: #ffffff;
+}
+
+/* Dusk: a twilight sky from top to bottom, slate blue through mauve to the last of the sun, with a little grain. */
+:root[data-theme="dusk"],
+[data-theme-swatch="dusk"] {
+  --theme-frame:
+    radial-gradient(90% 40% at 0% 100%, #f6c9b0 0%, #f6c9b000 75%), linear-gradient(180deg, #b4c2df 0%, #c3bddc 38%, #d9c0d4 70%, #ecc8c0 100%);
+  --theme-grain: 0.2;
+  --theme-ink: #242738;
+  --theme-muted: #464962;
+  --theme-hover: rgb(255 255 255 / 0.36);
+  --theme-current: rgb(255 255 255 / 0.82);
+  --theme-line: rgb(40 40 80 / 0.12);
+  --theme-field: rgb(255 255 255 / 0.5);
+  --theme-solid: #dcd6e6;
+  --theme-page-surface: #f9f8fc;
+  --theme-page-line: #e6e4ef;
+  --theme-page-hover: #f8f7fb;
+  --theme-accent: #5f6aa6;
+  --theme-accent-ink: #ffffff;
+}
+:root.dark[data-theme="dusk"],
+.dark [data-theme-swatch="dusk"] {
+  --theme-frame:
+    radial-gradient(90% 40% at 0% 100%, #8a4a4a59 0%, #8a4a4a00 75%), linear-gradient(180deg, #1d2440 0%, #262447 40%, #36284a 72%, #46293f 100%);
+  --theme-grain: 0.2;
+  --theme-ink: #eceaf6;
+  --theme-muted: #aeadcc;
+  --theme-hover: rgb(255 255 255 / 0.06);
+  --theme-current: rgb(230 225 255 / 0.13);
+  --theme-line: rgb(220 215 255 / 0.09);
+  --theme-field: rgb(230 225 255 / 0.07);
+  --theme-solid: #272644;
+  --theme-page: #15161f;
+  --theme-page-surface: #1b1c27;
+  --theme-page-line: #2a2b3b;
+  --theme-page-hover: #191a24;
+  --theme-accent: #9ba7e3;
+  --theme-accent-ink: #151a33;
+}
+
+/* Neon: loud on purpose, hot pink through violet to electric blue, white text on the frame in either mode. */
+:root[data-theme="neon"],
+[data-theme-swatch="neon"] {
+  --theme-radius: 14px;
+  --theme-inset: 10px;
+  --theme-frame: radial-gradient(70% 60% at 100% 100%, #5fa8ff59 0%, #5fa8ff00 70%), linear-gradient(165deg, #c42f7a 0%, #8a3fd6 50%, #3a5ad8 100%);
+  --theme-grain: 0.16;
+  --theme-ink: #ffffff;
+  --theme-muted: rgb(255 255 255 / 0.93);
+  --theme-hover: rgb(255 255 255 / 0.14);
+  --theme-current: rgb(255 255 255 / 0.92);
+  --theme-current-ink: #3a1150;
+  --theme-line: rgb(255 255 255 / 0.24);
+  --theme-field: rgb(40 0 70 / 0.16);
+  --theme-solid: #9a3dc4;
+  --theme-frame-badge: #ffffff;
+  --theme-frame-badge-ink: #b0216f;
+  --theme-page-surface: #fbf8fe;
+  --theme-page-line: #ece4f5;
+  --theme-page-hover: #fbf8fe;
+  --theme-accent: #db1e88;
+  --theme-accent-ink: #ffffff;
+}
+:root.dark[data-theme="neon"],
+.dark [data-theme-swatch="neon"] {
+  --theme-frame:
+    radial-gradient(70% 45% at 0% 0%, #ff3c9e59 0%, #ff3c9e00 70%), radial-gradient(70% 60% at 100% 100%, #1fb0ff40 0%, #1fb0ff00 70%),
+    linear-gradient(165deg, #561039 0%, #331258 50%, #12285a 100%);
+  --theme-grain: 0.16;
+  --theme-ink: #fff3fb;
+  --theme-muted: #dfb7e3;
+  --theme-hover: rgb(255 255 255 / 0.08);
+  --theme-current: rgb(255 120 210 / 0.2);
+  --theme-current-ink: #ffffff;
+  --theme-line: rgb(255 200 240 / 0.13);
+  --theme-field: rgb(255 200 240 / 0.09);
+  --theme-solid: #3a1248;
+  --theme-frame-badge: var(--theme-accent);
+  --theme-frame-badge-ink: var(--theme-accent-ink);
+  --theme-page: #130f1b;
+  --theme-page-surface: #1b1526;
+  --theme-page-line: #2d2440;
+  --theme-page-hover: #181221;
+  --theme-accent: #ff4fb0;
+  --theme-accent-ink: #2b0418;
+}
+
+/* Sand: warm paper with a terracotta accent, grain on everything, and the page flush, like a notebook. */
+:root[data-theme="sand"],
+[data-theme-swatch="sand"] {
+  --theme-inset: 0px;
+  --theme-radius: 0px;
+  --theme-card-shadow: -1px 0 0 var(--theme-line);
+  --theme-frame: linear-gradient(180deg, #f0e7d7 0%, #e8dbc5 100%);
+  --theme-grain: 0.3;
+  --theme-ink: #2f2418;
+  --theme-muted: #685843;
+  --theme-hover: rgb(255 250 240 / 0.5);
+  --theme-current: rgb(255 252 245 / 0.92);
+  --theme-line: rgb(90 60 20 / 0.13);
+  --theme-field: rgb(255 252 245 / 0.62);
+  --theme-solid: #efe5d4;
+  --theme-page: #fbf7ef;
+  --theme-page-surface: #f5efe3;
+  --theme-page-line: #e8dfce;
+  --theme-page-hover: #f7f2e8;
+  --theme-page-muted: #6b5f50;
+  --theme-page-texture: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='g'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.8' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3CfeComponentTransfer%3E%3CfeFuncA type='table' tableValues='0 .07'/%3E%3C/feComponentTransfer%3E%3C/filter%3E%3Crect width='180' height='180' filter='url(%23g)'/%3E%3C/svg%3E");
+  --theme-accent: #b4532c;
+  --theme-accent-ink: #ffffff;
+}
+:root.dark[data-theme="sand"],
+.dark [data-theme-swatch="sand"] {
+  --theme-card-shadow: -1px 0 0 var(--theme-line);
+  --theme-frame: linear-gradient(180deg, #241d17 0%, #1d1712 100%);
+  --theme-grain: 0.24;
+  --theme-ink: #f1e6d8;
+  --theme-muted: #b4a18a;
+  --theme-hover: rgb(255 240 220 / 0.06);
+  --theme-current: rgb(255 235 210 / 0.11);
+  --theme-line: rgb(255 230 200 / 0.09);
+  --theme-field: rgb(255 235 210 / 0.07);
+  --theme-solid: #221b15;
+  --theme-page: #18140f;
+  --theme-page-surface: #1f1a14;
+  --theme-page-line: #2f281f;
+  --theme-page-hover: #1c1712;
+  --theme-accent: #e5875f;
+  --theme-accent-ink: #2a1206;
+}
+
+/* ---------- What every theme shares ---------- */
+
+/* The page's tokens are the theme's, so menus, dialogs and settings follow it. */
+:root[data-theme] {
+  --background: var(--theme-page);
+  --card: var(--theme-page);
+  --popover: var(--theme-page);
+  --surface: var(--theme-page-surface);
+  --muted: var(--theme-page-surface);
+  --secondary: var(--theme-page-surface);
+  --hover: var(--theme-page-hover);
+  --accent: var(--theme-page-hover);
+  --border: var(--theme-page-line);
+  --input: var(--theme-page-line);
+  --message-border: var(--theme-page-line);
+  --message-divider: var(--theme-page-line);
+  --message-hover: var(--theme-page-hover);
+  --muted-foreground: var(--theme-page-muted);
+  --primary: var(--theme-accent);
+  --primary-foreground: var(--theme-accent-ink);
+  --badge: var(--theme-accent);
+  --badge-foreground: var(--theme-accent-ink);
+  --send: var(--theme-accent);
+  --send-foreground: var(--theme-accent-ink);
+  --field: var(--theme-page);
+}
+
+/* The frame: the gradient, with the grain over it, behind the top bar, the rail and the conversations. */
+:root[data-theme] [data-frame] {
+  background: var(--theme-frame);
+  isolation: isolate;
+}
+:root[data-theme] [data-frame]::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -2;
+  pointer-events: none;
+  background: var(--theme-grain-image) 0 0 / 180px 180px;
+  mix-blend-mode: soft-light;
+  opacity: var(--theme-grain);
+}
+
+/* On the frame the app's tokens are the frame's, so every row, icon and line takes them. */
+:root[data-theme] [data-on-frame] {
+  --foreground: var(--theme-ink);
+  --muted-foreground: var(--theme-muted);
+  --message-muted: var(--theme-muted);
+  --hover: var(--theme-hover);
+  --border: var(--theme-line);
+  --input: var(--theme-line);
+  --surface: var(--theme-solid);
+  --field: var(--theme-field);
+  --badge: var(--theme-frame-badge);
+  --badge-foreground: var(--theme-frame-badge-ink);
+  color: var(--theme-ink);
+}
+/* They show the frame through them, with no line between them and the page, which the card's edge is. */
+:root[data-theme] [data-on-frame]:not([data-frame]) {
+  background: transparent;
+  border-color: transparent;
+}
+/* The drawer's close button, which hides nothing under it there. */
+:root[data-theme] [data-on-frame] [data-slot="sheet-close"]:not(:hover) {
+  background: transparent;
+}
+
+/* The open room, and the page the rail marks, by the tile round its icon: a pill that stands up off the frame. */
+:root[data-theme] [data-on-frame] [data-item]:is([aria-current="page"], [aria-pressed="true"], :is([aria-current="page"], [aria-pressed="true"]) > *) {
+  --foreground: var(--theme-current-ink);
+  --muted-foreground: color-mix(in srgb, var(--theme-current-ink) 62%, transparent);
+  /* What presence dots are cut out of. */
+  --hover: var(--theme-current);
+  color: var(--theme-current-ink);
+  background: var(--theme-current);
+  box-shadow: var(--theme-current-shadow);
+}
+
+/* The page's parts sit within the card the frame shows, which the parts' own backgrounds fill. */
+:root[data-theme] [data-page-grid]::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  pointer-events: none;
+  background: var(--theme-card-fill);
+  backdrop-filter: var(--theme-glass);
+}
+/* The composer's footer is the page's own color, so lets the card's texture or glass show through it. */
+:root[data-theme] [data-page-grid] :is([data-page="main"], [data-thread]) footer {
+  background-color: transparent;
+}
+/* Paper themes lay a faint grain over the page. */
+:root[data-theme] [data-page-grid] :is([data-page], [data-thread]) {
+  background-image: var(--theme-page-texture);
+}
+
+/* Over 900px wide the page is a card inset from the window's right and bottom edges, under the top bar. */
+@media (width >= 56.3125rem) {
+  :root[data-theme] [data-page-grid]::before {
+    grid-row: 1 / -1;
+    grid-column: 3 / -1;
+    inset: 0 var(--theme-inset) var(--theme-inset) 0;
+    border-radius: var(--theme-radius);
+    box-shadow: var(--theme-card-shadow);
+  }
+  /* Community settings' links are part of the page, which starts at their column. */
+  :root[data-theme] [data-page-grid][data-with-navigation]::before {
+    grid-column: 2 / -1;
+  }
+  :root[data-theme] [data-page-grid] [data-page="header"] {
+    margin-right: var(--theme-inset);
+    border-radius: var(--theme-radius) var(--theme-radius) 0 0;
+  }
+  :root[data-theme] [data-page-grid] [data-page="main"] {
+    margin: 0 var(--theme-inset) var(--theme-inset) 0;
+    border-radius: 0 0 var(--theme-radius) var(--theme-radius);
+  }
+  /* While a page loads, its main content is all there is of it. */
+  :root[data-theme] [data-page-grid] [data-page="main"]:only-child {
+    border-radius: var(--theme-radius);
+  }
+  :root[data-theme] [data-page-grid] [data-page="navigation"] {
+    margin-bottom: var(--theme-inset);
+    border-bottom-left-radius: var(--theme-radius);
+  }
+  :root[data-theme] [data-page-grid][data-with-navigation] [data-page="main"] {
+    border-bottom-left-radius: 0;
+  }
+  /* A thread over the room, and a hang opened over the page. */
+  :root[data-theme] [data-page-grid] :is([data-thread], [data-page="hang"]) {
+    margin: 0 var(--theme-inset) var(--theme-inset) 0;
+    border-radius: var(--theme-radius);
+  }
+  :root[data-theme] [data-page-grid][data-with-navigation] [data-page="hang"] {
+    border-radius: 0 var(--theme-radius) var(--theme-radius) 0;
+  }
+
+  /* Panels (Lagoon): the conversations sit on a frosted panel of their own, beside the page's card. */
+  :root[data-theme="lagoon"] [data-page-grid] aside[data-on-frame] {
+    margin: 0 var(--theme-inset) var(--theme-inset) 0;
+    border-radius: var(--theme-radius);
+    background: var(--theme-panel);
+    box-shadow: var(--theme-panel-shadow);
+  }
+}
+
+/*
+ * A phone in landscape leaves the top bar out, so there the card keeps clear of the window's top edge
+ * too, the header's row growing by as much, so the header stays whole above what scrolls under it.
+ */
+@media (width >= 56.3125rem) and (height < 31.25rem) and (pointer: coarse) {
+  :root[data-theme] [data-page-grid] {
+    grid-template-rows: calc(var(--spacing-header) + var(--theme-inset)) minmax(0, 1fr);
+  }
+  :root[data-theme] [data-page-grid]::before {
+    top: var(--theme-inset);
+  }
+  :root[data-theme] [data-page-grid] :is([data-page="header"], [data-page="main"]:only-child, [data-thread], [data-page="hang"]) {
+    margin-top: var(--theme-inset);
+  }
+}
+
+/*
+ * The page's parts are clipped to the card's corners, which the ones that scroll themselves already
+ * are. Below Tailwind's utilities, so those go on scrolling.
+ */
+@layer components {
+  :root[data-theme] [data-page-grid] :is([data-page="main"], [data-thread], [data-page="hang"], [data-thread-body]) {
+    overflow: clip;
+  }
+}
+
+/* From 1180px wide a thread has a column of its own beside the room's, which the card takes in. */
+@media (width >= 73.75rem) {
+  :root[data-theme] [data-page-grid][data-with-thread] :is([data-page="header"], [data-page="main"]) {
+    margin-right: 0;
+  }
+  :root[data-theme] [data-page-grid][data-with-thread] [data-page="header"] {
+    border-top-right-radius: 0;
+  }
+  :root[data-theme] [data-page-grid][data-with-thread] [data-page="main"] {
+    border-bottom-right-radius: 0;
+  }
+  :root[data-theme] [data-page-grid] [data-thread] {
+    border-radius: 0 var(--theme-radius) var(--theme-radius) 0;
+  }
+}
+
+/* At 900px and below, the page's header sits on the frame, and the page is a card under it, rounded at the top. */
+@media (width < 56.3125rem) {
+  :root[data-theme] [data-page-grid]::before {
+    grid-row: 2 / -1;
+    grid-column: 1 / -1;
+    inset: 0;
+    border-radius: var(--theme-radius) var(--theme-radius) 0 0;
+    box-shadow: 0 0 0 0.5px var(--theme-line), 0 -6px 24px -12px rgb(0 0 0 / 0.25);
+  }
+  :root[data-theme] [data-page-grid] :is([data-page="header"], [data-thread] > header) {
+    --foreground: var(--theme-ink);
+    --muted-foreground: var(--theme-muted);
+    --hover: var(--theme-hover);
+    --border: var(--theme-line);
+    --surface: var(--theme-solid);
+    --field: var(--theme-field);
+    color: var(--theme-ink);
+    background: transparent;
+    border-bottom-color: transparent;
+  }
+  :root[data-theme] [data-page-grid] :is([data-page="navigation"], [data-page="main"]) {
+    border-radius: var(--theme-radius) var(--theme-radius) 0 0;
+  }
+  :root[data-theme] [data-page-grid][data-with-navigation] [data-page="main"] {
+    border-radius: 0;
+  }
+  /* A thread, over the room, has a frame of its own, and its replies are the card. */
+  :root[data-theme] [data-page-grid] [data-thread] {
+    background: var(--theme-frame);
+    isolation: isolate;
+  }
+  :root[data-theme] [data-page-grid] [data-thread]::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    pointer-events: none;
+    background: var(--theme-grain-image) 0 0 / 180px 180px;
+    mix-blend-mode: soft-light;
+    opacity: var(--theme-grain);
+  }
+  :root[data-theme] [data-page-grid] [data-thread-body] {
+    border-radius: var(--theme-radius) var(--theme-radius) 0 0;
+    background: var(--theme-card-fill) var(--theme-page-texture);
+    box-shadow: 0 0 0 0.5px var(--theme-line), 0 -6px 24px -12px rgb(0 0 0 / 0.25);
+  }
+}
+
+/* Glass (Aurora at night): the page's parts let the frosted card show through them, where nothing is under them. */
+:root.dark[data-theme="aurora"] [data-page-grid] :is([data-page="header"], [data-page="main"], [data-page="navigation"]) {
+  background-color: transparent;
+}
+@media (width >= 73.75rem) {
+  :root.dark[data-theme="aurora"] [data-page-grid] [data-thread] {
+    background-color: transparent;
+  }
+}
+
+/* Notebook (Sand): the open room is marked by a ribbon of the accent, and headings are set in a serif. */
+:root[data-theme="sand"] [data-on-frame] [data-item]:is([aria-current="page"], [aria-current="page"] > *) {
+  box-shadow: inset 3px 0 0 var(--theme-accent), var(--theme-current-shadow);
+  border-radius: 4px 8px 8px 4px;
+}
+:root[data-theme="sand"] :is([data-on-frame] h2, [data-page="header"] h1) {
+  font-family: Charter, "Bitstream Charter", "Iowan Old Style", Georgia, serif;
+  font-weight: 700;
+  letter-spacing: 0;
+}
+:root[data-theme="sand"] [data-on-frame] h2 {
+  font-size: 19px;
+}
+
+/* ---------- A theme's swatch in the pickers ---------- */
+
+/*
+ * A window in small (`ThemeSwatch`), colored as the theme colors the page, in the appearance it's in,
+ * with the page set as the theme sets it. The component places the parts.
+ */
+[data-theme-swatch] {
+  position: relative;
+  display: block;
+  overflow: hidden;
+  isolation: isolate;
+  background: var(--theme-frame);
+}
+[data-theme-swatch]::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background: var(--theme-grain-image) 0 0 / 120px 120px;
+  mix-blend-mode: soft-light;
+  opacity: var(--theme-grain);
+}
+[data-swatch-part] {
+  position: absolute;
+  display: block;
+}
+[data-swatch-part="field"] {
+  background: var(--theme-field);
+  box-shadow: inset 0 0 0 0.5px var(--theme-line);
+}
+[data-swatch-part="open"] {
+  background: var(--theme-current);
+  box-shadow: var(--theme-current-shadow);
+}
+[data-swatch-part="row"] {
+  background: var(--theme-muted);
+  opacity: 0.55;
+}
+[data-swatch-part="badge"] {
+  background: var(--theme-frame-badge);
+}
+/* A third of the card's inset and corners, which drawn to scale would hardly show. */
+[data-swatch-part="page"] {
+  right: calc(var(--theme-inset) / 3);
+  bottom: calc(var(--theme-inset) / 3);
+  border-radius: calc(var(--theme-radius) / 3);
+  background: var(--theme-card-fill);
+  box-shadow: var(--theme-card-shadow);
+}
+/* The page's messages, in the page's text, faintly. */
+[data-swatch-part="line"] {
+  background: currentColor;
+  opacity: 0.16;
+}
+[data-swatch-part="send"] {
+  background: var(--theme-accent);
+}

@@ -72,6 +72,7 @@ const account = (changes: Partial<Account> = {}): Account => ({
   restrictChannelMentions: false,
   restrictEveryoneMention: false,
   warnBeforeNotifying: true,
+  joinMessages: true,
   logo: null,
   customDomain: null,
   joinLink: true,
@@ -87,6 +88,7 @@ const account = (changes: Partial<Account> = {}): Account => ({
   huddleCameras: true,
   huddleScreens: true,
   huddleVideo: "hd",
+  theme: "ember",
   ...changes,
 });
 

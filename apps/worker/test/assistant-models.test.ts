@@ -159,6 +159,7 @@ const settingsWith = (models: AssistantModel[], model = models[0]!.id): Assistan
   webTools: models.find(({ id }) => id === model)?.format === "chat" ? null : [],
   instructions: "",
   promptTemplate: null,
+  welcomes: true,
   ...WITH_THE_FLAME,
 });
 

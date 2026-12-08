@@ -49,9 +49,12 @@ import {
   MAX_ROOM_NAME_LENGTH,
   MAX_SHARED_ORDER,
   MAX_TAGLINE_LENGTH,
+  MAX_THREAD_CARD_REPLIES,
   MAX_TURNSTILE_TOKEN_LENGTH,
   MAX_USER_NAME_LENGTH,
   MAX_USERNAME_LENGTH,
+  MAX_WEBSITE_LENGTH,
+  MESSAGE_TOO_LONG,
   memberfulProblemOf,
   memberfulSignInPath,
   MIN_PASSWORD_LENGTH,
@@ -85,9 +88,16 @@ import {
   parseMemberfulConnectionCodeRequest,
   parseMemberfulDisconnection,
   parseProfileChanges,
+  parseThreadFollowBody,
+  parseThreadReadBody,
+  parseThreadReplyBody,
   usernameFrom,
   usernameOf,
+  websiteLabelOf,
+  websiteOf,
   USERNAME_REFUSED,
+  WEBSITE_REFUSED,
+  WEBSITE_TOO_LONG,
   parseResendApiKey,
   parseRoleChange,
   parseRoomChanges,
@@ -113,6 +123,8 @@ import {
   signsUpWithEmailDomain,
   startingInvolvement,
   TAGLINE_TOO_LONG,
+  THREAD_PREVIEW_REPLIES,
+  THREADS_PAGE_SIZE,
   TURNSTILE_FAILED,
   TURNSTILE_SECRET_KEY_REFUSED,
   TURNSTILE_SITE_KEY_REFUSED,
@@ -121,6 +133,7 @@ import {
   withEmailAddress,
   withNavigationIcons,
   workspaceSocketQuery,
+  type ServerFrame,
   type WorkspaceServerFrame,
 } from "./index";
 
@@ -258,6 +271,93 @@ describe("Threads", () => {
     expect(read({ visible: "1", apart: "1" })).toMatchObject({ visible: true, apart: true });
     for (const apart of ["0", "", "true", "yes"]) expect(read({ apart }).apart, apart).toBeUndefined();
     expect(read({}).apart).toBeUndefined();
+  });
+
+  it("keeps the Threads view's paging and reply preview sizes", () => {
+    expect(THREADS_PAGE_SIZE).toBe(20);
+    expect(THREAD_PREVIEW_REPLIES).toBe(3);
+    expect(MAX_THREAD_CARD_REPLIES).toBe(20);
+  });
+
+  it("parses an inline thread reply, refusing malformed ids, bodies and flags", () => {
+    expect(parseThreadReplyBody({ clientMessageId: "c1", body: "<p>hi</p>" })).toEqual({ clientMessageId: "c1", body: "<p>hi</p>", alsoSend: false });
+    expect(parseThreadReplyBody({ clientMessageId: "c1", body: "<p>hi</p>", alsoSend: true, extra: 1 })).toEqual({ clientMessageId: "c1", body: "<p>hi</p>", alsoSend: true });
+    expect(parseThreadReplyBody({ clientMessageId: "c1", body: "", alsoSend: false })).toEqual({ clientMessageId: "c1", body: "", alsoSend: false });
+    expect(parseThreadReplyBody({ clientMessageId: "c1", body: "x".repeat(MAX_MESSAGE_HTML_LENGTH) })).toEqual({
+      clientMessageId: "c1",
+      body: "x".repeat(MAX_MESSAGE_HTML_LENGTH),
+      alsoSend: false,
+    });
+    expect(parseThreadReplyBody({ clientMessageId: "c1", body: "x".repeat(MAX_MESSAGE_HTML_LENGTH + 1) })).toBe(MESSAGE_TOO_LONG);
+    for (const bad of [
+      null,
+      undefined,
+      [],
+      "hi",
+      {},
+      { clientMessageId: "", body: "<p>hi</p>" },
+      { clientMessageId: "c".repeat(65), body: "<p>hi</p>" },
+      { clientMessageId: 7, body: "<p>hi</p>" },
+      { clientMessageId: "c1" },
+      { clientMessageId: "c1", body: 7 },
+      { clientMessageId: "c1", body: "<p>hi</p>", alsoSend: "yes" },
+      { clientMessageId: "c1", body: "<p>hi</p>", alsoSend: null },
+    ]) {
+      expect(typeof parseThreadReplyBody(bad), JSON.stringify(bad)).toBe("string");
+    }
+  });
+
+  it("parses a thread follow change, requiring a boolean following flag", () => {
+    expect(parseThreadFollowBody({ following: true })).toEqual({ following: true });
+    expect(parseThreadFollowBody({ following: false, extra: 1 })).toEqual({ following: false });
+    for (const bad of [null, undefined, [], true, {}, { following: "true" }, { following: 1 }, { following: null }]) {
+      expect(typeof parseThreadFollowBody(bad), JSON.stringify(bad)).toBe("string");
+    }
+  });
+
+  it("parses a thread read body, taking an empty or missing body, or an ISO upTo timestamp", () => {
+    expect(parseThreadReadBody(undefined)).toEqual({});
+    expect(parseThreadReadBody(null)).toEqual({});
+    expect(parseThreadReadBody({})).toEqual({});
+    expect(parseThreadReadBody({ upTo: undefined })).toEqual({});
+    expect(parseThreadReadBody({ upTo: "2026-12-04T19:00:00.000Z" })).toEqual({ upTo: "2026-12-04T19:00:00.000Z" });
+    expect(parseThreadReadBody({ upTo: "2026-12-04T11:00:00-08:00", extra: 1 })).toEqual({ upTo: "2026-12-04T19:00:00.000Z" });
+    for (const bad of [
+      [],
+      "",
+      "2026-12-04T19:00:00.000Z",
+      42,
+      true,
+      { upTo: null },
+      { upTo: "" },
+      { upTo: 1_795_000_000_000 },
+      { upTo: "tomorrow" },
+      { upTo: "2026-13-01T00:00:00Z" },
+      { upTo: `2026-12-04T19:00:00.000Z${" ".repeat(7)}` },
+    ]) {
+      expect(typeof parseThreadReadBody(bad), JSON.stringify(bad)).toBe("string");
+    }
+  });
+
+  it("parses thread server frames with optional unread and follow metadata", () => {
+    const opened: ServerFrame = {
+      type: "thread.opened",
+      parentId: "m1",
+      parent: null,
+      messages: [],
+      hasMore: false,
+      following: true,
+      unreadAt: "2026-12-04T19:00:00.000Z",
+      unreadMessageId: "r2",
+    };
+    expect(parseServerFrame(JSON.stringify(opened))).toEqual(opened);
+
+    const changedWithCounts: WorkspaceServerFrame = { type: "threads.changed", unread: 2, mentions: 1, badgeUnread: 1 };
+    const changedNudge: WorkspaceServerFrame = { type: "threads.changed" };
+    const followed: WorkspaceServerFrame = { type: "thread.follow", roomId: "r1", threadId: "m1", following: false };
+    expect(parseServerFrame<WorkspaceServerFrame>(JSON.stringify(changedWithCounts))).toEqual(changedWithCounts);
+    expect(parseServerFrame<WorkspaceServerFrame>(JSON.stringify(changedNudge))).toEqual(changedNudge);
+    expect(parseServerFrame<WorkspaceServerFrame>(JSON.stringify(followed))).toEqual(followed);
   });
 });
 
@@ -418,8 +518,8 @@ describe("One live connection per tab outside the open room", () => {
   it("reads the workspace socket's frames as the server sends them", () => {
     const welcome: WorkspaceServerFrame = {
       type: "welcome",
-      you: { id: "u1", name: "Ada", administrator: true },
-      account: { name: "Ember", tagline: "", hideTranslationButtons: true, customStyles: "", restrictRoomCreation: false, restrictChannelMentions: false, restrictEveryoneMention: false, warnBeforeNotifying: true, logo: null, customDomain: null, joinLink: true, openSignUp: false, memberfulJoin: false, memberfulSignIn: false, ssoJoin: false, ssoSignIn: false, emailDomainSignUp: false, emailDomains: [], navigationIcons: {}, huddles: false, huddleCameras: true, huddleScreens: true, huddleVideo: "hd" },
+      you: { id: "u1", name: "Ada", administrator: true, theme: "dusk" },
+      account: { name: "Ember", tagline: "", hideTranslationButtons: true, customStyles: "", restrictRoomCreation: false, restrictChannelMentions: false, restrictEveryoneMention: false, warnBeforeNotifying: true, joinMessages: true, logo: null, customDomain: null, joinLink: true, openSignUp: false, memberfulJoin: false, memberfulSignIn: false, ssoJoin: false, ssoSignIn: false, emailDomainSignUp: false, emailDomains: [], navigationIcons: {}, huddles: false, huddleCameras: true, huddleScreens: true, huddleVideo: "hd", theme: "ember" },
     };
     expect(parseServerFrame<WorkspaceServerFrame>(JSON.stringify(welcome))).toEqual(welcome);
     expect(parseServerFrame<WorkspaceServerFrame>('{"type":7}')).toBeNull();
@@ -521,8 +621,8 @@ describe("Room settings page", () => {
   });
 });
 
-describe("Allow huddles in a room", () => {
-  it("takes whether huddles are allowed in the room, alone or with its other changes, or nothing to change", () => {
+describe("Allow hangs in a room", () => {
+  it("takes whether hangs are allowed in the room, alone or with its other changes, or nothing to change", () => {
     expect(parseRoomChanges({ huddles: false })).toEqual({ huddles: false });
     expect(parseRoomChanges({ kind: "open", huddles: true })).toEqual({ kind: "open", huddles: true });
     expect(parseRoomChanges({ name: "Leads", kind: "closed", memberIds: ["u1"], huddles: false })).toEqual({ name: "Leads", kind: "closed", memberIds: ["u1"], huddles: false });
@@ -530,12 +630,12 @@ describe("Allow huddles in a room", () => {
   });
 
   it("refuses anything but true or false", () => {
-    for (const huddles of [null, 0, 1, "", "false", "off", [], {}]) {
-      expect(parseRoomChanges({ name: "Design", huddles }), JSON.stringify(huddles)).toBe("Huddles must be true or false");
+    for (const hangs of [null, 0, 1, "", "false", "off", [], {}]) {
+      expect(parseRoomChanges({ name: "Design", huddles: hangs }), JSON.stringify(hangs)).toBe("Hangs must be true or false");
     }
   });
 
-  it("takes nothing of huddles for a new room, which starts with them allowed", () => {
+  it("takes nothing of hangs for a new room, which starts with them allowed", () => {
     expect(parseNewRoom({ kind: "open", name: "Design", huddles: false })).not.toHaveProperty("huddles");
   });
 });
@@ -878,7 +978,7 @@ describe("Warn before notifying a room of six or more (setting)", () => {
   });
 });
 
-describe("Cameras in huddles (setting)", () => {
+describe("Cameras in hangs (setting)", () => {
   it("takes Cameras as true or false, beside the other settings", () => {
     expect(parseAccountChanges({ settings: { huddleCameras: false } })).toEqual({ settings: { huddleCameras: false } });
     expect(parseAccountChanges({ settings: { huddleCameras: true, restrictRoomCreation: true } })).toEqual({ settings: { huddleCameras: true, restrictRoomCreation: true } });
@@ -886,7 +986,7 @@ describe("Cameras in huddles (setting)", () => {
   });
 });
 
-describe("Screen sharing in huddles (setting)", () => {
+describe("Screen sharing in hangs (setting)", () => {
   it("takes Screen sharing as true or false, beside the other settings", () => {
     expect(parseAccountChanges({ settings: { huddleScreens: false } })).toEqual({ settings: { huddleScreens: false } });
     expect(parseAccountChanges({ settings: { huddleScreens: true, huddleCameras: false } })).toEqual({ settings: { huddleScreens: true, huddleCameras: false } });
@@ -894,7 +994,7 @@ describe("Screen sharing in huddles (setting)", () => {
   });
 });
 
-describe("Video quality in huddles (setting)", () => {
+describe("Video quality in hangs (setting)", () => {
   it("takes Standard, HD or Full HD, beside the settings and the rest", () => {
     for (const huddleVideo of ["standard", "hd", "full-hd"]) expect(parseAccountChanges({ huddleVideo })).toEqual({ huddleVideo });
     expect(parseAccountChanges({ huddleVideo: "full-hd", settings: { huddleCameras: true }, name: "Fernwood" })).toEqual({ huddleVideo: "full-hd", settings: { huddleCameras: true }, name: "Fernwood" });
@@ -1288,6 +1388,19 @@ describe("Edit your profile", () => {
     ["a username with a letter that isn't ASCII's", { username: "adá" }, USERNAME_REFUSED],
     ["a username with a comma", { username: "ada,grace" }, USERNAME_REFUSED],
     ["a username longer than one can be", { username: "a".repeat(MAX_USERNAME_LENGTH + 1) }, USERNAME_REFUSED],
+    ["a website that isn't text", { website: 1815 }, "Website must be text"],
+    ["a website longer than the form takes", { website: `ada.example/${"x".repeat(MAX_WEBSITE_LENGTH)}` }, "Website must be at most 200 characters"],
+    ["a website longer than the form takes once https:// is before it", { website: `ada.example/${"x".repeat(MAX_WEBSITE_LENGTH - "ada.example/".length)}` }, WEBSITE_TOO_LONG],
+    ["a website longer than the form takes once its letters are encoded", { website: `ada.example/${"é".repeat(40)}` }, WEBSITE_TOO_LONG],
+    ["a script for a website", { website: "javascript:alert(1)" }, WEBSITE_REFUSED],
+    ["a script with slashes for a website", { website: "javascript://ada.example/%0Aalert(1)" }, WEBSITE_REFUSED],
+    ["an email address for a website", { website: "mailto:ada@example.com" }, WEBSITE_REFUSED],
+    ["a website that isn't on the web", { website: "ftp://ada.example" }, WEBSITE_REFUSED],
+    ["a website that signs in somewhere", { website: "https://ada:secret@ada.example" }, WEBSITE_REFUSED],
+    ["a website at an IP address", { website: "http://192.168.1.1/admin" }, WEBSITE_REFUSED],
+    ["a website on this computer", { website: "localhost:8787" }, WEBSITE_REFUSED],
+    ["a word for a website", { website: "ada" }, WEBSITE_REFUSED],
+    ["a website with a space in its domain", { website: "ada lovelace.example" }, WEBSITE_REFUSED],
   ])("refuses %s and says why", (_, body, error) => {
     expect(parseProfileChanges(body)).toBe(error);
   });
@@ -1298,6 +1411,27 @@ describe("Edit your profile", () => {
     expect(parseProfileChanges({ username: "ada love-lace" })).toEqual({ username: "adalove-lace" });
     expect(parseProfileChanges({ username: " " })).toEqual({ username: "" });
     expect(parseProfileChanges({ username: "a".repeat(MAX_USERNAME_LENGTH) })).toEqual({ username: "a".repeat(MAX_USERNAME_LENGTH) });
+  });
+
+  it("keeps a website with https:// before one typed without, without a bare domain's slash, with an international domain in ASCII, and a blank one as none", () => {
+    expect(parseProfileChanges({ website: " ada.example " })).toEqual({ website: "https://ada.example" });
+    expect(parseProfileChanges({ website: "HTTP://WWW.Ada.Example/" })).toEqual({ website: "http://www.ada.example" });
+    expect(parseProfileChanges({ website: "https://ada.example:8443/Notes?from=ember#engine" })).toEqual({ website: "https://ada.example:8443/Notes?from=ember#engine" });
+    expect(parseProfileChanges({ website: "bücher.example/ada" })).toEqual({ website: "https://xn--bcher-kva.example/ada" });
+    expect(parseProfileChanges({ website: " " })).toEqual({ website: "" });
+    const longest = `https://ada.example/${"x".repeat(MAX_WEBSITE_LENGTH - "https://ada.example/".length)}`;
+    expect(parseProfileChanges({ website: longest })).toEqual({ website: longest });
+  });
+});
+
+describe("Websites", () => {
+  it("show without their scheme", () => {
+    expect(websiteLabelOf("https://ada.example")).toBe("ada.example");
+    expect(websiteLabelOf("http://ada.example/notes?from=ember")).toBe("ada.example/notes?from=ember");
+  });
+
+  it("are kept as typed when they're already as Ember keeps them", () => {
+    for (const website of ["https://ada.example", "http://ada.example/notes", "https://xn--bcher-kva.example/ada"]) expect(websiteOf(website)).toBe(website);
   });
 });
 

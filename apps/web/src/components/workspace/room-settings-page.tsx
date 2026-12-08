@@ -9,7 +9,7 @@ import { useTitle } from "@/hooks/use-title";
 import { LogOut, Trash } from "@/components/icons/iconoir";
 import { ApiError, changeRoom, CONFIRM_LEAVE, deleteRoom, fetchRoomSettings, isSignedOut, leaveRoom } from "@/lib/api";
 import type { RoomAnswer } from "@/lib/room-list";
-import { HuddlesContext } from "./huddle-button";
+import { HangsContext } from "./hang-button";
 import { AccessSwitch, CheckMark, RoomForm, withChoice } from "./room-form";
 import { workspaceSectionPath } from "./settings-navigation";
 import { PageHeading, Panel, SettingsPage } from "./settings-page";
@@ -25,8 +25,8 @@ const membersOf = (settings: RoomSettings) => new Set(settings.people.flatMap((p
 
 const sameMembers = (a: ReadonlySet<UserId>, b: ReadonlySet<UserId>) => a.size === b.size && [...a].every((id) => b.has(id));
 
-/** Whether a room's settings allow huddles in it, which they do until they say not. */
-const allowsHuddles = (settings: RoomSettings) => settings.room.huddles !== false;
+/** Whether a room's settings allow hangs in it, which they do until they say not. */
+const allowsHangs = (settings: RoomSettings) => settings.room.huddles !== false;
 
 /** Whether a room's settings let @channel, @here and @everyone notify it, which they do until they say not. */
 const allowsChannelMentions = (settings: RoomSettings) => settings.room.channelMentions !== false;
@@ -69,14 +69,14 @@ interface Props {
 /**
  * A room's settings. Whoever can change the room renames it, and with the Everyone switch, which swaps
  * one form for the other in place, opens it to everyone or makes it private to the people whose switches
- * are on; under the form, they can delete it. Leaving with changes asks first. Where huddles are on,
- * an administrator's form has the Huddles switch, which says whether the room allows them, as a Slack
+ * are on; under the form, they can delete it. Leaving with changes asks first. Where hangs are on,
+ * an administrator's form has the Hangs switch, which says whether the room allows them, as a Slack
  * channel's settings do for its workspace's owners and admins, and every administrator's has the
  * Room-wide mentions switch, which says whether @channel, @here and @everyone notify it. Whoever can
  * change the room picks its sidebar section too, and an administrator can make one there. Everyone else
  * sees the room's name and people, in the form for its kind, and can leave a private room, and whoever
- * has no Huddles switch, or no Room-wide mentions switch, the room's creator among them, reads that the
- * room has no huddles, or that those mentions notify nobody there, when that's so. While Ember AI is on,
+ * has no Hangs switch, or no Room-wide mentions switch, the room's creator among them, reads that the
+ * room has no hangs, or that those mentions notify nobody there, when that's so. While Ember AI is on,
  * an administrator picks the AI agent in the room's conversation, which reads every message there and
  * joins in when it can help, and anyone else reads which it is, while there's one. The server refuses the
  * last of its people who could open it, saying why: the page can't tell who they are, as it lists
@@ -91,15 +91,15 @@ export function RoomSettingsPage({ roomId, access, me, askForRoom, onMissing, on
   const [savedSection, setSavedSection] = useState<SectionChoice>(null);
   // Who the private form lets in, starting with the room's members.
   const [chosen, setChosen] = useState<ReadonlySet<UserId>>(new Set());
-  // Whether the Huddles and Room-wide mentions switches are on, starting as the room's settings have them.
-  const [huddles, setHuddles] = useState(true);
+  // Whether the Hangs and Room-wide mentions switches are on, starting as the room's settings have them.
+  const [hangs, setHangs] = useState(true);
   const [channelMentions, setChannelMentions] = useState(true);
   // The AI agent picked for the room's conversation, starting with the one in it.
   const [listener, setListener] = useState<UserId | null>(null);
   const people = useContext(PeopleContext);
-  const huddlesOn = useAccount().huddles;
-  // Whether a huddle is going on in the room, which turning huddles off there would end.
-  const live = useContext(HuddlesContext).live[roomId] !== undefined;
+  const hangsOn = useAccount().huddles;
+  // Whether a hang is going on in the room, which turning hangs off there would end.
+  const live = useContext(HangsContext).live[roomId] !== undefined;
   // Saving or deleting, either of which keeps both buttons from being pressed until it answers.
   const [busy, setBusy] = useState(false);
   // The form the page opened on, which the Everyone switch can move away from and back to, or the one
@@ -123,7 +123,7 @@ export function RoomSettingsPage({ roomId, access, me, askForRoom, onMissing, on
         setSection(settings.section?.id ?? null);
         setSavedSection(settings.section?.id ?? null);
         setChosen(membersOf(settings));
-        setHuddles(allowsHuddles(settings));
+        setHangs(allowsHangs(settings));
         setChannelMentions(allowsChannelMentions(settings));
         setListener(listenerOf(settings));
       },
@@ -158,11 +158,11 @@ export function RoomSettingsPage({ roomId, access, me, askForRoom, onMissing, on
    * this person, settling with whether it was. The form is then compared with what's saved.
    */
   const send = () => {
-    // A switch is sent only where it shows, so saving a room while huddles are off, or as anyone but an administrator, leaves its own setting alone.
+    // A switch is sent only where it shows, so saving a room while hangs are off, or as anyone but an administrator, leaves its own setting alone.
     const kept = {
       name,
       icon: icon ?? "",
-      ...(huddlesOn && settings?.canChangeHuddles && { huddles }),
+      ...(hangsOn && settings?.canChangeHuddles && { huddles: hangs }),
       // The Room-wide mentions switch is sent only once it's moved, as the section is, and the agent in the conversation once another is picked.
       ...(settings?.canChangeChannelMentions && channelMentions !== allowsChannelMentions(settings) && { channelMentions }),
       ...(settings?.listeners && listener !== listenerOf(settings) && { listener }),
@@ -200,13 +200,15 @@ export function RoomSettingsPage({ roomId, access, me, askForRoom, onMissing, on
   };
 
   /**
-   * Once the unsaved changes dialog has saved the room with a new section and the page stays, as it does
-   * when signing out fails, the section shows by its name, as the menu then lists it, rather than as one
-   * still to make: the settings load again for it, since what saving answers is the room alone.
+   * Once the unsaved changes dialog has saved the room and the page stays, as it does when signing out
+   * fails, the settings load again for what saving changed that its answer, the room alone, doesn't say:
+   * a new section shows by its name, as the menu then lists it, rather than as one still to make, and the
+   * AI agents to pick are those that can be in the room's conversation as the room is now, since that
+   * depends on who's in it.
    */
-  const showSectionMade = () => {
-    if (typeof section !== "object" || section === null) return;
-    const made = section;
+  const showSaved = () => {
+    const made = typeof section === "object" && section !== null ? section : null;
+    if (!made && !settings?.listeners) return;
     const asked = changesStarted.current;
     // Once the room is being saved or deleted again, what these settings say is from before that, and how
     // it goes is that change's to say.
@@ -214,7 +216,8 @@ export function RoomSettingsPage({ roomId, access, me, askForRoom, onMissing, on
     fetchRoomSettings(roomId).then(
       (loaded) => {
         if (outrun()) return;
-        setSettings((settings) => settings && { ...settings, sections: loaded.sections });
+        setSettings((settings) => settings && { ...settings, sections: loaded.sections, ...(loaded.listeners && { listeners: loaded.listeners }) });
+        if (!made) return;
         const sectionId = loaded.section?.id ?? null;
         setSavedSection(sectionId);
         // Unless another has been picked since.
@@ -253,13 +256,13 @@ export function RoomSettingsPage({ roomId, access, me, askForRoom, onMissing, on
       icon !== settings.room.icon ||
       !sameSection(section, savedSection) ||
       access !== opened ||
-      (huddlesOn && huddles !== allowsHuddles(settings)) ||
+      (hangsOn && hangs !== allowsHangs(settings)) ||
       channelMentions !== allowsChannelMentions(settings) ||
       listener !== listenerOf(settings) ||
       (!open && !sameMembers(chosen, membersOf(settings))));
-  // The Huddles row is there while huddles are on: with its switch for an administrator, and for anyone
+  // The Hangs row is there while hangs are on: with its switch for an administrator, and for anyone
   // else, the room's creator too, only where the room has none, to say so.
-  const huddlesRow = !huddlesOn || !settings ? null : settings.canChangeHuddles ? { allowed: huddles, onChange: setHuddles, live } : allowsHuddles(settings) ? null : { allowed: false };
+  const hangsRow = !hangsOn || !settings ? null : settings.canChangeHuddles ? { allowed: hangs, onChange: setHangs, live } : allowsHangs(settings) ? null : { allowed: false };
   // The Room-wide mentions row has its switch for an administrator, and for anyone else only says they
   // notify nobody, where they don't.
   const channelMentionsRow = !settings
@@ -309,7 +312,7 @@ export function RoomSettingsPage({ roomId, access, me, askForRoom, onMissing, on
                 <AccessSwitch person={person} checked={chosen.has(person.id)} onCheckedChange={(checked) => setChosen((chosen) => withChoice(chosen, person, checked))} />
               ))
             }
-            huddles={huddlesRow}
+            hangs={hangsRow}
             channelMentions={channelMentionsRow}
             listener={listenerField}
             saving={busy}
@@ -331,7 +334,7 @@ export function RoomSettingsPage({ roomId, access, me, askForRoom, onMissing, on
           <DeleteButton label={`Delete ${settings.room.name}`} text={settings.room.name} disabled={busy} onClick={() => goOnceConfirmed(CONFIRM_DELETE, deleteRoom)} />
         </Panel>
       )}
-      <UnsavedChanges changed={changed} stays={stays} onSave={send} onStayAfterSave={showSectionMade} form={roomForm} />
+      <UnsavedChanges changed={changed} stays={stays} onSave={send} onStayAfterSave={showSaved} form={roomForm} />
     </SettingsPage>
   );
 }

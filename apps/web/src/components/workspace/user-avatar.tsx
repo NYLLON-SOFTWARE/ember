@@ -2,6 +2,7 @@ import { useContext, useState } from "react";
 import { avatarSvg, type DirectoryUser, type User } from "@ember/protocol";
 import { PageLink } from "@/components/page-link";
 import { PeopleContext, type People } from "@/hooks/use-directory";
+import { usePersonCard } from "@/hooks/use-person-card";
 import { personPath } from "@/hooks/use-route";
 import { cn } from "@/lib/utils";
 import { isAgent } from "./agent-badge";
@@ -106,19 +107,24 @@ const TOUCH_REACH = {
 interface LinkProps extends Props {
   /** How far around it takes taps on touch screens. */
   reach?: keyof typeof TOUCH_REACH;
+  /** Whether it opens the person's card, where the workspace has them, as the avatars in messages do (`usePersonCard`). */
+  card?: boolean;
 }
 
 /**
  * Someone's avatar as a link to their page, titled with their name and bio as the people directory lists
- * them now. It's Campfire's `.btn.avatar` (buttons.css): no border or padding, the avatar's corners,
- * a bot's round, white behind the image, which fills it, and darker under a mouse.
+ * them now, or named with them where it opens their card, which shows their bio where a title's tooltip
+ * would cover it. It's Campfire's `.btn.avatar` (buttons.css): no border or padding, the avatar's
+ * corners, a bot's round, white behind the image, which fills it, and darker under a mouse.
  */
-export function AvatarLink({ user, className, square = false, lazy, label, reach = "finger" }: LinkProps) {
+export function AvatarLink({ user, className, square = false, lazy, label, reach = "finger", card = false }: LinkProps) {
   const listed = useContext(PeopleContext).get(user.id);
+  const opensCard = usePersonCard(card ? user : undefined);
+  const title = userTitle(listed ?? user);
   return (
     <PageLink
       href={personPath(user.id)}
-      title={userTitle(listed ?? user)}
+      {...(opensCard ? { ...opensCard, "aria-label": label === undefined ? title : undefined } : { title })}
       className={cn(
         // One row and column the link's size: a row sized by its content would grow to a portrait photo's
         // height, past the link.

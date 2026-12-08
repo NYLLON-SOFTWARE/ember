@@ -667,10 +667,11 @@ describe("Updates for a copy made with Deploy to Cloudflare", () => {
   it.each([
     ["git names no origin", undefined],
     ["the copy is on GitLab", "https://gitlab.com/someone/my-ember.git"],
-    ["the checkout is of Ember's own repository", "https://github.com/NYLLON-SOFTWARE/ember-cloudflare.git"],
+    ["the checkout is of Ember's own repository", "https://github.com/NYLLON-SOFTWARE/ember.git"],
+    ["the checkout still points at Ember's pre-rename repository", "https://github.com/NYLLON-SOFTWARE/ember-cloudflare.git"],
   ])("says where Ember's workflow is when %s, and how to update elsewhere, telling the Worker of no copy", (_, origin) => {
     const { logs } = deploy(EVERY_SECRET, [], { script: checkout({ origin }) });
-    expect(logs).toContain(`On GitHub, add ${WORKFLOW} to it as Ember has it, https://github.com/NYLLON-SOFTWARE/ember-cloudflare/blob/main/${WORKFLOW}`);
+    expect(logs).toContain(`On GitHub, add ${WORKFLOW} to it as Ember has it, https://github.com/NYLLON-SOFTWARE/ember/blob/main/${WORKFLOW}`);
     expect(logs).toContain("elsewhere, update it with apps/worker/scripts/update-ember.ts");
     expect(logs).not.toContain("/new/");
     expect(output("deploy-args")).toBe("");

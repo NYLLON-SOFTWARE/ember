@@ -265,7 +265,7 @@ describe("Workspace logo", () => {
     const response = await removeLogo(ada);
     expect(response.status).toBe(200);
     const { account } = (await response.json()) as { account: Account };
-    expect(account).toEqual({ name: "Ember", tagline: "", hideTranslationButtons: true, customStyles: "", restrictRoomCreation: false, restrictChannelMentions: false, restrictEveryoneMention: false, warnBeforeNotifying: true, logo: null, customDomain: null, joinLink: true, openSignUp: false, memberfulJoin: false, memberfulSignIn: false, ssoJoin: false, ssoSignIn: false, emailDomainSignUp: false, emailDomains: [], navigationIcons: {}, huddles: false, huddleCameras: true, huddleScreens: true, huddleVideo: "hd" });
+    expect(account).toEqual({ name: "Ember", tagline: "", hideTranslationButtons: true, customStyles: "", restrictRoomCreation: false, restrictChannelMentions: false, restrictEveryoneMention: false, warnBeforeNotifying: true, joinMessages: true, logo: null, customDomain: null, joinLink: true, openSignUp: false, memberfulJoin: false, memberfulSignIn: false, ssoJoin: false, ssoSignIn: false, emailDomainSignUp: false, emailDomains: [], navigationIcons: {}, huddles: false, huddleCameras: true, huddleScreens: true, huddleVideo: "hd", theme: "ember" });
     expect(await socket.next()).toEqual({ type: "account.updated", account });
     expect(await bytesOf(await logo("/account/logo"))).toEqual(icons["/logos/app-icon.png"]);
     expect(await logoColumns()).toMatchObject({ logo_key: null, logo_variant: null });

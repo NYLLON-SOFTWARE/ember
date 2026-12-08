@@ -2,9 +2,9 @@ import {
   startingInvolvement,
   type Blocks,
   type Favorites,
-  type HuddleSounds,
+  type HangSounds,
   type Involvement,
-  type LiveHuddle,
+  type LiveHang,
   type Room,
   type RoomId,
   type Section,
@@ -14,7 +14,7 @@ import {
   type SidebarSection,
   type UserId,
 } from "@ember/protocol";
-import { hearsAllHuddleSounds } from "@ember/protocol/huddles";
+import { hearsAllHangSounds } from "@ember/protocol/hangs";
 import { isHidden, isMuted } from "./involvement";
 
 // Someone's rooms keep the order `GET /api/sidebar` gives them, the order they were put in them, which
@@ -192,17 +192,17 @@ const laterActivity = (listed: SidebarRoom, room: Room) =>
 const withActivity = (rooms: SidebarRoom[], roomId: RoomId, at: string): SidebarRoom[] =>
   rooms.map((room) => (room.id === roomId && room.kind === "direct" && room.activeAt < at ? { ...room, activeAt: at } : room));
 
-/** `huddles` with room `roomId`'s as `huddle` has it, or without one once it's null: the huddle is over, or the room gone. */
-function withHuddle(huddles: Sidebar["huddles"], roomId: RoomId, huddle: LiveHuddle | null): Sidebar["huddles"] {
-  const { [roomId]: _, ...others } = huddles;
-  return huddle ? { ...others, [roomId]: huddle } : others;
+/** `hangs` with room `roomId`'s as `hang` has it, or without one once it's null: the hang is over, or the room gone. */
+function withHang(hangs: Sidebar["huddles"], roomId: RoomId, hang: LiveHang | null): Sidebar["huddles"] {
+  const { [roomId]: _, ...others } = hangs;
+  return hang ? { ...others, [roomId]: hang } : others;
 }
 
 /**
  * A change to someone's rooms, which the server's list shows the next time it's asked: a room as it was
  * saved, here or anywhere else, with its section when the socket says what it is, one that's gone for
  * this person, deleted or no longer theirs, a room the workspace socket says has been marked unread or
- * read, a DM it says a message has come in, a room whose huddle it says someone joined or left, a room's
+ * read, a DM it says a message has come in, a room whose hang it says someone joined or left, a room's
  * level, as one saved in any of their tabs leaves it, their stars, as a star saved in any of their tabs
  * leaves them, the shared order and maybe the sections, as saving them here leaves their rooms in them,
  * or whom they've blocked, as blocking or unblocking someone in any of their tabs leaves them.
@@ -212,7 +212,7 @@ export type RoomChange =
   | { type: "gone"; roomId: RoomId }
   | { type: "marked"; roomId: RoomId; at: string | null; count?: number; mentions?: number }
   | { type: "active"; roomId: RoomId; at: string }
-  | { type: "huddle"; roomId: RoomId; huddle: LiveHuddle | null }
+  | { type: "hang"; roomId: RoomId; hang: LiveHang | null }
   | { type: "involved"; roomId: RoomId; involvement: Involvement }
   | { type: "starred"; favorites: Favorites }
   | { type: "reordered"; sharedOrder: RoomId[]; sections?: SidebarSection[] }
@@ -223,7 +223,7 @@ export type RoomAnswer = Extract<RoomChange, { type: "saved" | "gone" | "involve
 
 /**
  * A change to the list: to someone's rooms, to the welcome card: the join link's new code, made here,
- * or the card dismissed, here or in another of their tabs, to which of a huddle's sounds they hear, as
+ * or the card dismissed, here or in another of their tabs, to which of a hang's sounds they hear, as
  * a switch on their profile leaves them, in any of their tabs, or for an administrator, to how many open
  * reports they see, as the workspace socket says once a report is made or handled.
  */
@@ -231,8 +231,9 @@ export type SidebarChange =
   | RoomChange
   | { type: "join code"; joinCode: string }
   | { type: "invitation dismissed" }
-  | { type: "huddle sounds"; sounds: HuddleSounds }
-  | { type: "reports"; open: number };
+  | { type: "hang sounds"; sounds: HangSounds }
+  | { type: "reports"; open: number }
+  | { type: "threads"; unread?: number; mentions?: number; badgeUnread?: number };
 
 /**
  * Someone's rooms: the server's list, once it arrives, with the changes made since it was asked for,
@@ -255,9 +256,9 @@ const NO_SIDEBAR: Sidebar = { rooms: [], favorites: { rooms: [], version: 0 }, s
 /** A change, or the list asked for, arriving, or failing to. */
 export type RoomListAction = SidebarChange | { type: "asked" } | { type: "loaded"; list: Sidebar } | { type: "unanswered" };
 
-/** `list` with `sounds` as the ones of a huddle's its person hears, which it leaves out while they hear them all, as the server's does. */
-function withHuddleSounds({ huddleSounds: _, ...list }: Sidebar, sounds: HuddleSounds): Sidebar {
-  return hearsAllHuddleSounds(sounds) ? list : { ...list, huddleSounds: sounds };
+/** `list` with `sounds` as the ones of a hang's its person hears, which it leaves out while they hear them all, as the server's does. */
+function withHangSounds({ huddleSounds: _, ...list }: Sidebar, sounds: HangSounds): Sidebar {
+  return hearsAllHangSounds(sounds) ? list : { ...list, huddleSounds: sounds };
 }
 
 function changed(list: Sidebar, change: SidebarChange): Sidebar {
@@ -278,7 +279,7 @@ function changed(list: Sidebar, change: SidebarChange): Sidebar {
         ...list,
         rooms: list.rooms.filter((room) => room.id !== change.roomId),
         favorites,
-        huddles: withHuddle(list.huddles, change.roomId, null),
+        huddles: withHang(list.huddles, change.roomId, null),
         ...(list.sections && { sections: withoutRoom(list.sections, change.roomId) }),
       };
     }
@@ -286,16 +287,16 @@ function changed(list: Sidebar, change: SidebarChange): Sidebar {
       return { ...list, rooms: list.rooms.map((room) => (room.id === change.roomId ? marked(room, change.at, change.count, change.mentions) : room)) };
     case "active":
       return { ...list, rooms: withActivity(list.rooms, change.roomId, change.at) };
-    case "huddle":
-      return { ...list, huddles: withHuddle(list.huddles, change.roomId, change.huddle) };
+    case "hang":
+      return { ...list, huddles: withHang(list.huddles, change.roomId, change.hang) };
     case "involved":
       return { ...list, rooms: list.rooms.map((room) => (room.id === change.roomId ? { ...room, involvement: change.involvement } : room)) };
     case "join code":
       return { ...list, invitation: list.invitation && { ...list.invitation, joinCode: change.joinCode } };
     case "invitation dismissed":
       return { ...list, invitation: null };
-    case "huddle sounds":
-      return withHuddleSounds(list, change.sounds);
+    case "hang sounds":
+      return withHangSounds(list, change.sounds);
     // Stars come from a star's answer, the socket and the list itself, in whatever order they arrive,
     // so the newest stands.
     case "starred":
@@ -308,6 +309,20 @@ function changed(list: Sidebar, change: SidebarChange): Sidebar {
     // The socket's counts come in order, and the last of them is the newest, even replayed over a list that's newer than some.
     case "reports":
       return { ...list, openReports: change.open };
+    // As the reports' count, the last counts the socket says are the newest, omitting any at none.
+    case "threads": {
+      if (change.unread === undefined && change.mentions === undefined && change.badgeUnread === undefined) return list;
+      const { unreadThreads, threadMentions, badgeUnreadThreads, ...rest } = list;
+      const nextUnread = change.unread !== undefined ? change.unread : unreadThreads;
+      const nextMentions = change.mentions !== undefined ? change.mentions : threadMentions;
+      const nextBadge = change.badgeUnread !== undefined ? change.badgeUnread : badgeUnreadThreads;
+      return {
+        ...rest,
+        ...(nextUnread ? { unreadThreads: nextUnread } : {}),
+        ...(nextMentions ? { threadMentions: nextMentions } : {}),
+        ...(nextBadge ? { badgeUnreadThreads: nextBadge } : {}),
+      };
+    }
   }
 }
 

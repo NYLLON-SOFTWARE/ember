@@ -2,11 +2,23 @@ import type { RoomId, UserId } from "@ember/protocol";
 import { toHex } from "../encoding";
 import { hmacKey } from "../hmac";
 import { alphanumeric } from "../ids";
+import { timingSafeEqual } from "../runtime";
 
 // Bots' keys, and the ones their webhooks' deliveries carry in their stead.
 
-/** A bot's token: 12 random letters and digits, as `SecureRandom.alphanumeric(12)` makes them. */
-export const newBotToken = () => alphanumeric(12);
+// Earlier versions could deliver the unmarked token to a webhook. Keep the original value as the
+// seed for scoped webhook callbacks and give administrators a different direct API credential.
+const DIRECT_TOKEN_PREFIX = "v2:";
+export const newBotToken = () => DIRECT_TOKEN_PREFIX + alphanumeric(12);
+
+/** The direct credential administrators see and the API accepts for this stored bot token. */
+export async function directBotToken(secret: string, botId: UserId, stored: string | null): Promise<string | null> {
+  if (!stored) return null;
+  if (stored.startsWith(DIRECT_TOKEN_PREFIX)) return stored.slice(DIRECT_TOKEN_PREFIX.length);
+  const message = encoder.encode(JSON.stringify(["direct-bot-api", botId, stored]));
+  const signed = await crypto.subtle.sign("HMAC", await hmacKey(secret), message);
+  return toHex(new Uint8Array(signed, 0, 16));
+}
 
 /**
  * A bot's key, which its API's addresses carry: its id, then its token, as `"#{id}-#{bot_token}"`. Ids
@@ -29,7 +41,7 @@ const encoder = new TextEncoder();
 export function isBotToken(given: string, token: string | null): boolean {
   if (!token) return false;
   const [a, b] = [encoder.encode(given), encoder.encode(token)];
-  return a.length === b.length && crypto.subtle.timingSafeEqual(a, b);
+  return timingSafeEqual(a, b);
 }
 
 /** A bot's webhook as its token is made from: the bot's own token, and the URL the webhook delivers to, saved when. */

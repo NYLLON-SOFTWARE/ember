@@ -1,5 +1,6 @@
 import { isPreviewableSize, isWebImage, MAX_PREVIEW_SIZE, PREVIEW_MAX_HEIGHT, PREVIEW_MAX_WIDTH } from "@ember/protocol";
 import type { Env } from "../env";
+import type { FileStore } from "../runtime";
 import { objectKey, previewKey, type Identified } from "./blobs";
 import { extname } from "./filename";
 import { imageSize, type ImageSize } from "./images";
@@ -28,7 +29,7 @@ export const isPreviewType = (contentType: string) => PREVIEW_EXTENSIONS.has(con
 const previewName = (name: string, contentType: string) => `${name.slice(0, name.length - extname(name).length)}.${PREVIEW_EXTENSIONS.get(contentType)}`;
 
 /** Has R2 keep `bytes`, an image of `contentType`, as the preview of file `key`, which is named `filename`. */
-export async function keepPreview(files: R2Bucket, key: string, filename: string, bytes: Uint8Array, contentType: string): Promise<void> {
+export async function keepPreview(files: FileStore, key: string, filename: string, bytes: Uint8Array, contentType: string): Promise<void> {
   await files.put(previewKey(key), bytes, { httpMetadata: { contentType }, customMetadata: { filename: previewName(filename, contentType) } });
 }
 
@@ -68,7 +69,7 @@ function wantsPreviewFromImages({ contentType, metadata, byteSize }: WholeFile):
  * null when the Worker has no Images binding, the picture is more than Images reads, or Images fails, as
  * once the account's free transformations for the month are used up.
  */
-export async function previewFromImages(env: Env, files: R2Bucket, key: string, file: WholeFile): Promise<ImageSize | null> {
+export async function previewFromImages(env: Env, files: FileStore, key: string, file: WholeFile): Promise<ImageSize | null> {
   const images = env.IMAGES;
   if (!images || !wantsPreviewFromImages(file)) return null;
   try {

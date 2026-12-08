@@ -45,7 +45,7 @@ export interface ReconnectingSocketOptions {
   deploySpreadMs?: readonly [number, number];
 }
 
-/** A socket that sends `Frame`s: a room's or the workspace's, unless it's said to be another's, as a huddle's is. */
+/** A socket that sends `Frame`s: a room's or the workspace's, unless it's said to be another's, as a hang's is. */
 export interface ReconnectingSocket<Frame = ClientFrame> {
   /**
    * Sends `frame` once the server has let the socket in, saying whether it did. Until then a frame could

@@ -188,7 +188,7 @@ describe("Audio player", () => {
     expect(sound().currentTime).toBe(35);
     await userEvent.keyboard("{Home}{ArrowLeft}");
     expect(sound().currentTime).toBe(0);
-    // Keys held with others are someone else's, as Cmd+Shift+Space is a huddle's.
+    // Keys held with others are someone else's, as Cmd+Shift+Space is a hang's.
     await userEvent.keyboard("{Shift>}{ArrowRight}{/Shift}");
     expect(sound().currentTime).toBe(0);
 
