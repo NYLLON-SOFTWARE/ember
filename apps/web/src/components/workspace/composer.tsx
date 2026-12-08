@@ -364,8 +364,7 @@ function usePickedFiles() {
 }
 
 /**
- * A file's name as its chip shows it: what runs to an ellipsis, up to its last dot, and its extension,
- * which doesn't. A name with no dot shows whole.
+ * Separates the extension so the chip can keep it visible as the rest of a long name truncates.
  */
 function splitName(name: string): [string, string] {
   const dot = name.lastIndexOf(".");
@@ -418,9 +417,9 @@ function FileChip({ file, onRemove }: { file: File; onRemove: () => void }) {
           <Page className="h-auto w-[55%]" />
         </span>
       )}
-      <span className="flex max-w-full items-center px-[1ch] text-[0.8rem]">
+      <span className="flex min-w-0 max-w-full items-center px-[1ch] text-[0.8rem] max-[400px]:flex-1">
         <span className="truncate">{name}</span>
-        <span className="shrink-0">{extension}</span>
+        <span className="shrink-0 max-[400px]:max-w-1/2 max-[400px]:truncate">{extension}</span>
         <XmarkCircle className="ms-[0.5em] -me-[0.5em] size-[1.3em] shrink-0" />
       </span>
     </button>

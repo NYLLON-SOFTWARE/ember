@@ -228,3 +228,18 @@ test("a cover screen keeps the field and controls on one line and above a visual
   });
   expect((await send.boundingBox())!.y).toBeGreaterThan(400);
 });
+
+test("long attachment names leave the remove icon visible on a cover screen", async ({ page, room }) => {
+  await page.setViewportSize({ width: 280, height: 510 });
+  await openRoom(page, room);
+  const upload = page.locator("form.composer input[type=file]");
+  for (const name of ["project-notes-".repeat(12) + ".txt", "export." + "a".repeat(120)]) {
+    await upload.setInputFiles({ name, mimeType: "text/plain", buffer: Buffer.from("preview") });
+    const chip = page.getByRole("button", { name: `Remove ${name}`, exact: true });
+    const removeIcon = chip.locator("svg").last();
+    await expect(removeIcon).toBeInViewport({ ratio: 1 });
+    expect(await chip.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+    await removeIcon.tap();
+    await expect(chip).toHaveCount(0);
+  }
+});
