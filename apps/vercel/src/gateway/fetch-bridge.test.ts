@@ -394,4 +394,79 @@ describe("handleFetchRequest", () => {
     );
     expect(res.status).toBe(413);
   });
+
+  it("synthesizes Content-Length on buffered PUT/POST without one while preserving explicit values", async () => {
+    const relay = new InMemoryRelay();
+    const gateway = new EmberHttpGateway({ relay });
+    cleanups.push(() => gateway.close());
+
+    const stopDaemon = new AbortController();
+    cleanups.push(() => stopDaemon.abort());
+
+    const seenContentLengths: Array<{ method: string; path: string; contentLength: string | null }> =
+      [];
+
+    void relay.consumeIn(stopDaemon.signal, async (env) => {
+      if (env.type !== "http.req") return;
+      const cl = env.headers.find(([k]) => k.toLowerCase() === "content-length")?.[1] ?? null;
+      seenContentLengths.push({
+        method: env.method,
+        path: new URL(env.url).pathname,
+        contentLength: cl,
+      });
+      await relay.publishOut(env.gatewayId, {
+        type: "http.res",
+        reqId: env.reqId,
+        leaseGen: 1,
+        status: 204,
+        headers: [],
+      });
+    });
+
+    // 1. Bodyless PUT (e.g. 0-byte upload part via Web Fetch on Vercel Fluid Compute) -> "0"
+    const emptyPut = await handleFetchRequest(
+      gateway,
+      new Request("https://chat.example.com/api/rooms/r1/uploads/k1/parts/1", {
+        method: "PUT",
+      }),
+    );
+    expect(emptyPut.status).toBe(204);
+
+    // 2. Small POST with no explicit Content-Length header -> exact byte length ("5")
+    const smallPost = await handleFetchRequest(
+      gateway,
+      new Request("https://chat.example.com/api/rooms/r1/messages", {
+        method: "POST",
+        body: "hello",
+      }),
+    );
+    expect(smallPost.status).toBe(204);
+
+    // 3. Explicit Content-Length header is preserved untouched
+    const explicitPut = await handleFetchRequest(
+      gateway,
+      new Request("https://chat.example.com/api/rooms/r1/uploads/k2/parts/1", {
+        method: "PUT",
+        headers: { "Content-Length": "4" },
+        body: "test",
+      }),
+    );
+    expect(explicitPut.status).toBe(204);
+
+    // 4. Bodyless DELETE does not get a synthesized Content-Length
+    const emptyDelete = await handleFetchRequest(
+      gateway,
+      new Request("https://chat.example.com/api/rooms/r1/messages/m1", {
+        method: "DELETE",
+      }),
+    );
+    expect(emptyDelete.status).toBe(204);
+
+    expect(seenContentLengths).toEqual([
+      { method: "PUT", path: "/api/rooms/r1/uploads/k1/parts/1", contentLength: "0" },
+      { method: "POST", path: "/api/rooms/r1/messages", contentLength: "5" },
+      { method: "PUT", path: "/api/rooms/r1/uploads/k2/parts/1", contentLength: "4" },
+      { method: "DELETE", path: "/api/rooms/r1/messages/m1", contentLength: null },
+    ]);
+  });
 });

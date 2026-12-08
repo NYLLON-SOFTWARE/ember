@@ -1390,4 +1390,101 @@ describe("gateway/EmberWsGateway", () => {
     expect(daemonCloses.some((c) => c.reason === "inbound_buffer_overflow")).toBe(true);
     expect(gw.activeSockets).toBe(0);
   });
+
+  it("defers buffered closedAtOnce(4004) after 101 flush, drops interim frames, and tears down cleanly", async () => {
+    const relay = new InMemoryRelay();
+    const abort = new AbortController();
+    const receivedFrames: string[] = [];
+    const daemonCloses: Array<{ code: number; reason: string }> = [];
+
+    await new Promise<void>((resolve) => {
+      void relay.consumeIn(
+        abort.signal,
+        async (msg) => {
+          if (msg.type === "ws.open") {
+            // Simulate cold-start / same-batch delivery where ws.opened and ws.close(4004)
+            // arrive back-to-back before wss.handleUpgrade finishes.
+            await relay.publishOut(msg.gatewayId, {
+              type: "ws.opened",
+              socketId: msg.socketId,
+              leaseGen: 1,
+            });
+            await relay.publishOut(msg.gatewayId, {
+              type: "ws.close",
+              socketId: msg.socketId,
+              leaseGen: 1,
+              code: 4004,
+              reason: "NotFound",
+              wasClean: true,
+            });
+          } else if (msg.type === "ws.frame") {
+            receivedFrames.push(msg.data);
+          } else if (msg.type === "ws.close") {
+            daemonCloses.push({ code: msg.code, reason: msg.reason });
+          }
+        },
+        { onReady: resolve },
+      );
+    });
+
+    const gw = new EmberWsGateway({
+      relay,
+      bufferedCloseDelayMs: 60,
+      cutoffMinMs: 60_000,
+      cutoffMaxMs: 60_000,
+      defaultProto: "http",
+    });
+    const srv = await startServer((_req, res) => {
+      res.writeHead(426);
+      res.end();
+    });
+    gw.attachToServer(srv.server);
+    cleanups.push(async () => {
+      abort.abort();
+      await gw.close();
+      await srv.close();
+      await relay.close();
+    });
+
+    const openedAtRef = { value: 0 };
+    const closeInfo = await new Promise<{ code: number; reason: string; elapsedMs: number }>(
+      (resolve, reject) => {
+        const ws = new WebSocket(`ws://127.0.0.1:${srv.port}/api/rooms/missing/socket`);
+        ws.on("open", () => {
+          openedAtRef.value = performance.now();
+          // Client sends a frame during the deferred-close window; gateway must drop it.
+          ws.send(JSON.stringify({ type: "hello" }));
+        });
+        ws.on("close", (code, reasonBuf) => {
+          resolve({
+            code,
+            reason: reasonBuf.toString("utf8"),
+            elapsedMs: openedAtRef.value > 0 ? performance.now() - openedAtRef.value : 0,
+          });
+        });
+        ws.on("error", reject);
+      },
+    );
+
+    expect(closeInfo.code).toBe(4004);
+    expect(closeInfo.reason).toBe("NotFound");
+    // Close frame must be separated from HTTP 101 by the configured flush window.
+    expect(closeInfo.elapsedMs).toBeGreaterThanOrEqual(40);
+    await new Promise((r) => setTimeout(r, 30));
+    expect(receivedFrames).toEqual([]);
+    expect(daemonCloses).toEqual([]);
+    expect(gw.activeSockets).toBe(0);
+
+    // Gateway shutdown while a deferred close timer is still pending must resolve immediately.
+    const pendingWs = new WebSocket(`ws://127.0.0.1:${srv.port}/api/rooms/missing2/socket`);
+    const pendingClosedP = new Promise<void>((resolve) => {
+      pendingWs.on("close", () => resolve());
+      pendingWs.on("error", () => resolve());
+    });
+    await new Promise<void>((resolve) => pendingWs.once("open", resolve));
+    const closeStart = performance.now();
+    await gw.close();
+    await pendingClosedP;
+    expect(performance.now() - closeStart).toBeLessThan(1_000);
+  });
 });
