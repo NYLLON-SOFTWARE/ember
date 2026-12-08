@@ -47,12 +47,15 @@ import EMBERS_WORKFLOW from "../../../../worker/scripts/update-ember.yml?raw";
 // And its beta workflow, which the card offers a copy without one while a beta's out to try.
 import EMBERS_BETA_WORKFLOW from "../../../../worker/scripts/update-ember-beta.yml?raw";
 import {
+  AFTER_THIS_BETA,
+  BETAS_ARE_RISKIER,
   HOW_COPIES_TRY_BETAS,
   HOW_COPIES_UPDATE,
   HOW_THIS_COPY_TRIES_BETAS,
   HOW_THIS_COPY_UPDATES,
   HOW_TO_ADD_THE_BETA_WORKFLOW,
   HOW_TO_ADD_THE_WORKFLOW,
+  STAY_ON_RELEASES,
 } from "./ember-version";
 import { AGENTS_ANSWER, ASSISTANT_EXPLAINED } from "./assistant-settings";
 import { CONFIRM_STOP_OUTSIDE_AI } from "./outside-ai-settings";
@@ -548,9 +551,20 @@ describe("Version", () => {
   /** When GitHub named the newest release to the Worker, just now, and what the card says of it. */
   const CHECKED_AT = NOW.toISOString();
   const LAST_CHECKED = `Last checked today at ${timeLabel(new Date(CHECKED_AT))}.`;
-  const card = () => screen.findByRole("region", { name: /^Ember \d(?!.* is out to try$)/ });
-  /** The box under it that offers a beta to try, apart from it. */
-  const betaBox = () => screen.queryByRole("region", { name: / is out to try$/ });
+  /** What the card says on the newest release, in the project owner's words, and on a beta ahead of it. */
+  const CURRENT = "You are current with the latest public released build.";
+  const AHEAD = "You're on a beta ahead of it, so there's no public release to update to yet.";
+  /** The section `heading` names, the card's or the Beta section's, if it's there. */
+  const sectionNamedBy = (heading: string) => screen.queryAllByRole("region").find((region) => region.getAttribute("aria-labelledby") === heading) ?? null;
+  /** The card, which speaks of Ember's public releases, once the Worker has said. */
+  const card = () =>
+    waitFor(() => {
+      const shown = sectionNamedBy("ember-version-heading");
+      if (!shown) throw new Error("The card isn't shown yet");
+      return shown;
+    });
+  /** The red Beta section under it, apart from it, if it's there. */
+  const betaSection = () => sectionNamedBy("ember-beta-heading");
   /** What heads General, its title and what it's for, which the card comes right after. */
   const headingOfGeneral = () => screen.getByRole("heading", { level: 1, name: "Basic community settings" }).parentElement!;
   /** What the Worker says of a copy on GitHub, as its deploy told it, while Ember 0.2 is out, if `copy` is given. */
@@ -579,14 +593,15 @@ describe("Version", () => {
   }
 
   it.each([null, { repository: "someone/my-ember", branch: "main", workflow: true, betaWorkflow: true }])(
-    "shows administrators which release this is once the Worker has said, at the top of General (copy: %j)",
+    "says on the newest release that it's current with it, at the top of General, with no Beta section (copy: %j)",
     async (copy) => {
       release = { release: "0.1", beta: false, newest: { release: "0.1", version: "0.1.0", notes: NOTES, newer: false }, checkedAt: CHECKED_AT, newestBeta: null, copy };
       showPage();
       const shown = await card();
-      expect(shown.textContent).toBe(`Ember 0.1This is the newest release.Check for updates${LAST_CHECKED}`);
+      expect(shown.textContent).toBe(`Ember 0.1${CURRENT}Check for updates${LAST_CHECKED}`);
       expect(within(shown).queryByRole("link")).not.toBeInTheDocument();
       expect(headingOfGeneral().nextElementSibling).toBe(shown);
+      expect(betaSection()).not.toBeInTheDocument();
     },
   );
 
@@ -627,20 +642,27 @@ describe("Version", () => {
     release = { release: "0.1", beta: false, newest: null, checkedAt: null, newestBeta: null, copy: null };
     showPage();
     expect((await card()).textContent).toBe("Ember 0.1GitHub didn't say whether a newer release is out.Check for updates");
+    expect(betaSection()).not.toBeInTheDocument();
   });
 
-  it("says a beta is one, ahead of the newest release, until its release is out", async () => {
+  it("names the newest public release to a beta ahead of it, which the Beta section says is a beta, until its release is out", async () => {
     const releaseNotes = "https://github.com/NYLLON-SOFTWARE/ember/releases/tag/v0.1.0";
     release = { release: "0.2 beta 1", beta: true, newest: { release: "0.1", version: "0.1.0", notes: releaseNotes, newer: false }, checkedAt: CHECKED_AT, newestBeta: null, copy: null };
     showPage();
     let shown = await card();
-    expect(shown.textContent).toBe(`Ember 0.2 beta 1This is a beta, ahead of Ember 0.1, the newest release.Check for updates${LAST_CHECKED}`);
+    expect(shown.textContent).toBe(`Ember 0.1 is the latest public release${AHEAD}Check for updates${LAST_CHECKED}`);
     expect(within(shown).queryByRole("link")).not.toBeInTheDocument();
+    let beta = betaSection()!;
+    expect(shown.nextElementSibling).toBe(beta);
+    expect(beta.textContent).toBe(`Ember 0.2 beta 1This is a beta.${BETAS_ARE_RISKIER}${AFTER_THIS_BETA}`);
+    expect(within(beta).queryByRole("link")).not.toBeInTheDocument();
     cleanup();
 
     release = { release: "0.2 beta 1", beta: true, newest: null, checkedAt: null, newestBeta: null, copy: null };
     showPage();
-    expect((await card()).textContent).toBe("Ember 0.2 beta 1This is a beta. GitHub didn't say whether its release is out.Check for updates");
+    expect((await card()).textContent).toBe("Ember's latest public releaseGitHub didn't say which release that is.Check for updates");
+    beta = betaSection()!;
+    expect(beta.textContent).toBe(`Ember 0.2 beta 1This is a beta.${BETAS_ARE_RISKIER}${AFTER_THIS_BETA}`);
     cleanup();
 
     release = { ...newerFor(), release: "0.2 beta 1", beta: true };
@@ -649,6 +671,7 @@ describe("Version", () => {
     expect(within(shown).getByRole("heading", { level: 2 })).toHaveTextContent("Ember 0.2 is available");
     expect(shown).toHaveTextContent("This is Ember 0.2 beta 1.");
     expect(linksIn(shown)).toEqual({ "What's new": NOTES, "How to update": UPDATING_EMBER });
+    expect(betaSection()).not.toBeInTheDocument();
   });
 
   describe("Betas", () => {
@@ -663,36 +686,42 @@ describe("Version", () => {
       newestBeta: { release: "0.3 beta 1", version: "0.3.0-beta.1", notes: BETA_NOTES, newer: true },
       copy,
     });
-    /** The box that offers the beta, which is there. */
-    const shownBetaBox = () => {
-      const box = betaBox();
-      expect(box).toBeInTheDocument();
-      return box!;
+    /** The Beta section, which is there. */
+    const shownBetaSection = () => {
+      const section = betaSection();
+      expect(section).toBeInTheDocument();
+      return section!;
+    };
+    /** Whether `section` is red, saying in its red that betas are the riskier choice, with `warning` the whole of what it warns. */
+    const expectRed = (section: HTMLElement, warning: string) => {
+      expect(section).toHaveClass("border-beta-border", "bg-beta-background");
+      expect(within(section).getByRole("heading", { level: 2 })).toHaveClass("text-beta-ink");
+      expect(within(section).getByText(warning)).toHaveClass("text-beta-ink");
+      expect(warning).toMatch(/^Betas are the riskier choice: /);
     };
 
-    it("offers the newest release the beta out ahead of it to try, in a red box of its own under the card, linking a copy with the beta workflow to running it", async () => {
+    it("offers the newest release the beta out ahead of it to try, in a red section of its own under the card, linking a copy with the beta workflow to running it", async () => {
       release = betaOutFor({ repository: "someone/my-ember", branch: "main", workflow: true, betaWorkflow: true });
       showPage();
       const shown = await card();
-      expect(shown.textContent).toBe(`Ember 0.2This is the newest release.Check for updates${LAST_CHECKED}`);
+      expect(shown.textContent).toBe(`Ember 0.2${CURRENT}Check for updates${LAST_CHECKED}`);
       expect(within(shown).queryByRole("link")).not.toBeInTheDocument();
-      const box = shownBetaBox();
+      const section = shownBetaSection();
       expect(headingOfGeneral().nextElementSibling).toBe(shown);
-      expect(shown.nextElementSibling).toBe(box);
-      // A little red, as a beta is experimental.
-      expect(box).toHaveClass("border-beta-border", "bg-beta-background");
-      expect(within(box).getByRole("heading", { level: 2 })).toHaveTextContent(/^Ember 0\.3 beta 1 is out to try$/);
-      expect(box).toHaveTextContent(HOW_THIS_COPY_TRIES_BETAS);
-      expect(linksIn(box)).toEqual({ "What's in it": BETA_NOTES, "Open GitHub action to try it": "https://github.com/someone/my-ember/actions/workflows/update-ember-beta.yml" });
+      expect(shown.nextElementSibling).toBe(section);
+      expectRed(section, `${BETAS_ARE_RISKIER} ${STAY_ON_RELEASES}`);
+      expect(within(section).getByRole("heading", { level: 2 })).toHaveTextContent(/^Ember 0\.3 beta 1 is out to try$/);
+      expect(section).toHaveTextContent(HOW_THIS_COPY_TRIES_BETAS);
+      expect(linksIn(section)).toEqual({ "What's in it": BETA_NOTES, "Open GitHub action to try it": "https://github.com/someone/my-ember/actions/workflows/update-ember-beta.yml" });
     });
 
     it("links a copy without the beta workflow to GitHub's editor, on the branch that deploys, with Ember's filled in to commit", async () => {
       release = betaOutFor({ repository: "someone/my-ember", branch: "release/v1#stable", workflow: true, betaWorkflow: false });
       showPage();
       await card();
-      const box = shownBetaBox();
-      expect(box).toHaveTextContent(HOW_TO_ADD_THE_BETA_WORKFLOW);
-      const { "Add GitHub action to try betas": add, ...others } = linksIn(box);
+      const section = shownBetaSection();
+      expect(section).toHaveTextContent(HOW_TO_ADD_THE_BETA_WORKFLOW);
+      const { "Add GitHub action to try betas": add, ...others } = linksIn(section);
       expect(others).toEqual({ "What's in it": BETA_NOTES });
       const editor = new URL(add!);
       expect(`${editor.origin}${editor.pathname}`).toBe("https://github.com/someone/my-ember/new/release/v1%23stable");
@@ -706,9 +735,9 @@ describe("Version", () => {
       release = betaOutFor();
       showPage();
       await card();
-      const box = shownBetaBox();
-      expect(box).toHaveTextContent(HOW_COPIES_TRY_BETAS);
-      expect(linksIn(box)).toEqual({ "What's in it": BETA_NOTES, "How to try a beta": TRYING_BETAS });
+      const section = shownBetaSection();
+      expect(section).toHaveTextContent(HOW_COPIES_TRY_BETAS);
+      expect(linksIn(section)).toEqual({ "What's in it": BETA_NOTES, "How to try a beta": TRYING_BETAS });
     });
 
     it.each([
@@ -722,33 +751,40 @@ describe("Version", () => {
       expect(within(shown).getByRole("heading", { level: 2 })).toHaveTextContent("Ember 0.2 is available");
       expect(shown).toHaveTextContent(`This is Ember ${name}.`);
       expect(Object.keys(linksIn(shown))).toEqual(["What's new", "Open GitHub action to update"]);
-      const box = shownBetaBox();
-      expect(shown.nextElementSibling).toBe(box);
-      expect(within(box).getByRole("heading", { level: 2 })).toHaveTextContent(/^Ember 0\.3 beta 1 is out to try$/);
-      expect(box).toHaveTextContent(HOW_THIS_COPY_TRIES_BETAS);
-      expect(linksIn(box)).toEqual({ "What's in it": BETA_NOTES, "Open GitHub action to try it": "https://github.com/someone/my-ember/actions/workflows/update-ember-beta.yml" });
+      const section = shownBetaSection();
+      expect(shown.nextElementSibling).toBe(section);
+      expect(within(section).getByRole("heading", { level: 2 })).toHaveTextContent(/^Ember 0\.3 beta 1 is out to try$/);
+      expectRed(section, `${BETAS_ARE_RISKIER} ${STAY_ON_RELEASES}`);
+      expect(section).toHaveTextContent(HOW_THIS_COPY_TRIES_BETAS);
+      expect(linksIn(section)).toEqual({ "What's in it": BETA_NOTES, "Open GitHub action to try it": "https://github.com/someone/my-ember/actions/workflows/update-ember-beta.yml" });
     });
 
-    it("offers no beta that isn't newer", async () => {
+    it("says on the newest beta, with no newer one out, that it's current with it, in the Beta section, offering nothing", async () => {
       release = { ...betaOutFor(), release: "0.3 beta 1", beta: true, newestBeta: { release: "0.3 beta 1", version: "0.3.0-beta.1", notes: BETA_NOTES, newer: false } };
       showPage();
       const shown = await card();
-      // The newest beta, as no newer one is out.
-      expect(shown.textContent).toBe(`Ember 0.3 beta 1This is the newest beta, ahead of Ember 0.2, the newest release.Check for updates${LAST_CHECKED}`);
+      expect(shown.textContent).toBe(`Ember 0.2 is the latest public release${AHEAD}Check for updates${LAST_CHECKED}`);
       expect(within(shown).queryByRole("link")).not.toBeInTheDocument();
-      expect(betaBox()).not.toBeInTheDocument();
+      const section = shownBetaSection();
+      expect(section.textContent).toBe(`Ember 0.3 beta 1You are current with the newest beta.${BETAS_ARE_RISKIER}${AFTER_THIS_BETA}`);
+      expectRed(section, BETAS_ARE_RISKIER);
+      expect(within(section).queryByRole("link")).not.toBeInTheDocument();
     });
 
-    it("tells a beta of the beta after it as of an update, which Update Ember brings", async () => {
+    it("tells a beta of the beta after it in the Beta section, which Update Ember brings, while the card speaks of public releases alone", async () => {
       const nextNotes = "https://github.com/NYLLON-SOFTWARE/ember/releases/tag/v0.3.0-beta.2";
       release = { ...betaOutFor({ repository: "someone/my-ember", branch: "main", workflow: true, betaWorkflow: true }), release: "0.3 beta 1", beta: true, newestBeta: { release: "0.3 beta 2", version: "0.3.0-beta.2", notes: nextNotes, newer: true } };
       showPage();
       const shown = await card();
-      expect(within(shown).getByRole("heading", { level: 2 })).toHaveTextContent("Ember 0.3 beta 2 is available");
-      expect(shown).toHaveTextContent("This is Ember 0.3 beta 1.");
-      expect(shown).toHaveTextContent(HOW_THIS_COPY_UPDATES);
-      expect(betaBox()).not.toBeInTheDocument();
-      expect(linksIn(shown)).toEqual({ "What's new": nextNotes, "Open GitHub action to update": "https://github.com/someone/my-ember/actions/workflows/update-ember.yml" });
+      expect(shown.textContent).toBe(`Ember 0.2 is the latest public release${AHEAD}Check for updates${LAST_CHECKED}`);
+      expect(within(shown).queryByRole("link")).not.toBeInTheDocument();
+      const section = shownBetaSection();
+      expect(within(section).getByRole("heading", { level: 2 })).toHaveTextContent(/^Ember 0\.3 beta 2 is available$/);
+      expect(section).toHaveTextContent("This is Ember 0.3 beta 1.");
+      expectRed(section, BETAS_ARE_RISKIER);
+      expect(section).not.toHaveTextContent(STAY_ON_RELEASES);
+      expect(section).toHaveTextContent(HOW_THIS_COPY_UPDATES);
+      expect(linksIn(section)).toEqual({ "What's new": nextNotes, "Open GitHub action to update": "https://github.com/someone/my-ember/actions/workflows/update-ember.yml" });
     });
   });
 

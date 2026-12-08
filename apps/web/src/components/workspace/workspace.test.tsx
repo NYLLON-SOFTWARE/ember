@@ -1138,7 +1138,7 @@ describe("New releases", () => {
 
   it("leaves Admin unmarked while this is the newest release, or GitHub didn't say, as General says", async () => {
     for (const [newest, says] of [
-      [{ release: "0.1", version: "0.1.0", notes: NOTES, newer: false }, "This is the newest release."],
+      [{ release: "0.1", version: "0.1.0", notes: NOTES, newer: false }, "You are current with the latest public released build."],
       [null, "GitHub didn't say whether a newer release is out."],
     ] as const) {
       const idle = idleCallbacks();
