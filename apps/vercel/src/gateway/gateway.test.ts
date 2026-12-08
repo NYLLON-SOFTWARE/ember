@@ -1487,4 +1487,98 @@ describe("gateway/EmberWsGateway", () => {
     await pendingClosedP;
     expect(performance.now() - closeStart).toBeLessThan(1_000);
   });
+
+  it("flushes TCP FIN after server-initiated WS Close even when an edge proxy does not relay client Close echo", async () => {
+    const relay = new InMemoryRelay();
+    const abort = new AbortController();
+
+    await new Promise<void>((resolve) => {
+      void relay.consumeIn(
+        abort.signal,
+        async (msg) => {
+          if (msg.type === "ws.open") {
+            await relay.publishOut(msg.gatewayId, {
+              type: "ws.opened",
+              socketId: msg.socketId,
+              leaseGen: 1,
+            });
+            await relay.publishOut(msg.gatewayId, {
+              type: "ws.close",
+              socketId: msg.socketId,
+              leaseGen: 1,
+              code: 4004,
+              reason: "NotFound",
+              wasClean: true,
+            });
+          }
+        },
+        { onReady: resolve },
+      );
+    });
+
+    const gw = new EmberWsGateway({
+      relay,
+      bufferedCloseDelayMs: 10,
+      serverCloseFinMs: 30,
+      cutoffMinMs: 60_000,
+      cutoffMaxMs: 60_000,
+      defaultProto: "http",
+    });
+    const srv = await startServer((_req, res) => {
+      res.writeHead(426);
+      res.end();
+    });
+    gw.attachToServer(srv.server);
+    cleanups.push(async () => {
+      abort.abort();
+      await gw.close();
+      await srv.close();
+      await relay.close();
+    });
+
+    // Perform raw HTTP Upgrade and intentionally NEVER echo a WebSocket Close frame back
+    // (reproducing Vercel Edge WS proxy behavior that previously caused 2s browser / 30s Node stalls).
+    const rawResult = await new Promise<{ code: number; reason: string; finElapsedMs: number }>(
+      (resolve, reject) => {
+        const started = performance.now();
+        const req = http.request({
+          host: "127.0.0.1",
+          port: srv.port,
+          path: "/api/rooms/missing/socket",
+          headers: {
+            Connection: "Upgrade",
+            Upgrade: "websocket",
+            "Sec-WebSocket-Version": "13",
+            "Sec-WebSocket-Key": "dGhlIHNhbXBsZSBub25jZQ==",
+          },
+        });
+        req.on("upgrade", (_res, socket, head) => {
+          const chunks: Buffer[] = head.length > 0 ? [head] : [];
+          socket.on("data", (chunk: Buffer) => chunks.push(chunk));
+          socket.on("end", () => {
+            const payload = Buffer.concat(chunks);
+            // Unmasked server Close frame: 0x88, len, 2-byte big-endian code, UTF-8 reason
+            const opcode = payload[0]! & 0x0f;
+            const len = payload[1]! & 0x7f;
+            const code = payload.readUInt16BE(2);
+            const reason = payload.subarray(4, 2 + len).toString("utf8");
+            socket.end();
+            if (opcode !== 0x08) {
+              reject(new Error(`Expected Close opcode 0x08, got 0x${opcode.toString(16)}`));
+              return;
+            }
+            resolve({ code, reason, finElapsedMs: performance.now() - started });
+          });
+          socket.on("error", reject);
+        });
+        req.on("error", reject);
+        req.end();
+        setTimeout(() => reject(new Error("Timed out waiting for server TCP FIN after Close frame")), 1_500);
+      },
+    );
+
+    expect(rawResult.code).toBe(4004);
+    expect(rawResult.reason).toBe("NotFound");
+    expect(rawResult.finElapsedMs).toBeLessThan(1_000);
+  });
 });

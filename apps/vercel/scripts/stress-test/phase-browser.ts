@@ -162,9 +162,14 @@ export async function openLiveBrowserObserver(
       pageB.goto(roomUrl, { waitUntil: "domcontentloaded", timeout: 30_000 }),
     ]);
 
-    const composerA = pageA.locator('[contenteditable="true"], textarea').first();
-    await composerA.waitFor({ state: "visible", timeout: 25_000 });
-    await pageB.locator('[contenteditable="true"], textarea').first().waitFor({ state: "visible", timeout: 25_000 });
+    const composerSelector = '[data-lexical-editor][contenteditable="true"]';
+    const composerA = pageA.locator(composerSelector).first();
+    await Promise.all([
+      pageA.locator('[role="log"]:not([aria-busy])').first().waitFor({ state: "visible", timeout: 25_000 }),
+      pageB.locator('[role="log"]:not([aria-busy])').first().waitFor({ state: "visible", timeout: 25_000 }),
+      composerA.waitFor({ state: "visible", timeout: 25_000 }),
+      pageB.locator(composerSelector).first().waitFor({ state: "visible", timeout: 25_000 }),
+    ]);
 
     // Start measuring real UI main-thread frame smoothness in Browser B while load hits the room
     await pageB.evaluate(START_RAF_MONITOR_SCRIPT);
@@ -183,14 +188,13 @@ export async function openLiveBrowserObserver(
         // 1. Live composer message from Browser A -> rendered in Browser B under load
         const liveText = `Playwright live WS under load ${options.tag}`;
         const sendStart = performance.now();
-        await composerA.click();
         await composerA.fill(liveText);
         await composerA.press("Enter");
         await pageB.getByText(liveText).first().waitFor({ state: "visible", timeout: 25_000 });
         liveSendReceiveMs = roundMs(performance.now() - sendStart);
 
         // 2. Real browser file upload (proves CSP connect-src allows direct Blob PUT under load)
-        const fileInput = pageA.locator('input[type="file"]').first();
+        const fileInput = pageA.locator('form.composer input[type="file"]').first();
         const pngBuf = Buffer.from(createSolidPng(120, 90, 240, 120, 40));
         const fileName = `browser-csp-${options.tag}.png`;
         const upStart = performance.now();
@@ -199,13 +203,19 @@ export async function openLiveBrowserObserver(
           mimeType: "image/png",
           buffer: pngBuf,
         });
-        // Selecting a file stages it in the composer; submitting sends it via direct Blob upload.
-        await composerA.click();
-        await composerA.press("Enter");
-        await pageB.locator(`img[alt*="${fileName}"], a:has-text("${fileName}")`).first().waitFor({
+        // Wait for file chip to stage, then click Send Message to trigger direct Blob upload.
+        await pageA.locator(`button[aria-label="Remove ${fileName}"]`).first().waitFor({
           state: "visible",
-          timeout: 30_000,
+          timeout: 10_000,
         });
+        await pageA.locator('form.composer button[type="submit"]').first().click();
+        await pageB
+          .locator(`a[aria-label="Download ${fileName}"], img[alt*="${fileName}"]`)
+          .first()
+          .waitFor({
+            state: "visible",
+            timeout: 30_000,
+          });
         browserDirectUploadMs = roundMs(performance.now() - upStart);
 
         return { liveSendReceiveMs, browserDirectUploadMs };
