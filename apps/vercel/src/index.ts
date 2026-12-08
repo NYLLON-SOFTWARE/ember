@@ -152,3 +152,11 @@ export {
   type RunningDaemonProcess,
   type StartDaemonProcessOptions,
 } from "./daemon/runtime.ts";
+
+export {
+  isLocalhostHostname,
+  sanitizeSpeedInsightsEvent,
+  speedInsightsRoute,
+  type SpeedInsightsVitalEvent,
+} from "./speed-insights/route.ts";
+
