@@ -9,7 +9,8 @@
   "scripts": {
     "build": "node scripts/build-daemon.mjs && tsc -p .",
     "typecheck": "tsc -p .",
-    "test": "vitest run"
+    "test": "vitest run",
+    "stress": "node scripts/stress-test/cli.ts"
   },
   "dependencies": {
     "@ember/node-host": "workspace:*",
