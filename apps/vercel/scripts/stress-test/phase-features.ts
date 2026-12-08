@@ -115,6 +115,7 @@ export async function runFeatureMatrix(
     await runner.check("Phase 2", "1. Workspace & Admin", "Multipart workspace logo PUT -> GET PNG -> DELETE", async () => {
       const logoBytes = createSolidPng(256, 256, 230, 80, 30);
       const smallBytes = createSolidPng(128, 128, 230, 80, 30);
+      let uploadedLogo = false;
       try {
         const putRes = await client.uploadLogo(
           admin,
@@ -122,6 +123,7 @@ export async function runFeatureMatrix(
           { name: "logo-large.png", type: "image/png", bytes: logoBytes },
           { name: "logo-small.png", type: "image/png", bytes: smallBytes },
         );
+        uploadedLogo = true;
         const { account } = (await putRes.json()) as { account: Account };
         assert(typeof account.logo === "string" && account.logo.length > 0, "account.logo missing after upload");
 
@@ -131,7 +133,9 @@ export async function runFeatureMatrix(
         assert(ct.includes("image/png"), `expected image/png logo, got ${ct}`);
         assert(fetched.byteLength > 0, "empty logo response");
       } finally {
-        await client.request(LOGO_PATH, { method: "DELETE", session: admin, expected: [200] }).catch(() => {});
+        if (uploadedLogo) {
+          await client.request(LOGO_PATH, { method: "DELETE", session: admin, expected: [200] });
+        }
       }
     });
   }

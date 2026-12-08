@@ -139,6 +139,10 @@ export async function runSetupAndProvisioning(
 
   if (bootstrap.setup === "pending") {
     await runner.check("Phase 1", "Bootstrap & Auth", "First-run setup check + admin creation", async () => {
+      assert(
+        Boolean(config.usersFile || config.adminPassword),
+        "Fresh setup requires either --users-file (to persist the admin session) or EMBER_ADMIN_PASSWORD so admin access is not lost",
+      );
       const headers: Record<string, string> = {};
       if (config.setupPassword) {
         headers["Authorization"] = `Bearer ${encodeURIComponent(config.setupPassword)}`;
@@ -158,8 +162,8 @@ export async function runSetupAndProvisioning(
       admin = await client.firstRun(
         {
           name: `Stress Admin (${config.tag})`,
-          emailAddress: `${config.tag}.admin@stress.ember.test`,
-          password: `Ember!${randomBytes(18).toString("base64url")}9`,
+          emailAddress: config.adminEmail ?? `${config.tag}.admin@stress.ember.test`,
+          password: config.adminPassword ?? `Ember!${randomBytes(18).toString("base64url")}9`,
         },
         config.setupPassword,
         adminAvatar,
