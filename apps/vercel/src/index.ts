@@ -110,6 +110,8 @@ export {
   type GatewayRequestOptions,
 } from "./gateway/client-ip.ts";
 
+export { handleFetchRequest } from "./gateway/fetch-bridge.ts";
+
 export {
   DEFAULT_MAX_HTTP_QUEUED_BYTES,
   EmberHttpGateway,

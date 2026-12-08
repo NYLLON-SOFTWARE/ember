@@ -1,6 +1,6 @@
 # Ember on Vercel
 
-Runs Ember on Vercel using Fluid Compute Functions (`api/vercel-http.ts`, `api/vercel-ws.ts`), a
+Runs Ember on Vercel using Fluid Compute Functions (`api/vercel-http.mjs`, `api/vercel-ws.mjs`), a
 single-writer Vercel Daemon (`apps/vercel/daemon/Dockerfile`), Turso Cloud (SQLite/libSQL),
 Upstash Redis, and Private Vercel Blob.
 
@@ -12,7 +12,7 @@ The Deploy Button provisions (or connects existing) Private Vercel Blob, Turso C
 Redis stores inline and only asks for `EMBER_SETUP_PASSWORD`.
 
 > **Plan note:** Vercel Daemons is available on all plans, but `vercel.json` sets
-> `maxDuration: 800` on `api/vercel-ws.ts` and runs a continuous `1Gi` Daemon instance, which
+> `maxDuration: 800` on `api/vercel-ws.mjs` and runs a continuous `1Gi` Daemon instance, which
 > requires **Vercel Pro** (Hobby caps Functions at 300 s and Daemons at 420 GB-hours/month).
 > Choose `iad1` / US East regions for Turso and Upstash to match `vercel.json`.
 

@@ -169,15 +169,21 @@ function raceWsAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
   });
 }
 
+type RejectedOpenOutcome = {
+  readonly ok: false;
+  readonly status: number;
+  readonly statusText?: string;
+  readonly headers: readonly HeaderPair[];
+  readonly bodyB64?: string;
+};
+
 type OpenOutcome =
   | { readonly ok: true; readonly leaseGen: number; readonly headers: readonly HeaderPair[] }
-  | {
-      readonly ok: false;
-      readonly status: number;
-      readonly statusText?: string;
-      readonly headers: readonly HeaderPair[];
-      readonly bodyB64?: string;
-    };
+  | RejectedOpenOutcome;
+
+function isRejectedOpenOutcome(outcome: OpenOutcome): outcome is RejectedOpenOutcome {
+  return !outcome.ok;
+}
 
 function rawDataByteLength(data: RawData): number {
   if (Buffer.isBuffer(data)) return data.byteLength;
@@ -635,7 +641,7 @@ export class EmberWsGateway {
         if (entry.state !== "closed") {
           this.#cleanupSocket(entry);
         }
-        if (!outcome.ok && !socket.destroyed && outcome.status !== 499) {
+        if (isRejectedOpenOutcome(outcome) && !socket.destroyed && outcome.status !== 499) {
           writeRawHttpResponse(
             socket,
             outcome.status,
@@ -666,7 +672,7 @@ export class EmberWsGateway {
       return;
     }
 
-    if (!outcome.ok) {
+    if (isRejectedOpenOutcome(outcome)) {
       this.#cleanupSocket(entry);
       writeRawHttpResponse(
         socket,

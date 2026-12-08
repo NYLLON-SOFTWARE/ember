@@ -1,4 +1,4 @@
-import type { IncomingMessage, ServerResponse } from "node:http";
+import { handleFetchRequest } from "../src/gateway/fetch-bridge.ts";
 import { EmberHttpGateway } from "../src/gateway/http-gateway.ts";
 import { RedisRelay, resolveRedisUrl } from "../src/relay/redis-relay.ts";
 
@@ -22,23 +22,22 @@ function getGateway(): EmberHttpGateway {
   return gateway;
 }
 
-export default async function handler(req: IncomingMessage, res: ServerResponse): Promise<void> {
-  try {
-    await getGateway().handleRequest(req, res);
-  } catch (error) {
-    console.error(
-      "[ember:http-gateway] unhandled error:",
-      error instanceof Error ? error.message : String(error),
-    );
-    if (res.destroyed || res.writableEnded) return;
-    if (!res.headersSent) {
-      res.writeHead(500, {
-        "Content-Type": "text/plain; charset=utf-8",
-        "Cache-Control": "no-store",
+export default {
+  async fetch(request: Request): Promise<Response> {
+    try {
+      return await handleFetchRequest(getGateway(), request);
+    } catch (error) {
+      console.error(
+        "[ember:http-gateway] unhandled error:",
+        error instanceof Error ? error.message : String(error),
+      );
+      return new Response("Internal Server Error", {
+        status: 500,
+        headers: {
+          "Content-Type": "text/plain; charset=utf-8",
+          "Cache-Control": "no-store",
+        },
       });
-      res.end("Internal Server Error");
-    } else {
-      res.destroy();
     }
-  }
-}
+  },
+};
