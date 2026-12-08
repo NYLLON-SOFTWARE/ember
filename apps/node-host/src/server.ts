@@ -744,6 +744,26 @@ function selectTrustedForwardedIp(
   return leftmostTrusted;
 }
 
+/**
+ * The hops listed in the header CLIENT_IP_HEADER names, nearest the client first: a list such as
+ * X-Forwarded-For's, or Forwarded's `for` nodes. Null for Forwarded that doesn't parse.
+ */
+function configuredClientIpHops(headers: Headers, clientIpHeaderName: string): string[] | null {
+  let raw: string | null;
+  try {
+    raw = headers.get(clientIpHeaderName);
+  } catch {
+    return [];
+  }
+  if (raw === null || raw.trim().length === 0) {
+    return [];
+  }
+  if (clientIpHeaderName.toLowerCase() !== "forwarded") {
+    return raw.split(",");
+  }
+  return parseForwardedElements(raw)?.map((elem) => elem.get("for") ?? "") ?? null;
+}
+
 function resolveClientIpHeaderName(env: Record<string, unknown>): string {
   const raw = env["CLIENT_IP_HEADER"];
   if (typeof raw === "string") {
@@ -974,18 +994,24 @@ function buildHeadersFromIncoming(
   }
 
   if (hasExplicitClientIpHeader) {
-    let existing: string | null = null;
-    try {
-      existing = headers.get(clientIpHeaderName);
-    } catch {
-      existing = null;
+    // The Worker reads the header's first address, which in a list a proxy appends to, such as
+    // X-Forwarded-For, is the client's own: pass on only the one found right-to-left past trusted
+    // hops. Malformed Forwarded is refused, as below, rather than read as the proxy's address.
+    const hops = configuredClientIpHops(headers, clientIpHeaderName);
+    if (hops === null) {
+      return { ok: false };
     }
-    const first = existing?.split(",")[0]?.trim() ?? "";
-    if (first.length === 0 && peerIp !== null) {
+    const clientIp = selectTrustedForwardedIp(hops, proxyMatcher) ?? peerIp;
+    try {
+      headers.delete(clientIpHeaderName);
+    } catch {
+      // Ignore malformed custom header name.
+    }
+    if (clientIp !== null) {
       try {
-        headers.set(clientIpHeaderName, peerIp);
+        headers.set(clientIpHeaderName, clientIp);
       } catch {
-        headers.set("CF-Connecting-IP", peerIp);
+        headers.set("CF-Connecting-IP", clientIp);
       }
     }
     return { ok: true, headers };

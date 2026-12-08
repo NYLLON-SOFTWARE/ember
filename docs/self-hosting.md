@@ -159,8 +159,9 @@ Behind a reverse proxy, set `PUBLIC_ORIGIN` to the address people use, and `TRUS
 the proxy connects from: `loopback`, IP addresses and CIDR ranges separated by commas, or `true` for
 anything that connects. Ember then takes each person's IP address, for bans and the limits on
 signing in, from the proxy's `X-Forwarded-For` or `Forwarded`; without `TRUST_PROXY`, everyone seems
-to come from the proxy, and those headers count from nobody. Once `PUBLIC_ORIGIN` is set, no header
-changes Ember's address:
+to come from the proxy, and those headers count from nobody. To take it from another header the proxy
+sets, such as `X-Real-IP`, name it in `CLIENT_IP_HEADER`: Ember reads it the same way, from the right,
+past the proxies `TRUST_PROXY` names. Once `PUBLIC_ORIGIN` is set, no header changes Ember's address:
 
 ```sh
 HOST=127.0.0.1 PUBLIC_ORIGIN=https://chat.example.com TRUST_PROXY=loopback ASSETS_DIR=../web/dist \
