@@ -175,8 +175,8 @@ test.describe("Composer", () => {
     expect(await room()).toBe(256);
   });
 
-  test("takes a tap anywhere above its buttons in the text", async ({ members }) => {
-    const ada = await members.signIn("Ada", { context: phone });
+  test("takes a tap anywhere above the action row in the text on a wider phone", async ({ members }) => {
+    const ada = await members.signIn("Ada", { context: { ...phone, viewport: { width: 430, height: 844 } } });
     const cardBox = await box(card(ada));
     const sendBox = await box(ada.page.getByRole("button", { name: "Send Message" }));
     await ada.page.touchscreen.tap(cardBox.x + 2, cardBox.y + 2);
@@ -186,9 +186,17 @@ test.describe("Composer", () => {
     await expect(ada.composer()).toBeFocused();
   });
 
-  test("is at least 100px tall on phones", async ({ members }) => {
+  test("fits a single row on a narrow phone and expands when more space is available", async ({ members }) => {
     const ada = await members.signIn("Ada", { context: phone });
+    await expect(underText(ada, "Message tools")).toBeVisible();
+    const compact = await box(card(ada));
+    expect(compact.height).toBeGreaterThanOrEqual(44);
+    expect(compact.height).toBeLessThan(60);
+    await ada.composer().fill("Keep this draft");
+    await ada.page.setViewportSize({ width: 430, height: 844 });
+    await expect(showFormatting(ada)).toBeVisible();
     expect((await box(card(ada))).height).toBeGreaterThanOrEqual(100);
+    await expect(ada.composer()).toHaveText("Keep this draft");
   });
 });
 
@@ -778,8 +786,8 @@ test.describe("Formatting row", () => {
     await expect(grace.message("Below the line").locator(".message-content hr")).toHaveCount(1);
   });
 
-  test("scrolls rather than wraps on a phone, where it's hidden to begin with, its buttons fingertip-sized", async ({ members }) => {
-    const ada = await members.signIn("Ada", { context: { ...phone, viewport: { width: 320, height: 568 } } });
+  test("scrolls on wider phones, with fingertip-sized buttons, when formatting is shown", async ({ members }) => {
+    const ada = await members.signIn("Ada", { context: { ...phone, viewport: { width: 430, height: 844 } } });
     await expect(formattingRow(ada)).toBeHidden();
     await showFormatting(ada).tap();
     await expect(formattingRow(ada)).toBeVisible();
