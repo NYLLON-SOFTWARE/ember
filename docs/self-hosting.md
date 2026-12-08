@@ -147,6 +147,27 @@ lowercase hexadecimal characters, open `/first_run#token=<your token>`. Use your
 address for setup through a reverse proxy. The Node server requires a setup credential even when
 it listens on loopback.
 
+The server listens on 127.0.0.1, port 8787, where only this computer reaches it; `HOST` and `PORT`
+change that. Ember puts its own address in what it sends, such as the links in its emails. On
+Cloudflare that's the address it was reached at, but a Node server knows only the host each request
+claims, so `PUBLIC_ORIGIN` gives it, such as `https://chat.example.com`. Without one, Ember answers
+only at localhost, as `wrangler dev` does: a request naming any other host gets 421 Misdirected
+Request, and with `HOST` set to anything but a loopback address, such as `0.0.0.0`, the server won't
+start.
+
+Behind a reverse proxy, set `PUBLIC_ORIGIN` to the address people use, and `TRUST_PROXY` to where
+the proxy connects from: `loopback`, IP addresses and CIDR ranges separated by commas, or `true` for
+anything that connects. Ember then takes each person's IP address, for bans and the limits on
+signing in, from the proxy's `X-Forwarded-For` or `Forwarded`; without `TRUST_PROXY`, everyone seems
+to come from the proxy, and those headers count from nobody. Once `PUBLIC_ORIGIN` is set, no header
+changes Ember's address:
+
+```sh
+HOST=127.0.0.1 PUBLIC_ORIGIN=https://chat.example.com TRUST_PROXY=loopback ASSETS_DIR=../web/dist \
+  DB_URL=file:/srv/ember/ember.db SEARCH_DB_URL=file:/srv/ember/search.db FILES_DIR=/srv/ember/files \
+  SESSION_SECRET=<your secret> EMBER_SETUP_PASSWORD=<your setup password> pnpm --filter @ember/node-host start
+```
+
 ### Updating
 
 Ember publishes [releases](https://github.com/NYLLON-SOFTWARE/ember/releases), and a copy
