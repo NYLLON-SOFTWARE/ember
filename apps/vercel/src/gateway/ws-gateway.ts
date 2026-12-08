@@ -946,19 +946,8 @@ export class EmberWsGateway {
       if (rawSocket.destroyed || rawSocket.writableEnded || ws.readyState === WsWebSocket.CLOSED) {
         return;
       }
-      if (ws.bufferedAmount === 0) {
-        rawSocket.end();
-      } else {
-        rawSocket.once("drain", () => {
-          if (
-            !rawSocket.destroyed &&
-            !rawSocket.writableEnded &&
-            ws.readyState !== WsWebSocket.CLOSED
-          ) {
-            rawSocket.end();
-          }
-        });
-      }
+      // Node's net.Socket.end() flushes any queued Close frame bytes before sending TCP FIN.
+      rawSocket.end();
     };
     if (this.#serverCloseFinMs <= 0) {
       endHalfClosed();
