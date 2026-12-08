@@ -265,9 +265,10 @@ export async function runFeatureMatrix(
         `/api/rooms/${encodeURIComponent(closedRoom.id)}/socket?visible=1&protocol=5`,
         { session: userC.session },
       );
+      if (wsProbe.kind === "opened") wsProbe.ws.close(1000);
       assert(
         wsProbe.kind === "closed" && wsProbe.code === CloseCode.NotFound,
-        `expected CloseCode.NotFound (${CloseCode.NotFound}), got ${JSON.stringify(wsProbe)}`,
+        `expected CloseCode.NotFound (${CloseCode.NotFound}), got ${wsProbe.kind === "closed" ? `closed(${wsProbe.code}: ${wsProbe.reason})` : wsProbe.kind === "http-rejected" ? `http(${wsProbe.status})` : "opened (socket did not close within 1500ms)"}`,
       );
 
       // Open workspace socket for userC, add & remove them from closedRoom, verify live frames
@@ -1435,9 +1436,10 @@ export async function runFeatureMatrix(
         `/api/rooms/${encodeURIComponent(closedRoom.id)}/huddle?protocol=5`,
         { session: userC.session },
       );
+      if (nonMember.kind === "opened") nonMember.ws.close(1000);
       assert(
         nonMember.kind === "closed" && nonMember.code === CloseCode.NotFound,
-        `expected non-member huddle CloseCode.NotFound, got ${JSON.stringify(nonMember)}`,
+        `expected non-member huddle CloseCode.NotFound (${CloseCode.NotFound}), got ${nonMember.kind === "closed" ? `closed(${nonMember.code}: ${nonMember.reason})` : nonMember.kind === "http-rejected" ? `http(${nonMember.status})` : "opened (socket did not close within 1500ms)"}`,
       );
 
       // Member on open room huddle socket -> either opens (if configured) or closes cleanly with HangCloseCode.Off
@@ -1451,7 +1453,7 @@ export async function runFeatureMatrix(
       }
       assert(
         member.kind === "closed" && member.code === HangCloseCode.Off,
-        `unexpected huddle probe outcome: ${JSON.stringify(member)}`,
+        `unexpected huddle probe outcome: ${member.kind === "closed" ? `closed(${member.code}: ${member.reason})` : `http(${member.status})`}`,
       );
       return `huddle gateway routed cleanly (HangCloseCode.Off=${HangCloseCode.Off}, hangs unconfigured)`;
     });

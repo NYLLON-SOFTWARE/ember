@@ -97,16 +97,22 @@ async function runPool<T, R>(
   items: readonly T[],
   concurrency: number,
   worker: (item: T, index: number) => Promise<R>,
+  laneStaggerMs = 0,
 ): Promise<R[]> {
   const results = new Array<R>(items.length);
   let next = 0;
-  async function lane(): Promise<void> {
+  async function lane(laneIndex: number): Promise<void> {
+    if (laneStaggerMs > 0 && laneIndex > 0) {
+      await sleep(laneIndex * laneStaggerMs);
+    }
     while (next < items.length) {
       const idx = next++;
       results[idx] = await worker(items[idx]!, idx);
     }
   }
-  await Promise.all(Array.from({ length: Math.min(concurrency, items.length) }, () => lane()));
+  await Promise.all(
+    Array.from({ length: Math.min(concurrency, items.length) }, (_, laneIndex) => lane(laneIndex)),
+  );
   return results;
 }
 
@@ -354,41 +360,51 @@ export async function runLoadPhase(
           };
         });
 
-        const uploadedRefs = await runPool(filesToUpload, Math.min(5, filesToUpload.length), async (file, i) => {
-          const user = activeUsers[i % activeUsers.length]!;
-          const room = loadRooms[i % loadRooms.length]!;
-          const res = await client.uploadFile(user.session, room.id, file);
-          uploadLatencies.push(res.durationMs);
-          uploadedBytesTotal += file.bytes.byteLength;
-          assert(res.message.attachment !== undefined, "uploaded file missing attachment");
-          return {
-            url: res.message.attachment.url,
-            bytes: file.bytes,
-            session: user.session,
-          };
-        });
+        const uploadedRefs = await runPool(
+          filesToUpload,
+          Math.min(5, filesToUpload.length),
+          async (file, i) => {
+            const user = activeUsers[i % activeUsers.length]!;
+            const room = loadRooms[i % loadRooms.length]!;
+            const res = await client.uploadFile(user.session, room.id, file);
+            uploadLatencies.push(res.durationMs);
+            uploadedBytesTotal += file.bytes.byteLength;
+            assert(res.message.attachment !== undefined, "uploaded file missing attachment");
+            return {
+              url: res.message.attachment.url,
+              bytes: file.bytes,
+              session: user.session,
+            };
+          },
+          profile.socketStaggerMs,
+        );
 
         // Pick large files (or all files) for Range 206 downloads
         const rangeJobs = Array.from({ length: profile.range206Count }, (_, i) => uploadedRefs[i % uploadedRefs.length]!);
-        await runPool(rangeJobs, Math.min(8, rangeJobs.length), async (ref, i) => {
-          const sliceLen = Math.min(4096, ref.bytes.byteLength);
-          const maxOffset = Math.max(0, ref.bytes.byteLength - sliceLen);
-          const start = maxOffset > 0 ? (i * 4096) % maxOffset : 0;
-          const end = start + sliceLen - 1;
-          const started = performance.now();
-          const res = await client.request(ref.url, {
-            method: "GET",
-            session: ref.session,
-            headers: { Range: `bytes=${start}-${end}` },
-            expected: [206],
-          });
-          const body = new Uint8Array(await res.arrayBuffer());
-          rangeLatencies.push(performance.now() - started);
-          assert(
-            sha256Hex(body) === sha256Hex(ref.bytes.subarray(start, end + 1)),
-            `Range 206 SHA-256 mismatch at ${start}-${end}`,
-          );
-        });
+        await runPool(
+          rangeJobs,
+          Math.min(8, rangeJobs.length),
+          async (ref, i) => {
+            const sliceLen = Math.min(4096, ref.bytes.byteLength);
+            const maxOffset = Math.max(0, ref.bytes.byteLength - sliceLen);
+            const start = maxOffset > 0 ? (i * 4096) % maxOffset : 0;
+            const end = start + sliceLen - 1;
+            const started = performance.now();
+            const res = await client.request(ref.url, {
+              method: "GET",
+              session: ref.session,
+              headers: { Range: `bytes=${start}-${end}` },
+              expected: [206],
+            });
+            const body = new Uint8Array(await res.arrayBuffer());
+            rangeLatencies.push(performance.now() - started);
+            assert(
+              sha256Hex(body) === sha256Hex(ref.bytes.subarray(start, end + 1)),
+              `Range 206 SHA-256 mismatch at ${start}-${end}`,
+            );
+          },
+          profile.socketStaggerMs,
+        );
 
         const uStat = summarizeLatency(uploadLatencies);
         const rStat = summarizeLatency(rangeLatencies);
@@ -435,17 +451,22 @@ export async function runLoadPhase(
           session: activeUsers[i % activeUsers.length]!.session,
         }));
 
-        await runPool(queries, profile.searchConcurrency, async (job) => {
-          const started = performance.now();
-          const { data } = await client.getJson<SearchResults>(
-            `/api/searches?${searchQuery({ q: job.q })}`,
-            { session: job.session },
-          );
-          searchLatencies.push(performance.now() - started);
-          if (job.expectMin > 0) {
-            assert(data.matches.length >= job.expectMin, `search "${job.q}" returned 0 matches`);
-          }
-        });
+        await runPool(
+          queries,
+          profile.searchConcurrency,
+          async (job) => {
+            const started = performance.now();
+            const { data } = await client.getJson<SearchResults>(
+              `/api/searches?${searchQuery({ q: job.q })}`,
+              { session: job.session },
+            );
+            searchLatencies.push(performance.now() - started);
+            if (job.expectMin > 0) {
+              assert(data.matches.length >= job.expectMin, `search "${job.q}" returned 0 matches`);
+            }
+          },
+          profile.socketStaggerMs,
+        );
 
         const s = summarizeLatency(searchLatencies);
         return `catchUp=${searchCatchUpMs}ms, query p50=${s?.p50Ms ?? 0}ms, p95=${s?.p95Ms ?? 0}ms`;

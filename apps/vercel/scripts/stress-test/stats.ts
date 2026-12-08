@@ -161,7 +161,17 @@ export class CheckRunner {
       return true;
     } catch (err) {
       const durationMs = roundMs(performance.now() - started);
-      const message = err instanceof Error ? err.message : String(err);
+      let message = err instanceof Error ? err.message : String(err);
+      if (err instanceof Error && err.cause && typeof err.cause === "object") {
+        const cause = err.cause as { code?: unknown; message?: unknown };
+        const parts = [
+          typeof cause.code === "string" ? cause.code : null,
+          typeof cause.message === "string" ? cause.message : null,
+        ].filter(Boolean);
+        if (parts.length > 0) {
+          message = `${message} (${parts.join(": ")})`;
+        }
+      }
       this.#results.push({
         phase,
         group,

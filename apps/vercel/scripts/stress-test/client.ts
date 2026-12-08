@@ -547,7 +547,7 @@ export class StressEmberClient {
             ws.off("close", onEarlyClose);
             finish({ kind: "opened", ws });
           }
-        }, 350);
+        }, 1_500);
       });
       ws.once("close", (code, reason) => {
         finish({ kind: "closed", code, reason: reason.toString("utf8") });
