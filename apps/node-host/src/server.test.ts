@@ -10,6 +10,7 @@ import { parseCliOptions, printSetupInstructions } from "./cli.ts";
 import {
   DurableObject,
   WebSocketPair,
+  clientIpOf,
   createAssetFetcher,
   createNodeHost,
   createNodeServer,
@@ -3118,5 +3119,119 @@ describe("reverse proxy HTTPS origin & client IP trust", () => {
       },
     );
     expect(rejectedWsConflict.statusCode).toBe(400);
+  });
+
+  it("reads CLIENT_IP_HEADER from the right past trusted proxies, and passes on only the client's address", async () => {
+    // Proxies append the address they saw to X-Forwarded-For after whatever the client sent, and
+    // the Worker reads the header's first address, so it must not get the client's own.
+    class EchoDo extends DurableObject {}
+    const echoWorker: WorkerModule = {
+      default: {
+        fetch(request, env) {
+          return Response.json({
+            clientIp: clientIpOf(request, env),
+            header: request.headers.get(env.CLIENT_IP_HEADER ?? ""),
+          });
+        },
+      },
+      ChatRoom: EchoDo,
+      Workspace: EchoDo,
+      SearchIndex: EchoDo,
+      PasswordHasher: EchoDo,
+      Unfurler: EchoDo,
+      AppConnector: EchoDo,
+      OutsideAi: EchoDo,
+    };
+    // With a public origin Ember doesn't read its own address from Forwarded, so what refuses a
+    // malformed one below is reading the client's.
+    const behindProxies = async (clientIpHeader: string): Promise<NodeServer> =>
+      trackServer(
+        await createNodeServer({
+          port: 0,
+          publicOrigin: "https://chat.example.com",
+          trustProxy: ["127.0.0.0/8", "10.0.0.0/8"],
+          hostOptions: {
+            workerModule: echoWorker,
+            autoMigrate: false,
+            syncSearchSqlBridge: false,
+            vars: { CLIENT_IP_HEADER: clientIpHeader },
+          },
+        }),
+      );
+    const echo = async (server: NodeServer, headers: Record<string, string> = {}) => {
+      const res = await fetch(`${server.url}/echo`, { headers });
+      return (await res.json()) as Record<string, string | null>;
+    };
+
+    const xff = await behindProxies("X-Forwarded-For");
+    expect(await echo(xff, { "X-Forwarded-For": "6.6.6.6, 203.0.113.9, 10.0.0.5" })).toEqual({
+      clientIp: "203.0.113.9",
+      header: "203.0.113.9",
+    });
+    expect(await echo(xff)).toEqual({ clientIp: "127.0.0.1", header: "127.0.0.1" });
+    // As without CLIENT_IP_HEADER, a hop that isn't an address stops the walk at the proxy.
+    expect(await echo(xff, { "X-Forwarded-For": "198.51.100.7, not-an-ip" })).toEqual({
+      clientIp: "127.0.0.1",
+      header: "127.0.0.1",
+    });
+
+    // A header the proxy sets whole reads as before, and Forwarded by its `for` nodes.
+    const realIp = await behindProxies("X-Real-IP");
+    expect((await echo(realIp, { "X-Real-IP": "203.0.113.9" }))["clientIp"]).toBe("203.0.113.9");
+    const forwarded = await behindProxies("Forwarded");
+    const fwdWalk = await echo(forwarded, {
+      Forwarded: 'for=6.6.6.6, for="[2001:db8::42]:443", for=10.0.0.9',
+    });
+    expect(fwdWalk["clientIp"]).toBe("2001:db8::42");
+    // An unbalanced quote of the client's, swallowing what the proxy appends, is refused rather
+    // than read as the proxy's own address.
+    const malformed = await fetch(`${forwarded.url}/echo`, {
+      headers: { Forwarded: 'for=198.51.100.7;x=", for=203.0.113.9' },
+    });
+    expect(malformed.status).toBe(400);
+    await malformed.body?.cancel();
+
+    // So a client making up an address for each attempt still meets Ember's limit on signing in.
+    const setupToken = "d".repeat(64);
+    const ember = trackServer(
+      await createNodeServer({
+        port: 0,
+        trustProxy: "loopback",
+        hostOptions: {
+          vars: {
+            DISABLE_SSL: "1",
+            EMBER_SETUP_TOKEN: setupToken,
+            CLIENT_IP_HEADER: "X-Forwarded-For",
+          },
+        },
+      }),
+    );
+    const sameOrigin = {
+      "Content-Type": "application/json",
+      Origin: ember.url,
+      "Sec-Fetch-Site": "same-origin",
+    };
+    const setupRes = await fetch(`${ember.url}/api/first_run`, {
+      method: "POST",
+      headers: { ...sameOrigin, Authorization: `Bearer ${setupToken}` },
+      body: JSON.stringify({
+        name: "Ada",
+        emailAddress: "ada@example.com",
+        password: "correct horse battery staple",
+      }),
+    });
+    expect(setupRes.status).toBe(201);
+    await setupRes.body?.cancel();
+    const statuses: number[] = [];
+    for (let i = 0; i < 11; i += 1) {
+      const res = await fetch(`${ember.url}/api/session`, {
+        method: "POST",
+        headers: { ...sameOrigin, "X-Forwarded-For": `198.51.100.${i + 1}, 203.0.113.9` },
+        body: JSON.stringify({ emailAddress: "ada@example.com", password: "" }),
+      });
+      statuses.push(res.status);
+      await res.body?.cancel();
+    }
+    expect(statuses).toEqual([...Array<number>(10).fill(401), 429]);
   });
 });

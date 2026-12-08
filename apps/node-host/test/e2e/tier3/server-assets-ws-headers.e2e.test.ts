@@ -117,7 +117,7 @@ describe("Tier 3 Pairwise 4: NodeServer + AssetFetcher + run_worker_first + Live
     const server = await tracker.startServer({
       persistent: true,
       withStaticAssets: true,
-      trustProxy: "loopback",
+      trustProxy: ["loopback", "10.0.0.0/8"],
       env: {
         CLIENT_IP_HEADER: "X-Custom-Client-IP",
       },
@@ -138,7 +138,7 @@ describe("Tier 3 Pairwise 4: NodeServer + AssetFetcher + run_worker_first + Live
     const unauthUpgrade = await server.expectRejectedWs(workspaceSocketPath());
     expect(unauthUpgrade.statusCode).toBe(401);
 
-    // Setup admin sending custom IP header (first value in comma-separated list) alongside bogus CF-Connecting-IP.
+    // Setup admin sending custom IP header (client before trusted proxy hop 10.0.0.1) alongside bogus CF-Connecting-IP.
     const ipHeaders = {
       "X-Custom-Client-IP": "198.51.100.42, 10.0.0.1",
       "CF-Connecting-IP": "1.2.3.4",
