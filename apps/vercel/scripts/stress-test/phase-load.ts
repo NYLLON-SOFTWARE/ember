@@ -165,14 +165,17 @@ export async function runLoadPhase(
           pending.push(
             (async () => {
               if (delayMs > 0) await sleep(delayMs);
-              const [wsRes, roomRes] = await Promise.all([
-                client.openWorkspaceSocket(user.session, 30_000),
-                client.openRoomSocket(user.session, targetRoom.id, { visible: true, timeoutMs: 30_000 }),
+              await Promise.all([
+                client.openWorkspaceSocket(user.session, 30_000).then((wsRes) => {
+                  openLatencies.push(wsRes.openMs);
+                  workspaceSockets.push(wsRes.socket);
+                }),
+                client.openRoomSocket(user.session, targetRoom.id, { visible: true, timeoutMs: 30_000 }).then((roomRes) => {
+                  openLatencies.push(roomRes.openMs);
+                  roomSockets.push(roomRes.socket);
+                  roomGroups.get(targetRoom.id)!.push(roomRes.socket);
+                }),
               ]);
-              openLatencies.push(wsRes.openMs, roomRes.openMs);
-              workspaceSockets.push(wsRes.socket);
-              roomSockets.push(roomRes.socket);
-              roomGroups.get(targetRoom.id)!.push(roomRes.socket);
             })(),
           );
         }
@@ -291,7 +294,7 @@ export async function runLoadPhase(
           });
         }
 
-        await waitForCondition(
+        const burstSettled = await waitForCondition(
           () => receivedDeliveries >= expectedDeliveries && ackLatencies.length >= profile.fanoutMessages,
           45_000,
         );
@@ -307,6 +310,10 @@ export async function runLoadPhase(
         fanoutOutOfOrder = roomSockets.reduce((sum, s) => sum + s.outOfOrder, 0);
         const lost = expectedDeliveries - receivedDeliveries;
 
+        assert(
+          burstSettled && ackLatencies.length >= profile.fanoutMessages,
+          `received only ${ackLatencies.length}/${profile.fanoutMessages} sender acks and ${receivedDeliveries}/${expectedDeliveries} deliveries`,
+        );
         assert(lost === 0, `lost ${lost} of ${expectedDeliveries} fanout deliveries`);
         assert(fanoutOutOfOrder === 0, `observed ${fanoutOutOfOrder} out-of-order seq frames`);
 
@@ -338,6 +345,8 @@ export async function runLoadPhase(
     const uploadLatencies: number[] = [];
     const rangeLatencies: number[] = [];
     let uploadedBytesTotal = 0;
+    // Brief 25 ms ramp avoids same-millisecond cold TLS/SYN bursts while keeping HTTP lanes genuinely concurrent.
+    const httpLaneRampMs = Math.min(25, profile.socketStaggerMs);
 
     await runner.check(
       "Phase 3",
@@ -376,7 +385,7 @@ export async function runLoadPhase(
               session: user.session,
             };
           },
-          profile.socketStaggerMs,
+          httpLaneRampMs,
         );
 
         // Pick large files (or all files) for Range 206 downloads
@@ -403,7 +412,7 @@ export async function runLoadPhase(
               `Range 206 SHA-256 mismatch at ${start}-${end}`,
             );
           },
-          profile.socketStaggerMs,
+          httpLaneRampMs,
         );
 
         const uStat = summarizeLatency(uploadLatencies);
@@ -465,7 +474,7 @@ export async function runLoadPhase(
               assert(data.matches.length >= job.expectMin, `search "${job.q}" returned 0 matches`);
             }
           },
-          profile.socketStaggerMs,
+          httpLaneRampMs,
         );
 
         const s = summarizeLatency(searchLatencies);
@@ -500,6 +509,10 @@ export async function runLoadPhase(
         for (const snap of snapshots) snap.socket.close();
         await Promise.all(snapshots.map((s) => s.socket.waitForClose(10_000).catch(() => {})));
 
+        // Reset roomSockets to poster now so any reconnected socket registered below is always cleaned up.
+        roomSockets.length = 0;
+        roomSockets.push(poster);
+
         // Post stormMessages in primaryRoom while everyone else is disconnected
         const postedInStorm = new Set<string>();
         for (let i = 0; i < profile.stormMessages; i++) {
@@ -508,7 +521,7 @@ export async function runLoadPhase(
         }
 
         // Reconnect all storm targets in a staggered wave with ?since=<seq>
-        const reconnected: RoomSocket[] = [];
+        let nonResumedCount = 0;
         await runPool(snapshots, Math.min(10, snapshots.length), async (snap, i) => {
           if (profile.socketStaggerMs > 0) {
             await sleep((i % 10) * Math.min(50, profile.socketStaggerMs));
@@ -519,9 +532,12 @@ export async function runLoadPhase(
             timeoutMs: 30_000,
           });
           resumeLatencies.push(res.openMs);
-          reconnected.push(res.socket);
+          roomSockets.push(res.socket);
 
           const frame = res.welcomeOrResumed;
+          if (frame.type !== "resumed") {
+            nonResumedCount++;
+          }
           const seenIds = frame.messages.map((m) => m.id);
           const uniqueIds = new Set(seenIds);
           if (uniqueIds.size !== seenIds.length) {
@@ -534,10 +550,10 @@ export async function runLoadPhase(
           }
         });
 
-        // Swap roomSockets array to the live reconnected ones for the soak phase
-        roomSockets.length = 0;
-        roomSockets.push(poster, ...reconnected);
-
+        assert(
+          nonResumedCount === 0,
+          `${nonResumedCount}/${snapshots.length} reconnects received full welcome instead of ?since= resumed`,
+        );
         assert(stormMissed === 0, `missed ${stormMissed} messages across reconnect storm`);
         assert(stormDuplicates === 0, `saw ${stormDuplicates} duplicate messages across reconnect storm`);
         const r = summarizeLatency(resumeLatencies);
@@ -600,7 +616,9 @@ export async function runLoadPhase(
           let i = 0;
           while (performance.now() < soakEnd) {
             const ws = workspaceSockets[i % workspaceSockets.length];
-            if (ws && !ws.closedInfo) {
+            if (!ws || ws.closedInfo) {
+              soakErrors++;
+            } else {
               try {
                 await ws.ping();
               } catch {
@@ -615,7 +633,11 @@ export async function runLoadPhase(
         await Promise.all([chatLoop(), searchLoop(), pingLoop()]);
         soakActualMs = roundMs(performance.now() - soakStart);
         soak5xxDelta = client.unexpected5xxCount - start5xx;
+        const droppedWorkspace = workspaceSockets.filter((ws) => ws.closedInfo !== null).length;
+        const droppedRoom = roomSockets.filter((s) => s.closedInfo !== null).length;
 
+        assert(droppedWorkspace === 0, `${droppedWorkspace} workspace sockets dropped during soak`);
+        assert(droppedRoom === 0, `${droppedRoom} room sockets dropped during soak`);
         assert(soakErrors === 0, `encountered ${soakErrors} errors during soak`);
         assert(soak5xxDelta === 0, `encountered ${soak5xxDelta} unexpected 5xx during soak`);
         return `${soakMessagesSent} msgs + ${soakSearchesRun} searches over ${(soakActualMs / 1000).toFixed(1)}s`;

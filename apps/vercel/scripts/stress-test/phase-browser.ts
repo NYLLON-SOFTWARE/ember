@@ -63,12 +63,20 @@ async function loadPlaywright(): Promise<PlaywrightModule | null> {
     path.resolve(here, "../../../../e2e/package.json"),
     path.resolve(here, "../../package.json"),
   ];
+  const moduleNames = ["@playwright/test", "playwright"];
   for (const pkgPath of candidates) {
+    let req: NodeRequire;
     try {
-      const req = createRequire(pkgPath);
-      return req("playwright") as PlaywrightModule;
+      req = createRequire(pkgPath);
     } catch {
-      // Try next resolution root
+      continue;
+    }
+    for (const modName of moduleNames) {
+      try {
+        return req(modName) as PlaywrightModule;
+      } catch {
+        // Try next module / resolution root
+      }
     }
   }
   return null;
@@ -116,8 +124,8 @@ export async function openLiveBrowserObserver(
   if (!pw) return null;
 
   const browser = await pw.chromium.launch({ headless: true });
-  const ctxA = await browser.newContext({ viewport: { width: 1280, height: 800 } });
-  const ctxB = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  let ctxA: PlaywrightContext | null = null;
+  let ctxB: PlaywrightContext | null = null;
 
   const consoleErrors: string[] = [];
   const pageErrors: string[] = [];
@@ -125,6 +133,9 @@ export async function openLiveBrowserObserver(
   let browserDirectUploadMs = 0;
 
   try {
+    ctxA = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+    ctxB = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+
     const cookieA = parseSessionCookie(options.userA.cookie);
     const cookieB = parseSessionCookie(options.userB.cookie);
     const isHttps = origin.startsWith("https://");
@@ -162,8 +173,8 @@ export async function openLiveBrowserObserver(
     const close = async () => {
       if (closed) return;
       closed = true;
-      await ctxA.close().catch(() => {});
-      await ctxB.close().catch(() => {});
+      await ctxA?.close().catch(() => {});
+      await ctxB?.close().catch(() => {});
       await browser.close().catch(() => {});
     };
 
@@ -188,6 +199,9 @@ export async function openLiveBrowserObserver(
           mimeType: "image/png",
           buffer: pngBuf,
         });
+        // Selecting a file stages it in the composer; submitting sends it via direct Blob upload.
+        await composerA.click();
+        await composerA.press("Enter");
         await pageB.locator(`img[alt*="${fileName}"], a:has-text("${fileName}")`).first().waitFor({
           state: "visible",
           timeout: 30_000,
@@ -236,8 +250,8 @@ export async function openLiveBrowserObserver(
       close,
     };
   } catch (err) {
-    await ctxA.close().catch(() => {});
-    await ctxB.close().catch(() => {});
+    await ctxA?.close().catch(() => {});
+    await ctxB?.close().catch(() => {});
     await browser.close().catch(() => {});
     throw err;
   }

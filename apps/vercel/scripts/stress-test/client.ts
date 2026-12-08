@@ -471,12 +471,17 @@ export class StressEmberClient {
       headers: { Cookie: session.cookie, Origin: this.origin },
     });
     const socket = new RoomSocket(session, roomId, ws);
-    const frame = await socket.waitFor(
-      (f): f is Extract<ServerFrame, { type: "welcome" | "resumed" }> =>
-        f.type === "welcome" || f.type === "resumed",
-      options.timeoutMs ?? DEFAULT_WS_TIMEOUT_MS,
-    );
-    return { socket, welcomeOrResumed: frame, openMs: performance.now() - started };
+    try {
+      const frame = await socket.waitFor(
+        (f): f is Extract<ServerFrame, { type: "welcome" | "resumed" }> =>
+          f.type === "welcome" || f.type === "resumed",
+        options.timeoutMs ?? DEFAULT_WS_TIMEOUT_MS,
+      );
+      return { socket, welcomeOrResumed: frame, openMs: performance.now() - started };
+    } catch (err) {
+      ws.terminate();
+      throw err;
+    }
   }
 
   async openWorkspaceSocket(
@@ -489,11 +494,16 @@ export class StressEmberClient {
       headers: { Cookie: session.cookie, Origin: this.origin },
     });
     const socket = new WorkspaceSocket(session, ws);
-    const welcome = await socket.waitFor(
-      (f): f is Extract<WorkspaceServerFrame, { type: "welcome" }> => f.type === "welcome",
-      timeoutMs,
-    );
-    return { socket, welcome, openMs: performance.now() - started };
+    try {
+      const welcome = await socket.waitFor(
+        (f): f is Extract<WorkspaceServerFrame, { type: "welcome" }> => f.type === "welcome",
+        timeoutMs,
+      );
+      return { socket, welcome, openMs: performance.now() - started };
+    } catch (err) {
+      ws.terminate();
+      throw err;
+    }
   }
 
   /**
@@ -634,13 +644,14 @@ export class RoomSocket {
   ): Promise<T>;
   waitFor(predicate: (frame: ServerFrame) => boolean, timeoutMs?: number): Promise<ServerFrame>;
   waitFor(predicate: (frame: ServerFrame) => boolean, timeoutMs = DEFAULT_WS_TIMEOUT_MS): Promise<ServerFrame> {
-    return new Promise((resolve, reject) => {
+    const promise = new Promise<ServerFrame>((resolve, reject) => {
       if (this.#closed) {
         reject(new Error(`RoomSocket already closed (${this.#closed.code}: ${this.#closed.reason})`));
         return;
       }
       const timer = setTimeout(() => {
         this.#waiters.delete(listener);
+        this.#closeWaiters.delete(onClose);
         reject(new Error(`Timed out waiting for room frame after ${timeoutMs}ms (room=${this.roomId})`));
       }, timeoutMs);
       const onClose = (info: { code: number; reason: string }) => {
@@ -658,6 +669,9 @@ export class RoomSocket {
       this.#waiters.add(listener);
       this.#closeWaiters.add(onClose);
     });
+    // Prevent unhandled rejection if the socket closes during cleanup after an earlier error.
+    promise.catch(() => {});
+    return promise;
   }
 
   waitForClose(timeoutMs = DEFAULT_WS_TIMEOUT_MS): Promise<{ code: number; reason: string }> {
@@ -765,14 +779,14 @@ export class WorkspaceSocket {
     predicate: (frame: WorkspaceServerFrame) => boolean,
     timeoutMs = DEFAULT_WS_TIMEOUT_MS,
   ): Promise<WorkspaceServerFrame> {
-    // Also check recently buffered frames so we don't miss fast broadcasts that raced with waitFor()
-    return new Promise((resolve, reject) => {
+    const promise = new Promise<WorkspaceServerFrame>((resolve, reject) => {
       if (this.#closed) {
         reject(new Error(`WorkspaceSocket already closed (${this.#closed.code}: ${this.#closed.reason})`));
         return;
       }
       const timer = setTimeout(() => {
         this.#waiters.delete(listener);
+        this.#closeWaiters.delete(onClose);
         reject(new Error(`Timed out waiting for workspace frame after ${timeoutMs}ms`));
       }, timeoutMs);
       const onClose = (info: { code: number; reason: string }) => {
@@ -790,6 +804,9 @@ export class WorkspaceSocket {
       this.#waiters.add(listener);
       this.#closeWaiters.add(onClose);
     });
+    // Prevent unhandled rejection if the socket closes during cleanup after an earlier error.
+    promise.catch(() => {});
+    return promise;
   }
 
   waitForClose(timeoutMs = DEFAULT_WS_TIMEOUT_MS): Promise<{ code: number; reason: string }> {

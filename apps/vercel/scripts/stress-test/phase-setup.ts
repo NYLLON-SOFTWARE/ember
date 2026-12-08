@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import type { Bootstrap, HostInfo } from "@ember/protocol";
 import type { Session, StressEmberClient } from "./client.ts";
 import { createFakeUserSpecs, createSolidPng, type FakeUserSpec } from "./fixtures.ts";
@@ -158,7 +159,7 @@ export async function runSetupAndProvisioning(
         {
           name: `Stress Admin (${config.tag})`,
           emailAddress: `${config.tag}.admin@stress.ember.test`,
-          password: `EmberAdmin!${config.tag}#99`,
+          password: `Ember!${randomBytes(18).toString("base64url")}9`,
         },
         config.setupPassword,
         adminAvatar,
@@ -235,7 +236,10 @@ export async function runSetupAndProvisioning(
   const newlyProvisioned: ProvisionedUser[] = [];
 
   if (deficit > 0) {
-    const maxIndex = users.reduce((max, u) => Math.max(max, u.spec.index), 0);
+    const maxIndex = Math.max(
+      cached?.users.reduce((max, u) => Math.max(max, u.spec.index), 0) ?? 0,
+      users.reduce((max, u) => Math.max(max, u.spec.index), 0),
+    );
     const poolTag = cached?.tag ?? config.tag;
     const newSpecs = createFakeUserSpecs(deficit, poolTag, maxIndex + 1);
 

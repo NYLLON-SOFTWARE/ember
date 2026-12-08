@@ -104,26 +104,37 @@ export async function runFeatureMatrix(
     }
   });
 
-  await runner.check("Phase 2", "1. Workspace & Admin", "Multipart workspace logo PUT -> GET PNG -> DELETE", async () => {
-    const logoBytes = createSolidPng(256, 256, 230, 80, 30);
-    const smallBytes = createSolidPng(128, 128, 230, 80, 30);
-    const putRes = await client.uploadLogo(
-      admin,
-      { name: "logo.png", type: "image/png", bytes: logoBytes },
-      { name: "logo-large.png", type: "image/png", bytes: logoBytes },
-      { name: "logo-small.png", type: "image/png", bytes: smallBytes },
+  if (originalSettings.account.logo) {
+    runner.skip(
+      "Phase 2",
+      "1. Workspace & Admin",
+      "Multipart workspace logo PUT -> GET PNG -> DELETE",
+      "Workspace already has a custom logo; skipping destructive upload/delete to preserve branding",
     );
-    const { account } = (await putRes.json()) as { account: Account };
-    assert(typeof account.logo === "string" && account.logo.length > 0, "account.logo missing after upload");
+  } else {
+    await runner.check("Phase 2", "1. Workspace & Admin", "Multipart workspace logo PUT -> GET PNG -> DELETE", async () => {
+      const logoBytes = createSolidPng(256, 256, 230, 80, 30);
+      const smallBytes = createSolidPng(128, 128, 230, 80, 30);
+      try {
+        const putRes = await client.uploadLogo(
+          admin,
+          { name: "logo.png", type: "image/png", bytes: logoBytes },
+          { name: "logo-large.png", type: "image/png", bytes: logoBytes },
+          { name: "logo-small.png", type: "image/png", bytes: smallBytes },
+        );
+        const { account } = (await putRes.json()) as { account: Account };
+        assert(typeof account.logo === "string" && account.logo.length > 0, "account.logo missing after upload");
 
-    const fetchRes = await client.request(account.logo, { method: "GET", session: admin, expected: [200] });
-    const ct = fetchRes.headers.get("content-type") ?? "";
-    const fetched = new Uint8Array(await fetchRes.arrayBuffer());
-    assert(ct.includes("image/png"), `expected image/png logo, got ${ct}`);
-    assert(fetched.byteLength > 0, "empty logo response");
-
-    await client.request(LOGO_PATH, { method: "DELETE", session: admin, expected: [200] });
-  });
+        const fetchRes = await client.request(account.logo, { method: "GET", session: admin, expected: [200] });
+        const ct = fetchRes.headers.get("content-type") ?? "";
+        const fetched = new Uint8Array(await fetchRes.arrayBuffer());
+        assert(ct.includes("image/png"), `expected image/png logo, got ${ct}`);
+        assert(fetched.byteLength > 0, "empty logo response");
+      } finally {
+        await client.request(LOGO_PATH, { method: "DELETE", session: admin, expected: [200] }).catch(() => {});
+      }
+    });
+  }
 
   await runner.check("Phase 2", "1. Workspace & Admin", "Custom CSS GET/PATCH round-trip and restore", async () => {
     const markerCss = `/* ember-stress-${tag} */`;
@@ -147,6 +158,10 @@ export async function runFeatureMatrix(
   });
 
   await runner.check("Phase 2", "1. Workspace & Admin", "Sections create -> rename -> room_order -> delete", async () => {
+    const { sidebar: beforeSidebar } = await client.sidebar(admin);
+    const originalSharedOrder = [...(beforeSidebar.sharedOrder ?? [])];
+    const originalSections = (beforeSidebar.sections ?? []).map((s) => ({ id: s.id, roomIds: [...s.roomIds] }));
+
     const { data: created } = await client.json<{ section: Section }>(
       "/api/account/sections",
       "POST",
@@ -164,12 +179,11 @@ export async function runFeatureMatrix(
       assert(renamed.section.name === `Sec-Renamed-${tag}`, "section rename mismatch");
 
       const { sidebar } = await client.sidebar(admin);
-      const sharedIds = sidebar.rooms.filter((r) => r.kind !== "direct").map((r) => r.id);
       const allSections = (sidebar.sections ?? []).map((s) => ({ id: s.id, roomIds: s.roomIds }));
       await client.json(
         "/api/account/room_order",
         "PUT",
-        { roomIds: sharedIds, sections: allSections },
+        { roomIds: originalSharedOrder, sections: allSections },
         { session: admin, expected: [200] },
       );
     } finally {
@@ -178,6 +192,14 @@ export async function runFeatureMatrix(
         session: admin,
         expected: [204],
       });
+      await client
+        .json(
+          "/api/account/room_order",
+          "PUT",
+          { roomIds: originalSharedOrder, sections: originalSections },
+          { session: admin, expected: [200] },
+        )
+        .catch(() => {});
     }
   });
 

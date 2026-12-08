@@ -91,12 +91,9 @@ export async function runStressSuite(options: StressRunOptions): Promise<StressR
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     if (verbose) console.error(`\n[ABORT] Fatal setup/phase error: ${message}`);
-    // Record fatal abort if it wasn't already recorded by runner.check()
-    if (!runner.results.some((r) => r.status === "fail")) {
-      await runner.check("Abort", "Fatal", "Suite aborted before completion", async () => {
-        throw err instanceof Error ? err : new Error(message);
-      });
-    }
+    await runner.check("Abort", "Fatal", "Suite aborted before completion", async () => {
+      throw err instanceof Error ? err : new Error(message);
+    });
   }
 
   const finishedAt = new Date().toISOString();
