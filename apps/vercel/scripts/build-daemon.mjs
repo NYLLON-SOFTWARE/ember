@@ -1,4 +1,5 @@
-import { cpSync, existsSync, mkdirSync, rmSync, statSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
@@ -15,6 +16,7 @@ const HTTP_GATEWAY_ENTRY = path.join(VERCEL_APP_DIR, "api/http.ts");
 const HTTP_GATEWAY_OUTFILE = path.join(GATEWAY_DIST_DIR, "vercel-http.mjs");
 const WS_GATEWAY_ENTRY = path.join(VERCEL_APP_DIR, "api/ws.ts");
 const WS_GATEWAY_OUTFILE = path.join(GATEWAY_DIST_DIR, "vercel-ws.mjs");
+const SPEED_INSIGHTS_ENTRY = path.join(VERCEL_APP_DIR, "src/speed-insights/client.ts");
 const PUBLIC_DIR = path.join(VERCEL_APP_DIR, "public");
 const RUNTIME_SHIM_PATH = path.join(REPO_ROOT, "apps/node-host/src/runtime-shim.ts");
 const NODE_ESM_REQUIRE_BANNER =
@@ -120,7 +122,44 @@ async function buildGatewayFunction(entryPoint, outfile, extraExternal = []) {
   });
 }
 
-function stageStaticAssets() {
+async function buildSpeedInsightsAsset() {
+  const result = await build({
+    entryPoints: [SPEED_INSIGHTS_ENTRY],
+    bundle: true,
+    platform: "browser",
+    target: "es2022",
+    format: "esm",
+    minify: true,
+    write: false,
+    define: {
+      // Force production mode so @vercel/speed-insights loads same-origin `/_vercel/speed-insights/script.js`
+      // (or Resilient Intake path) instead of external debug scripts blocked by Ember's strict CSP.
+      "process.env.NODE_ENV": '"production"',
+      __VERCEL_OBSERVABILITY_CLIENT_CONFIG__: JSON.stringify(
+        process.env["VERCEL_OBSERVABILITY_CLIENT_CONFIG"] ?? "",
+      ),
+    },
+  });
+  const output = result.outputFiles[0];
+  if (!output) {
+    throw new Error("esbuild produced no output for Speed Insights client bundle.");
+  }
+  const contents = Buffer.from(output.contents);
+  const hash = createHash("sha256").update(contents).digest("hex").slice(0, 8);
+  const filename = `vercel-speed-insights-${hash}.js`;
+  return { filename, scriptPath: `/assets/${filename}`, contents };
+}
+
+function injectSpeedInsightsTag(html, scriptPath) {
+  const tag = `<script type="module" src="${scriptPath}"></script>`;
+  if (html.includes(tag)) return html;
+  if (/<\/body>/i.test(html)) {
+    return html.replace(/<\/body>/i, `  ${tag}\n  </body>`);
+  }
+  return `${html}\n${tag}\n`;
+}
+
+function stageStaticAssets(speedInsightsAsset) {
   rmSync(DAEMON_WEB_DIST, { recursive: true, force: true });
   rmSync(PUBLIC_DIR, { recursive: true, force: true });
   mkdirSync(DAEMON_WEB_DIST, { recursive: true });
@@ -150,13 +189,23 @@ function stageStaticAssets() {
     const stat = statSync(src);
     cpSync(src, dst, { recursive: stat.isDirectory() });
   }
+
+  // 3. Stage the Vercel-only Speed Insights bundle alongside immutable `/assets/*` and inject its module tag.
+  mkdirSync(path.join(DAEMON_WEB_DIST, "assets"), { recursive: true });
+  mkdirSync(path.join(PUBLIC_DIR, "assets"), { recursive: true });
+  writeFileSync(path.join(DAEMON_WEB_DIST, "assets", speedInsightsAsset.filename), speedInsightsAsset.contents);
+  writeFileSync(path.join(PUBLIC_DIR, "assets", speedInsightsAsset.filename), speedInsightsAsset.contents);
+
+  const indexHtmlPath = path.join(DAEMON_WEB_DIST, "index.html");
+  const indexHtml = readFileSync(indexHtmlPath, "utf8");
+  writeFileSync(indexHtmlPath, injectSpeedInsightsTag(indexHtml, speedInsightsAsset.scriptPath), "utf8");
 }
 
 async function main() {
   mkdirSync(path.dirname(DAEMON_OUTFILE), { recursive: true });
   mkdirSync(GATEWAY_DIST_DIR, { recursive: true });
 
-  await Promise.all([
+  const [, , , speedInsightsAsset] = await Promise.all([
     build({
       stdin: {
         contents: BUNDLED_DAEMON_ENTRY,
@@ -181,11 +230,12 @@ async function main() {
     }),
     buildGatewayFunction(HTTP_GATEWAY_ENTRY, HTTP_GATEWAY_OUTFILE),
     buildGatewayFunction(WS_GATEWAY_ENTRY, WS_GATEWAY_OUTFILE, ["bufferutil", "utf-8-validate"]),
+    buildSpeedInsightsAsset(),
   ]);
 
-  stageStaticAssets();
+  stageStaticAssets(speedInsightsAsset);
   console.log(
-    `[build-daemon] wrote ${path.relative(REPO_ROOT, DAEMON_OUTFILE)}, ${path.relative(REPO_ROOT, HTTP_GATEWAY_OUTFILE)}, ${path.relative(REPO_ROOT, WS_GATEWAY_OUTFILE)}`,
+    `[build-daemon] wrote ${path.relative(REPO_ROOT, DAEMON_OUTFILE)}, ${path.relative(REPO_ROOT, HTTP_GATEWAY_OUTFILE)}, ${path.relative(REPO_ROOT, WS_GATEWAY_OUTFILE)}, ${speedInsightsAsset.scriptPath}`,
   );
 }
 
