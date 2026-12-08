@@ -335,6 +335,51 @@ describe("handleFetchRequest", () => {
     expect(abortEnv.type).toBe("http.req.abort");
   });
 
+  it("handles request.body errors during gateway startup without unhandled error events", async () => {
+    const relay = new InMemoryRelay();
+    let releaseStart!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      releaseStart = resolve;
+    });
+    const gatedRelay = {
+      publishIn: (msg: Parameters<InMemoryRelay["publishIn"]>[0]) => relay.publishIn(msg),
+      publishOut: (gw: string, msg: Parameters<InMemoryRelay["publishOut"]>[1]) =>
+        relay.publishOut(gw, msg),
+      publishControl: (msg: Parameters<InMemoryRelay["publishControl"]>[0]) =>
+        relay.publishControl(msg),
+      consumeIn: (...args: Parameters<InMemoryRelay["consumeIn"]>) => relay.consumeIn(...args),
+      consumeOut: async (...args: Parameters<InMemoryRelay["consumeOut"]>) => {
+        await gate;
+        return relay.consumeOut(...args);
+      },
+      subscribeControl: async (...args: Parameters<InMemoryRelay["subscribeControl"]>) => {
+        await gate;
+        return relay.subscribeControl(...args);
+      },
+      close: () => relay.close(),
+    };
+
+    const gateway = new EmberHttpGateway({ relay: gatedRelay });
+    cleanups.push(async () => {
+      releaseStart();
+      await gateway.close();
+    });
+
+    const failingBody = new ReadableStream<Uint8Array>({
+      start(controller) {
+        queueMicrotask(() => controller.error(new Error("client stream reset")));
+      },
+    });
+    const req = new Request("https://chat.example.com/api/setup", {
+      method: "POST",
+      body: failingBody,
+      duplex: "half",
+    } as RequestInit);
+
+    const res = await handleFetchRequest(gateway, req);
+    expect(res.status).toBe(502);
+  });
+
   it("enforces maxBodyBytes and rejects oversized POST requests with 413", async () => {
     const relay = new InMemoryRelay();
     const gateway = new EmberHttpGateway({ relay, maxBodyBytes: 64 });

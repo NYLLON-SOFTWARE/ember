@@ -355,6 +355,13 @@ export function handleFetchRequest(
   };
 
   const res = new FetchBridgeResponse(isHead, resolveResponse, cleanup);
+  req.on("error", (error: Error) => {
+    // Yield to EmberHttpGateway's own error listener once body streaming begins.
+    if (req.listenerCount("error") > 1) return;
+    if (!res.destroyed && !res.writableEnded) {
+      res.destroy(error);
+    }
+  });
   request.signal?.addEventListener("abort", onSignalAbort, { once: true });
 
   void gateway
