@@ -251,13 +251,13 @@ Before a release with big changes, Ember may publish betas of it, such as `v0.5.
 [releases page](https://github.com/NYLLON-SOFTWARE/ember/releases), marked as
 pre-releases, for trying what's coming. Nobody gets one without asking: Update Ember brings a copy
 releases alone, and a copy whose update script predates betas, as Ember 0.4.2's and earlier do,
-doesn't see them at all. While a beta is out ahead of the newest release, General offers it to any
-Ember it's newer than, in a reddish box of its own under the Ember card, since a beta is
-experimental: **Ember 0.6 beta 1 is out to try**, with its notes and how to try it. The box is there
-beside a release to update to, so that a new beta isn't missed, but not on an earlier beta no release
-has passed, whose card says the new beta is available, as Update Ember brings it. Admin on the rail
-has no dot for the box. To know, the Worker asks GitHub for Ember's tags as `git ls-remote` does,
-with its check for the latest release, telling it nothing but the version it is.
+doesn't see them at all. General's Ember card speaks of public releases alone, saying on the newest
+**You are current with the latest public released build.**, and betas live apart, in a red Beta
+section under it that warns they're the riskier choice. While a beta is out ahead of the newest
+release, the section offers it to any Ember it's newer than: **Ember 0.6 beta 1 is out to try**, with
+its notes and how to try it, beside any release to update to, so that a new beta isn't missed. Admin
+on the rail has no dot for it. To know, the Worker asks GitHub for Ember's tags as `git ls-remote`
+does, with its check for the latest release, telling it nothing but the version it is.
 
 To try a beta:
 
@@ -293,13 +293,14 @@ To try a beta:
 
 A copy that runs a beta is offered the betas after it, then the release, each as a pull request like
 any update's, and from then on releases alone, until it asks for a beta again. A pull request for a
-beta it asked for stays open until a release passes it. Its General says it's a beta, ahead of the
-newest release, and the newest beta until a later one is out, which it says is available, then the
-release, as Admin's dot does, beside the box for any beta out ahead of it. General learned of betas
-in 0.5 beta 2, so 0.5 beta 1's says nothing of the betas after it, though Update Ember and the beta
-workflow bring them. A beta's migrations count as released ones, so a copy goes from beta to beta to
-release as it does from release to release, and reverting a beta's update leaves tables the release
-before it still works with.
+beta it asked for stays open until a release passes it. Its General's card names the newest public
+release, which it's ahead of, while the Beta section says it's a beta, and the newest until a later
+one is out, which the section says is available, as Admin's dot does, with a link to running Update
+Ember. Once its release is out, the card offers that, beside the section for any beta out ahead of
+it. General learned of betas in 0.5 beta 2, so 0.5 beta 1's says nothing of the betas after it,
+though Update Ember and the beta workflow bring them. A beta's migrations count as released ones,
+so a copy goes from beta to beta to release as it does from release to release, and reverting a
+beta's update leaves tables the release before it still works with.
 
 ### The build's token
 
