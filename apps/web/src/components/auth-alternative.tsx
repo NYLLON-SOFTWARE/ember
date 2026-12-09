@@ -12,7 +12,7 @@ type Action = { onClick: () => void; disabled?: boolean; href?: never } | { href
 export function AuthAlternative({ question, action, ...props }: { question: string; action: string } & Action) {
   const className = ALTERNATIVE_ACTION;
   return (
-    <p className="mt-[22px] text-center text-[13px] text-muted-foreground">
+    <p className="mt-[22px] text-center text-[13px] text-muted-foreground touch:mt-8">
       {question}{" "}
       {props.href === undefined ? (
         <button type="button" onClick={props.onClick} disabled={props.disabled} className={`${className} disabled:cursor-not-allowed disabled:opacity-50`}>

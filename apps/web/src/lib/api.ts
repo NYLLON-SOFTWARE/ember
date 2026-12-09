@@ -331,8 +331,8 @@ export async function askForPasswordResetCode(asked: PasswordResetRequest): Prom
  * sign in themselves, as Memberful's members do while it's members only. A code that doesn't work fails
  * with an ApiError for the `code` field.
  */
-export async function resetPasswordWithCode(reset: PasswordResetWithCode): Promise<Me | null> {
-  return (await request<PasswordResetDone>("/api/password_resets", { method: "PUT", body: JSON.stringify(reset) })).user;
+export async function resetPasswordWithCode(reset: PasswordResetWithCode): Promise<PasswordResetDone> {
+  return request<PasswordResetDone>("/api/password_resets", { method: "PUT", body: JSON.stringify(reset) });
 }
 
 /**

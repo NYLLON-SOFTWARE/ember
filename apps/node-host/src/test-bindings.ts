@@ -958,6 +958,7 @@ function cloneEmailMessage(message: EmailMessage): EmailMessage {
     subject: message.subject,
     text: message.text,
     html: message.html,
+    ...(message.headers !== undefined && { headers: { ...message.headers } }),
   };
 }
 

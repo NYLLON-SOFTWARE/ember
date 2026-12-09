@@ -926,21 +926,24 @@ describe("createTestEmailSender", () => {
     const { send, clear, sent } = email;
 
     const fromObj = { name: "Ember", email: "hello@ember.test" };
+    const headersObj: Record<string, string> = { "Auto-Submitted": "auto-generated", "X-Entity-Ref-ID": "ref-1" };
     const message: EmailMessage = {
       from: fromObj,
       to: "carol@example.com",
       subject: "Original Subject",
       text: "Original text",
       html: "<p>Original</p>",
+      headers: headersObj,
     };
 
     await send(message);
 
-    // Mutate caller message & nested from object
+    // Mutate caller message & nested objects
     message.subject = "Mutated";
     message.to = "mutated@example.com";
     fromObj.name = "Mutated Name";
     fromObj.email = "mutated@ember.test";
+    headersObj["X-Entity-Ref-ID"] = "mutated";
 
     expect(sent).toHaveLength(1);
     expect(sent[0]).toEqual({
@@ -949,6 +952,7 @@ describe("createTestEmailSender", () => {
       subject: "Original Subject",
       text: "Original text",
       html: "<p>Original</p>",
+      headers: { "Auto-Submitted": "auto-generated", "X-Entity-Ref-ID": "ref-1" },
     });
 
     // clear() mutates sent array in place so previously captured references stay synchronized

@@ -307,6 +307,7 @@ describe("Sign in with a code Ember emails a Memberful member", () => {
           "",
         ].join("\n"),
         html: expect.stringContaining(`>${spaced}</div>`) as unknown,
+        headers: { "Auto-Submitted": "auto-generated", "X-Entity-Ref-ID": expect.any(String) as unknown },
       });
 
       // The query that finds a member by email address is the one the schema has, asked with the API key.
@@ -751,6 +752,7 @@ describe("Connect Memberful from your profile with a code Ember emails", () => {
         "",
       ].join("\n"),
       html: expect.stringContaining(`>${spaced}</div>`) as unknown,
+      headers: { "Auto-Submitted": "auto-generated", "X-Entity-Ref-ID": expect.any(String) as unknown },
     });
     expect(askedAfter(site.requests)).toEqual(["schema", "Katherine@Example.com"]);
     const [row] = (await workspaceSql("SELECT user_id, email_address, site, code_digest, created_at, expires_at, attempts FROM memberful_connection_codes")) as Array<
