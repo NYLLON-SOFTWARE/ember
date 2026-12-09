@@ -334,6 +334,59 @@ describe("Edit your profile", () => {
     expect(await yourWorkspace.answers()).toBe(true);
   });
 
+  it("reports passwordResetCodes on the profile and emails a security alert when changing password (including both old and new addresses if email changes together)", async () => {
+    const { withWorkspaceEnv } = await import("./support");
+    const administrator = await setUp();
+    expect((await profileOf(administrator)).passwordResetCodes).toBeUndefined();
+
+    expect(
+      (
+        await api("/api/account", {
+          method: "PATCH",
+          headers: as(administrator),
+          body: JSON.stringify({ emailFrom: "Ember <ember@example.com>" }),
+        })
+      ).status,
+    ).toBe(200);
+    expect((await profileOf(administrator)).passwordResetCodes).toBe(true);
+
+    const sent: EmailMessageBuilder[] = [];
+    const binding = {
+      send: async (message: EmailMessageBuilder) => {
+        sent.push(message);
+        return { messageId: `<${crypto.randomUUID()}@example.com>` };
+      },
+    } as unknown as SendEmail;
+    const drain = () =>
+      runInDurableObject(workspaceStub(), async (instance: Workspace) => {
+        const { emailsOnTheirWay } = instance as unknown as { emailsOnTheirWay: Map<string, { last: Promise<unknown> }> };
+        await Promise.all(Array.from(emailsOnTheirWay.values(), ({ last }) => last));
+      });
+
+    await withWorkspaceEnv({ EMAIL: binding }, async () => {
+      // Name-only change sends no password-change alert.
+      expect((await save(administrator, { name: "Ada King" })).status).toBe(200);
+      await drain();
+      expect(sent).toEqual([]);
+
+      // Password-only change emails the current address once.
+      expect((await save(administrator, { password: "difference engine", currentPassword: ada.password })).status).toBe(200);
+      await drain();
+      expect(sent).toHaveLength(1);
+      expect(sent[0]).toMatchObject({
+        to: ada.emailAddress,
+        subject: "Your password at Ember was changed",
+        headers: { "Auto-Submitted": "auto-generated", "X-Entity-Ref-ID": expect.any(String) as unknown },
+      });
+
+      // Changing both email and password in one save alerts both previous and new addresses.
+      sent.length = 0;
+      expect((await save(administrator, { emailAddress: "countess@example.com", password: "analytical engine", currentPassword: "difference engine" })).status).toBe(200);
+      await drain();
+      expect(sent.map((email) => email.to).sort()).toEqual(["ada@example.com", "countess@example.com"]);
+    });
+  });
+
   it("saves nothing once a password reset ahead of it has ended the session, keeping the reset's password", async () => {
     const administrator = await setUp();
     const credentials = (await credentialsOf(new Request(origin, { headers: as(administrator) }), env as unknown as Env))!;

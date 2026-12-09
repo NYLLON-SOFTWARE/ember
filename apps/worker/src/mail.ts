@@ -18,12 +18,13 @@ const SEND_TIMEOUT_MS = 10_000;
 /** How much of what Resend says about an email it refused is passed on. */
 const MAX_REFUSAL_LENGTH = 300;
 
-/** An email Ember sends: to one address, with its subject, and its body as plain text and as HTML. */
+/** An email Ember sends: to one address, with its subject, its body as plain text and as HTML, and any custom headers. */
 export interface Email {
   to: string;
   subject: string;
   text: string;
   html: string;
+  headers?: Record<string, string>;
 }
 
 /** Resend's API, with an API key: the deployment's `secret`, or the one an administrator gave Ember. */
@@ -126,9 +127,16 @@ const CLOUDFLARE_REFUSALS: Partial<Record<string, string>> = {
   E_INTERNAL_SERVER_ERROR: "Cloudflare Email Service isn't answering as it should. Try again later.",
 };
 
-async function sendWithCloudflare(binding: EmailSender, from: Mailbox, { to, subject, text, html }: Email): Promise<string | null> {
+async function sendWithCloudflare(binding: EmailSender, from: Mailbox, { to, subject, text, html, headers }: Email): Promise<string | null> {
   try {
-    await binding.send({ from: from.name === null ? from.address : { name: from.name, email: from.address }, to, subject, text, html });
+    await binding.send({
+      from: from.name === null ? from.address : { name: from.name, email: from.address },
+      to,
+      subject,
+      text,
+      html,
+      ...(headers && { headers }),
+    });
     return null;
   } catch (error) {
     const code = codeOf(error);
@@ -144,7 +152,14 @@ function codeOf(error: unknown): string | null {
 }
 
 /** `email`, from `from`, as Resend's API takes it. */
-const resendEmail = (from: Mailbox, { to, subject, text, html }: Email) => ({ from: mailboxText(from), to: [to], subject, text, html });
+const resendEmail = (from: Mailbox, { to, subject, text, html, headers }: Email) => ({
+  from: mailboxText(from),
+  to: [to],
+  subject,
+  text,
+  html,
+  ...(headers && { headers }),
+});
 
 /** Asks Resend's API at `path`, with `sender`'s key, to send `count` emails, the body, answering null once it has taken them, or else why it hasn't. */
 async function askResend({ apiKey, secret, api }: ResendSender, path: string, body: unknown, count: number): Promise<string | null> {

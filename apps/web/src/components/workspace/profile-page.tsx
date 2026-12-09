@@ -10,6 +10,8 @@ import {
   MEMBERFUL_CONNECTED_NOTICE,
   MEMBERFUL_DISCONNECTED_NOTICE,
   MIN_PASSWORD_LENGTH,
+  PASSWORD_RESET_PATH,
+  withEmailAddress,
   type AccountDeletion,
   type DirectoryUser,
   type Me,
@@ -172,6 +174,8 @@ export function ProfilePage({ me, rooms, askForRoom, huddleSounds, askForHangSou
   const [transferId, setTransferId] = useState<string | null>(null);
   /** Whether you have a password, which the form then asks for to change your email address or password. */
   const [hasPassword, setHasPassword] = useState(false);
+  /** Whether Ember can email password reset codes, so Profile can link to resetting a forgotten current password. */
+  const [canResetPassword, setCanResetPassword] = useState(false);
   /**
    * Your name as the profile last loaded or saved it, which Delete my account asks someone without a
    * password to type, as the server has it: a name saved while the workspace socket is down reaches
@@ -253,6 +257,7 @@ export function ProfilePage({ me, rooms, askForRoom, huddleSounds, askForHangSou
     setPicture((shown) => (shown && avatarVersionOf(shown.avatarUrl) > avatarVersionOf(answered.avatarUrl) ? shown : answered));
     // Nothing takes a password away, so an answer arriving late doesn't hide the field.
     setHasPassword((had) => had || profile.password);
+    setCanResetPassword(profile.passwordResetCodes === true);
     // Once your Memberful account is connected or disconnected here, an answer arriving late, as a photo's can,
     // that doesn't have it so, the account that's connected included, shows it as the change left it.
     const { memberful } = profile;
@@ -452,6 +457,17 @@ export function ProfilePage({ me, rooms, askForRoom, huddleSounds, askForHangSou
               />
               <p id="profile-current-password-help" className="text-[0.8em] text-muted-foreground">
                 Needed to change your email address or password.
+                {canResetPassword && savedEmailAddress && (
+                  <>
+                    {" "}
+                    <a
+                      href={withEmailAddress(PASSWORD_RESET_PATH, savedEmailAddress)}
+                      className="text-foreground underline underline-offset-3 hover:text-muted-foreground"
+                    >
+                      Forgot your password?
+                    </a>
+                  </>
+                )}
               </p>
             </Field>
           )}

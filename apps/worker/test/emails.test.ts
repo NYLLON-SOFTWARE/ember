@@ -7,12 +7,16 @@ import {
   invitationEmail,
   memberfulCodeEmail,
   memberfulConnectionCodeEmail,
+  noPasswordSignInEmail,
+  passwordChangedEmail,
   passwordResetCodeEmail,
   sealInitialOf,
   testEmail,
   type EmailBranding,
 } from "../src/emails";
 import type { Email } from "../src/mail";
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** Relative luminance of a `#RRGGBB` color, per WCAG 2.1. */
 function luminance(hex: string): number {
@@ -36,8 +40,8 @@ function previewChromeOf(html: string): { title: string; preheader: string } {
   return { title, preheader };
 }
 
-/** Builds all 7 transactional emails for a given workspace and branding. */
-function allSeven(workspace: string, branding?: EmailBranding): Array<[name: string, email: Email]> {
+/** Builds all 9 transactional emails for a given workspace and branding. */
+function allNine(workspace: string, branding?: EmailBranding): Array<[name: string, email: Email]> {
   const origin = branding?.origin ?? "https://chat.nyllon.com";
   return [
     ["testEmail", testEmail("ada@example.com", workspace, origin, branding)],
@@ -45,6 +49,8 @@ function allSeven(workspace: string, branding?: EmailBranding): Array<[name: str
     ["emailDomainLinkEmail", emailDomainLinkEmail("hal@example.org", workspace, `${origin}/join/email#token=def456`, branding)],
     ["alreadyAMemberEmail", alreadyAMemberEmail("ada@example.com", workspace, `${origin}/session/new?email_address=ada%40example.com`, branding)],
     ["passwordResetCodeEmail", passwordResetCodeEmail("ada@example.com", workspace, "42095692", branding)],
+    ["passwordChangedEmail", passwordChangedEmail("ada@example.com", workspace, branding)],
+    ["noPasswordSignInEmail", noPasswordSignInEmail("grace@example.com", workspace, ["Memberful", "Okta"], branding)],
     ["memberfulCodeEmail", memberfulCodeEmail("katherine@example.com", workspace, "42095692", branding)],
     ["memberfulConnectionCodeEmail", memberfulConnectionCodeEmail("katherine@example.com", workspace, "42095692", branding)],
   ];
@@ -53,7 +59,7 @@ function allSeven(workspace: string, branding?: EmailBranding): Array<[name: str
 describe("Transactional emails", () => {
   describe("shared Clean Stationery layout in Soft Modern Card tones", () => {
     it("renders every email with the cool-neutral light and dark stationery shell, with zero tracking or remote assets", () => {
-      for (const [kind, email] of allSeven("NYLLON", { theme: "ember", origin: "https://chat.nyllon.com/" })) {
+      for (const [kind, email] of allNine("NYLLON", { theme: "ember", origin: "https://chat.nyllon.com/" })) {
         expect(email.html, kind).toMatch(/^<!doctype html>\n<html lang="en">/);
         // Clean Stationery typography and structure.
         expect(email.html, kind).toContain("width:42px;height:42px");
@@ -97,8 +103,9 @@ describe("Transactional emails", () => {
       ["passwordResetCodeEmail", passwordResetCodeEmail],
     ] as const;
 
-    it.each(builders)("%s formats 8-digit codes as 4+4 and never leaks code digits into subject, title, or preheader", (_, build) => {
+    it.each(builders)("%s formats 8-digit codes as 4+4, sets anti-threading headers, and never leaks code digits into subject, title, or preheader", (_, build) => {
       const email = build("member@example.com", "NYLLON", "42095692", { theme: "lagoon", origin: "https://chat.nyllon.com" });
+      const second = build("member@example.com", "NYLLON", "12345678", { theme: "lagoon", origin: "https://chat.nyllon.com" });
       const { title, preheader } = previewChromeOf(email.html);
 
       // Lock-screen privacy: neither full nor half code in subject, title, or preheader.
@@ -109,6 +116,14 @@ describe("Transactional emails", () => {
       }
       expect(preheader).toContain(`${PASSWORD_RESET_CODE_MINUTES} minutes`);
 
+      // Zero hyperlinks and unique anti-threading headers.
+      expect(email.html).not.toMatch(/<a\b/i);
+      expect(email.headers).toEqual({
+        "Auto-Submitted": "auto-generated",
+        "X-Entity-Ref-ID": expect.stringMatching(UUID) as unknown,
+      });
+      expect(email.headers?.["X-Entity-Ref-ID"]).not.toBe(second.headers?.["X-Entity-Ref-ID"]);
+
       // Spaced tabular monospace code plaque + metadata strip.
       expect(email.html).toContain("font-variant-numeric:tabular-nums");
       expect(email.html).toContain(">4209 5692</div>");
@@ -118,6 +133,45 @@ describe("Transactional emails", () => {
       expect(email.text).toContain("\n    4209 5692\n");
       expect(email.text).toContain(`Expires in ${PASSWORD_RESET_CODE_MINUTES} minutes.`);
       expect(email.text).toContain("safely ignore this email");
+    });
+
+    it("shows the canonical account email address in passwordResetCodeEmail", () => {
+      const email = passwordResetCodeEmail("ada@example.com", "NYLLON", "42095692");
+      expect(email.text).toContain("reset the password for ada@example.com at NYLLON");
+      expect(email.html).toContain("ada@example.com");
+      expect(email.html).not.toMatch(/<a\b/i);
+    });
+  });
+
+  describe("link-free security and passwordless notices", () => {
+    it("renders passwordChangedEmail with zero links and automated anti-threading headers", () => {
+      const email = passwordChangedEmail("ada@example.com", "NYLLON", { theme: "ember", origin: "https://chat.nyllon.com" });
+      expect(email.subject).toBe("Your password at NYLLON was changed");
+      expect(email.html).not.toMatch(/<a\b/i);
+      expect(email.html).toContain("Your password was changed");
+      expect(email.html).toContain("ada@example.com");
+      expect(email.text).toContain("The password for ada@example.com at NYLLON was just changed, and your other sessions were signed out.");
+      expect(email.text).toContain("Account: ada@example.com");
+      expect(email.headers).toEqual({
+        "Auto-Submitted": "auto-generated",
+        "X-Entity-Ref-ID": expect.stringMatching(UUID) as unknown,
+      });
+    });
+
+    it("renders noPasswordSignInEmail naming one or multiple providers with zero links", () => {
+      const one = noPasswordSignInEmail("grace@example.com", "NYLLON", ["Memberful"], { theme: "moss", origin: "https://chat.nyllon.com" });
+      expect(one.subject).toBe("How to sign in to NYLLON");
+      expect(one.html).not.toMatch(/<a\b/i);
+      expect(one.text).toContain("signs in with Memberful rather than a password.");
+      expect(one.text).toContain("Sign in with: Memberful");
+      expect(one.headers).toEqual({
+        "Auto-Submitted": "auto-generated",
+        "X-Entity-Ref-ID": expect.stringMatching(UUID) as unknown,
+      });
+
+      const both = noPasswordSignInEmail("grace@example.com", "NYLLON", ["Memberful", "Okta"]);
+      expect(both.text).toContain("signs in with Memberful or Okta rather than a password.");
+      expect(both.text).toContain("Sign in with: Memberful or Okta");
     });
   });
 
@@ -222,7 +276,7 @@ describe("Transactional emails", () => {
   });
 
   describe("XSS and header injection escaping", () => {
-    it("escapes untrusted text across all 7 builders and keeps subjects on a single line", () => {
+    it("escapes untrusted text across all 9 builders and keeps subjects on a single line", () => {
       const evilWorkspace = `Grace's <img src=x onerror=alert(1)>\r\nBcc: evil@example.com`;
       const evilInviter = `<script>alert("x")</script>\nSubject: Hijacked`;
       const evilOrigin = `https://chat.test/" onclick="alert(1)`;
@@ -235,6 +289,8 @@ describe("Transactional emails", () => {
         ["emailDomainLinkEmail", emailDomainLinkEmail(evilTo, evilWorkspace, evilLink, { origin: evilOrigin })],
         ["alreadyAMemberEmail", alreadyAMemberEmail(evilTo, evilWorkspace, evilLink, { origin: evilOrigin })],
         ["passwordResetCodeEmail", passwordResetCodeEmail(evilTo, evilWorkspace, "42095692", { origin: evilOrigin })],
+        ["passwordChangedEmail", passwordChangedEmail(evilTo, evilWorkspace, { origin: evilOrigin })],
+        ["noPasswordSignInEmail", noPasswordSignInEmail(evilTo, evilWorkspace, [evilInviter], { origin: evilOrigin })],
         ["memberfulCodeEmail", memberfulCodeEmail(evilTo, evilWorkspace, "42095692", { origin: evilOrigin })],
         ["memberfulConnectionCodeEmail", memberfulConnectionCodeEmail(evilTo, evilWorkspace, "42095692", { origin: evilOrigin })],
       ];

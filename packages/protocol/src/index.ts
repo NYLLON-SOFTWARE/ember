@@ -1268,6 +1268,8 @@ export interface Profile {
   avatar: boolean;
   /** Whether you have a password, which changing your email address or password then asks for (`currentPassword`). */
   password: boolean;
+  /** True while Ember can email password reset codes, so Profile can link to resetting a forgotten current password. */
+  passwordResetCodes?: true;
   /**
    * Whether you need a Memberful membership to sign in while Memberful is members only, as everyone does
    * but administrators and the people they invite, who sign in with a password too.
@@ -1559,6 +1561,8 @@ export interface PasswordResetWithCode {
  */
 export interface PasswordResetDone {
   user: Me | null;
+  /** The account's stored email address when signing in yourself (`user === null`), in case the reset was asked for in another letter case. */
+  emailAddress?: string;
 }
 
 /**

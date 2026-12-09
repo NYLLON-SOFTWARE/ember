@@ -16,6 +16,7 @@ export interface SentEmail {
   subject: string;
   text: string;
   html: string;
+  headers?: Record<string, string>;
 }
 
 /** What Resend answers an email it refuses with. */

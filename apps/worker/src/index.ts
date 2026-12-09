@@ -877,7 +877,7 @@ async function changeProfile(request: Request, env: Env): Promise<Response> {
     if (isPasswordTooLong(currentPassword) || !(await passwordHasher(env).verify(currentPassword, checked)).matches) return problem(422, CURRENT_PASSWORD_WRONG);
   }
   const passwordDigest = password ? await passwordHasher(env).hash(password) : null;
-  const yours = await workspace(env).changeProfile(credentials, rest, passwordDigest, checked, pushSubscriptionEndpoint || null, memberfulSite);
+  const yours = await workspace(env).changeProfile(credentials, rest, passwordDigest, checked, pushSubscriptionEndpoint || null, memberfulSite, urlOf(request).origin);
   if (!yours) return problem(401, "Not signed in");
   if (yours === "memberful") return problem(422, PASSWORD_WITH_MEMBERFUL);
   if (yours === "sso") return problem(422, PASSWORD_WITH_SSO);
