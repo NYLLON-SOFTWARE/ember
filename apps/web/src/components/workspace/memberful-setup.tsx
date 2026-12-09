@@ -10,7 +10,7 @@ import { useMounted } from "@/hooks/use-mounted";
 import { ApiError, isSignedOut, saveMemberfulKeys } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { Actions } from "./assistant-setup";
-import { HIDDEN, Step } from "./huddles-steps";
+import { HIDDEN, Step } from "./hangs-steps";
 import { CopyButton, ROUND_BUTTON } from "./link-buttons";
 import { NOTE } from "./model-picker";
 import { DIALOG, DIALOG_BACKDROP, DIALOG_CLOSE, DIALOG_TITLE } from "./unsaved-changes";
@@ -25,7 +25,7 @@ import { DIALOG, DIALOG_BACKDROP, DIALOG_CLOSE, DIALOG_TITLE } from "./unsaved-c
 // addresses to copy, and links to the form once the site's address is at memberful.com, where Memberful
 // serves its admin, since Settings in Memberful's sidebar opens the account's profile rather than its
 // settings. The Worker asks Memberful about the keys before it keeps them, and why it didn't, if it
-// didn't, is said on the field it's about. Styled as Set up huddles is.
+// didn't, is said on the field it's about. Styled as Set up hangs is.
 
 /** What the dialog says first. */
 export const MEMBERFUL_SETUP_EXPLAINED =

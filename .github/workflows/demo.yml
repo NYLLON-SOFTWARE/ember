@@ -1,21 +1,14 @@
 name: Demo
 
-# Deploys main to a demo Ember of its own, the Worker ember-demo with the R2 bucket ember-demo, apart
-# from ember-production and its files, and has `pnpm seed`'s made-up team set it up and talk in it, for
-# anyone to try Ember. Run it by hand from the Actions tab. The deploy's token can't make buckets, so
-# ember-demo has to exist first (`pnpm exec wrangler r2 bucket create ember-demo`). The first run
-# takes a setup token for the new Worker (`openssl rand -hex 32`), which the seed spends setting it up,
-# and everyone's password; this log may be public, so they're masked in it. A run without them updates
-# a demo that's set up already to main's code and leaves its people and messages as they are.
+# Deploy main to ember-demo with its own R2 bucket. The first deploy can also seed the demo. Configure
+# the demo environment and its main-only deployment branch rule first. See docs/self-hosting.md.
 on:
   workflow_dispatch:
     inputs:
-      setup_token:
-        description: "A new demo's setup token, from openssl rand -hex 32"
-        required: false
-      password:
-        description: "A new demo's password, everyone's in the made-up team"
-        required: false
+      seed:
+        description: "Set up a new demo and populate its sample team"
+        type: boolean
+        default: false
 
 # One run at a time. A run while one deploys waits for it rather than cancelling it mid-upload.
 concurrency:
@@ -27,37 +20,35 @@ permissions:
 
 jobs:
   deploy:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    environment:
+      name: demo
+      url: ${{ steps.deploy.outputs.url }}
     env:
       WORKER_NAME: ember-demo
       WRANGLER_SEND_METRICS: "false"
     steps:
-      # First, so nothing prints the inputs before they're masked. Steps read them from the event's file,
-      # since `${{ inputs }}` would write them into this log with the step's script.
-      - name: Mask the inputs
-        id: given
+      - name: Check first-run configuration
+        env:
+          SEED: ${{ inputs.seed }}
+          EMBER_SETUP_TOKEN: ${{ secrets.DEPLOY_EMBER_SETUP_TOKEN }}
+          EMBER_SEED_PASSWORD: ${{ inputs.seed && secrets.DEPLOY_EMBER_SEED_PASSWORD || '' }}
         run: |
-          # The runner decodes %25, %0D and %0A in a command's value, so they're encoded to mask the value whole.
-          mask() {
-            local value=${1//"%"/"%25"}
-            value=${value//$'\r'/"%0D"}
-            echo "::add-mask::${value//$'\n'/"%0A"}"
-          }
-          token=$(jq -r '.inputs.setup_token // ""' "$GITHUB_EVENT_PATH")
-          password=$(jq -r '.inputs.password // ""' "$GITHUB_EVENT_PATH")
-          if [ -n "$token" ]; then mask "$token"; fi
-          if [ -n "$password" ]; then mask "$password"; fi
-          # Nobody can type a line break into a sign-in form, so a value with one is refused before anything prints it.
-          case "$token$password" in
-            *$'\n'* | *$'\r'*)
-              echo "::error::The setup token and password have to be one line each."
-              exit 1
-              ;;
+          case "$EMBER_SETUP_TOKEN$EMBER_SEED_PASSWORD" in
+            *$'\n'* | *$'\r'*) echo "::error::The setup token and password must each be one line."; exit 1 ;;
           esac
-          if [ -n "$password" ]; then echo "seed=true" >> "$GITHUB_OUTPUT"; fi
+          if [ "$SEED" = true ]; then
+            : "${EMBER_SETUP_TOKEN:?Set DEPLOY_EMBER_SETUP_TOKEN in the demo environment}"
+            : "${EMBER_SEED_PASSWORD:?Set DEPLOY_EMBER_SEED_PASSWORD in the demo environment}"
+          fi
       # Pinned to commits, as the Preview workflow's are, because this job holds the Cloudflare token.
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          # Keep the admitted commit immutable even if main moves while this run waits.
+          persist-credentials: false
+          ref: ${{ github.sha }}
       - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
@@ -69,8 +60,9 @@ jobs:
         id: deploy
         env:
           # Only this step sees the token, not the install or build scripts.
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.DEPLOY_CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.DEPLOY_CLOUDFLARE_ACCOUNT_ID }}
+          EMBER_SETUP_TOKEN: ${{ secrets.DEPLOY_EMBER_SETUP_TOKEN }}
           WRANGLER_OUTPUT_FILE_PATH: ${{ runner.temp }}/wrangler-output.json
         run: |
           # wrangler.jsonc with the demo's bucket in place of production's, beside it, since its paths are the root's.
@@ -79,9 +71,6 @@ jobs:
             echo "::error::wrangler.jsonc names no bucket \"ember\" for the demo to replace"
             exit 1
           fi
-          # A Worker that has a setup token keeps it, and the deploy makes none in this log for one that hasn't.
-          EMBER_SETUP_TOKEN=$(jq -r '.inputs.setup_token // ""' "$GITHUB_EVENT_PATH")
-          export EMBER_SETUP_TOKEN
           node apps/worker/scripts/deploy.ts --name "$WORKER_NAME" --config wrangler.demo.jsonc --var "GIT_REVISION:${GITHUB_SHA::7}"
           url=$(jq -rn 'first(inputs | select(.type == "deploy") | .targets[]? | select(endswith(".workers.dev")))' "$WRANGLER_OUTPUT_FILE_PATH")
           if [ -z "$url" ]; then
@@ -94,13 +83,10 @@ jobs:
         env:
           DEMO_URL: ${{ steps.deploy.outputs.url }}
         run: node apps/worker/scripts/check-deploy.ts "$DEMO_URL"
-      # The seed sets up only an Ember nobody has set up, so a run with a password once the demo is set up fails here.
       - name: Seed
-        if: steps.given.outputs.seed == 'true'
+        if: inputs.seed
         env:
           DEMO_URL: ${{ steps.deploy.outputs.url }}
-        run: |
-          EMBER_SETUP_TOKEN=$(jq -r '.inputs.setup_token // ""' "$GITHUB_EVENT_PATH")
-          EMBER_SEED_PASSWORD=$(jq -r '.inputs.password' "$GITHUB_EVENT_PATH")
-          export EMBER_SETUP_TOKEN EMBER_SEED_PASSWORD
-          node apps/worker/scripts/seed.ts "$DEMO_URL"
+          EMBER_SETUP_TOKEN: ${{ secrets.DEPLOY_EMBER_SETUP_TOKEN }}
+          EMBER_SEED_PASSWORD: ${{ secrets.DEPLOY_EMBER_SEED_PASSWORD }}
+        run: node apps/worker/scripts/seed.ts "$DEMO_URL"

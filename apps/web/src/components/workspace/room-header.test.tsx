@@ -343,13 +343,13 @@ describe("Notification levels", () => {
   });
 });
 
-describe("Huddles", () => {
-  /** Gives what's inside it a workspace where huddles are on. */
-  function HuddlesOn({ children }: { children: ReactNode }) {
+describe("Hangs", () => {
+  /** Gives what's inside it a workspace where hangs are on. */
+  function HangsOn({ children }: { children: ReactNode }) {
     return <AccountContext value={{ ...useAccount(), huddles: true }}>{children}</AccountContext>;
   }
-  /** The header of `room`, as Linus reads it, where huddles are on and the people directory lists `listed`. */
-  const renderWithHuddles = (room: Room, name: string, listed: DirectoryUser[] = []) =>
+  /** The header of `room`, as Linus reads it, where hangs are on and the people directory lists `listed`. */
+  const renderWithHangs = (room: Room, name: string, listed: DirectoryUser[] = []) =>
     render(
       <PeopleContext value={new Map(listed.map((person) => [person.id, person]))}>
         <PushContext value={PUSH_ON}>
@@ -371,59 +371,59 @@ describe("Huddles", () => {
           </Sheet>
         </PushContext>
       </PeopleContext>,
-      { wrapper: HuddlesOn },
+      { wrapper: HangsOn },
     );
   const following = (a: Element, b: Element) => a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING;
 
-  it("has no huddle button until huddles are on, and Search stays on the narrowest phones", () => {
+  it("has no hang button until hangs are on, and Search stays on the narrowest phones", () => {
     renderHeader();
-    expect(screen.queryByRole("button", { name: "Start huddle" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Start hang" })).not.toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Search messages" })).not.toHaveClass("max-[429px]:hidden");
   });
 
-  it("starts its actions with the huddle button once they are, and gives up Search for it under 430px wide", () => {
-    renderWithHuddles(general, "general");
+  it("starts its actions with the hang button once they are, and gives up Search for it under 430px wide", () => {
+    renderWithHangs(general, "general");
     const search = screen.getByRole("link", { name: "Search messages" });
-    expect(following(screen.getByRole("button", { name: "Start huddle" }), search)).toBeTruthy();
-    expect(following(screen.getByRole("button", { name: "Huddle options" }), search)).toBeTruthy();
+    expect(following(screen.getByRole("button", { name: "Start hang" }), search)).toBeTruthy();
+    expect(following(screen.getByRole("button", { name: "Hang options" }), search)).toBeTruthy();
     expect(search).toHaveClass("max-[429px]:hidden");
   });
 
-  it("has none in a room whose settings don't allow huddles, which keeps Search", () => {
-    renderWithHuddles({ ...general, huddles: false }, "general");
-    expect(screen.queryByRole("button", { name: "Start huddle" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Huddle options" })).not.toBeInTheDocument();
+  it("has none in a room whose settings don't allow hangs, which keeps Search", () => {
+    renderWithHangs({ ...general, huddles: false }, "general");
+    expect(screen.queryByRole("button", { name: "Start hang" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Hang options" })).not.toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Search messages" })).not.toHaveClass("max-[429px]:hidden");
   });
 
-  it("has it in a DM with someone to huddle with, where Search gives way to it too", () => {
-    renderWithHuddles(adaDirect, "Ada");
+  it("has it in a DM with someone to hang with, where Search gives way to it too", () => {
+    renderWithHangs(adaDirect, "Ada");
     const search = screen.getByRole("link", { name: "Search messages" });
-    expect(following(screen.getByRole("button", { name: "Start huddle" }), search)).toBeTruthy();
+    expect(following(screen.getByRole("button", { name: "Start hang" }), search)).toBeTruthy();
     expect(search).toHaveClass("max-[429px]:hidden");
   });
 
-  it("has none in a DM with nobody to huddle with, their own, one with bots alone or one with someone who can no longer sign in, which keeps Search", () => {
+  it("has none in a DM with nobody to hang with, their own, one with bots alone or one with someone who can no longer sign in, which keeps Search", () => {
     const linus = { id: "linus", name: "Linus" };
-    const own = renderWithHuddles({ ...adaDirect, members: [linus] }, "Linus");
-    expect(screen.queryByRole("button", { name: "Start huddle" })).not.toBeInTheDocument();
+    const own = renderWithHangs({ ...adaDirect, members: [linus] }, "Linus");
+    expect(screen.queryByRole("button", { name: "Start hang" })).not.toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Search messages" })).not.toHaveClass("max-[429px]:hidden");
     own.unmount();
 
     const deploys: DirectoryUser = { id: "u8", name: "Deploys", bio: null, role: "bot", status: "active", avatarUrl: "/users/u8/avatar" };
     const withBots: Room = { ...adaDirect, members: [linus, { id: deploys.id, name: deploys.name }, ember] };
-    const bots = renderWithHuddles(withBots, "Deploys and Ember", [deploys]);
-    expect(screen.queryByRole("button", { name: "Start huddle" })).not.toBeInTheDocument();
+    const bots = renderWithHangs(withBots, "Deploys and Ember", [deploys]);
+    expect(screen.queryByRole("button", { name: "Start hang" })).not.toBeInTheDocument();
     bots.unmount();
 
     // Ada has been deactivated since the DM with her started.
-    renderWithHuddles(adaDirect, "Ada", [{ id: "ada", name: "Ada", bio: null, role: "member", status: "deactivated", avatarUrl: "/users/ada/avatar" }]);
-    expect(screen.queryByRole("button", { name: "Start huddle" })).not.toBeInTheDocument();
+    renderWithHangs(adaDirect, "Ada", [{ id: "ada", name: "Ada", bio: null, role: "member", status: "deactivated", avatarUrl: "/users/ada/avatar" }]);
+    expect(screen.queryByRole("button", { name: "Start hang" })).not.toBeInTheDocument();
   });
 
   it("has it in a DM with a bot and someone else", () => {
-    renderWithHuddles({ ...adaDirect, members: [...adaDirect.members, ember] }, "Ada and Ember");
-    expect(screen.getByRole("button", { name: "Start huddle" })).toBeInTheDocument();
+    renderWithHangs({ ...adaDirect, members: [...adaDirect.members, ember] }, "Ada and Ember");
+    expect(screen.getByRole("button", { name: "Start hang" })).toBeInTheDocument();
   });
 });
 

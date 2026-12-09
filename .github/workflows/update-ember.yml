@@ -1,6 +1,6 @@
 name: Update Ember
 
-# Brings this copy of Ember up to Ember's newest release, from github.com/NYLLON-SOFTWARE/ember-cloudflare:
+# Brings this copy of Ember up to Ember's newest release, from github.com/NYLLON-SOFTWARE/ember:
 # once a week, and whenever it's run from the Actions tab, it opens a pull request with the update,
 # and merging that deploys it (docs/self-hosting.md#updating). apps/worker/scripts/update-ember.ts does
 # the work, so updates bring changes to how it works; this file stays as the copy has it, since a
@@ -31,7 +31,7 @@ concurrency:
 jobs:
   update:
     # Ember's own repository is where the releases come from, so it has nothing to update.
-    if: github.repository != 'NYLLON-SOFTWARE/ember-cloudflare'
+    if: github.repository != 'NYLLON-SOFTWARE/ember'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

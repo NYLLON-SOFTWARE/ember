@@ -48,7 +48,7 @@ import searchFiltersReindex from "../migrations/0047_search_filters.sql";
 import recentSearchesWithFilters from "../migrations/0048_recent_searches.sql";
 import identityAccounts from "../migrations/0049_identity_accounts.sql";
 import agents from "../migrations/0050_agents.sql";
-import huddles from "../migrations/0051_huddles.sql";
+import hangs from "../migrations/0051_huddles.sql";
 import agentPromptTemplates from "../migrations/0052_agent_prompt_templates.sql";
 import unbannedOpenRooms from "../migrations/0053_unbanned_open_rooms.sql";
 import agentThinkingLevels from "../migrations/0054_agent_thinking_levels.sql";
@@ -63,8 +63,8 @@ import outsideAi from "../migrations/0062_outside_ai.sql";
 import agentAccess from "../migrations/0063_agent_access.sql";
 import sessionTransfers from "../migrations/0064_session_transfers.sql";
 import newcomersAndUnreadCounts from "../migrations/0065_newcomers_and_unread_counts.sql";
-import huddleMessages from "../migrations/0066_huddle_messages.sql";
-import roomHuddles from "../migrations/0067_room_huddles.sql";
+import hangMessages from "../migrations/0066_huddle_messages.sql";
+import roomHangs from "../migrations/0067_room_huddles.sql";
 import deletedAccounts from "../migrations/0068_deleted_accounts.sql";
 import boostsByBooster from "../migrations/0069_boosts_by_booster.sql";
 import blocks from "../migrations/0070_blocks.sql";
@@ -72,7 +72,7 @@ import huddleSounds from "../migrations/0071_huddle_sounds.sql";
 import usernames from "../migrations/0072_usernames.sql";
 import reports from "../migrations/0073_reports.sql";
 import pastHuddles from "../migrations/0074_past_huddles.sql";
-import changedHuddles from "../migrations/0075_changed_huddles.sql";
+import changedHangs from "../migrations/0075_changed_huddles.sql";
 import sessionAddresses from "../migrations/0076_session_addresses.sql";
 import botRooms from "../migrations/0077_bot_rooms.sql";
 import clearedReports from "../migrations/0078_cleared_reports.sql";
@@ -93,7 +93,11 @@ import roomListeners from "../migrations/0092_room_listeners.sql";
 import userThemes from "../migrations/0093_user_themes.sql";
 import joinLines from "../migrations/0094_join_lines.sql";
 import pendingJoinLines from "../migrations/0095_pending_join_lines.sql";
-import roomTopics from "../migrations/0098_room_topics.sql";
+import userWebsites from "../migrations/0096_user_websites.sql";
+import threadFollows from "../migrations/0097_thread_follows.sql";
+import roomEventThreads from "../migrations/0098_room_event_threads.sql";
+import replyTimes from "../migrations/0099_reply_times.sql";
+import roomTopics from "../migrations/0102_room_topics.sql";
 import searchIndex from "../search-migrations/0001_search_index.sql";
 import searchResults from "../search-migrations/0002_search_results.sql";
 import searchFilters from "../search-migrations/0003_search_filters.sql";
@@ -172,7 +176,7 @@ export const MIGRATIONS: Migration[] = [
   { name: "0048_recent_searches.sql", scope: "workspace", sql: recentSearchesWithFilters },
   { name: "0049_identity_accounts.sql", scope: "workspace", sql: identityAccounts },
   { name: "0050_agents.sql", scope: "workspace", sql: agents },
-  { name: "0051_huddles.sql", scope: "workspace", sql: huddles },
+  { name: "0051_huddles.sql", scope: "workspace", sql: hangs },
   { name: "0052_agent_prompt_templates.sql", scope: "workspace", sql: agentPromptTemplates },
   { name: "0053_unbanned_open_rooms.sql", scope: "workspace", sql: unbannedOpenRooms },
   { name: "0054_agent_thinking_levels.sql", scope: "workspace", sql: agentThinkingLevels },
@@ -187,8 +191,8 @@ export const MIGRATIONS: Migration[] = [
   { name: "0063_agent_access.sql", scope: "workspace", sql: agentAccess },
   { name: "0064_session_transfers.sql", scope: "workspace", sql: sessionTransfers },
   { name: "0065_newcomers_and_unread_counts.sql", scope: "workspace", sql: newcomersAndUnreadCounts },
-  { name: "0066_huddle_messages.sql", scope: "room", sql: huddleMessages },
-  { name: "0067_room_huddles.sql", scope: "workspace", sql: roomHuddles },
+  { name: "0066_huddle_messages.sql", scope: "room", sql: hangMessages },
+  { name: "0067_room_huddles.sql", scope: "workspace", sql: roomHangs },
   { name: "0068_deleted_accounts.sql", scope: "workspace", sql: deletedAccounts },
   { name: "0069_boosts_by_booster.sql", scope: "room", sql: boostsByBooster },
   { name: "0070_blocks.sql", scope: "workspace", sql: blocks },
@@ -196,7 +200,7 @@ export const MIGRATIONS: Migration[] = [
   { name: "0072_usernames.sql", scope: "workspace", sql: usernames },
   { name: "0073_reports.sql", scope: "workspace", sql: reports },
   { name: "0074_past_huddles.sql", scope: "workspace", sql: pastHuddles },
-  { name: "0075_changed_huddles.sql", scope: "room", sql: changedHuddles },
+  { name: "0075_changed_huddles.sql", scope: "room", sql: changedHangs },
   { name: "0076_session_addresses.sql", scope: "workspace", sql: sessionAddresses },
   { name: "0077_bot_rooms.sql", scope: "workspace", sql: botRooms },
   { name: "0078_cleared_reports.sql", scope: "workspace", sql: clearedReports },
@@ -217,7 +221,11 @@ export const MIGRATIONS: Migration[] = [
   { name: "0093_user_themes.sql", scope: "workspace", sql: userThemes },
   { name: "0094_join_lines.sql", scope: "room", sql: joinLines },
   { name: "0095_pending_join_lines.sql", scope: "workspace", sql: pendingJoinLines },
-  { name: "0098_room_topics.sql", scope: "workspace", sql: roomTopics },
+  { name: "0096_user_websites.sql", scope: "workspace", sql: userWebsites },
+  { name: "0097_thread_follows.sql", scope: "workspace", sql: threadFollows },
+  { name: "0098_room_event_threads.sql", scope: "room", sql: roomEventThreads },
+  { name: "0099_reply_times.sql", scope: "room", sql: replyTimes },
+  { name: "0102_room_topics.sql", scope: "workspace", sql: roomTopics },
 ];
 
 /**

@@ -1391,7 +1391,7 @@ describe("Schedule for later", () => {
     expect(scheduling.schedule).not.toHaveBeenCalled();
   });
 
-  it("isn't there where the room doesn't schedule, as in a huddle's thread", async () => {
+  it("isn't there where the room doesn't schedule, as in a hang's thread", async () => {
     await showComposer({ threadId: "m1" });
     expect(screen.queryByRole("button", { name: "Schedule for later" })).not.toBeInTheDocument();
   });
@@ -1777,17 +1777,17 @@ describe("Manage drafts", () => {
     expect(manageDrafts()).toBeInTheDocument();
   });
 
-  it("lists beside the room what a thread's composer in the huddle over it put aside, once that's gone", async () => {
+  it("lists beside the room what a thread's composer in the hang over it put aside, once that's gone", async () => {
     const beside = await showComposer({ threadId: "m1" });
-    const huddle = await showComposer({ threadId: "m1", autoFocus: false });
-    await huddle.user.type(huddle.input, "From the huddle");
-    await huddle.user.click(within(huddle.view.container).getByRole("button", { name: "Manage drafts" }));
-    await huddle.user.click(screen.getByRole("menuitem", { name: "Save as draft" }));
-    huddle.view.unmount();
+    const hang = await showComposer({ threadId: "m1", autoFocus: false });
+    await hang.user.type(hang.input, "From the hang");
+    await hang.user.click(within(hang.view.container).getByRole("button", { name: "Manage drafts" }));
+    await hang.user.click(screen.getByRole("menuitem", { name: "Save as draft" }));
+    hang.view.unmount();
 
     expect(beside.input).toHaveValue("");
     await beside.user.click(manageDrafts()!);
-    expect(ticked("thread")).toEqual([["From the huddle", "false"]]);
+    expect(ticked("thread")).toEqual([["From the hang", "false"]]);
   });
 });
 
@@ -1841,7 +1841,7 @@ describe("Reply in a thread", () => {
   });
 });
 
-describe("A thread's draft, beside its room and in the room's huddle over it", () => {
+describe("A thread's draft, beside its room and in the room's hang over it", () => {
   const draft = () => localStorage.getItem("composer-draft-u1-r1/threads/m1");
 
   /** The thread's composer beside its room, with its text box as it is now: another, once the editor has opened again. */
@@ -1851,23 +1851,23 @@ describe("A thread's draft, beside its room and in the room's huddle over it", (
     return { ...shown, box: () => own.getByRole("textbox", { name: "Write a reply" }), send: () => own.getByRole("button", { name: "Send Message" }) };
   }
 
-  /** The same thread's composer in its room's huddle, which opens over the one beside the room and leaves focus where it is. */
-  const showInHuddle = () => showComposer({ threadId: "m1", autoFocus: false });
+  /** The same thread's composer in its room's hang, which opens over the one beside the room and leaves focus where it is. */
+  const showInHang = () => showComposer({ threadId: "m1", autoFocus: false });
 
-  it("opens the huddle's with what was begun beside the room, which shows what the huddle's left of it once that's gone, leaving focus where it is", async () => {
+  it("opens the hang's with what was begun beside the room, which shows what the hang's left of it once that's gone, leaving focus where it is", async () => {
     const beside = await showBeside();
     await beside.user.upload(fileField(), new File(["hi"], "notes.txt", { type: "text/plain" }));
     await beside.user.click(screen.getByRole("checkbox", { name: "Also send to #general" }));
     await beside.user.type(beside.input, "Shipping on");
-    const huddle = await showInHuddle();
-    expect(huddle.input).toHaveValue("Shipping on");
+    const hang = await showInHang();
+    expect(hang.input).toHaveValue("Shipping on");
 
     // Only the one in front can be written in, so the other has it once it's in front again.
-    await huddle.user.type(huddle.input, " Friday");
+    await hang.user.type(hang.input, " Friday");
     expect(beside.box()).toBe(beside.input);
     expect(beside.box()).toHaveValue("Shipping on");
     beside.onTyping.mockClear();
-    huddle.view.unmount();
+    hang.view.unmount();
     expect(beside.box()).toHaveValue("Shipping on Friday");
     expect(beside.box()).not.toHaveFocus();
     expect(draft()).toBe("<p>Shipping on Friday</p>");
@@ -1876,21 +1876,21 @@ describe("A thread's draft, beside its room and in the room's huddle over it", (
     expect(screen.getByRole("button", { name: "Remove notes.txt" })).toBeInTheDocument();
     expect(screen.getByRole("checkbox", { name: "Also send to #general" })).toBeChecked();
 
-    // A huddle's that leaves it as it found it leaves the editor as it is.
+    // A hang's that leaves it as it found it leaves the editor as it is.
     const reopened = beside.box();
-    (await showInHuddle()).view.unmount();
+    (await showInHang()).view.unmount();
     expect(beside.box()).toBe(reopened);
     await beside.user.type(beside.box(), "{Enter}");
     expect(beside.onSend).toHaveBeenCalledExactlyOnceWith("<p>Shipping on Friday</p>", true);
   });
 
-  it("has nothing left written beside the room once the reply's been sent from the huddle, so it can't be sent twice", async () => {
+  it("has nothing left written beside the room once the reply's been sent from the hang, so it can't be sent twice", async () => {
     const beside = await showBeside();
     await beside.user.type(beside.input, "Shipping on Friday");
-    const huddle = await showInHuddle();
-    await huddle.user.type(huddle.input, "{Enter}");
-    expect(huddle.onSend).toHaveBeenCalledExactlyOnceWith("<p>Shipping on Friday</p>", false);
-    huddle.view.unmount();
+    const hang = await showInHang();
+    await hang.user.type(hang.input, "{Enter}");
+    expect(hang.onSend).toHaveBeenCalledExactlyOnceWith("<p>Shipping on Friday</p>", false);
+    hang.view.unmount();
 
     expect(beside.box()).toHaveValue("");
     expect(beside.send()).toHaveAttribute("data-empty");
@@ -1898,11 +1898,11 @@ describe("A thread's draft, beside its room and in the room's huddle over it", (
     expect(beside.onSend).not.toHaveBeenCalled();
   });
 
-  it("takes up what was begun in the huddle as a draft it opens with: Send lights, and emptying it tells the room its writer has stopped", async () => {
+  it("takes up what was begun in the hang as a draft it opens with: Send lights, and emptying it tells the room its writer has stopped", async () => {
     const beside = await showBeside();
-    const huddle = await showInHuddle();
-    await huddle.user.type(huddle.input, "Hello");
-    huddle.view.unmount();
+    const hang = await showInHang();
+    await hang.user.type(hang.input, "Hello");
+    hang.view.unmount();
 
     expect(beside.box()).toHaveValue("Hello");
     expect(beside.send()).not.toHaveAttribute("data-empty");
@@ -1912,30 +1912,30 @@ describe("A thread's draft, beside its room and in the room's huddle over it", (
     expect(draft()).toBeNull();
   });
 
-  it("leaves what's written, and focus, as they are where the huddle's left the draft as it found it", async () => {
+  it("leaves what's written, and focus, as they are where the hang's left the draft as it found it", async () => {
     const beside = await showBeside();
     await beside.user.type(beside.input, "Hello");
-    (await showInHuddle()).view.unmount();
+    (await showInHang()).view.unmount();
     expect(beside.box()).toBe(beside.input);
     expect(beside.input).toHaveValue("Hello");
     expect(beside.input).toHaveFocus();
   });
 
-  it("leaves the huddle's as it is when the one under it goes, which was written in before it, whether the huddle's has been written in or not", async () => {
-    const huddlesBox = () => within(huddle.view.container).getByRole("textbox", { name: "Write a reply" });
+  it("leaves the hang's as it is when the one under it goes, which was written in before it, whether the hang's has been written in or not", async () => {
+    const hangsBox = () => within(hang.view.container).getByRole("textbox", { name: "Write a reply" });
     const beside = await showBeside();
     await beside.user.type(beside.input, "Hello");
-    const huddle = await showInHuddle();
+    const hang = await showInHang();
     beside.view.unmount();
-    expect(huddlesBox()).toBe(huddle.input);
-    expect(huddle.input).toHaveValue("Hello");
+    expect(hangsBox()).toBe(hang.input);
+    expect(hang.input).toHaveValue("Hello");
 
     const besideAgain = await showBeside();
-    await huddle.user.type(huddle.input, " there");
+    await hang.user.type(hang.input, " there");
     besideAgain.view.unmount();
-    expect(huddlesBox()).toBe(huddle.input);
-    expect(huddle.input).toHaveValue("Hello there");
-    expect(huddle.input).toHaveFocus();
+    expect(hangsBox()).toBe(hang.input);
+    expect(hang.input).toHaveValue("Hello there");
+    expect(hang.input).toHaveFocus();
   });
 
   it("leaves each with what's written in it where this browser keeps no drafts, so neither has the other's to show", async () => {
@@ -1945,10 +1945,10 @@ describe("A thread's draft, beside its room and in the room's huddle over it", (
     vi.stubGlobal("localStorage", { getItem: refuse, setItem: refuse, removeItem: refuse });
     const beside = await showBeside();
     await beside.user.type(beside.input, "Hello");
-    const huddle = await showInHuddle();
-    expect(huddle.input).toHaveValue("");
-    await huddle.user.type(huddle.input, "Hi{Enter}");
-    huddle.view.unmount();
+    const hang = await showInHang();
+    expect(hang.input).toHaveValue("");
+    await hang.user.type(hang.input, "Hi{Enter}");
+    hang.view.unmount();
     expect(beside.box()).toBe(beside.input);
     expect(beside.input).toHaveValue("Hello");
   });
@@ -2348,5 +2348,136 @@ describe("Only members see a room", () => {
     expect(notice).toHaveTextContent("This room was deleted.");
     expect(notice).toHaveClass("text-negative", "border-negative", "motion-safe:animate-shake");
     expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
+  });
+});
+
+describe("Async onSend", () => {
+  it("keeps text and draft until the promise resolves true, blocks duplicate sends, shows refusal reasons, and clears draft if unmounted on success", async () => {
+    let settle!: (result: boolean | string) => void;
+    const onSend = vi.fn(() => new Promise<boolean | string>((resolve) => (settle = resolve)));
+    const user = userEvent.setup();
+    const view = render(
+      <Composer
+        roomId="r1"
+        roomName="general"
+        userId="u1"
+        typing={[]}
+        disabled={false}
+        threadId="m1"
+        onSend={onSend}
+        onSendFiles={vi.fn()}
+      />,
+    );
+    const box = await screen.findByRole("textbox", { name: "Write a reply" });
+    const key = "composer-draft-u1-r1/threads/m1";
+    const sendBtn = sendButton();
+
+    await user.type(box, "Async reply");
+    expect(localStorage.getItem(key)).toBe("<p>Async reply</p>");
+
+    await user.keyboard("{Enter}");
+    expect(onSend).toHaveBeenCalledTimes(1);
+    expect(sendBtn).toBeDisabled();
+    expect(box).toHaveValue("Async reply");
+    expect(localStorage.getItem(key)).toBe("<p>Async reply</p>");
+
+    // Pressing Enter again while in flight does not send a second copy.
+    await user.keyboard("{Enter}");
+    expect(onSend).toHaveBeenCalledTimes(1);
+
+    // Resolving with a refusal string keeps text & draft intact and displays the error.
+    await act(async () => settle("Message rejected"));
+    expect(screen.getByRole("alert")).toHaveTextContent("Message rejected");
+    expect(box).toHaveValue("Async reply");
+    expect(localStorage.getItem(key)).toBe("<p>Async reply</p>");
+    expect(sendBtn).toBeEnabled();
+
+    // Resolving true clears editor and draft once stored.
+    await user.keyboard("{Enter}");
+    await act(async () => settle(true));
+    expect(box).toHaveValue("");
+    expect(localStorage.getItem(key)).toBeNull();
+
+    // Unmounting while in flight clears the saved draft only if the send succeeds.
+    await user.type(box, "Sent before leaving");
+    await user.keyboard("{Enter}");
+    view.unmount();
+    expect(localStorage.getItem(key)).toBe("<p>Sent before leaving</p>");
+    await act(async () => settle(true));
+    expect(localStorage.getItem(key)).toBeNull();
+  });
+
+  it("aborts a pending link preview for the sent message so it still clears, preserves a new draft's preview, and does not steal focus from another composer", async () => {
+    const previewResolvers: Array<(response: Response) => void> = [];
+    const fetchMock = vi.fn((_input: RequestInfo | URL, _init?: RequestInit) => new Promise<Response>((resolve) => previewResolvers.push(resolve)));
+    vi.stubGlobal("fetch", fetchMock);
+
+    let settle!: (result: boolean | string) => void;
+    const onSend = vi.fn(() => new Promise<boolean | string>((resolve) => (settle = resolve)));
+    const user = userEvent.setup();
+    render(
+      <>
+        <Composer roomId="r1" roomName="general" userId="u1" typing={[]} disabled={false} threadId="m1" onSend={onSend} onSendFiles={vi.fn()} />
+        <input aria-label="Other thread composer" />
+      </>,
+    );
+    const box = await screen.findByRole("textbox", { name: "Write a reply" });
+    const other = screen.getByRole("textbox", { name: "Other thread composer" });
+
+    // Paste a URL and press Enter before unfurl resolves; the stale preview request is aborted so the editor clears cleanly.
+    await user.paste("https://example.com/first");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    await user.keyboard("{Enter}");
+    expect(fetchMock.mock.calls[0]![1]?.signal?.aborted).toBe(true);
+    await act(async () =>
+      previewResolvers[0]!(Response.json({ url: "https://example.com/first", title: "First", description: "", image: null } satisfies LinkPreview)),
+    );
+    // Moving focus to another composer while send is in flight must not be stolen back when send completes.
+    other.focus();
+    expect(other).toHaveFocus();
+    await act(async () => settle(true));
+    expect(box).toHaveValue("");
+    expect(other).toHaveFocus();
+
+    // Replacing the draft and pasting a new URL while an async send is in flight keeps the new draft and its preview fetch alive.
+    await user.click(box);
+    await user.type(box, "First reply");
+    await user.keyboard("{Enter}");
+    await user.clear(box);
+    await user.paste("https://example.com/second");
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock.mock.calls[1]![1]?.signal?.aborted).toBe(false);
+
+    await act(async () => settle(true));
+    expect(box).toHaveValue("https://example.com/second");
+    expect(fetchMock.mock.calls[1]![1]?.signal?.aborted).toBe(false);
+    await act(async () =>
+      previewResolvers[1]!(Response.json({ url: "https://example.com/second", title: "Second", description: "", image: null } satisfies LinkPreview)),
+    );
+    expect(await screen.findByRole("link", { name: "Second" })).toBeInTheDocument();
+  });
+
+  it("does not delete a newer draft saved by another composer for the same thread when an async send resolves", async () => {
+    let settle!: (result: boolean | string) => void;
+    const onSend = vi.fn(() => new Promise<boolean | string>((resolve) => (settle = resolve)));
+    const user = userEvent.setup();
+    render(
+      <Composer roomId="r1" roomName="general" userId="u1" typing={[]} disabled={false} threadId="m1" onSend={onSend} onSendFiles={vi.fn()} />,
+    );
+    const box = await screen.findByRole("textbox", { name: "Write a reply" });
+    const key = "composer-draft-u1-r1/threads/m1";
+
+    await user.type(box, "First reply");
+    expect(localStorage.getItem(key)).toBe("<p>First reply</p>");
+
+    await user.keyboard("{Enter}");
+    expect(onSend).toHaveBeenCalledTimes(1);
+
+    // Another composer/tab for the same thread overwrites localStorage while this send is still in flight.
+    localStorage.setItem(key, "<p>Newer draft from another composer</p>");
+
+    await act(async () => settle(true));
+    expect(box).toHaveValue("");
+    expect(localStorage.getItem(key)).toBe("<p>Newer draft from another composer</p>");
   });
 });

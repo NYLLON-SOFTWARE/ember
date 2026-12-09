@@ -5,8 +5,9 @@ import { cn } from "@/lib/utils";
 
 // The Blocked words card in Membership, for administrators, as Apple asks of every app where people
 // post: the words and phrases nobody can use, in a message, a reaction, a file's or a room's name, or
-// their own name, username or bio, typed one a line or apart by commas. The Worker checks against them,
-// so no app can get round them, and only administrators see them. Laid out as Invite by email is.
+// their own name, username, bio or website, typed one a line or apart by commas. The Worker checks
+// against them, so no app can get round them, and only administrators see them. Laid out as Invite by
+// email is.
 
 /** The card's button, as the other cards' are. */
 const BUTTON = "inline-flex min-h-11 items-center justify-center rounded-[9px] border bg-background px-3.5 py-2.5 font-medium disabled:opacity-50";
@@ -51,7 +52,7 @@ export function BlockedWordsSettings({ words, saveWords }: Props) {
           Blocked words
         </h2>
         <p className={NOTE}>
-          Nobody can use these in a message, a reaction, a file's or a room's name, or their own name, username or bio. They match whole words, ignoring case and
+          Nobody can use these in a message, a reaction, a file's or a room's name, or their own name, username, bio or website. They match whole words, ignoring case and
           accents, so a short word doesn't block longer ones. Only administrators see this list.
         </p>
       </div>

@@ -213,7 +213,7 @@ interface FormProps {
    * The bot as it's saved, whose key and rooms make the addresses it posts at, with the open rooms it's
    * kept to, or null for one not yet added.
    */
-  saved: Pick<BotSettings, "key" | "rooms" | "pickedRooms"> | null;
+  saved: Pick<BotSettings, "name" | "key" | "rooms" | "pickedRooms"> | null;
   /** The sidebar's rooms, which Rooms picks from, or null until they're loaded. */
   rooms: SidebarRoom[] | null;
   /** The picture chosen to be its avatar, which saves with the form. */
@@ -366,7 +366,7 @@ function Incoming({ saved }: { saved: FormProps["saved"] }) {
         <h2 id="bot-incoming-heading" className="text-base font-semibold">
           Incoming
         </h2>
-        <p className={NOTE}>Apps post in a room as the bot at two addresses the room gives it, one for text or a file and one that takes a Slack incoming webhook's payload.</p>
+        <p className={NOTE}>Apps post in a room as the bot at the addresses the room gives it: curl commands for posting a message or a file, and a URL that takes a Slack incoming webhook's payload.</p>
       </div>
       {saved && room ? (
         <>
@@ -382,7 +382,7 @@ function Incoming({ saved }: { saved: FormProps["saved"] }) {
             </Field>
           </div>
           <div role="group" aria-label={room.name} className="flex min-w-0 flex-col gap-4">
-            <PostingCommands room={room} botKey={saved.key} />
+            <PostingCommands room={room} bot={saved} />
           </div>
         </>
       ) : (

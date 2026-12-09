@@ -56,10 +56,12 @@ export interface Env {
   EMBER_SETUP_NAME_PLACEHOLDER?: string;
   /** What the Set up Ember form suggests for their email address in place of "kevin@kevinrose.com". */
   EMBER_SETUP_EMAIL_PLACEHOLDER?: string;
+  /** The Node host sets this so setup always requires an installation credential, even on loopback. */
+  REQUIRE_SETUP_CREDENTIAL?: true;
   /**
    * The setup password, which the Set up Ember page asks for, so that only whoever deployed Ember sets
    * it up (setup.ts). Deploy to Cloudflare's form asks the deployer to make one up. With neither it nor
-   * EMBER_SETUP_TOKEN, setup is closed, except over loopback, where `wrangler dev` serves.
+   * EMBER_SETUP_TOKEN, setup is closed, except for local Worker development.
    */
   EMBER_SETUP_PASSWORD?: string;
   /**
@@ -150,9 +152,9 @@ export interface Env {
    */
   EMBER_MODELS_URL?: string;
   /**
-   * Where the Realtime SFU's API is, which huddles run through, for the browser tests' stand-in, which only
+   * Where the Realtime SFU's API is, which hangs run through, for the browser tests' stand-in, which only
    * a loopback address can be: `http://127.0.0.1:8794` has Ember ask
-   * `http://127.0.0.1:8794/v1/apps/<id>/...` (huddles/sfu.ts).
+   * `http://127.0.0.1:8794/v1/apps/<id>/...` (hangs/sfu.ts).
    */
   REALTIME_SFU_URL?: string;
   /**

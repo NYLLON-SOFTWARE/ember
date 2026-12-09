@@ -65,7 +65,7 @@ async function seed(ember: Ember, password: string): Promise<void> {
   const people = { maya } as Record<PersonName, Session>;
   for (const [name, person] of entries<PersonName, Person>(PEOPLE)) {
     people[name] ??= await ember.join(joinCode, formOf(person), pictureOf(person.avatar));
-    await ember.changeProfile(people[name], { bio: person.bio });
+    await ember.changeProfile(people[name], { bio: person.bio, website: person.website });
   }
 
   const { rooms: firstRooms } = await ember.sidebar(maya);
@@ -103,7 +103,8 @@ async function main(args: string[], env: NodeJS.ProcessEnv): Promise<string> {
     throw new UsageError(`${ember.origin} is set up already, and the seed fills only an Ember nobody has set up.${startOver}`);
   }
   // Said before anyone is made, since a seed that fails after that can't be run again to say it.
-  console.log(`Seeding ${ember.origin}, with the password ${password} for everyone.`);
+  if (env.EMBER_SEED_PASSWORD === undefined) console.log(`Seeding ${ember.origin}, with the password ${password} for everyone.`);
+  else console.log(`Seeding ${ember.origin} with the supplied password.`);
   await seed(ember, password);
   const width = Math.max(...Object.values(PEOPLE).map(({ name }) => name.length));
   const accounts = Object.values(PEOPLE).map(({ name, emailAddress }, index) => `  ${name.padEnd(width)}  ${emailAddress}${index === 0 ? "  (administrator)" : ""}`);

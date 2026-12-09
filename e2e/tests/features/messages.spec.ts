@@ -673,7 +673,14 @@ test.describe("More actions on a message", () => {
 
     await options.click();
     const panel = moreActions(message);
-    await expect(panel.getByRole("button")).toHaveText(["Quote", "Copy text", "Copy link", "Edit message", "Delete message"]);
+    await expect(panel.getByRole("button")).toHaveText([
+      "Quote",
+      "Copy text",
+      "Copy link",
+      "Turn off notifications for replies",
+      "Edit message",
+      "Delete message",
+    ]);
     await expect(panel.getByRole("button", { name: "Quote" })).toBeFocused();
     // Under the bar, at its right end, where Message options is, without moving the bar.
     const panelBox = await box(panel);
@@ -712,7 +719,14 @@ test.describe("More actions on a message", () => {
     const ada = await members.signIn("Ada");
     await allowClipboard(ada.page.context());
     const panel = await openMoreActions(ada, "Copy my words");
-    await expect(panel.getByRole("button")).toHaveText(["Quote", "Copy text", "Copy link", `Block ${grace.session.user.name}`, "Report message"]);
+    await expect(panel.getByRole("button")).toHaveText([
+      "Quote",
+      "Copy text",
+      "Copy link",
+      "Get notified about new replies",
+      `Block ${grace.session.user.name}`,
+      "Report message",
+    ]);
     await panel.getByRole("button", { name: "Copy text" }).click();
     await expect.poll(() => ada.page.evaluate(() => navigator.clipboard.readText())).toBe("Copy my words");
     await expect(panel).toBeVisible();
@@ -775,6 +789,8 @@ test.describe("Quote a message", () => {
   test("quotes from the bar on touch screens, where Quote follows Reply in thread", async ({ members, participant }) => {
     await (await participant("Grace")).say("Quote me by touch");
     const ada = await members.signIn("Ada", { context: phone });
+    // The room shows its messages before it builds the composer's editor, and a quote tapped in between is lost.
+    await expect(ada.composer()).toBeVisible();
     const message = ada.message("Quote me by touch");
     await message.getByRole("button", { name: "Message options" }).tap();
     const actions = message.getByRole("group", { name: "Message actions" });

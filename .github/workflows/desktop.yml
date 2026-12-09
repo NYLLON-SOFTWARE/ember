@@ -42,7 +42,7 @@ concurrency:
 jobs:
   # Only in Ember's own repository and on pull requests to it, as CI's jobs.
   desktop:
-    if: github.repository == 'NYLLON-SOFTWARE/ember-cloudflare'
+    if: github.repository == 'NYLLON-SOFTWARE/ember'
     strategy:
       fail-fast: false
       matrix:
@@ -91,19 +91,17 @@ jobs:
         # With no Developer ID, which only the mac-signed job below has. A Mac's is signed ad hoc, without
         # the hardened runtime that needs a real signature, since an Apple silicon Mac opens no app that's
         # unsigned. electron-builder signs nothing for a pull request unless told to, to keep a real
-        # signature's secrets from one, and an ad hoc signature has none. A Mac's leaves its sign-ins
-        # unencrypted, too: macOS gives the keychain's key for them, without asking, only to the build that
-        # saved it, and to macOS each ad hoc build is another app, so it would ask for the keychain's
-        # password as each one starts.
+        # signature's secrets from one, and an ad hoc signature has none. Sign-ins stay encrypted; macOS
+        # may ask for the keychain's password as each ad hoc build starts because each has a new identity.
         env:
           CSC_FOR_PULL_REQUEST: true
         run: |
           if [ "$RUNNER_OS" = macOS ]; then
-            pnpm package -c.mac.identity=- -c.mac.hardenedRuntime=false -c.electronFuses.enableCookieEncryption=false
+            pnpm package -c.mac.identity=- -c.mac.hardenedRuntime=false
           else
             pnpm package
           fi
-      - name: Check the Mac app starts
+      - name: Check the Mac packages and startup
         if: runner.os == 'macOS'
         run: pnpm check:mac
       - uses: actions/upload-artifact@v6
@@ -127,7 +125,7 @@ jobs:
   # them (apps/desktop/README.md#signing-the-mac-app). It's one job, so that a run asks for one approval.
   mac-signed:
     needs: desktop
-    if: github.repository == 'NYLLON-SOFTWARE/ember-cloudflare' && github.event_name == 'workflow_dispatch'
+    if: github.repository == 'NYLLON-SOFTWARE/ember' && github.event_name == 'workflow_dispatch'
     runs-on: macos-latest
     # Notarizing waits on Apple, usually for minutes.
     timeout-minutes: 60

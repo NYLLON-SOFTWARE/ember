@@ -1,10 +1,10 @@
 # Ember for desktop
 
-Ember's app for Mac, Windows and Linux. It opens each Ember site's own web app in windows of its own,
-so an Ember lives in the Dock or taskbar, with menus, huddles, notifications and a count of what's
-unread, wherever the site is hosted. The
-app holds no Ember of its own: each site serves its pages as it does to a browser, so the app shows
-each site as up to date as the site is.
+Ember's app for Mac, Windows and Linux. It opens each Ember server's own web app in windows of its own,
+so an Ember lives in the Dock or taskbar, with menus, hangs, notifications and a count of what's
+unread, wherever the server is hosted. The
+app holds no Ember of its own: each server serves its pages as it does to a browser, so the app shows
+each server as up to date as the server is.
 
 **It isn't released yet.** Once NYLLON LLC sets them up, its Mac app is downloaded, signed and
 notarized, from Ember's downloads, and updates itself from there ([Publishing the Mac app](#publishing-the-mac-app)).
@@ -14,35 +14,39 @@ Ember's ([Releasing](../../docs/development.md#releasing)).
 
 ## Using it
 
-The first time it opens, the app asks for the address of an Ember site, such as `chat.example.com`.
+The first time it opens, the app asks for the address of an Ember server, such as `chat.example.com`.
 It checks that an Ember answers there, over HTTPS (or plain HTTP on your own computer, for
-`localhost`), and opens the site's window, where you sign in as you would in a browser. **Sites**
+`localhost`), and opens the server's window, where you sign in as you would in a browser. **Servers**
 adds more, lists them with ⌘1 to ⌘9 (Ctrl on Windows and Linux) to bring each to the front, and
 removes the one in front, which forgets its address and your sign-in there.
 
-- Each site keeps its sign-in, storage and permissions apart from every other site's, as a browser
+- Along the bottom of a server's sign-in page, and its other pages for someone who isn't signed in,
+  the app names the server, with **Sign into a different server**, which asks for another server's
+  address, as **Add Server…** does. The app draws it itself, so it shows whatever version of Ember the
+  server runs, in the server's colors.
+- Each server keeps its sign-in, storage and permissions apart from every other server's, as a browser
   profile would.
-- Closing a site's window puts it out of sight, still running, so its notifications keep coming until
-  you quit the app. They show as your system's, once each however many of the site's windows are
-  open, naming the site once you've added another, and clicking one opens its page in the site's window.
-  The app's icon counts what every site has unread: on the Dock, on a Linux dock that shows counts, and
-  drawn over the taskbar's icon on Windows.
+- Closing a server's window puts it out of sight, still running, so its notifications keep coming until
+  you quit the app. They show as your system's, once each however many of the server's windows are
+  open, naming the server once you've added another, and clicking one opens its page in the server's
+  window. The app's icon counts what every server has unread: on the Dock, on a Linux dock that shows
+  counts, and drawn over the taskbar's icon on Windows.
 - Opening Ember again brings its windows back, as does clicking its icon in the Dock on a Mac. On
   Windows and Linux, the app keeps an icon in the notification area or tray while it runs, where the
-  desktop has one: clicking it brings the app back, and its menu opens each site's window, adds a site,
-  or quits Ember.
-- As it quits, the app remembers which sites' windows were showing, and where, and shows them again as
+  desktop has one: clicking it brings the app back, and its menu opens each server's window, adds a
+  server, or quits Ember.
+- As it quits, the app remembers which servers' windows were showing, and where, and shows them again as
   it next starts, the rest out of sight, running.
-- A site's window stays on the site. Links elsewhere open in your browser, email addresses in your
-  email app, and Sign in with Memberful or SSO, and connecting your account there, pass through the
-  site's Memberful site or single sign-on provider, at its custom domain if it has one, and come back.
-  A provider that sends you on to another site to sign in opens that one in your browser instead.
-  Where Memberful emails you a link to sign in, the link opens in your browser rather than the app, so
-  type the code in the same email into the app's window instead. A site that emails Memberful's members
-  a code itself asks for it on its own sign-in page, with no link to follow, so signing in stays on the
-  site. A site that moves to its custom domain is followed there. A page of the site that opens in a
-  new tab opens in a window of its own, which is the site's too.
-- The site's own pages may use the camera, microphone and speakers for huddles, notifications, the
+- A server's window stays on the server's own pages. Links elsewhere open in your browser, email
+  addresses in your email app, and Sign in with Memberful or SSO, and connecting your account there,
+  pass through the server's Memberful site or single sign-on provider, at its custom domain if it has
+  one, and come back. A provider that sends you on to another site to sign in opens that one in your
+  browser instead. Where Memberful emails you a link to sign in, the link opens in your browser rather
+  than the app, so type the code in the same email into the app's window instead. A server that emails
+  Memberful's members a code itself asks for it on its own sign-in page, with no link to follow, so
+  signing in stays on the server. A server that moves to its custom domain is followed there. A page of
+  the server that opens in a new tab opens in a window of its own, which is the server's too.
+- The server's own pages may use the camera, microphone and speakers for hangs, notifications, the
   clipboard, full screen and keeping the screen awake, and nothing else. On a Mac, macOS asks once whether Ember
   may use the camera and microphone, and the app says where in System Settings to allow them if not.
 - Downloads ask where to save, starting in your Downloads folder.
@@ -54,7 +58,7 @@ removes the one in front, which forgets its address and your sign-in there.
   as you click the notification that says it's ready. **Check for Updates…** in the Ember menu looks
   now, and turns into **Restart to Update** once a version is ready. Other builds are updated by hand.
 
-Not yet: sharing a screen in a huddle, and links that open the app.
+Not yet: sharing a screen in a hang, and links that open the app.
 
 ## Opening a build that isn't signed
 
@@ -68,8 +72,10 @@ internet does. No other build is signed, so each system warns before it opens on
   when macOS asks again, with your password if it asks for it, and Ember opens, as it does from then on.
   Since macOS 15, Control-clicking Ember and choosing **Open** no longer gets past the warning. Or run
   `xattr -dr com.apple.quarantine /Applications/Ember.app` in Terminal, then open Ember, which also works
-  when macOS says Ember is damaged. An unsigned build keeps your sign-ins unencrypted on your Mac, since
-  macOS would ask for your keychain's password as each new one starts; signed builds encrypt them.
+  when macOS says Ember is damaged. An ad hoc build encrypts your sign-ins too, though macOS may ask for
+  your keychain's password when each new build starts because each build has a new identity.
+  If you used an older ad hoc build, sign out of each Ember site, replace the app, and sign in again
+  to start a fresh session.
 - **Windows:** run the installer, and when SmartScreen says it protected your PC, choose **More info**,
   then **Run anyway**.
 - **Linux:** make the `.AppImage` runnable (`chmod +x Ember-*.AppImage`) and run it, or install the
@@ -87,11 +93,12 @@ pnpm typecheck
 pnpm test             # the unit tests beside the code (src/*.test.ts)
 pnpm test:app         # starts the built app with Playwright and drives it (test/)
 pnpm package          # packages it for the system you're on, into release/
-pnpm check:mac        # on a Mac, checks the package starts and its signature holds; --signed, that it's notarized
+pnpm check:mac        # checks startup, cookie encryption and signatures on a Mac, plus notarization with --signed
 ```
 
-On a Mac without a Developer ID certificate, package it as CI does for a pull request, signed ad hoc
-with sign-ins unencrypted: `pnpm package -c.mac.identity=- -c.mac.hardenedRuntime=false -c.electronFuses.enableCookieEncryption=false`.
+On a Mac without a Developer ID certificate, package it as CI does for a pull request, signed ad hoc:
+`pnpm package -c.mac.identity=- -c.mac.hardenedRuntime=false`. Sign-ins stay encrypted, so macOS may
+ask for the keychain's password when each ad hoc build starts because each build has a new identity.
 Packaging on a Mac needs Xcode 26 or later, whose `actool` compiles the app's Icon Composer icon,
 `build/icon.icon`: where another Xcode is selected, point `DEVELOPER_DIR` at Xcode 26's
 `Contents/Developer`, as CI does.
@@ -108,19 +115,22 @@ draws a fill's, so a gradient that ran another way would have to be a layer too.
 sites in a folder of its own. On Linux it needs a display: run it under `xvfb-run`, and on Ubuntu 24.04
 or later let Electron's sandbox start with `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0`.
 
-The code is in `src/`: `main.ts` starts the app, `site-window.ts` opens each site's window and keeps it
+The code calls each server added to the app a site, as `sites.ts` keeps them, and the window that adds
+one Add Site. It is in `src/`: `main.ts` starts the app, `site-window.ts` opens each site's window and keeps it
 to the site (with `navigation.ts`), `site-session.ts` keeps each site's session and what it may use
 (`permissions.ts`), `site-check.ts` checks an address is an Ember, and `pages/` holds the app's own
 pages, Add Site and the page a window shows when its site doesn't answer. A site's pages hand the app
 what Ember's workspace socket says a push would show, since no push service reaches Electron, and how
 many conversations are unread, through `preload/site.cts` and `site-bridge.ts`, which match Ember's
-`apps/web/src/lib/desktop-app.ts`; `site-notifications.ts` shows the notifications, `app-badge.ts`
+`apps/web/src/lib/desktop-app.ts`, and the same preload draws the server bar on the site's signed-out
+pages (`server-bar.ts`); `site-notifications.ts` shows the notifications, `app-badge.ts`
 counts the unread on the app's icon (drawn by `badge-image.ts` on Windows), `tray.ts` keeps the
 tray's icon, `app-icon.ts` gives the windows the app's icon in the system's appearance on Windows
 and Linux, and `app-updates.ts` keeps the app up to date where it was packaged with a feed to update
 from, as the Mac app published to Ember's downloads is. Electron's security checklist holds throughout: every window is sandboxed with context
 isolation and no Node, and only two kinds of page have a preload: Add Site's, which exposes one
-function, and the sites' windows', whose bridge the app heeds only from the site's own pages.
+function, and the sites' windows', whose bridge, and the server bar's button, the app heeds only from
+the site's own pages, and the button only as someone clicks it.
 
 GitHub Actions' **Desktop** workflow type-checks, tests and packages the app on macOS, Windows and
 Linux whenever a pull request changes it, checks that the Mac app starts, and keeps each system's

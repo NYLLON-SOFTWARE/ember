@@ -24,7 +24,7 @@ const MODELS_DEV = process.env.EMBER_MODELS_DEV || "https://models.dev/api.json"
 const LITELLM = process.env.EMBER_LITELLM || "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json";
 
 /** Ember's repository, whose main branch every copy reads the file from. */
-const EMBER = "https://github.com/NYLLON-SOFTWARE/ember-cloudflare";
+const EMBER = "https://github.com/NYLLON-SOFTWARE/ember";
 
 /** The file every copy of Ember reads, from the repository's root. */
 const FILE = "models.json";

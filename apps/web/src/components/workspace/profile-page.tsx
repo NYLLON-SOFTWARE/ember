@@ -6,6 +6,7 @@ import {
   MAX_EMAIL_ADDRESS_LENGTH,
   MAX_PASSWORD_LENGTH,
   MAX_USER_NAME_LENGTH,
+  MAX_WEBSITE_LENGTH,
   MEMBERFUL_CONNECTED_NOTICE,
   MEMBERFUL_DISCONNECTED_NOTICE,
   MIN_PASSWORD_LENGTH,
@@ -20,7 +21,7 @@ import {
   type ThemeName,
 } from "@ember/protocol";
 import { MEMBERFUL_WITH_SSO, SSO_DISCONNECTED_NOTICE, SSO_WITH_MEMBERFUL, type SsoStatus } from "@ember/protocol/sso";
-import type { HuddleSounds } from "@ember/protocol/huddles";
+import type { HangSounds } from "@ember/protocol/hangs";
 import { AUTH_FORM } from "@/components/auth-page";
 import { FIELD_INPUT, Field, SubmitButton } from "@/components/field";
 import { useFlash } from "@/components/flash";
@@ -42,7 +43,7 @@ import { AnswerLevels } from "./answer-levels";
 import { BlockedPeople } from "./blocked-people";
 import { ConversationNotifications } from "./conversation-notifications";
 import { DeleteAccount } from "./delete-account";
-import { HuddleSoundSwitches } from "./huddle-sound-switches";
+import { HangSoundSwitches } from "./hang-sound-switches";
 import { PauseNotifications } from "./pause-notifications";
 import { MemberfulConnection } from "./memberful-connection";
 import { InstallInstructions } from "./notification-help";
@@ -62,10 +63,10 @@ interface Props {
   rooms: SidebarRoom[] | null;
   /** Called as a bell saves your level in a room, with what gives the room the level the server answers. */
   askForRoom: () => (answer: RoomAnswer) => void;
-  /** Which of a huddle's sounds you hear, as the sidebar's list has them, or null while huddles are off, and until the list has loaded. */
-  huddleSounds: HuddleSounds | null;
-  /** Called as a switch saves one of a huddle's sounds, with what keeps the sounds the server answers. */
-  askForHuddleSounds: () => (sounds: HuddleSounds) => void;
+  /** Which of a hang's sounds you hear, as the sidebar's list has them, or null while hangs are off, and until the list has loaded. */
+  huddleSounds: HangSounds | null;
+  /** Called as a switch saves one of a hang's sounds, with what keeps the sounds the server answers. */
+  askForHangSounds: () => (sounds: HangSounds) => void;
   /** Called as Pause notifications pauses them, or resumes them, with what lists you in the people directory as the server answers. */
   askForPause: () => (me: DirectoryUser) => void;
   /** Called as Theme saves the theme you chose, with what has the page show the one the server answers. */
@@ -78,7 +79,7 @@ interface Props {
   onFailed: (error: unknown) => void;
 }
 
-const FIELDS = ["name", "username", "emailAddress", "bio"] as const;
+const FIELDS = ["name", "username", "emailAddress", "bio", "website"] as const;
 
 /** What the profile says once it has saved a new avatar. */
 export const AVATAR_CHANGED = "It may take up to 30 minutes to change everywhere.";
@@ -90,7 +91,13 @@ type Picture = Pick<Profile, "avatarUrl" | "avatar">;
 type Fields = Record<(typeof FIELDS)[number], string>;
 
 /** A profile in the form. */
-const fieldsOf = ({ name, username, emailAddress, bio }: Profile): Fields => ({ name, username: username ?? "", emailAddress: emailAddress ?? "", bio: bio ?? "" });
+const fieldsOf = ({ name, username, emailAddress, bio, website }: Profile): Fields => ({
+  name,
+  username: username ?? "",
+  emailAddress: emailAddress ?? "",
+  bio: bio ?? "",
+  website: website ?? "",
+});
 
 /**
  * The fields `typed` differently from `saved`, the profile as the page last loaded or saved it, and
@@ -141,19 +148,20 @@ function disconnectsWithNewPassword(memberful: MemberfulStatus | null, sso: SsoS
  * picked saves at once, showing it meanwhile, with the notice "It may take up to 30 minutes to change
  * everywhere.", and Remove avatar takes away, then your name, username, email address, a new password,
  * unless Memberful or single sign-on signs you in without one, your current password while you have
- * one, which changing your email address or password takes, and your
- * bio, which Save changes saves with the notice "✓", keeping the page, then, while members sign in with
+ * one, which changing your email address or password takes, your bio, and your website, which your
+ * card and page link, as the server keeps it, with https:// before one typed without, all of which
+ * Save changes saves with the notice "✓", keeping the page, then, while members sign in with
  * Memberful, connecting your Memberful account, with a code Ember emails while it can, which shows the
  * notice "Your Memberful account is connected.", or the one you've connected, which Disconnect Memberful
  * unlinks with the notice "Your Memberful account is disconnected.", then, likewise, while members sign
  * in with single sign-on, connecting your account at the provider, then, while Ember AI is on, how much
- * @ember thinks and how long it answers you, then, while huddles are on, which of a huddle's sounds you
+ * @ember thinks and how long it answers you, then, while hangs are on, which of a hang's sounds you
  * hear, then your notification level in each of your rooms and DMs, then a sign-in
  * link for you, a new one each time the page loads or saves, then Delete my account, and Log out in
- * the top bar. Go Back returns to the page it was opened from. Your avatar, name, username and bio
- * reach everyone's open pages at once, through the workspace socket, as they reach the rail.
+ * the top bar. Go Back returns to the page it was opened from. Your avatar, name, username, bio and
+ * website reach everyone's open pages at once, through the workspace socket, as they reach the rail.
  */
-export function ProfilePage({ me, rooms, askForRoom, huddleSounds, askForHuddleSounds, askForPause, askForTheme, onSignOut, onDeleteAccount, onFailed }: Props) {
+export function ProfilePage({ me, rooms, askForRoom, huddleSounds, askForHangSounds, askForPause, askForTheme, onSignOut, onDeleteAccount, onFailed }: Props) {
   const [fields, setFields] = useState<Fields | null>(null);
   /** The profile as the page last loaded or saved it. */
   const saved = useRef<Fields | null>(null);
@@ -460,6 +468,22 @@ export function ProfilePage({ me, rooms, askForRoom, huddleSounds, askForHuddleS
               className={cn("w-full border placeholder:text-muted-foreground disabled:opacity-50", FIELD_INPUT, "resize-y")}
             />
           </Field>
+          <Field id="user_website" label="Website">
+            {/* Text, not a URL field, which would refuse an address typed without https://, as people type them. */}
+            <Input
+              id="user_website"
+              inputMode="url"
+              autoComplete="url"
+              autoCapitalize="none"
+              spellCheck={false}
+              placeholder="Enter your website’s address"
+              maxLength={MAX_WEBSITE_LENGTH}
+              disabled={!fields}
+              value={fields?.website ?? ""}
+              onChange={change("website")}
+              className={FIELD_INPUT}
+            />
+          </Field>
           <SubmitButton disabled={!fields || saving}>Save changes</SubmitButton>
         </form>
         {memberful && (
@@ -497,7 +521,7 @@ export function ProfilePage({ me, rooms, askForRoom, huddleSounds, askForHuddleS
         {apps.length > 0 && <YourApps apps={apps} onChanged={setApps} onFailed={onFailed} />}
         {outsideAi && <YourOutsideAi connections={outsideAi} onChanged={setOutsideAi} onFailed={onFailed} />}
         <PauseNotifications meId={me.id} askForPause={askForPause} onFailed={onFailed} />
-        {huddleSounds && <HuddleSoundSwitches sounds={huddleSounds} askForSounds={askForHuddleSounds} onFailed={onFailed} />}
+        {huddleSounds && <HangSoundSwitches sounds={huddleSounds} askForSounds={askForHangSounds} onFailed={onFailed} />}
         {rooms && <ConversationNotifications me={me} rooms={rooms} askForRoom={askForRoom} onFailed={onFailed} />}
         <BlockedPeople />
         {transferId && <SignInLink transferId={transferId} mine />}

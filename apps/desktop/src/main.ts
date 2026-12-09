@@ -9,6 +9,7 @@ import { followAppearance } from "./app-icon.ts";
 import { registerPagesScheme } from "./app-pages.ts";
 import { AppUpdates, updatesItself } from "./app-updates.ts";
 import { applicationMenu } from "./menu.ts";
+import { SHOW_ADD_SITE } from "./server-bar.ts";
 import { siteAddressOf } from "./site-address.ts";
 import { countOf, notificationOf, NOTIFY, SET_BADGE } from "./site-bridge.ts";
 import { checkSite } from "./site-check.ts";
@@ -58,6 +59,10 @@ function start(): void {
   ipcMain.on(SET_BADGE, (event, value: unknown) => {
     const [site, count] = [windows.siteOfSender(event), countOf(value)];
     if (site && count !== null) badge.count(event.sender, site.id, count);
+  });
+  // As someone clicks Sign into a different server in a site's server bar.
+  ipcMain.on(SHOW_ADD_SITE, (event) => {
+    if (windows.siteOfSender(event)) addSiteWindow.show();
   });
 
   /** Adds the site at the address typed, unless it's been added already, and opens its window. */

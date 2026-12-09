@@ -8,7 +8,7 @@ import type { AssistantSettings, YourAssistant } from "./assistant.ts";
 import { parseBlockedWords } from "./blocked-words.ts";
 import { isActionId, isActionValue, type Card } from "./cards.ts";
 import type { StoredFile } from "./files.ts";
-import { HUDDLE_VIDEO_REFUSED, isHuddleVideoQuality, type HuddleSounds, type HuddlesSettings, type HuddleVideoQuality, type LiveHuddle, type MessageHuddle } from "./huddles.ts";
+import { HANG_VIDEO_REFUSED, isHangVideoQuality, type HangSounds, type HangsSettings, type HangVideoQuality, type LiveHang, type MessageHang } from "./hangs.ts";
 import type { OutsideConnection } from "./outside.ts";
 import type { SsoSettings, SsoStatus } from "./sso.ts";
 import { MAX_ID_LENGTH } from "./pages.ts";
@@ -82,24 +82,24 @@ export type {
   YourAssistantChanged,
   YourAssistantChanges,
 } from "./assistant.ts";
-// And the rest of huddles.ts, from "@ember/protocol/huddles", which only the Huddles card, its setup and the Worker's huddles use.
+// And the rest of hangs.ts, from "@ember/protocol/hangs", which only the Hangs card, its setup and the Worker's hangs use.
 export type {
-  HuddleRelayField,
-  HuddleRelaySetup,
-  HuddleSoundChanges,
-  HuddleSounds,
-  HuddleSoundsChanged,
-  HuddlesField,
-  HuddlesForgotten,
-  HuddlesSaved,
-  HuddlesSettings,
-  HuddlesSetup,
-  HuddleVideoQuality,
-  LiveHuddle,
-  MessageHuddle,
-  PastHuddle,
-  PastHuddles,
-} from "./huddles.ts";
+  HangRelayField,
+  HangRelaySetup,
+  HangSoundChanges,
+  HangSounds,
+  HangSoundsChanged,
+  HangsField,
+  HangsForgotten,
+  HangsSaved,
+  HangsSettings,
+  HangsSetup,
+  HangVideoQuality,
+  LiveHang,
+  MessageHang,
+  PastHang,
+  PastHangs,
+} from "./hangs.ts";
 // And the rest of sso.ts, from "@ember/protocol/sso", which only the sign-in pages, the Single sign-on card and the Worker's single sign-on use.
 export type { SsoAccount, SsoConnection, SsoField, SsoForgotten, SsoSaved, SsoSettings, SsoSetup, SsoStatus } from "./sso.ts";
 export {
@@ -144,8 +144,8 @@ export {
   CUSTOM_STYLES_PATH,
   EMAIL_SIGN_UP_PATH,
   emailSignUpLink,
-  huddlePath,
-  HUDDLES_PATH,
+  hangPath,
+  HANGS_PATH,
   INVITATION_PATH,
   invitationLink,
   isAppPage,
@@ -163,6 +163,7 @@ export {
   signInReturnPathIn,
   SIGN_UP_PATH,
   threadPath,
+  THREADS_PATH,
   TRANSFER_PATH,
   transferLink,
   TURNSTILE_CHECK_PATH,
@@ -254,6 +255,8 @@ export interface DirectoryUser extends User {
   username?: string;
   /** What they say about themselves, or null when they haven't said. */
   bio: string | null;
+  /** The address of their website, as their profile keeps it (`websiteOf`), which their card and page link. Left out while they have none. */
+  website?: string;
   role: Role;
   status: UserStatus;
   /** Their avatar, `/users/<token>/avatar?v=<version>`, whose address changes whenever they do, and @ember's with each release too. */
@@ -271,7 +274,7 @@ export interface DirectoryUser extends User {
   adminsOnly?: true;
   /**
    * When the pause of their notifications ends, as Slack's Do Not Disturb, until which nothing is pushed
-   * to them and no invitation into a huddle rings for them, and a half-moon on their picture says so.
+   * to them and no invitation into a hang rings for them, and a half-moon on their picture says so.
    * Left out while they haven't paused them, and once the pause has ended.
    */
   pausedUntil?: string;
@@ -303,8 +306,8 @@ export interface SharedRoom {
   /** Null for the default `#`. */
   icon: RoomIconName | null;
   /**
-   * False while the room's settings don't allow huddles in it, as a Slack channel's can: nobody starts or
-   * joins one there, where huddles are on. Left out otherwise, which is how every room starts.
+   * False while the room's settings don't allow hangs in it, as a Slack channel's can: nobody starts or
+   * joins one there, where hangs are on. Left out otherwise, which is how every room starts.
    */
   huddles?: false;
   /**
@@ -435,7 +438,7 @@ export type SectionChoice = SectionId | null | { name: string };
 /**
  * What `GET /api/sidebar` answers: the rooms someone is in, in the order they were made, the ones
  * they've starred, the invitation, when they're an administrator in its room who hasn't dismissed the
- * card, the huddles going on in their rooms, the people they've blocked, and which of a huddle's sounds
+ * card, the hangs going on in their rooms, the people they've blocked, and which of a hang's sounds
  * they hear, once they've turned one off. It comes with an ETag, and a request whose If-None-Match names
  * it gets 304 Not Modified instead.
  */
@@ -456,8 +459,8 @@ export interface Sidebar {
    */
   sections?: SidebarSection[];
   invitation: Invitation | null;
-  /** The huddle going on in each of `rooms` that has one, by the room's id. `room.huddle` frames keep it current. */
-  huddles: Record<RoomId, LiveHuddle>;
+  /** The hang going on in each of `rooms` that has one, by the room's id. `room.huddle` frames keep it current. */
+  huddles: Record<RoomId, LiveHang>;
   /** Whom they've blocked, which `blocks.changed` frames keep current. */
   blocks: Blocks;
   /**
@@ -466,10 +469,26 @@ export interface Sidebar {
    */
   openReports?: number;
   /**
-   * Which of a huddle's sounds they hear, as the switches on their profile leave them, left out while
+   * Which of a hang's sounds they hear, as the switches on their profile leave them, left out while
    * they hear them all. `huddle.sounds` frames keep it current.
    */
-  huddleSounds?: HuddleSounds;
+  huddleSounds?: HangSounds;
+  /**
+   * How many of the threads they follow have a reply they haven't seen, in the rooms they haven't hidden,
+   * muted ones included, left out at none. `threads.changed` frames keep it current.
+   */
+  unreadThreads?: number;
+  /**
+   * How many unread replies across those threads mention them, left out at none. Shown as the mention badge
+   * on the sidebar's Threads row, and kept current by `threads.changed` frames.
+   */
+  threadMentions?: number;
+  /**
+   * How many of `unreadThreads` count toward the Activity and app badges: those in rooms they haven't muted,
+   * plus muted rooms' threads with an unread mention of them, left out at none. `threads.changed` frames
+   * keep it current.
+   */
+  badgeUnreadThreads?: number;
 }
 
 /**
@@ -540,16 +559,16 @@ export interface RoomSettings {
   /** Whether you can change the room, as administrators and its creator can. Others see it read-only. */
   canAdminister: boolean;
   /**
-   * Whether you can turn huddles on or off in it, as only administrators can, as a Slack workspace's
+   * Whether you can turn hangs on or off in it, as only administrators can, as a Slack workspace's
    * owners and admins can in a channel. Its creator, who can change the rest, sees of them what others do.
    */
   canChangeHuddles: boolean;
-  /** Whether you can allow @channel, @here and @everyone in it or not, as only administrators can, as huddles. */
+  /** Whether you can allow @channel, @here and @everyone in it or not, as only administrators can, as hangs. */
   canChangeChannelMentions: boolean;
   /**
    * For an administrator while Ember AI is on, the AI agents that can be in the room's conversation, by
    * name: @ember and those an administrator made that are in the room and that anyone can ask. Left out
-   * for anyone else, and while Ember AI is off, as only administrators pick one, as they turn huddles on.
+   * for anyone else, and while Ember AI is off, as only administrators pick one, as they turn hangs on.
    */
   listeners?: User[];
   /**
@@ -569,7 +588,7 @@ export interface RoomSettings {
 
 /**
  * What `PATCH /api/rooms/<id>` changes in a room, as its settings save it: its name, its icon, its topic,
- * whether huddles are allowed in it, and @channel, @here and @everyone, and which AI agent is in its
+ * whether hangs are allowed in it, and @channel, @here and @everyone, and which AI agent is in its
  * conversation, by id, or null for none, which are an administrator's to change, its sidebar section, and
  * who it's for, everyone or just the people `memberIds` names, which takes anyone else out of it. A topic
  * of "" clears it; left out, the one it has stays.
@@ -751,23 +770,23 @@ export interface Account {
    */
   navigationIcons: NavigationIcons;
   /**
-   * Whether huddles are on, which an administrator turns on in community settings' Huddles tab, or as
+   * Whether hangs are on, which an administrator turns on in community settings' Hangs tab, or as
    * they set Ember up, by giving Ember the keys of the Realtime SFU app they run through. Off until one
-   * does, when no room's header has a huddle button.
+   * does, when no room's header has a hang button.
    */
   huddles: boolean;
   /**
-   * Whether people may turn their camera on in a huddle, as the Huddles tab's Cameras switch says. On
-   * until an administrator turns it off, which keeps huddles to voices.
+   * Whether people may turn their camera on in a hang, as the Hangs tab's Cameras switch says. On
+   * until an administrator turns it off, which keeps hangs to voices.
    */
   huddleCameras: boolean;
   /**
-   * Whether people may share their screen in a huddle, as the Huddles tab's Screen sharing switch says.
+   * Whether people may share their screen in a hang, as the Hangs tab's Screen sharing switch says.
    * On until an administrator turns it off.
    */
   huddleScreens: boolean;
-  /** How sharp cameras and shared screens are in huddles, as the Huddles tab's Video quality says: `DEFAULT_HUDDLE_VIDEO` until an administrator chooses. */
-  huddleVideo: HuddleVideoQuality;
+  /** How sharp cameras and shared screens are in hangs, as the Hangs tab's Video quality says: `DEFAULT_HANG_VIDEO` until an administrator chooses. */
+  huddleVideo: HangVideoQuality;
   /**
    * The theme everyone sees until they choose their own on their profile, and pages show before anyone
    * signs in, as an administrator chooses it in Custom styles: `DEFAULT_THEME` until one chooses.
@@ -830,14 +849,14 @@ export interface WorkspaceSettings {
   invitations: EmailInvitation[];
   /** The domains Email domain lets in, as kept, whether it's on or not, for administrators, and none for anyone else. */
   emailDomains: string[];
-  /** The words and phrases Blocked words keeps out of messages, reactions, names, usernames and bios, for administrators, and none for anyone else. */
+  /** The words and phrases Blocked words keeps out of messages, reactions, names, usernames, bios and websites, for administrators, and none for anyone else. */
   blockedWords: string[];
   /** The addresses Ember knows reach it besides its own, which the Custom domain card names, for administrators, and none for anyone else. */
   addresses: EmberAddresses;
   /** Ember AI as the AI assistant tab shows it, for administrators while it's on, and null otherwise. */
   assistant: AssistantSettings | null;
-  /** Huddles as the Huddles tab's card shows them, for administrators while they're on, and null otherwise. */
-  huddles: HuddlesSettings | null;
+  /** Hangs as the Hangs tab's card shows them, for administrators while they're on, and null otherwise. */
+  huddles: HangsSettings | null;
   /** Whether AI apps, such as Claude, may connect to Ember, as the AI assistant tab's Outside AI card shows administrators, and false for anyone else. */
   outsideAi: boolean;
   /**
@@ -1022,7 +1041,7 @@ export interface NewJoinCode {
 
 /**
  * What `PATCH /api/account` changes, as workspace settings save it: the workspace's name, its tagline,
- * its settings, huddles' video quality, its custom domain, which can only be the address the request
+ * its settings, hangs' video quality, its custom domain, which can only be the address the request
  * comes to, or null for none, the icons of the rail's buttons and the appearance modes, the address
  * Ember's email comes from, or null for none, the domains Email domain lets in, in place of those it
  * had, the words and phrases Blocked words keeps out, in place of those it had too, and the workspace's
@@ -1032,7 +1051,7 @@ export interface AccountChanges {
   name?: string;
   tagline?: string;
   settings?: AccountSettings;
-  huddleVideo?: HuddleVideoQuality;
+  huddleVideo?: HangVideoQuality;
   theme?: ThemeName;
   customDomain?: string | null;
   navigationIcons?: NavigationIconChanges;
@@ -1139,7 +1158,7 @@ export interface CustomStyles {
 }
 
 /** Ember's repository, which publishes its releases, and its docs on updating a deployment to one. */
-export const EMBER_REPOSITORY = "https://github.com/NYLLON-SOFTWARE/ember-cloudflare";
+export const EMBER_REPOSITORY = "https://github.com/NYLLON-SOFTWARE/ember";
 export const UPDATING_EMBER = `${EMBER_REPOSITORY}/blob/main/docs/self-hosting.md#updating`;
 /** Ember's docs on its betas, and on trying one. */
 export const TRYING_BETAS = `${EMBER_REPOSITORY}/blob/main/docs/self-hosting.md#betas`;
@@ -1241,6 +1260,8 @@ export interface Profile {
   emailAddress: string | null;
   /** What you say about yourself, or null when you haven't said. */
   bio: string | null;
+  /** The address of your website, which your card and page link, or null when you haven't given one. */
+  website: string | null;
   /** Your avatar, as the people directory gives it (`DirectoryUser.avatarUrl`). */
   avatarUrl: string;
   /** Whether you've uploaded an avatar, which Remove avatar takes away, though one that can't be resized shows your initials. */
@@ -1291,6 +1312,8 @@ export interface ProfileChanges {
   emailAddress?: string;
   password?: string;
   bio?: string;
+  /** Your website's address, as typed, which is kept as `websiteOf` keeps one, or a blank one to have none. */
+  website?: string;
   /** The password you have, which changing your email address or password needs while you have one. */
   currentPassword?: string;
   /**
@@ -1326,7 +1349,7 @@ export interface HostInfo {
   name?: string;
   /** Where this deployment keeps its environment variables and secrets (shown in setup and settings copy). */
   secretsLocation?: string;
-  /** Whether first-run setup prompts to configure huddles right after creating the admin account. Defaults to `true`. */
+  /** Whether first-run setup prompts to configure hangs right after creating the admin account. Defaults to `true`. */
   huddlesOnboarding?: boolean;
   /** Whether custom-domain instructions use Cloudflare DNS/Workers steps (`"cloudflare"`, default) or generic host-managed steps (`"generic"`). */
   customDomainSteps?: "cloudflare" | "generic";
@@ -1995,11 +2018,11 @@ export interface Message {
   /** The replies in the message's thread, once it has some, as the room shows them under it. */
   thread?: ThreadSummary;
   /**
-   * The huddle a message is of. The room writes one as a huddle starts there, in the name of whoever
-   * started it, and marks it over once nobody is left in it, and its thread is the huddle's. It shows
-   * the huddle in place of its text, which says only that a huddle started, and can't be edited.
+   * The hang a message is of. The room writes one as a hang starts there, in the name of whoever
+   * started it, and marks it over once nobody is left in it, and its thread is the hang's. It shows
+   * the hang in place of its text, which says only that a hang started, and can't be edited.
    */
-  huddle?: MessageHuddle;
+  huddle?: MessageHang;
   /**
    * Set on a join line: the message a room writes as someone joins it, in their name, as Slack's say
    * who joined a channel (`JOIN_LINE_ROOM_SIZE`). It shows that they joined the room in place of its
@@ -2037,6 +2060,94 @@ export interface ThreadSummary {
   latestAt: string;
   /** Who wrote the replies, each once, the one who wrote the newest first, up to `THREAD_FACES`. */
   people: User[];
+}
+
+/** How many of the threads someone follows each page of `/api/threads` lists. */
+export const THREADS_PAGE_SIZE = 20;
+
+/** How many of a thread's latest replies the Threads page shows on a card that has no more unread than that. */
+export const THREAD_PREVIEW_REPLIES = 3;
+
+/** The most replies a card on the Threads page loads at once, when more than `THREAD_PREVIEW_REPLIES` are unread. */
+export const MAX_THREAD_CARD_REPLIES = 20;
+
+/**
+ * A thread someone follows, as the Threads page lists it: one whose message they wrote, replied in, were
+ * mentioned in, follow in a 1:1 DM, or chose to follow, once it has a reply.
+ */
+export interface FollowedThread {
+  roomId: RoomId;
+  /** The message the thread is for, with its summary, or its deleted placeholder while replies remain. */
+  parent: Message;
+  /** Its newest replies, oldest first, up to `MAX_THREAD_CARD_REPLIES`. */
+  replies: Message[];
+  /** Whether the thread has replies older than `replies`. */
+  hasMore: boolean;
+  /** How many replies have come that they haven't seen, 0 once they've read it. */
+  unread: number;
+  /** How many of those unread replies mention them, 0 when none do. */
+  mentions: number;
+  /** When the first unread reply came, as an ISO time, or null when the thread is read. */
+  unreadAt: string | null;
+  /** The id of the first unread reply, where the "New" divider sits, or null when the thread is read. */
+  unreadMessageId: string | null;
+  /** When the thread's latest reply came, as an ISO time. */
+  repliedAt: string;
+}
+
+/**
+ * A page of the threads someone follows, from `GET /api/threads`: unread threads first, then read ones,
+ * newest reply first within each, up to `THREADS_PAGE_SIZE`, with `next` for the page after it or null
+ * once there are no more.
+ */
+export interface FollowedThreads {
+  threads: FollowedThread[];
+  next: string | null;
+}
+
+/**
+ * Which of a room's threads someone explicitly or automatically follows, and which they've explicitly
+ * unfollowed, from `GET /api/rooms/<id>/thread-follows`. `thread.follow` frames keep it current.
+ */
+export interface RoomThreadFollows {
+  following: string[];
+  unfollowed: string[];
+}
+
+/** A page of a thread's older replies, oldest first, from `GET /api/rooms/<id>/threads/<threadId>/replies`. */
+export interface ThreadRepliesPage {
+  messages: Message[];
+  hasMore: boolean;
+}
+
+/** What `POST /api/rooms/<id>/threads/<threadId>/replies` answers: the new reply and its updated parent. */
+export interface ThreadReplyCreated {
+  message: Message;
+  parent: Message | null;
+}
+
+/**
+ * What `POST /api/rooms/<id>/threads/<threadId>/replies` takes: a reply to post in a thread from outside
+ * its room's socket, as the Threads page's inline composer sends one.
+ */
+export interface ThreadReplyBody {
+  clientMessageId: string;
+  body: string;
+  alsoSend?: boolean;
+}
+
+/** What `PUT /api/rooms/<id>/threads/<threadId>/follow` takes: whether to follow the thread's replies. */
+export interface ThreadFollowBody {
+  following: boolean;
+}
+
+/**
+ * What `POST /api/rooms/<id>/threads/<threadId>/read` may send: the latest reply time the caller saw, as
+ * an ISO time, so a reply that arrived meanwhile isn't marked read. Left out, it marks the thread read
+ * without a bound.
+ */
+export interface ThreadReadBody {
+  upTo?: string;
 }
 
 /**
@@ -2232,9 +2343,21 @@ export type ServerFrame =
   /**
    * Answers thread.open: the message, or null when the room doesn't have it or it's a reply, which has no
    * thread, and its newest page of replies, oldest first, with whether it has older ones, and the cards
-   * of the calls asked in it that wait on whoever opened it, `ephemeral`, if any do.
+   * of the calls asked in it that wait on whoever opened it, `ephemeral`, if any do. When the parent is
+   * found, `following` says whether they're following its replies, and `unreadAt` and `unreadMessageId`
+   * name the first reply they hadn't seen before opening it, or null when they had.
    */
-  | { type: "thread.opened"; parentId: string; parent: Message | null; messages: Message[]; hasMore: boolean; ephemeral?: EphemeralMessage[] }
+  | {
+      type: "thread.opened";
+      parentId: string;
+      parent: Message | null;
+      messages: Message[];
+      hasMore: boolean;
+      ephemeral?: EphemeralMessage[];
+      following?: boolean;
+      unreadAt?: string | null;
+      unreadMessageId?: string | null;
+    }
   /** Answers thread.before: the replies before `before`, oldest first, and whether there are older ones still. */
   | { type: "thread.history"; parentId: string; before: string; messages: Message[]; hasMore: boolean }
   /** Answers card.click once the bot has answered the click: what it does to the room, if anything, comes as any change does. */
@@ -2284,6 +2407,16 @@ export type WorkspaceServerFrame =
   /** They've read a room marked unread, in this tab or another. */
   | { type: "room.read"; roomId: RoomId }
   /**
+   * A thread they follow has a new reply, or they've read, followed or unfollowed one, or a room with one
+   * changed: when their unread counts may have changed, `unread`, `mentions` and `badgeUnread` carry the
+   * new counts, as `Sidebar` keeps them (`unreadThreads`, `threadMentions`, `badgeUnreadThreads`); left
+   * out when a reply landed in a thread already unread without changing the counts, so an open Threads
+   * page still loads again.
+   */
+  | { type: "threads.changed"; unread?: number; mentions?: number; badgeUnread?: number }
+  /** They've turned reply notifications on or off for a thread, in this tab or another. */
+  | { type: "thread.follow"; roomId: RoomId; threadId: string; following: boolean }
+  /**
    * Someone changed, as the people directory now lists them: they changed their profile, or an
    * administrator gave them another role, removed them, banned them or lifted their ban. Sent to everyone,
    * but of an AI agent only administrators' direct messages reach, which only administrators hear.
@@ -2311,25 +2444,25 @@ export type WorkspaceServerFrame =
    */
   | { type: "room.active"; roomId: RoomId; at: string }
   /**
-   * Who's in the huddle of a room of theirs now, or null once nobody is. Sent to everyone in the room, in
-   * the huddle or not, as people join it and leave, and to whoever a change puts in a room with one going on.
+   * Who's in the hang of a room of theirs now, or null once nobody is. Sent to everyone in the room, in
+   * the hang or not, as people join it and leave, and to whoever a change puts in a room with one going on.
    */
-  | { type: "room.huddle"; roomId: RoomId; huddle: LiveHuddle | null }
+  | { type: "room.huddle"; roomId: RoomId; huddle: LiveHang | null }
   /**
-   * Someone in the huddle of a room of theirs, `by`, invites them into it, which rings in every tab they
-   * have open, for them to join from or decline, until they answer it in one, the huddle is over, or
+   * Someone in the hang of a room of theirs, `by`, invites them into it, which rings in every tab they
+   * have open, for them to join from or decline, until they answer it in one, the hang is over, or
    * half a minute has passed. Sent only to the people invited, each of whom is in the room and hears
    * its @mentions of them or more.
    */
   | { type: "huddle.invited"; roomId: RoomId; by: UserId }
-  /** They've answered an invitation into a room's huddle, joining from it or declining it, in this tab or another, so it rings in none of them from now on. */
+  /** They've answered an invitation into a room's hang, joining from it or declining it, in this tab or another, so it rings in none of them from now on. */
   | { type: "huddle.answered"; roomId: RoomId }
-  /** They've turned one of a huddle's sounds on or off on their profile, in this tab or another: the ones they hear now. */
-  | { type: "huddle.sounds"; sounds: HuddleSounds }
+  /** They've turned one of a hang's sounds on or off on their profile, in this tab or another: the ones they hear now. */
+  | { type: "huddle.sounds"; sounds: HangSounds }
   /** They've chosen a theme on their profile, in this tab or another: the one they chose, or null to see the workspace's. */
   | { type: "theme.changed"; theme: ThemeName | null }
   /**
-   * The huddles the Huddles page lists for a room of theirs have changed: one is over, or one that was
+   * The hangs the Hangs page lists for a room of theirs have changed: one is over, or one that was
    * goes on after all, has gained or lost a reply, or has had its message deleted. It names none, so the
    * page loads its list again. Sent to everyone in the room.
    */
@@ -2367,7 +2500,7 @@ export type WorkspaceServerFrame =
   | { type: "presence"; active: UserId[]; away: UserId[] }
   /**
    * What a push would show them, sent on the workspace sockets of an app that shows notifications itself,
-   * as the desktop app does, which can't be pushed to: a new message, an invitation into a huddle while
+   * as the desktop app does, which can't be pushed to: a new message, an invitation into a hang while
    * they have Ember in view nowhere, and to an administrator a new report. Their browsers are pushed it
    * as ever. `id` names what it's of, the same on every socket, so that an app with several of a site's
    * windows open shows it once.
@@ -2408,7 +2541,7 @@ export interface RoomSocketParams {
    */
   around?: string;
   /**
-   * Set on a socket that shows a part of the room apart from its timeline, as a huddle shows its thread
+   * Set on a socket that shows a part of the room apart from its timeline, as a hang shows its thread
    * beside the people in it: its tab's person views the thread it opens, and isn't in the room for it.
    * The room doesn't count them among who's here, isn't read through it, and doesn't take them to be
    * there to see what's said in it.
@@ -2593,6 +2726,38 @@ export function usernameFrom(name: string): string {
 }
 
 export const EMAIL_ADDRESS_TOO_LONG = `Email address must be at most ${MAX_EMAIL_ADDRESS_LENGTH} characters`;
+
+/**
+ * The profile's Website field's `maxlength`, as long as its Bio, which the server keeps a website within
+ * as it's typed and as it's kept, with the https:// it may add, so that the field can take it again.
+ */
+export const MAX_WEBSITE_LENGTH = 200;
+export const WEBSITE_TOO_LONG = `Website must be at most ${MAX_WEBSITE_LENGTH} characters`;
+export const WEBSITE_REFUSED = "Website must be a web address, such as example.com";
+
+/**
+ * `typed` as Ember keeps a website's address, which someone's card and page link: with https:// before
+ * one typed without a scheme, as people type them, without the slash after a bare domain, and with an
+ * international domain in the ASCII form the URL parser gives a host, so that a look-alike shows as
+ * another domain. "" for a blank one, which takes the website away, and null for anything but an http
+ * or https address at a domain, as a link that runs a script, signs in somewhere or reaches a device
+ * on the network by its IP address would be.
+ */
+export function websiteOf(typed: string): string | null {
+  const address = typed.trim();
+  if (address === "") return "";
+  let url: ParsedUrl;
+  try {
+    url = new URL(/^[a-z][a-z\d+.-]*:\/\//i.test(address) ? address : `https://${address}`);
+  } catch {
+    return null;
+  }
+  if ((url.protocol !== "http:" && url.protocol !== "https:") || url.username !== "" || url.password !== "" || !DOMAIN.test(url.hostname)) return null;
+  return url.pathname === "/" && url.search === "" && url.hash === "" ? url.origin : url.href;
+}
+
+/** A website's address, as `websiteOf` keeps one, as a card or a page shows it: without its scheme, as people say one. */
+export const websiteLabelOf = (website: string) => website.replace(/^https?:\/\//, "");
 
 /** The reactions: the first three are quick reactions, the rest sit in the tray. */
 export const REACTIONS = [
@@ -2844,8 +3009,8 @@ export function parseRoomChanges(data: unknown): RoomChanges | string {
   if (name === null) return `Name must be 1 to ${MAX_ROOM_NAME_LENGTH} characters`;
   const icon = iconChoice(r.icon);
   if (icon === null) return ICON_REFUSED;
-  const { huddles, channelMentions } = r;
-  if (huddles !== undefined && typeof huddles !== "boolean") return "Huddles must be true or false";
+  const { huddles: hangs, channelMentions } = r;
+  if (hangs !== undefined && typeof hangs !== "boolean") return "Hangs must be true or false";
   if (channelMentions !== undefined && typeof channelMentions !== "boolean") return "Room-wide mentions must be true or false";
   const listener = listenerChoice(r.listener);
   if (listener === false) return LISTENER_REFUSED;
@@ -2853,7 +3018,7 @@ export function parseRoomChanges(data: unknown): RoomChanges | string {
   if (typeof topic === "string") return topic;
   const section = sectionChoice(r.section);
   if (typeof section === "string") return section;
-  const changes = { name, icon, huddles, channelMentions, listener, ...topic, ...section };
+  const changes = { name, icon, huddles: hangs, channelMentions, listener, ...topic, ...section };
   if (r.kind === undefined) return changes;
   if (r.kind === "open") return { ...changes, kind: r.kind };
   if (r.kind !== "closed") return 'Kind must be "open" or "closed"';
@@ -3131,13 +3296,26 @@ function emailFromOf(value: unknown): string | null | undefined {
  * The part of the URL parser that reading a domain needs, which every runtime Ember runs in has, though
  * the protocol, made for every runtime, names it itself, as it does `SearchParams`.
  */
-declare const URL: new (url: string) => { readonly hostname: string };
+/** What Ember reads of an address the URL parser has read, as the protocol has no DOM types to say. */
+interface ParsedUrl {
+  readonly href: string;
+  readonly origin: string;
+  readonly protocol: string;
+  readonly username: string;
+  readonly password: string;
+  readonly hostname: string;
+  readonly pathname: string;
+  readonly search: string;
+  readonly hash: string;
+}
+
+declare const URL: new (url: string) => ParsedUrl;
 
 /**
  * A domain as DNS has it, in ASCII: letters, digits and hyphens between dots, in labels of at most 63,
  * and at most 253 in all, with a top-level domain that isn't all digits, as an IP address's would be.
  */
-const EMAIL_DOMAIN = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?=[a-z0-9-]*[a-z])[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+const DOMAIN = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?=[a-z0-9-]*[a-z])[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 
 /**
  * The email domain `text` names, as an administrator lists one for Email domain, with an "@" before it
@@ -3154,7 +3332,7 @@ export function emailDomainOf(text: string): string | null {
   } catch {
     return null;
   }
-  return EMAIL_DOMAIN.test(host) ? host : null;
+  return DOMAIN.test(host) ? host : null;
 }
 
 /** The domain of `emailAddress`, as `emailDomainOf` has domains, or null for an address without one. */
@@ -3199,8 +3377,8 @@ function navigationIconsOf(data: unknown): NavigationIconChanges | undefined {
 /**
  * Parses an untrusted change to the workspace. Returns why it's refused instead of the changes. The name
  * is saved as typed, even blank. The tagline is kept on one line without space at its ends, and blank is
- * none. Each setting is true or false, and one it doesn't know is refused. Huddles' video quality is one
- * of `HUDDLE_VIDEO_QUALITIES`, and the theme one of `THEME_NAMES`. A custom domain is a host or null,
+ * none. Each setting is true or false, and one it doesn't know is refused. Hangs' video quality is one
+ * of `HANG_VIDEO_QUALITIES`, and the theme one of `THEME_NAMES`. A custom domain is a host or null,
  * which the Worker then checks is the address the request came to. Navigation icons are as
  * `navigationIconsOf` reads them, the From address as `emailFromOf` does, Email domain's domains as
  * `emailDomainsOf` does, and the blocked words as `parseBlockedWords` does.
@@ -3211,7 +3389,7 @@ export function parseAccountChanges(data: unknown): AccountChanges | string {
   if (name !== undefined && (typeof name !== "string" || name.length > MAX_ACCOUNT_NAME_LENGTH)) return `Name must be at most ${MAX_ACCOUNT_NAME_LENGTH} characters`;
   const kept = typeof tagline === "string" ? taglineOf(tagline) : undefined;
   if (tagline !== undefined && (kept === undefined || kept.length > MAX_TAGLINE_LENGTH)) return TAGLINE_TOO_LONG;
-  if (huddleVideo !== undefined && !isHuddleVideoQuality(huddleVideo)) return HUDDLE_VIDEO_REFUSED;
+  if (huddleVideo !== undefined && !isHangVideoQuality(huddleVideo)) return HANG_VIDEO_REFUSED;
   if (theme !== undefined && !isThemeName(theme)) return THEME_REFUSED;
   const domain = customDomainOf(customDomain);
   if (customDomain !== undefined && domain === undefined) return CUSTOM_DOMAIN_NOT_A_HOST;
@@ -3278,12 +3456,47 @@ export function parseInvolvementChange(data: unknown): Involvement | null {
   return isInvolvement(involvement) ? involvement : null;
 }
 
+/**
+ * Parses an untrusted `POST /api/rooms/<id>/threads/<threadId>/replies` body, as the Threads page's
+ * inline composer sends one. Returns why it's refused instead of the reply.
+ */
+export function parseThreadReplyBody(data: unknown): (ThreadReplyBody & { alsoSend: boolean }) | string {
+  if (!isJsonObject(data)) return "Expected a JSON object";
+  const { clientMessageId, body, alsoSend } = data;
+  if (!id(clientMessageId)) return "A reply needs an id for its message";
+  if (typeof body !== "string") return "Body must be text";
+  const kept = markup(body);
+  if (kept === null) return MESSAGE_TOO_LONG;
+  if (alsoSend !== undefined && typeof alsoSend !== "boolean") return "alsoSend must be true or false";
+  return { clientMessageId, body: kept, alsoSend: alsoSend === true };
+}
+
+/** Parses an untrusted `PUT /api/rooms/<id>/threads/<threadId>/follow` body. Returns why it's refused instead. */
+export function parseThreadFollowBody(data: unknown): ThreadFollowBody | string {
+  if (!isJsonObject(data)) return "Expected a JSON object";
+  return typeof data.following === "boolean" ? { following: data.following } : "following must be true or false";
+}
+
+/**
+ * Parses an untrusted `POST /api/rooms/<id>/threads/<threadId>/read` body. An empty or missing body
+ * marks the thread read without a bound; otherwise `upTo`, when present, must be a valid ISO time,
+ * returned as `toISOString` writes it. Returns why it's refused instead.
+ */
+export function parseThreadReadBody(data: unknown): ThreadReadBody | string {
+  if (data === undefined || data === null) return {};
+  if (!isJsonObject(data)) return "Expected a JSON object";
+  if (data.upTo === undefined) return {};
+  const upTo = time(data.upTo);
+  return upTo === null ? "upTo must be a valid timestamp" : { upTo };
+}
+
 const PROFILE_FIELDS = {
   name: "Name",
   username: "Username",
   emailAddress: "Email address",
   password: "Password",
   bio: "Bio",
+  website: "Website",
   currentPassword: "Current password",
   pushSubscriptionEndpoint: "Push subscription endpoint",
 } as const satisfies Record<keyof ProfileChanges, string>;
@@ -3291,8 +3504,10 @@ const PROFILE_FIELDS = {
 /**
  * Parses an untrusted change to your profile. Returns why it's refused instead. Each field is saved as
  * typed, even a blank name, but a username, which is kept as `usernameOf` keeps one, and refused unless
- * it's blank or can be one. The server keeps the form's limits too: a new password from the 8 characters
- * first run takes, to the 72 sign-in can take, and a 200-character bio.
+ * it's blank or can be one, and a website, which is kept as `websiteOf` keeps one, and refused unless it's
+ * blank or can be one. The server keeps the form's limits too: a new password from the 8 characters
+ * first run takes, to the 72 sign-in can take, a 200-character bio and a 200-character website, as
+ * typed and as kept.
  */
 export function parseProfileChanges(data: unknown): ProfileChanges | string {
   if (!isJsonObject(data)) return "Expected a JSON object";
@@ -3313,6 +3528,13 @@ export function parseProfileChanges(data: unknown): ProfileChanges | string {
   // A blank one keeps the password you have.
   if (changes.password && isPasswordTooShort(changes.password)) return PASSWORD_TOO_SHORT;
   if (changes.bio !== undefined && changes.bio.length > MAX_BIO_LENGTH) return `Bio must be at most ${MAX_BIO_LENGTH} characters`;
+  if (changes.website !== undefined) {
+    if (changes.website.length > MAX_WEBSITE_LENGTH) return WEBSITE_TOO_LONG;
+    const website = websiteOf(changes.website);
+    if (website === null) return WEBSITE_REFUSED;
+    if (website.length > MAX_WEBSITE_LENGTH) return WEBSITE_TOO_LONG;
+    changes.website = website;
+  }
   if (changes.pushSubscriptionEndpoint !== undefined && changes.pushSubscriptionEndpoint.length > MAX_PUSH_ENDPOINT_LENGTH) {
     return `Endpoint can't be longer than ${MAX_PUSH_ENDPOINT_LENGTH} characters`;
   }

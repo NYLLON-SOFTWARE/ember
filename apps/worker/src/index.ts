@@ -8,10 +8,13 @@ import {
   DELETION_PASSWORD_NEEDED,
   EMAIL_DOMAIN_NEEDS_EMAIL,
   EMAIL_SIGN_UP_PATH,
+  HISTORY_PAGE_SIZE,
   INVITATION_PATH,
   LOGO_PATH,
   LOGO_TOO_LARGE,
   MAX_EMAIL_ADDRESS_LENGTH,
+  MAX_ID_LENGTH,
+  MAX_THREAD_CARD_REPLIES,
   MEMBERFUL_CALLBACK_PATH,
   MEMBERFUL_CODE_UNCHECKED,
   MEMBERFUL_CONNECTION_CODES_OFF,
@@ -63,6 +66,9 @@ import {
   TOPIC_TOO_LONG,
   parseSectionName,
   parseThemeChoice,
+  parseThreadFollowBody,
+  parseThreadReadBody,
+  parseThreadReplyBody,
   parseTurnstileKeysChange,
   PROFILE_PATH,
   SIGN_IN_LIMITED,
@@ -70,6 +76,7 @@ import {
   signOutEndpointOf,
   signsInElsewhereOnly,
   SIGN_UP_PATH,
+  THREAD_PREVIEW_REPLIES,
   TRANSFER_PATH,
   TURNSTILE_CHECK_PATH,
   USERNAME_TAKEN,
@@ -84,6 +91,8 @@ import {
   type Directory,
   type EmailSettings,
   type Favorites,
+  type FollowedThread,
+  type FollowedThreads,
   type Involvement,
   type MemberfulAccount,
   type MemberfulStatus,
@@ -96,6 +105,7 @@ import {
   type ReleaseCheck,
   type RoomId,
   type RoomSettings,
+  type RoomThreadFollows,
   type SavedRoomLayout,
   type Section,
   type SectionId,
@@ -104,13 +114,15 @@ import {
   type SentTestEmail,
   type Sidebar,
   type StartedDirect,
+  type ThreadRepliesPage,
+  type ThreadReplyCreated,
   type TurnstileSettings,
   type UserId,
   type WorkspaceSettings,
 } from "@ember/protocol";
 import { agentsName } from "@ember/protocol/agents";
 import { BLOCKED_WORDS_REFUSED } from "@ember/protocol/blocked-words";
-import { parseHuddleSoundChanges, type HuddleSoundsChanged, type PastHuddles } from "@ember/protocol/huddles";
+import { parseHangSoundChanges, type HangSoundsChanged, type PastHangs } from "@ember/protocol/hangs";
 import { OUTSIDE_AUTHORIZE_PATH } from "@ember/protocol/outside";
 import { parseNewReport, parseReportHandling, type HandledReports, type Reports } from "@ember/protocol/reports";
 import {
@@ -183,12 +195,14 @@ import {
   removeAssistantModel,
   saveAssistant,
 } from "./assistant/settings";
+import { eachAtMost, ROOMS_AT_ONCE } from "./at-once";
 import { avatarTokenOf, showAvatar, storeAvatar } from "./avatars";
 import type { BanProblem } from "./bans";
 import { BodyTooLarge, jsonBodyOf } from "./bodies";
 import { botPage, changeBot, createBot, deleteBot, listBots, resetBotKey, showBot } from "./bots/accounts";
 import { botAction, exception, isBotPath, withoutBotKeys } from "./bots/api";
-import { ADDRESS_HEADER, AUTHORIZED_AT_HEADER, BANNED_HEADER, HUDDLE_HEADER, ROOM_HEADER, SESSION_HEADER, USER_HEADER } from "./chat-room";
+import { ADDRESS_HEADER, AUTHORIZED_AT_HEADER, BANNED_HEADER, HANG_HEADER, MESSAGE_GONE, ROOM_HEADER, SESSION_HEADER, USER_HEADER } from "./chat-room";
+import { sharedDb } from "./db";
 import { guestSignIn, type Env } from "./env";
 import { failed, notFound } from "./error-pages";
 import { jsonWithETag } from "./etag";
@@ -199,7 +213,7 @@ import { CSP_REPORT_PATH, cspReport } from "./csp";
 import { addressRefusal, answerProbe, deployedAddressOf, lookUpDns, originFor, probeOf, reachOf } from "./custom-domain";
 import { redirectToHttps, requiresHttps, withHeaders } from "./headers";
 import { health, isUpPath, up } from "./health";
-import { forgetHuddleRelay, forgetHuddles, saveHuddleRelay, saveHuddles } from "./huddles/settings";
+import { forgetHangRelay, forgetHangs, saveHangRelay, saveHangs } from "./hangs/settings";
 import { finishSsoSignIn, forgetSso, saveSso, ssoBackchannelLogout, ssoConnectionFor, ssoRefusal, startSsoSignIn } from "./sso";
 import { invite, lookUpEmailLink, resendInvitation, revokeInvitation } from "./invitations";
 import { askForEmailLink, emailSignUpPage, invitationPage, join, joinCodeOf, joinPage, joinWithEmailLink, signUp, signUpPage } from "./join";
@@ -226,12 +240,13 @@ import { showQrCode } from "./qr-code";
 import { RECOVERY_PATH, resetPassword } from "./recovery";
 import { releaseCheck } from "./releases";
 import { urlOf } from "./request-url";
-import { taggedAddress } from "./revocations";
+import { addressTag, sessionTag, taggedAddress } from "./revocations";
 import { clientIpOf } from "./runtime";
 import { clearSearches, recordSearch, searchMessages } from "./searches";
 import { isOnboardedToEmailSending } from "./sending-domain";
 import { checkSetup, firstRun, isSetupPath, setupAccessOf, setupPage, setupPlaceholdersOf } from "./setup";
 import { closedAtOnce } from "./sockets";
+import { MessageStore, readThreadsAcrossRooms, type ThreadSnapshot } from "./store";
 import { newTransferId, transferPage, transferSession } from "./transfers";
 import { refusalOfTurnstileKeys, turnstileCheckPage, turnstileKeysOf } from "./turnstile";
 import { unfurlLink } from "./unfurl";
@@ -250,6 +265,7 @@ import {
   type SignInElsewhere,
   type YourProfile,
 } from "./workspace";
+import { parseThreadCursor } from "./workspace-store";
 
 export { AppConnector } from "./apps/connector";
 export { OutsideAi } from "./outside/endpoint";
@@ -714,7 +730,7 @@ async function reportMessage(request: Request, env: Env, roomId: RoomId, message
   return new Response(null, { status: 204 });
 }
 
-/** Reports someone, as Report on their page does, for their name, picture or bio, answering as `reportMessage` does. */
+/** Reports someone, as Report on their page does, for their name, picture, bio or website, answering as `reportMessage` does. */
 async function reportPerson(request: Request, env: Env, userId: UserId): Promise<Response> {
   const credentials = await credentialsOf(request, env);
   if (!credentials) return problem(401, "Not signed in");
@@ -1187,7 +1203,7 @@ async function dismissInvitation(request: Request, env: Env): Promise<Response> 
 }
 
 /**
- * Stops an invitation into room `roomId`'s huddle ringing in every tab of the signed-in person's, as
+ * Stops an invitation into room `roomId`'s hang ringing in every tab of the signed-in person's, as
  * joining from it or declining it in one of them does, answering 204. Nothing is kept of an invitation,
  * so it answers the same for a room with none.
  */
@@ -1198,18 +1214,18 @@ async function answerHuddleInvitation(request: Request, env: Env, roomId: RoomId
 }
 
 /**
- * `PATCH /api/users/me/huddle-sounds`, `{ music?, chimes?, ring? }`: turns a huddle's music, its sounds
+ * `PATCH /api/users/me/huddle-sounds`, `{ music?, chimes?, ring? }`: turns a hang's music, its sounds
  * of someone joining and leaving, or an invitation's ring on or off for the signed-in person, as the
  * switches on their profile do, one it leaves out staying as it is, answering which they hear then:
  * 422 for one that's neither true nor false.
  */
-async function changeHuddleSounds(request: Request, env: Env): Promise<Response> {
+async function changeHangSounds(request: Request, env: Env): Promise<Response> {
   const credentials = await credentialsOf(request, env);
   if (!credentials) return problem(401, "Not signed in");
-  const changes = parseHuddleSoundChanges(await jsonBodyOf(request));
+  const changes = parseHangSoundChanges(await jsonBodyOf(request));
   if (typeof changes === "string") return problem(422, changes);
   const sounds = await workspace(env).setHuddleSounds(credentials, changes);
-  return sounds ? json({ sounds } satisfies HuddleSoundsChanged) : problem(401, "Not signed in");
+  return sounds ? json({ sounds } satisfies HangSoundsChanged) : problem(401, "Not signed in");
 }
 
 /**
@@ -1241,13 +1257,178 @@ async function pauseNotifications(request: Request, env: Env): Promise<Response>
 }
 
 /**
- * `GET /api/huddles`: the huddles that are over in the rooms the signed-in person is in and hasn't
- * hidden, the latest to have started first, which the Huddles page lists.
+ * `GET /api/huddles`: the hangs that are over in the rooms the signed-in person is in and hasn't
+ * hidden, the latest to have started first, which the Hangs page lists.
  */
 async function pastHuddles(request: Request, env: Env): Promise<Response> {
   const credentials = await credentialsOf(request, env);
-  const huddles = credentials && (await workspace(env).pastHuddles(credentials));
-  return huddles ? json({ huddles } satisfies PastHuddles) : problem(401, "Not signed in");
+  const hangs = credentials && (await workspace(env).pastHuddles(credentials));
+  return hangs ? json({ huddles: hangs } satisfies PastHangs) : problem(401, "Not signed in");
+}
+
+/** How many replies a `/threads` card loads initially: at least `THREAD_PREVIEW_REPLIES`, up to `MAX_THREAD_CARD_REPLIES`. */
+const threadCardReplyLimit = (unread: number) =>
+  unread > 0 ? Math.min(Math.max(unread, THREAD_PREVIEW_REPLIES), MAX_THREAD_CARD_REPLIES) : THREAD_PREVIEW_REPLIES;
+
+/** Whether `threadId` is a valid message id segment. */
+const isThreadId = (threadId: string) => threadId.length > 0 && threadId.length <= MAX_ID_LENGTH;
+
+/**
+ * `GET /api/threads` (optional `?cursor=...`): one page of the signed-in person's followed threads across
+ * non-hidden rooms, unread pinned first then read, newest reply first, expanded with parent + recent/unread
+ * replies. Uses one D1 batch when on D1, or 1 RPC per distinct room (`eachAtMost(..., ROOMS_AT_ONCE)`) on DO SQLite.
+ */
+async function followedThreads(request: Request, env: Env): Promise<Response> {
+  const credentials = await credentialsOf(request, env);
+  if (!credentials) return problem(401, "Not signed in");
+  const rawCursor = present(urlOf(request).searchParams.get("cursor"));
+  const cursor = rawCursor === undefined ? null : parseThreadCursor(rawCursor);
+  if (rawCursor !== undefined && cursor === null) return problem(400, "Invalid cursor");
+  const page = await workspace(env).followedThreads(credentials, cursor);
+  if (!page) return problem(401, "Not signed in");
+  if (page.threads.length === 0) return json({ threads: [], next: page.next } satisfies FollowedThreads, { headers: { "Cache-Control": "no-store" } });
+  const wanted = page.threads.map(({ roomId, threadId, unread }) => ({ roomId, threadId, replyLimit: threadCardReplyLimit(unread) }));
+  const db = sharedDb(env);
+  let snapshots: Map<string, ThreadSnapshot>;
+  if (db) {
+    snapshots = await readThreadsAcrossRooms(db, wanted, env.SESSION_SECRET);
+  } else {
+    snapshots = new Map();
+    await eachAtMost([...Map.groupBy(wanted, ({ roomId }) => roomId)], ROOMS_AT_ONCE, async ([roomId, inRoom]) => {
+      const loaded = await env.CHAT_ROOM.getByName(roomId).threadsWithReplies(
+        roomId,
+        inRoom.map(({ threadId, replyLimit }) => ({ threadId, replyLimit })),
+      );
+      for (const { threadId, ...snapshot } of loaded) snapshots.set(`${roomId}:${threadId}`, snapshot);
+    });
+  }
+  const threads: FollowedThread[] = [];
+  for (const follow of page.threads) {
+    const snapshot = snapshots.get(`${follow.roomId}:${follow.threadId}`);
+    if (!snapshot) continue;
+    threads.push({
+      roomId: follow.roomId,
+      parent: snapshot.parent,
+      replies: snapshot.replies,
+      hasMore: snapshot.hasMore,
+      unread: follow.unread,
+      mentions: follow.mentions,
+      unreadAt: follow.unreadAt,
+      unreadMessageId: follow.unreadMessageId,
+      repliedAt: follow.repliedAt,
+    });
+  }
+  return json({ threads, next: page.next } satisfies FollowedThreads, { headers: { "Cache-Control": "no-store" } });
+}
+
+/** `POST /api/threads/read`: marks all unread followed threads in non-hidden rooms read. */
+async function markAllThreadsRead(request: Request, env: Env): Promise<Response> {
+  const credentials = await credentialsOf(request, env);
+  if (!credentials || !(await workspace(env).markAllThreadsRead(credentials))) return problem(401, "Not signed in");
+  return new Response(null, { status: 204 });
+}
+
+/** `GET /api/rooms/:id/thread-follows`: all explicitly/auto followed and explicitly unfollowed threads in `roomId`. */
+async function roomThreadFollows(request: Request, env: Env, roomId: RoomId): Promise<Response> {
+  const credentials = await credentialsOf(request, env);
+  const follows = credentials && (await workspace(env).roomThreadFollows(credentials, roomId));
+  if (!follows) return problem(401, "Not signed in");
+  if (follows === "not found") return problem(404, ROOM_NOT_FOUND);
+  return json(follows satisfies RoomThreadFollows, { headers: { "Cache-Control": "no-store" } });
+}
+
+/** `PUT /api/rooms/:id/threads/:threadId/follow`: manually follow or unfollow a thread's replies. */
+async function setThreadFollow(request: Request, env: Env, roomId: RoomId, threadId: string): Promise<Response> {
+  if (!isThreadId(threadId)) return problem(404, "Message not found");
+  const credentials = await credentialsOf(request, env);
+  if (!credentials) return problem(401, "Not signed in");
+  const access = await workspace(env).roomAccess(credentials, roomId);
+  if (!access) return problem(401, "Not signed in");
+  if (!access.member) return problem(404, ROOM_NOT_FOUND);
+  if (access.banned) return tooManyRequests();
+  const parsed = parseThreadFollowBody(await jsonBodyOf(request));
+  if (typeof parsed === "string") return problem(400, parsed);
+  let latestAt: string | null = null;
+  if (parsed.following) {
+    const target = await env.CHAT_ROOM.getByName(roomId).threadTarget(roomId, threadId);
+    if (!target) return problem(404, "Message not found");
+    latestAt = target.latestAt;
+  }
+  const saved = await workspace(env).setThreadFollow(credentials, roomId, threadId, parsed.following, latestAt);
+  if (saved === null) return problem(401, "Not signed in");
+  if (saved === "not found") return problem(404, ROOM_NOT_FOUND);
+  return json({ following: saved });
+}
+
+/** `GET /api/rooms/:id/threads/:threadId/follow`: whether you follow a thread's replies, whether or not a follow of yours names it. */
+async function threadFollowing(request: Request, env: Env, roomId: RoomId, threadId: string): Promise<Response> {
+  if (!isThreadId(threadId)) return problem(404, "Message not found");
+  const credentials = await credentialsOf(request, env);
+  if (!credentials) return problem(401, "Not signed in");
+  const access = await workspace(env).roomAccess(credentials, roomId);
+  if (!access) return problem(401, "Not signed in");
+  if (!access.member) return problem(404, ROOM_NOT_FOUND);
+  const state = await workspace(env).threadState(access.user.id, roomId, threadId);
+  const following = state.following ?? (await env.CHAT_ROOM.getByName(roomId).followsByDefault(roomId, threadId, access.user.id, state.directPair));
+  if (following === null) return problem(404, "Message not found");
+  return json({ following }, { headers: { "Cache-Control": "no-store" } });
+}
+
+/** `POST /api/rooms/:id/threads/:threadId/read`: marks one thread read (optionally bounded by `upTo`). */
+async function markThreadRead(request: Request, env: Env, roomId: RoomId, threadId: string): Promise<Response> {
+  if (!isThreadId(threadId)) return problem(404, "Message not found");
+  const credentials = await credentialsOf(request, env);
+  if (!credentials) return problem(401, "Not signed in");
+  const access = await workspace(env).roomAccess(credentials, roomId);
+  if (!access) return problem(401, "Not signed in");
+  if (!access.member) return problem(404, ROOM_NOT_FOUND);
+  if (access.banned) return tooManyRequests();
+  const parsed = parseThreadReadBody(await jsonBodyOf(request));
+  if (typeof parsed === "string") return problem(400, parsed);
+  const marked = await workspace(env).markThreadRead(credentials, roomId, threadId, parsed.upTo);
+  if (!marked) return problem(401, "Not signed in");
+  if (marked === "not found") return problem(404, ROOM_NOT_FOUND);
+  return new Response(null, { status: 204 });
+}
+
+/** `POST /api/rooms/:id/threads/:threadId/replies`: posts an inline reply into a thread over HTTP. */
+async function postThreadReply(request: Request, env: Env, roomId: RoomId, threadId: string): Promise<Response> {
+  if (!isThreadId(threadId)) return problem(404, "Message not found");
+  const credentials = await credentialsOf(request, env);
+  if (!credentials) return problem(401, "Not signed in");
+  const access = await workspace(env).roomAccess(credentials, roomId);
+  if (!access) return problem(401, "Not signed in");
+  if (!access.member) return problem(404, ROOM_NOT_FOUND);
+  if (access.banned) return tooManyRequests();
+  const parsed = parseThreadReplyBody(await jsonBodyOf(request));
+  if (typeof parsed === "string") return problem(400, parsed);
+  const address = taggedAddress(credentials.client.ip);
+  const tags = [access.user.id, sessionTag(access.sessionId), ...(address !== null ? [addressTag(address)] : [])];
+  const created = await env.CHAT_ROOM.getByName(roomId).postThreadReply(roomId, { user: access.user, tags, authorizedAt: access.authorizedAt }, threadId, parsed);
+  if (created === null) return problem(404, ROOM_NOT_FOUND);
+  if (typeof created === "string") return problem(created === MESSAGE_GONE ? 404 : 400, created);
+  return json(created satisfies ThreadReplyCreated, { status: 201 });
+}
+
+/** `GET /api/rooms/:id/threads/:threadId/replies`: loads a page of replies (optional `?before=&limit=`). */
+async function listThreadReplies(request: Request, env: Env, roomId: RoomId, threadId: string): Promise<Response> {
+  if (!isThreadId(threadId)) return problem(404, "Message not found");
+  const credentials = await credentialsOf(request, env);
+  if (!credentials) return problem(401, "Not signed in");
+  const access = await workspace(env).roomAccess(credentials, roomId);
+  if (!access) return problem(401, "Not signed in");
+  if (!access.member) return problem(404, ROOM_NOT_FOUND);
+  const params = urlOf(request).searchParams;
+  const before = present(params.get("before"));
+  if (before !== undefined && before.length > MAX_ID_LENGTH) return problem(400, "Invalid cursor");
+  const rawLimit = present(params.get("limit"));
+  const parsedLimit = rawLimit === undefined ? NaN : Number(rawLimit);
+  const limit = Number.isFinite(parsedLimit) && parsedLimit >= 1 ? Math.min(Math.floor(parsedLimit), 100) : HISTORY_PAGE_SIZE;
+  const db = sharedDb(env);
+  const page: ThreadRepliesPage = db
+    ? await new MessageStore(db, roomId, env.SESSION_SECRET).repliesPage(threadId, before, limit)
+    : await env.CHAT_ROOM.getByName(roomId).threadReplies(roomId, threadId, before, limit);
+  return json(page satisfies ThreadRepliesPage, { headers: { "Cache-Control": "no-store" } });
 }
 
 /**
@@ -1466,7 +1647,7 @@ async function roomSettings(request: Request, env: Env, roomId: RoomId): Promise
 
 /**
  * Changes a room, as its settings page saves it. Someone who can't change it hears so before anything
- * they sent is checked, and whoever would turn huddles, or @channel, @here and @everyone, on or off in it,
+ * they sent is checked, and whoever would turn hangs, or @channel, @here and @everyone, on or off in it,
  * or pick the AI agent in its conversation, hears that only an administrator can, unless they're one.
  */
 async function changeRoom(request: Request, env: Env, roomId: RoomId): Promise<Response> {
@@ -1478,7 +1659,7 @@ async function changeRoom(request: Request, env: Env, roomId: RoomId): Promise<R
   if (!room) return problem(401, "Not signed in");
   if (room === "not found") return problem(404, ROOM_NOT_FOUND);
   if (room === "forbidden") return problem(403, "Only administrators and the room's creator can change it");
-  if (room === "administrators only") return problem(403, "Only administrators can turn huddles on or off in a room");
+  if (room === "administrators only") return problem(403, "Only administrators can turn hangs on or off in a room");
   if (room === "mentions administrators only") return problem(403, "Only administrators can turn @channel, @here and @everyone on or off in a room");
   if (room === "listener administrators only") return problem(403, "Only administrators can pick the agent in a room's conversation");
   if (room === "not a listener") return problem(422, NOT_A_LISTENER);
@@ -1619,11 +1800,11 @@ async function connectToWorkspace(request: Request, env: Env): Promise<Response>
 }
 
 /**
- * Connects a tab to room `roomId`, or with `huddle` to the room's huddle, which has a socket of its own
+ * Connects a tab to room `roomId`, or with `hang` to the room's hang, which has a socket of its own
  * beside the one a tab shows the room on. Either is for the room's members. An address a ban blocks can
- * read the room, as it can the rest of Ember, but can't join its huddle, where it would be heard.
+ * read the room, as it can the rest of Ember, but can't join its hang, where it would be heard.
  */
-async function connectToRoom(request: Request, env: Env, roomId: RoomId, huddle = false): Promise<Response> {
+async function connectToRoom(request: Request, env: Env, roomId: RoomId, hang = false): Promise<Response> {
   // As with Action Cable, the address is only there for upgrades from the app's own pages.
   if (request.headers.get("Upgrade") !== "websocket" || !isSameOriginUpgrade(request)) return problem(404, "Not found");
   const credentials = await credentialsOf(request, env);
@@ -1631,7 +1812,7 @@ async function connectToRoom(request: Request, env: Env, roomId: RoomId, huddle 
   if (!access) return problem(401, "Sign in first");
   // Without waking the room's object, so a room nobody may open is never created. The app hears
   // that the room is gone for this person, deleted or theirs no longer, and stops connecting.
-  if (!access.member || (huddle && access.banned)) return closedAtOnce(CloseCode.NotFound);
+  if (!access.member || (hang && access.banned)) return closedAtOnce(CloseCode.NotFound);
 
   const headers = new Headers(request.headers);
   headers.set(USER_HEADER, JSON.stringify(access.user));
@@ -1640,7 +1821,7 @@ async function connectToRoom(request: Request, env: Env, roomId: RoomId, huddle 
   headers.set(AUTHORIZED_AT_HEADER, String(access.authorizedAt));
   headers.set(BANNED_HEADER, String(access.banned));
   // Set either way, so that only the address a socket asks at says which it is.
-  headers.set(HUDDLE_HEADER, String(huddle));
+  headers.set(HANG_HEADER, String(hang));
   const address = taggedAddress(clientOf(request, env).ip);
   if (address !== null) headers.set(ADDRESS_HEADER, address);
   else headers.delete(ADDRESS_HEADER);
@@ -1703,10 +1884,10 @@ function apiAction(request: Request, env: Env, pathname: string): (() => Respons
   const appTools = pathname.match(/^\/api\/account\/apps\/([^/]+)\/tools$/);
   if (appTools && request.method === "POST") return () => readAppTools(request, env, appTools[1]!);
   if (pathname === "/api/account/outside_ai" && request.method === "PUT") return () => changeOutsideAi(request, env);
-  if (pathname === "/api/account/huddles" && request.method === "PUT") return () => saveHuddles(request, env);
-  if (pathname === "/api/account/huddles" && request.method === "DELETE") return () => forgetHuddles(request, env);
-  if (pathname === "/api/account/huddles/relay" && request.method === "PUT") return () => saveHuddleRelay(request, env);
-  if (pathname === "/api/account/huddles/relay" && request.method === "DELETE") return () => forgetHuddleRelay(request, env);
+  if (pathname === "/api/account/huddles" && request.method === "PUT") return () => saveHangs(request, env);
+  if (pathname === "/api/account/huddles" && request.method === "DELETE") return () => forgetHangs(request, env);
+  if (pathname === "/api/account/huddles/relay" && request.method === "PUT") return () => saveHangRelay(request, env);
+  if (pathname === "/api/account/huddles/relay" && request.method === "DELETE") return () => forgetHangRelay(request, env);
   if (pathname === SSO_SETTINGS_PATH && request.method === "PUT") return () => saveSso(request, env);
   if (pathname === SSO_SETTINGS_PATH && request.method === "DELETE") return () => forgetSso(request, env);
   if (pathname === "/api/account/custom_domain_checks" && request.method === "POST") return () => checkCustomDomain(request, env);
@@ -1746,10 +1927,12 @@ function apiAction(request: Request, env: Env, pathname: string): (() => Respons
   if (pathname === "/api/users/me/profile" && request.method === "PATCH") return () => changeProfile(request, env);
   if (pathname === "/api/users/me" && request.method === "DELETE") return () => deleteAccount(request, env);
   if (pathname === "/api/users/me/assistant" && request.method === "PATCH") return () => changeYourAssistant(request, env);
-  if (pathname === "/api/users/me/huddle-sounds" && request.method === "PATCH") return () => changeHuddleSounds(request, env);
+  if (pathname === "/api/users/me/huddle-sounds" && request.method === "PATCH") return () => changeHangSounds(request, env);
   if (pathname === "/api/users/me/theme" && request.method === "PUT") return () => chooseTheme(request, env);
   if (pathname === "/api/users/me/notifications-pause" && request.method === "PUT") return () => pauseNotifications(request, env);
   if (pathname === "/api/huddles" && request.method === "GET") return () => pastHuddles(request, env);
+  if (pathname === "/api/threads" && request.method === "GET") return () => followedThreads(request, env);
+  if (pathname === "/api/threads/read" && request.method === "POST") return () => markAllThreadsRead(request, env);
   const ownAppSignIn = pathname.match(/^\/api\/users\/me\/apps\/([^/]+)\/sign-in$/);
   if (ownAppSignIn && request.method === "POST") return () => beginOwnAppSignIn(request, env, ownAppSignIn[1]!);
   if (ownAppSignIn && request.method === "DELETE") return () => signOutOfApp(request, env, ownAppSignIn[1]!);
@@ -1816,11 +1999,11 @@ function apiAction(request: Request, env: Env, pathname: string): (() => Respons
     const roomId = socket[1]!;
     return () => (isRoomId(roomId) ? connectToRoom(request, env, roomId) : problem(404, ROOM_NOT_FOUND));
   }
-  const huddle = pathname.match(/^\/api\/rooms\/([^/]+)\/huddle$/);
-  if (huddle) return () => (isRoomId(huddle[1]!) ? connectToRoom(request, env, huddle[1]!, true) : problem(404, ROOM_NOT_FOUND));
-  const huddleInvitation = pathname.match(/^\/api\/rooms\/([^/]+)\/huddle\/invitation$/);
-  if (huddleInvitation && request.method === "DELETE")
-    return () => (isRoomId(huddleInvitation[1]!) ? answerHuddleInvitation(request, env, huddleInvitation[1]!) : problem(404, ROOM_NOT_FOUND));
+  const hang = pathname.match(/^\/api\/rooms\/([^/]+)\/huddle$/);
+  if (hang) return () => (isRoomId(hang[1]!) ? connectToRoom(request, env, hang[1]!, true) : problem(404, ROOM_NOT_FOUND));
+  const hangInvitation = pathname.match(/^\/api\/rooms\/([^/]+)\/huddle\/invitation$/);
+  if (hangInvitation && request.method === "DELETE")
+    return () => (isRoomId(hangInvitation[1]!) ? answerHuddleInvitation(request, env, hangInvitation[1]!) : problem(404, ROOM_NOT_FOUND));
   const notifiedBy = pathname.match(/^\/api\/rooms\/([^/]+)\/notified$/);
   if (notifiedBy && request.method === "GET") return () => (isRoomId(notifiedBy[1]!) ? notified(request, env, notifiedBy[1]!) : problem(404, ROOM_NOT_FOUND));
   const settings = pathname.match(/^\/api\/rooms\/([^/]+)\/settings$/);
@@ -1849,6 +2032,22 @@ function apiAction(request: Request, env: Env, pathname: string): (() => Respons
   const messageReport = pathname.match(/^\/api\/rooms\/([^/]+)\/messages\/([^/]+)\/report$/);
   if (messageReport && request.method === "POST")
     return () => (isRoomId(messageReport[1]!) ? reportMessage(request, env, messageReport[1]!, segmentText(messageReport[2]!)) : problem(404, ROOM_NOT_FOUND));
+  const roomFollows = pathname.match(/^\/api\/rooms\/([^/]+)\/thread-follows$/);
+  if (roomFollows && request.method === "GET")
+    return () => (isRoomId(roomFollows[1]!) ? roomThreadFollows(request, env, roomFollows[1]!) : problem(404, ROOM_NOT_FOUND));
+  const threadFollow = pathname.match(/^\/api\/rooms\/([^/]+)\/threads\/([^/]+)\/follow$/);
+  if (threadFollow && request.method === "PUT")
+    return () => (isRoomId(threadFollow[1]!) ? setThreadFollow(request, env, threadFollow[1]!, segmentText(threadFollow[2]!)) : problem(404, ROOM_NOT_FOUND));
+  if (threadFollow && request.method === "GET")
+    return () => (isRoomId(threadFollow[1]!) ? threadFollowing(request, env, threadFollow[1]!, segmentText(threadFollow[2]!)) : problem(404, ROOM_NOT_FOUND));
+  const threadRead = pathname.match(/^\/api\/rooms\/([^/]+)\/threads\/([^/]+)\/read$/);
+  if (threadRead && request.method === "POST")
+    return () => (isRoomId(threadRead[1]!) ? markThreadRead(request, env, threadRead[1]!, segmentText(threadRead[2]!)) : problem(404, ROOM_NOT_FOUND));
+  const threadReplies = pathname.match(/^\/api\/rooms\/([^/]+)\/threads\/([^/]+)\/replies$/);
+  if (threadReplies && request.method === "POST")
+    return () => (isRoomId(threadReplies[1]!) ? postThreadReply(request, env, threadReplies[1]!, segmentText(threadReplies[2]!)) : problem(404, ROOM_NOT_FOUND));
+  if (threadReplies && request.method === "GET")
+    return () => (isRoomId(threadReplies[1]!) ? listThreadReplies(request, env, threadReplies[1]!, segmentText(threadReplies[2]!)) : problem(404, ROOM_NOT_FOUND));
   const room = pathname.match(/^\/api\/rooms\/([^/]+)$/);
   if (room && request.method === "PATCH") return () => (isRoomId(room[1]!) ? changeRoom(request, env, room[1]!) : problem(404, ROOM_NOT_FOUND));
   if (room && request.method === "DELETE") return () => (isRoomId(room[1]!) ? deleteRoom(request, env, room[1]!) : problem(404, ROOM_NOT_FOUND));

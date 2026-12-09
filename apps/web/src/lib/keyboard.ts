@@ -29,17 +29,25 @@ export function opensShortcuts(event: KeyboardEvent): boolean {
 }
 
 /**
+ * Cmd+Shift+T on a Mac, iPad or iPhone, or Ctrl+Shift+T elsewhere, which opens Threads, as Slack's does.
+ */
+export function opensThreads(event: KeyboardEvent): boolean {
+  if (event.code !== "KeyT" && event.key.toLowerCase() !== "t") return false;
+  return event.shiftKey && !event.altKey && !event.isComposing && commandHeld(event);
+}
+
+/**
  * Cmd+Option+Shift+H on a Mac, iPad or iPhone, or Ctrl+Alt+Shift+H elsewhere, which starts or joins the
- * huddle of the room shown, or leaves the one the tab is in. Slack's app takes the keys without Option or
+ * hang of the room shown, or leaves the one the tab is in. Slack's app takes the keys without Option or
  * Alt, which browsers keep for their home page or their history. Option changes the letter a Mac's key
  * types, so the key counts by where it is on the keyboard too.
  */
-export function togglesHuddle(event: KeyboardEvent): boolean {
+export function togglesHang(event: KeyboardEvent): boolean {
   if (event.code !== "KeyH" && event.key.toLowerCase() !== "h") return false;
   return event.altKey && event.shiftKey && !event.isComposing && commandHeld(event);
 }
 
-/** Cmd+Shift+Space on a Mac, iPad or iPhone, or Ctrl+Shift+Space elsewhere, which mutes or unmutes a huddle's microphone, as Slack's do. */
+/** Cmd+Shift+Space on a Mac, iPad or iPhone, or Ctrl+Shift+Space elsewhere, which mutes or unmutes a hang's microphone, as Slack's do. */
 export function togglesMute(event: KeyboardEvent): boolean {
   if (event.code !== "Space" && event.key !== " ") return false;
   return event.shiftKey && !event.altKey && !event.isComposing && commandHeld(event);
@@ -68,6 +76,10 @@ export interface Shortcut {
   aria: string;
 }
 
+/** The keys `opensThreads` takes on this keyboard. */
+export const threadsShortcut = (apple = appleKeyboard()): Shortcut =>
+  apple ? { keys: ["⌘", "⇧", "T"], aria: "Meta+Shift+T" } : { keys: ["Ctrl", "Shift", "T"], aria: "Control+Shift+T" };
+
 /** The keys `uploadsFiles` takes on this keyboard. */
 export const uploadShortcut = (apple = appleKeyboard()): Shortcut => (apple ? { keys: ["⌘", "O"], aria: "Meta+O" } : { keys: ["Ctrl", "O"], aria: "Control+O" });
 
@@ -75,8 +87,8 @@ export const uploadShortcut = (apple = appleKeyboard()): Shortcut => (apple ? { 
 export const snippetShortcut = (apple = appleKeyboard()): Shortcut =>
   apple ? { keys: ["⌘", "⇧", "Enter"], aria: "Meta+Shift+Enter" } : { keys: ["Ctrl", "Shift", "Enter"], aria: "Control+Shift+Enter" };
 
-/** The keys `togglesHuddle` takes on this keyboard. */
-export const huddleShortcut = (apple = appleKeyboard()): Shortcut =>
+/** The keys `togglesHang` takes on this keyboard. */
+export const hangShortcut = (apple = appleKeyboard()): Shortcut =>
   apple ? { keys: ["⌘", "⌥", "⇧", "H"], aria: "Meta+Alt+Shift+H" } : { keys: ["Ctrl", "Alt", "Shift", "H"], aria: "Control+Alt+Shift+H" };
 
 /** The keys `togglesMute` takes on this keyboard. */
@@ -211,14 +223,15 @@ export const SHORTCUTS: { group: string; rows: ShortcutRow[] }[] = [
       { action: "Go back", keys: (apple) => backShortcut(apple).keys },
       { action: "Go forward", keys: (apple) => forwardShortcut(apple).keys },
       { action: "Search", keys: (apple) => [command(apple), "F"] },
+      { action: "Open Threads", keys: (apple) => threadsShortcut(apple).keys },
       { action: "Move a starred room up or down", keys: (apple) => [option(apple), "↑ ↓"] },
       { action: "Show keyboard shortcuts", keys: (apple) => [command(apple), "/"] },
     ],
   },
   {
-    group: "Huddles",
+    group: "Hangs",
     rows: [
-      { action: "Start, join or leave a huddle", keys: (apple) => huddleShortcut(apple).keys },
+      { action: "Start, join or leave a hang", keys: (apple) => hangShortcut(apple).keys },
       { action: "Mute or unmute", keys: (apple) => muteShortcut(apple).keys },
     ],
   },

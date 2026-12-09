@@ -45,7 +45,7 @@ EMBER_SETUP_PASSWORD=
 # Where Ember reads models.json, the models it offers besides Workers AI's (docs/models.md): unset, the
 # one on Ember's main branch, or another https address, such as a branch's, to try a change, or blank
 # to offer only this checkout's.
-# EMBER_MODELS_URL=https://raw.githubusercontent.com/NYLLON-SOFTWARE/ember-cloudflare/<branch>/models.json
+# EMBER_MODELS_URL=https://raw.githubusercontent.com/NYLLON-SOFTWARE/ember/<branch>/models.json
 # Lets plain HTTP through where it would be redirected to HTTPS, which localhost never is: set it to
 # reach `wrangler dev --ip 0.0.0.0` from a phone on your network.
 # DISABLE_SSL=true

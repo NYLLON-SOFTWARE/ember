@@ -69,7 +69,8 @@ const redirect = (response: http.ServerResponse, location: string, cookie?: stri
  * An Ember site whose workspace is `name`. Its pages say whether this browser is signed in, which
  * /sign-in or Sign in with Memberful or SSO do, and link to the site's next room, to a site elsewhere, to
  * a file to download, to Sign in with Memberful and SSO, and straight to the Memberful site's and the
- * provider's sign-ins, as connecting an account there does.
+ * provider's sign-ins, as connecting an account there does, all in their main content, which ends with
+ * Ember's version, as Ember's does.
  */
 export async function fakeEmber(name: string): Promise<FakeEmber> {
   let signInHeld = Promise.resolve();
@@ -99,6 +100,7 @@ export async function fakeEmber(name: string): Promise<FakeEmber> {
           return html(
             response,
             `<title>general</title>
+            <main id="main-content">
             <h1>${signedIn ? "Signed in" : "Signed out"} at ${site.name}</h1>
             <a href="/rooms/2">Next room</a>
             <a href="https://example.com/elsewhere">Elsewhere</a>
@@ -106,7 +108,9 @@ export async function fakeEmber(name: string): Promise<FakeEmber> {
             <a href="/auth/memberful">Sign in with Memberful</a>
             <a href="${site.memberful}/oauth?client_id=ember&state=2&site=${encodeURIComponent(url.origin)}">Connect Memberful</a>
             <a href="/auth/sso">Sign in with SSO</a>
-            <a href="${site.sso === null ? "/" : ssoSignInAt(site.sso, url.origin, "4")}">Connect SSO</a>`,
+            <a href="${site.sso === null ? "/" : ssoSignInAt(site.sso, url.origin, "4")}">Connect SSO</a>
+            <p>Ember version test</p>
+            </main>`,
           );
       }
     }),

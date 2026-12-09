@@ -1,16 +1,16 @@
 import { useContext, useId, useMemo, type MouseEvent, type ReactNode } from "react";
-import type { Favorites, LiveHuddle, Me, RoomId, Section, SidebarRoom, SidebarSection, UserId } from "@ember/protocol";
-import { ChatPlusIn, Headset, NavArrowDown, NavArrowRight, StarSolid } from "@/components/icons/iconoir";
+import type { Favorites, LiveHang, Me, RoomId, Section, SidebarRoom, SidebarSection, UserId } from "@ember/protocol";
+import { ChatPlusIn, Headset, MessageText, NavArrowDown, NavArrowRight, StarSolid } from "@/components/icons/iconoir";
 import { RoomIcon } from "@/components/icons/room-icon";
 import { PageLink } from "@/components/page-link";
 import { useAccount } from "@/hooks/use-account";
 import { PeopleContext, useNameOf, usePausedUntil, usePresenceOf, type Presence } from "@/hooks/use-directory";
 import { useFoldedSections } from "@/hooks/use-folded-sections";
-import { HUDDLES_PATH, NEW_DIRECT_PATH, roomPath } from "@/hooks/use-route";
+import { HANGS_PATH, NEW_DIRECT_PATH, roomPath, THREADS_PATH } from "@/hooks/use-route";
 import { useStarOrder } from "@/hooks/use-star-order";
 import { membersShown } from "@/lib/directs";
-import { huddlesGoingOn } from "@/lib/huddle-list";
-import { inItsHuddle } from "@/lib/huddle-people";
+import { hangsGoingOn } from "@/lib/hang-list";
+import { inItsHang } from "@/lib/hang-people";
 import { isMuted } from "@/lib/involvement";
 import { apart, inDirectOrder, inSections, inSidebarOrder, isQuietWelcome, markedUnread, type DirectSidebarRoom, type SharedSidebarRoom } from "@/lib/room-list";
 import { cn } from "@/lib/utils";
@@ -52,8 +52,8 @@ function DrawerSearchField({ workspaceName }: { workspaceName: string }) {
 /** How many avatars a group DM's row shows. */
 const MAX_FACES = 4;
 
-/** How many of the people in a huddle its room's row shows the faces of. */
-const MAX_HUDDLE_FACES = 2;
+/** How many of the people in a hang its room's row shows the faces of. */
+const MAX_HANG_FACES = 2;
 
 interface Props {
   /** The workspace's name, which heads the list. */
@@ -70,10 +70,16 @@ interface Props {
   sharedOrder: RoomId[];
   /** The sections, in order, whose rooms come after the rest, under their names. */
   sections: SidebarSection[];
-  /** The huddles going on in their rooms, by room, whose rows say who's in them. */
-  huddles: Record<RoomId, LiveHuddle>;
-  /** Whether the Huddles page is the one showing, which Huddles, over the rooms, goes to. */
-  onHuddles: boolean;
+  /** The hangs going on in their rooms, by room, whose rows say who's in them. */
+  hangs: Record<RoomId, LiveHang>;
+  /** Whether the Hangs page is the one showing, which Hangs, over the rooms, goes to. */
+  onHangs: boolean;
+  /** How many followed threads have unread replies, which bolds Threads without a count pill. */
+  unreadThreads?: number;
+  /** How many unread replies across followed threads directly mention this person, shown on Threads' mention pill. */
+  threadMentions?: number;
+  /** Whether the Threads page is the one showing. */
+  onThreads?: boolean;
   currentRoomId: string | null;
   /** Whether Activity is on, which shows only the rows marked unread. */
   unreadOnly: boolean;
@@ -94,13 +100,14 @@ interface Props {
 
 /**
  * The conversation list: rooms, then DMs, under the workspace name, and under that in small type the
- * tagline an administrator gave it, if it has one. Where huddles are on, Huddles comes over the rooms, as
- * in Slack's sidebar: it goes to the Huddles page, and counts the huddles going on in the rooms and DMs
- * they haven't hidden. The starred rooms come first, then the ones the
- * shared order ranks, in its order, then the rest in the order they were put in them, so a new room
- * comes last, and a starred room's row ends with a star, with no grip, both as the project's owner
- * chose: held, the row can be dragged among the other starred rows, or moved with Alt and an arrow
- * (`useStarOrder`). The rooms in a section that aren't starred come after the others, in the same
+ * tagline an administrator gave it, if it has one. Threads comes over the rooms (and directly above
+ * Hangs where hangs are on), as in Slack's sidebar: bold when any followed thread is unread, with a
+ * mention pill only when an unread reply mentions you. Where hangs are on, Hangs goes to the Hangs
+ * page, and counts the hangs going on in the rooms and DMs they haven't hidden. The starred rooms come
+ * first, then the ones the shared order ranks, in its order, then the rest in the order they were put in
+ * them, so a new room comes last, and a starred room's row ends with a star, with no grip, both as the
+ * project's owner chose: held, the row can be dragged among the other starred rows, or moved with Alt and
+ * an arrow (`useStarOrder`). The rooms in a section that aren't starred come after the others, in the same
  * order, set in under its name, which sits on a line across the sidebar, as the project's owner chose
  * (2026-11-20), with the arrow at its end that folds the section, leaving only its rooms marked unread
  * and the one open, and unfolds it again (`useFoldedSections`). The DMs follow, only the ones they're
@@ -108,16 +115,17 @@ interface Props {
  * first, and a DM's row shows who else is in it.
  * Someone who joins after them starts in a DM with them, as in Slack, which the project's owner chose
  * (2026-11-16), but the DMs that welcomed them as they joined show only once someone writes in one, or
- * while it's open or has a huddle going on. A DM with one other person shows whether they're active or
+ * while it's open or has a hang going on. A DM with one other person shows whether they're active or
  * away, by a dot on their avatar. A room marked unread is bold with a dot at the end of its row, a DM with how many messages
- * have come since in place of the dot, and either with a huddle going on ends its row with who's in it.
+ * have come since in place of the dot, and either with a hang going on ends its row with who's in it.
  * A room or DM they've muted, turning its notifications off, is dimmed and never bold, as Slack shows a
  * muted channel, as the project's owner chose (2026-11-23), and is marked only by its count, of the
  * mentions of them in a room and of the messages in a DM (`markedUnread`).
- * With Activity on, only the unread rows show, and with none it says everything's read; with it off and
- * nothing to list, it says it found nothing. Under them all, Available Agents says how many AI agents
- * this person can ask, and opens the list of them, as the project's owner chose (2026-11-15), unless
- * there are none, or Activity is on, which leaves Huddles out too.
+ * With Activity on, only the unread rows show (Threads included while it has unreads), and with none it
+ * says everything's read; with it off and nothing to list, it says it found nothing. Under them all,
+ * Available Agents says how many AI agents this person can ask, and opens the list of them, as the
+ * project's owner chose (2026-11-15), unless there are none, or Activity is on, which leaves Hangs out
+ * too.
  */
 export function Sidebar({
   workspaceName,
@@ -127,8 +135,11 @@ export function Sidebar({
   favorites,
   sharedOrder,
   sections,
-  huddles,
-  onHuddles,
+  hangs,
+  onHangs,
+  unreadThreads = 0,
+  threadMentions = 0,
+  onThreads = false,
   currentRoomId,
   unreadOnly,
   agents,
@@ -139,8 +150,8 @@ export function Sidebar({
   onStarred,
   onSessionChanged,
 }: Props) {
-  const { tagline, huddles: huddlesOn } = useAccount();
-  const goingOn = useMemo(() => huddlesGoingOn(rooms, huddles).length, [rooms, huddles]);
+  const { tagline, huddles: hangsOn } = useAccount();
+  const goingOn = useMemo(() => hangsGoingOn(rooms, hangs).length, [rooms, hangs]);
   const { shared, directs } = useMemo(() => apart(unreadOnly ? rooms.filter((room) => markedUnread(room, currentRoomId)) : rooms), [rooms, unreadOnly, currentRoomId]);
   const shown = useMemo(() => new Set(shared.map((room) => room.id)), [shared]);
   const nameOf = (roomId: RoomId) => {
@@ -153,14 +164,16 @@ export function Sidebar({
   const grouped = useMemo(() => inSections(listed, sections, starred), [listed, sections, starred]);
   const { folded, fold } = useFoldedSections();
   const directsListed = useMemo(
-    () => inDirectOrder(directs.filter((room) => room.id === currentRoomId || room.id in huddles || !isQuietWelcome(room, meId))),
-    [directs, currentRoomId, huddles, meId],
+    () => inDirectOrder(directs.filter((room) => room.id === currentRoomId || room.id in hangs || !isQuietWelcome(room, meId))),
+    [directs, currentRoomId, hangs, meId],
   );
-  const empty = loaded && listed.length === 0 && directsListed.length === 0;
+  const showThreads = !unreadOnly || unreadThreads > 0;
+  const showHangs = hangsOn && !unreadOnly;
+  const empty = loaded && listed.length === 0 && directsListed.length === 0 && (!unreadOnly || unreadThreads === 0);
   const helpId = useId();
   const unreadId = useId();
   const mutedId = useId();
-  const huddleId = useId();
+  const hangId = useId();
   const mentionsId = useId();
   // A row followed in place shows its room here, and one opened elsewhere, as in a new tab, leaves this page be.
   const select = (event: MouseEvent, roomId: RoomId) => {
@@ -174,9 +187,9 @@ export function Sidebar({
     const mentions = unread ? room.mentionCount : undefined;
     const muted = isMuted(room);
     const star = starred.has(room.id);
-    const huddle = huddles[room.id];
-    // The words for who's in the room's huddle and for how many mentions it has, which come with their marks.
-    const [inHuddleId, mentionsWordsId] = [`${huddleId}-${room.id}`, `${mentionsId}-${room.id}`];
+    const hang = hangs[room.id];
+    // The words for who's in the room's hang and for how many mentions it has, which come with their marks.
+    const [inHangId, mentionsWordsId] = [`${hangId}-${room.id}`, `${mentionsId}-${room.id}`];
     return (
       <a
         key={room.id}
@@ -187,9 +200,9 @@ export function Sidebar({
         aria-current={room.id === currentRoomId ? "page" : undefined}
         // Every row says how the stars are reordered, a marked one says it's unread, which the eye sees
         // by its weight and dot, and how many mentions it has, which the eye sees by its count, one
-        // with a huddle says who's in it, which the eye sees by its mark, and a muted one says so, which
+        // with a hang says who's in it, which the eye sees by its mark, and a muted one says so, which
         // the eye sees as it's dimmed.
-        aria-describedby={[huddle && inHuddleId, unread && unreadId, mentions !== undefined && mentionsWordsId, muted && mutedId, helpId].filter(Boolean).join(" ")}
+        aria-describedby={[hang && inHangId, unread && unreadId, mentions !== undefined && mentionsWordsId, muted && mutedId, helpId].filter(Boolean).join(" ")}
         aria-keyshortcuts={star ? "Alt+ArrowUp Alt+ArrowDown" : undefined}
         onClick={(event) => select(event, room.id)}
         className={cn(
@@ -203,15 +216,15 @@ export function Sidebar({
       >
         <RoomIcon icon={room.icon} size={19} className="w-[18px] shrink-0 text-center text-[22px] leading-none text-muted-foreground" />
         <span className="truncate">{room.name}</span>
-        {/* The huddle's mark, the dot or the count of mentions, and the star sit together at the row's end,
+        {/* The hang's mark, the dot or the count of mentions, and the star sit together at the row's end,
             pushed there by one auto margin. The star's muted at 65%. */}
-        {huddle && <HuddleMark huddle={huddle} meId={meId} wordsId={inHuddleId} className="ml-auto" />}
+        {hang && <HangMark hang={hang} meId={meId} wordsId={inHangId} className="ml-auto" />}
         {mentions !== undefined ? (
-          <MentionCount count={mentions} wordsId={mentionsWordsId} className={cn(!huddle && "ml-auto")} />
+          <MentionCount count={mentions} wordsId={mentionsWordsId} className={cn(!hang && "ml-auto")} />
         ) : (
-          unread && <span aria-hidden="true" className={cn("size-[7px] shrink-0 rounded-full bg-foreground", !huddle && "ml-auto")} />
+          unread && <span aria-hidden="true" className={cn("size-[7px] shrink-0 rounded-full bg-foreground", !hang && "ml-auto")} />
         )}
-        {star && <StarSolid aria-label="Favorite" className={cn("size-3.5 shrink-0 text-muted-foreground/65", !huddle && !unread && "ml-auto")} />}
+        {star && <StarSolid aria-label="Favorite" className={cn("size-3.5 shrink-0 text-muted-foreground/65", !hang && !unread && "ml-auto")} />}
       </a>
     );
   };
@@ -227,7 +240,12 @@ export function Sidebar({
       </hgroup>
       <DrawerSearchField workspaceName={workspaceName} />
 
-      {huddlesOn && !unreadOnly && <HuddlesRow current={onHuddles} goingOn={goingOn} />}
+      {(showThreads || showHangs) && (
+        <div className="flex flex-col">
+          {showThreads && <ThreadsRow current={onThreads} unread={unreadThreads} mentions={threadMentions} />}
+          {showHangs && <HangsRow current={onHangs} goingOn={goingOn} />}
+        </div>
+      )}
 
       <section aria-label="Rooms" className="flex flex-col">
         <p id={helpId} className="sr-only">
@@ -279,7 +297,7 @@ export function Sidebar({
             current={room.id === currentRoomId}
             unreadId={markedUnread(room, currentRoomId) ? unreadId : null}
             mutedId={isMuted(room) ? mutedId : null}
-            huddle={huddles[room.id]}
+            hang={hangs[room.id]}
             onClick={(event) => select(event, room.id)}
           />
         ))}
@@ -329,21 +347,48 @@ function SectionRooms({ section, folded, onFold, children }: SectionRoomsProps) 
 }
 
 /**
- * Huddles: a row as a room's is, with the headphones, which goes to the Huddles page, and ends with how
- * many huddles are going on, on green, as a DM's unread messages are counted, while any are.
+ * Threads: a row as a room's is, with the speech bubble, which goes to the Threads page. Bold while any
+ * followed thread has an unread reply, with no count pill for ordinary replies, and a mention badge pill
+ * only when an unread reply mentions you, as Slack's Threads row works.
  */
-function HuddlesRow({ current, goingOn }: { current: boolean; goingOn: number }) {
+function ThreadsRow({ current, unread, mentions }: { current: boolean; unread: number; mentions: number }) {
+  const hasUnread = unread > 0 || mentions > 0;
+  const label = mentions > 0 ? `Threads, ${mentions === 1 ? "1 mention" : `${mentions} mentions`}` : hasUnread ? "Threads, unread" : undefined;
   return (
     <PageLink
-      href={HUDDLES_PATH}
+      href={THREADS_PATH}
+      data-item
+      aria-current={current ? "page" : undefined}
+      aria-label={label}
+      className={cn(ROW, hasUnread && "font-[650]")}
+    >
+      <MessageText className="w-[18px] shrink-0 text-muted-foreground" />
+      <span className="truncate">Threads</span>
+      {mentions > 0 && (
+        <span aria-hidden="true" className={cn(COUNT, "ml-auto bg-mention text-mention-foreground")}>
+          {shownCount(mentions)}
+        </span>
+      )}
+    </PageLink>
+  );
+}
+
+/**
+ * Hangs: a row as a room's is, with the headphones, which goes to the Hangs page, and ends with how
+ * many hangs are going on, on green, as a DM's unread messages are counted, while any are.
+ */
+function HangsRow({ current, goingOn }: { current: boolean; goingOn: number }) {
+  return (
+    <PageLink
+      href={HANGS_PATH}
       data-item
       aria-current={current ? "page" : undefined}
       // Named in one piece with its count, which is hidden, since a number alone says nothing of what it counts.
-      aria-label={goingOn > 0 ? `Huddles, ${goingOn} happening now` : undefined}
+      aria-label={goingOn > 0 ? `Hangs, ${goingOn} happening now` : undefined}
       className={ROW}
     >
       <Headset className="w-[18px] shrink-0 text-muted-foreground" />
-      <span className="truncate">Huddles</span>
+      <span className="truncate">Hangs</span>
       {goingOn > 0 && (
         <span
           aria-hidden="true"
@@ -382,26 +427,26 @@ function AgentsRow({ count, open, onOpen }: { count: number; open: boolean; onOp
   );
 }
 
-interface HuddleMarkProps {
-  huddle: LiveHuddle;
+interface HangMarkProps {
+  hang: LiveHang;
   /** Who the sidebar is for, whom the words call you. */
   meId: UserId;
-  /** The id of the words that say who's in the huddle, for the row to be described by. */
+  /** The id of the words that say who's in the hang, for the row to be described by. */
   wordsId: string;
   className?: string;
 }
 
 /**
- * What a room's row, or a DM's, ends with while a huddle is going on in it, as Slack's does: the faces
+ * What a room's row, or a DM's, ends with while a hang is going on in it, as Slack's does: the faces
  * of the first two people in it, the headphones and how many are in it, in green. Hovering it says who
  * they are, in the words that follow it, hidden, for the row to say to screen readers, which the mark is
  * hidden from.
  */
-function HuddleMark({ huddle, meId, wordsId, className }: HuddleMarkProps) {
+function HangMark({ hang, meId, wordsId, className }: HangMarkProps) {
   const people = useContext(PeopleContext);
-  const faces = huddle.userIds.flatMap((userId) => people.get(userId) ?? []).slice(0, MAX_HUDDLE_FACES);
-  const others = huddle.userIds.filter((userId) => userId !== meId);
-  const who = inItsHuddle(others.flatMap((userId) => people.get(userId)?.name ?? []), others.length, others.length < huddle.userIds.length);
+  const faces = hang.userIds.flatMap((userId) => people.get(userId) ?? []).slice(0, MAX_HANG_FACES);
+  const others = hang.userIds.filter((userId) => userId !== meId);
+  const who = inItsHang(others.flatMap((userId) => people.get(userId)?.name ?? []), others.length, others.length < hang.userIds.length);
   return (
     <>
       <span aria-hidden="true" title={who} className={cn("flex shrink-0 items-center gap-1 text-xs font-medium text-positive", className)}>
@@ -412,7 +457,7 @@ function HuddleMark({ huddle, meId, wordsId, className }: HuddleMarkProps) {
           ))}
         </span>
         <Headset className="size-3.5" />
-        <span className="tabular-nums">{huddle.userIds.length}</span>
+        <span className="tabular-nums">{hang.userIds.length}</span>
       </span>
       <span id={wordsId} hidden>
         {who}
@@ -430,8 +475,8 @@ interface DirectRowProps {
   unreadId: string | null;
   /** The element saying the DM is muted, when it is, or null. */
   mutedId: string | null;
-  /** The huddle going on in it, if one is. */
-  huddle: LiveHuddle | undefined;
+  /** The hang going on in it, if one is. */
+  hang: LiveHang | undefined;
   onClick: (event: MouseEvent) => void;
 }
 
@@ -440,11 +485,11 @@ interface DirectRowProps {
  * half-moon for the dot while they've paused their notifications, or of up to four in a group, at 20px or
  * 12px each, which keeps the row 28px tall as a room's is, or 24px or 14px for fingers, then their names,
  * or yours in a DM with yourself, and the agent badge in a DM with an AI agent alone. It ends with who's in
- * its huddle while one is going on, as a room's does, and one marked unread with how many messages it
+ * its hang while one is going on, as a room's does, and one marked unread with how many messages it
  * counts, or a dot for one the server didn't count. Muted, it's dimmed, its avatars too, and never bold, as
  * a room's row is. Its presence, pause, count and being muted are said to screen readers too.
  */
-function DirectRow({ room, meId, current, unreadId, mutedId, huddle, onClick }: DirectRowProps) {
+function DirectRow({ room, meId, current, unreadId, mutedId, hang, onClick }: DirectRowProps) {
   const nameOf = useNameOf();
   const isWithAgent = useIsWithAgent();
   const presenceOf = usePresenceOf();
@@ -456,9 +501,9 @@ function DirectRow({ room, meId, current, unreadId, mutedId, huddle, onClick }: 
   const paused = usePausedUntil(alone?.id) !== null;
   const presenceWords = presenceWordsOf(presence, paused);
   const count = unreadId ? room.unreadCount : undefined;
-  // The words for its presence, who's in its huddle, and its count, which come with its mark.
-  const [presenceId, inHuddleId, countId] = [`${wordsId}-presence`, `${wordsId}-huddle`, `${wordsId}-count`];
-  const described = [presenceWords && presenceId, huddle && inHuddleId, count === undefined ? unreadId : countId, mutedId].filter(Boolean).join(" ");
+  // The words for its presence, who's in its hang, and its count, which come with its mark.
+  const [presenceId, inHangId, countId] = [`${wordsId}-presence`, `${wordsId}-hang`, `${wordsId}-count`];
+  const described = [presenceWords && presenceId, hang && inHangId, count === undefined ? unreadId : countId, mutedId].filter(Boolean).join(" ");
   return (
     <>
       <a
@@ -497,7 +542,7 @@ function DirectRow({ room, meId, current, unreadId, mutedId, huddle, onClick }: 
           <span className="sr-only">Direct message with</span> {members.map((member) => `${nameOf(member)}${member.id === meId ? " (you)" : ""}`).join(", ")}
           {isWithAgent(room) && <AgentBadge className="ms-0.5" />}
         </span>
-        {huddle && <HuddleMark huddle={huddle} meId={meId} wordsId={inHuddleId} />}
+        {hang && <HangMark hang={hang} meId={meId} wordsId={inHangId} />}
         {count !== undefined ? <UnreadCount count={count} /> : unreadId && <span aria-hidden="true" className="size-[7px] shrink-0 rounded-full bg-foreground" />}
       </a>
       {/* Outside the row, so they're no part of its text. */}
@@ -515,8 +560,8 @@ function DirectRow({ room, meId, current, unreadId, mutedId, huddle, onClick }: 
   );
 }
 
-/** What a DM's row says of its person's presence, and of their pause, as its dot or half-moon shows them. */
-function presenceWordsOf(presence: Presence | null, paused: boolean): string | null {
+/** What a DM's row and a person's card say of someone's presence, and of their pause, as its dot or half-moon shows them. */
+export function presenceWordsOf(presence: Presence | null, paused: boolean): string | null {
   const words = presence && (presence === "active" ? "Active" : "Away");
   if (!paused) return words;
   return words ? `${words}, notifications paused` : "Notifications paused";

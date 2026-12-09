@@ -20,7 +20,7 @@ import {
   type SidebarSection,
   type WorkspaceSettings,
 } from "@ember/protocol";
-import type { HuddleVideoQuality } from "@ember/protocol/huddles";
+import type { HangVideoQuality } from "@ember/protocol/hangs";
 import type { MemberfulSaved } from "@ember/protocol/memberful";
 import { AccountLogo, STOCK_LOGO } from "@/components/account-logo";
 import { FIELD_INPUT, Field, SubmitButton } from "@/components/field";
@@ -36,7 +36,7 @@ import { useMounted } from "@/hooks/use-mounted";
 import { newRoomPath, useHash } from "@/hooks/use-route";
 import { useTitle } from "@/hooks/use-title";
 import { changeAccount, changeLogo, changeRole, fetchWorkspaceSettings, isSignedOut, regenerateJoinCode, removeLogo, removePerson } from "@/lib/api";
-import { HUDDLE_CHAT_TITLE } from "@/lib/huddle-chat";
+import { HANG_CHAT_TITLE } from "@/lib/hang-chat";
 import { logoVariantsOf } from "@/lib/previews";
 import { apart } from "@/lib/room-list";
 import { cn } from "@/lib/utils";
@@ -48,8 +48,8 @@ import { BlockedWordsSettings } from "./blocked-words-settings";
 import { CustomDomainSettings } from "./custom-domain-settings";
 import { EmberVersion } from "./ember-version";
 import { EmailSettings, sendsEmail } from "./email-settings";
-import { HuddleRelay, HuddlesSettings, HuddleSwitches, HuddleVideo } from "./huddles-settings";
-import { HuddlesSetup } from "./huddles-setup";
+import { HangRelay, HangsSettings, HangSwitches, HangVideo } from "./hangs-settings";
+import { HangsSetup } from "./hangs-setup";
 import { InviteByEmail } from "./invite-by-email";
 import { InviteLink } from "./invite-link";
 import { MemberfulSetup } from "./memberful-setup";
@@ -145,9 +145,9 @@ interface Props {
  *   Gateway, which Set up Ember AI connects, and while they do, the agents, @ember first, each linking to
  *   its page, and New agent. Then whether AI apps, such as Claude, may connect to Ember as the people in
  *   it (Outside AI).
- * - Huddles: for administrators, whether huddles are on, through the Realtime SFU app whose keys Set up
- *   huddles takes, and while they are, whether people may turn their cameras on in them and share their
- *   screens, and whether huddles have a relay, by the TURN key Set up the relay takes.
+ * - Hangs: for administrators, whether hangs are on, through the Realtime SFU app whose keys Set up
+ *   hangs takes, and while they are, whether people may turn their cameras on in them and share their
+ *   screens, and whether hangs have a relay, by the TURN key Set up the relay takes.
  */
 export function WorkspaceSettingsPage({
   me,
@@ -191,7 +191,7 @@ export function WorkspaceSettingsPage({
   // Set up Memberful, while it's open, with what to go on to once it has kept the keys.
   const [memberfulSetup, setMemberfulSetup] = useState<{ then?: () => void } | null>(null);
   const [settingUpAssistant, setSettingUpAssistant] = useState(false);
-  const [settingUpHuddles, setSettingUpHuddles] = useState(false);
+  const [settingUpHangs, setSettingUpHangs] = useState(false);
   // Set up single sign-on, while it's open, with what to go on to once it closes with the provider saved.
   const [ssoSetup, setSsoSetup] = useState<{ then?: () => void } | null>(null);
   const [settingUpRelay, setSettingUpRelay] = useState(false);
@@ -347,9 +347,9 @@ export function WorkspaceSettingsPage({
     );
   }
 
-  // A switch saves at once, with no notice after, then `settled` is called, as does huddles' video quality.
+  // A switch saves at once, with no notice after, then `settled` is called, as does hangs' video quality.
   const saveSwitch = (settings: AccountSettings, settled: () => void) => saveAtOnce({ settings }, settled);
-  const saveHuddleVideo = (huddleVideo: HuddleVideoQuality, settled: () => void) => saveAtOnce({ huddleVideo }, settled);
+  const saveHangVideo = (huddleVideo: HangVideoQuality, settled: () => void) => saveAtOnce({ huddleVideo }, settled);
   const saveAtOnce = (changes: AccountChanges, settled: () => void) => {
     const answered = askForAccount();
     changeAccount(changes).then(
@@ -423,8 +423,8 @@ export function WorkspaceSettingsPage({
   const showAssistant = (assistant: WorkspaceSettings["assistant"]) => setSettings((settings) => settings && { ...settings, assistant });
   /** Shows whether AI apps may connect, as the Outside AI card's switch changes it. */
   const showOutsideAi = (outsideAi: boolean) => setSettings((settings) => settings && { ...settings, outsideAi });
-  /** Shows huddles as Set up huddles, or turning them off, changes them, which only workspace settings shows. */
-  const showHuddles = (huddles: WorkspaceSettings["huddles"]) => setSettings((settings) => settings && { ...settings, huddles });
+  /** Shows hangs as Set up hangs, or turning them off, changes them, which only workspace settings shows. */
+  const showHangs = (hangs: WorkspaceSettings["huddles"]) => setSettings((settings) => settings && { ...settings, huddles: hangs });
   /** Shows the single sign-on provider as Set up single sign-on, or removing it, changes it, which only workspace settings shows. */
   const showSso = (sso: WorkspaceSettings["sso"]) => setSettings((settings) => settings && { ...settings, sso });
 
@@ -788,38 +788,38 @@ export function WorkspaceSettingsPage({
             <p className="text-muted-foreground">Community admins manage the AI assistant.</p>
           ))}
       </Panel>
-      <Panel id="huddles-settings" hidden={section !== "huddles-settings"} aria-labelledby="huddles-settings-heading" className="flex flex-col gap-6">
-        <PageHeading id="huddles-settings-heading" title="Huddles" className={SECTION_HEADING}>
-          {HUDDLE_CHAT_TITLE} in your rooms.
+      <Panel id="hangs-settings" hidden={section !== "hangs-settings"} aria-labelledby="hangs-settings-heading" className="flex flex-col gap-6">
+        <PageHeading id="hangs-settings-heading" title="Hangs" className={SECTION_HEADING}>
+          {HANG_CHAT_TITLE} in your rooms.
         </PageHeading>
         {settings &&
           (settings.canAdminister ? (
             <>
-              <HuddlesSettings huddles={settings.huddles} onSetUp={() => setSettingUpHuddles(true)} onStopped={() => showHuddles(null)} onFailed={onFailed} />
-              {settings.huddles !== null && <HuddleSwitches saveSwitch={saveSwitch} />}
-              {settings.huddles !== null && <HuddleVideo save={saveHuddleVideo} />}
-              {settings.huddles !== null && <HuddleRelay relayKeyId={settings.huddles.relayKeyId} onSetUp={() => setSettingUpRelay(true)} onStopped={showHuddles} onFailed={onFailed} />}
+              <HangsSettings hangs={settings.huddles} onSetUp={() => setSettingUpHangs(true)} onStopped={() => showHangs(null)} onFailed={onFailed} />
+              {settings.huddles !== null && <HangSwitches saveSwitch={saveSwitch} />}
+              {settings.huddles !== null && <HangVideo save={saveHangVideo} />}
+              {settings.huddles !== null && <HangRelay relayKeyId={settings.huddles.relayKeyId} onSetUp={() => setSettingUpRelay(true)} onStopped={showHangs} onFailed={onFailed} />}
               {settingUpRelay && settings.huddles !== null && (
                 <RelaySetup
                   relayKeyId={settings.huddles.relayKeyId}
                   deployedAccountId={settings.cloudflareAccountId}
-                  onSaved={showHuddles}
+                  onSaved={showHangs}
                   onClose={() => setSettingUpRelay(false)}
                   onFailed={onFailed}
                 />
               )}
-              {settingUpHuddles && (
-                <HuddlesSetup
-                  huddles={settings.huddles}
+              {settingUpHangs && (
+                <HangsSetup
+                  hangs={settings.huddles}
                   deployedAccountId={settings.cloudflareAccountId}
-                  onSaved={showHuddles}
-                  onClose={() => setSettingUpHuddles(false)}
+                  onSaved={showHangs}
+                  onClose={() => setSettingUpHangs(false)}
                   onFailed={onFailed}
                 />
               )}
             </>
           ) : (
-            <p className="text-muted-foreground">Community admins manage huddles.</p>
+            <p className="text-muted-foreground">Community admins manage hangs.</p>
           ))}
       </Panel>
     </SettingsPage>
