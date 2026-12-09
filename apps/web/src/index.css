@@ -614,7 +614,6 @@
     @apply bg-surface text-foreground font-sans antialiased;
     font-size: 14px;
     line-height: 1.5;
-    min-width: 20rem;
   }
   :where(h1, h2, h3) {
     letter-spacing: -0.025em;

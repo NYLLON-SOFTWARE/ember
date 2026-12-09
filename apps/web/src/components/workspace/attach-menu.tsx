@@ -79,6 +79,7 @@ export function AttachMenu({ disabled, className, onUpload, onSnippet, onRecordC
         side="top"
         align="start"
         sideOffset={8}
+        collisionPadding={8}
         // The snippet's dialog and a clip's recorder open once the menu has closed, so the menu doesn't hand focus back over them.
         onCloseAutoFocus={(event) => {
           event.preventDefault();

@@ -1414,7 +1414,7 @@ describe("Top bar", () => {
     await roomHeading();
     const layout = bar().parentElement!;
     expect([...layout.children].slice(0, 2)).toEqual([screen.getByRole("link", { name: /^Skip to/ }), bar()]);
-    expect(layout).toHaveClass("flex", "h-dvh", "flex-col");
+    expect(layout).toHaveClass("flex", "h-[var(--workspace-height,100dvh)]", "flex-col");
     expect(bar().nextElementSibling).toHaveClass("grid", "min-h-0", "flex-1");
   });
 });

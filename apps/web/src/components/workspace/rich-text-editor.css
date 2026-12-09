@@ -558,6 +558,33 @@ action-text-attachment[content-type~="application/vnd.actiontext.opengraph-embed
     }
   }
 
+  &[data-compact] .lexxy-editor__content {
+    margin: 0;
+    min-block-size: 44px;
+    max-block-size: max(44px, calc(var(--workspace-height, 100dvh) * 0.28));
+    padding: 10px 2px;
+    overflow-wrap: anywhere;
+
+    &::before {
+      max-inline-size: calc(100% - 4px);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+  }
+
+  /* Above the whole compact row, clear of Attach on one side and Tools and Send on the other.
+     Each button is 44px across, with a 2px gap between it and the next column. */
+  &[data-compact] .lexxy-prompt-menu {
+    inset-inline: -46px -92px;
+    inset-block: auto calc(100% + 6px);
+    inline-size: auto;
+    min-inline-size: 0;
+    max-inline-size: none;
+    max-block-size: min(200px, calc(var(--workspace-height, 100dvh) * 0.5));
+    margin: 0;
+  }
+
   &[data-formatting] .lexxy-editor__content {
     --text-padding: 6px;
 

@@ -277,6 +277,33 @@ interface Props {
 }
 
 export function Workspace({ me, workspaceName, onAccountChanged, onSignOut, onDeleteAccount, onSessionChanged }: Props) {
+  const frame = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const viewport = window.visualViewport;
+    const element = frame.current;
+    if (!viewport || !element) return;
+    // Safari can pan and shrink only the visual viewport when the keyboard opens.
+    // Leave pinch zoom to the browser, and use dvh when the two viewports agree.
+    const fit = () => {
+      if (viewport.scale === 1 && viewport.height < document.documentElement.clientHeight) {
+        element.style.setProperty("--workspace-height", `${viewport.height}px`);
+        const covered = document.documentElement.clientHeight - viewport.height - viewport.offsetTop;
+        element.style.setProperty("--visible-bottom-inset", `max(0px, calc(env(safe-area-inset-bottom) - ${covered}px))`);
+        element.style.top = `${window.scrollY + viewport.offsetTop}px`;
+      } else {
+        element.style.removeProperty("--workspace-height");
+        element.style.removeProperty("--visible-bottom-inset");
+        element.style.removeProperty("top");
+      }
+    };
+    fit();
+    viewport.addEventListener("resize", fit);
+    viewport.addEventListener("scroll", fit);
+    return () => {
+      viewport.removeEventListener("resize", fit);
+      viewport.removeEventListener("scroll", fit);
+    };
+  }, []);
   // How many times the workspace socket has said what the account is. A page's answer from the server
   // shows only if no more has been said since it was asked for, since it may have been read before.
   const accountsHeard = useRef(0);
@@ -1051,7 +1078,7 @@ export function Workspace({ me, workspaceName, onAccountChanged, onSignOut, onDe
     <Sheet open={drawerOpen} onOpenChange={setDrawerOpen}>
       <DrawerOpen value={drawerOpen}>
         {/* The frame a theme colors, under the top bar, the rail and the conversations, with the page set on it (themes.css). */}
-        <div data-frame className={cn("relative flex h-dvh flex-col overflow-clip bg-surface", settings && "[--spacing-sidebar:244px]")}>
+        <div ref={frame} data-frame className={cn("relative flex h-[var(--workspace-height,100dvh)] flex-col overflow-clip bg-surface", settings && "[--spacing-sidebar:244px]")}>
           {/* Shown under the page's header, which the top bar is over where it shows. */}
           <SkipLink to={hang?.open ? OPEN_HANG : undefined} className="md:focus:top-[calc(var(--spacing-top-bar)+var(--spacing-header)+4px)]" />
           <TopBar
