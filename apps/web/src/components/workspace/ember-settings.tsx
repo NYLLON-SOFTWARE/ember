@@ -1,4 +1,4 @@
-import { useContext, useEffect, useEffectEvent, useLayoutEffect, useState, type FormEvent } from "react";
+import { useContext, useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import { ASSISTANT_ID, ASSISTANT_NAME, AVATAR_TOO_LARGE, MAX_AVATAR_SIZE, type Me, type WorkspaceSettings } from "@ember/protocol";
 import {
   ANSWER_WORDS,
@@ -38,7 +38,7 @@ import {
   removeAssistantAvatar,
   removeAssistantModel,
 } from "@/lib/api";
-import { avatarVariantOf } from "@/lib/previews";
+import { botAvatarVariantOf } from "@/lib/previews";
 import { cn } from "@/lib/utils";
 import { AddAssistantModel, modelsToAddTo } from "./add-assistant-model";
 import { AGENTS_PATH, useAgentsOnly } from "./agent-list";
@@ -47,7 +47,7 @@ import { AssistantSetup, searchTurnedOff } from "./assistant-setup";
 import { BUTTON } from "./email-settings";
 import { LevelDials } from "./level-dials";
 import { NO_LONGER_OFFERED } from "./model-picker";
-import { PictureField } from "./picture-picker";
+import { AvatarDarkPreview, PictureField } from "./picture-picker";
 import { PromptPreview } from "./prompt-preview";
 import { CHANGES_SAVED, PageHeading, Panel, SettingsPage } from "./settings-page";
 import { UnsavedChanges } from "./unsaved-changes";
@@ -232,12 +232,20 @@ export function EmberSettings({ me, assistant, onSetUp, onStopped, onChanged, on
   // then, for whether an administrator uploaded the one it has now, but not while a change of the page's
   // own saves. That drops a read begun before, which could answer after the change and show Ember AI as
   // it was. The change's answer has the avatar, or else Ember AI is read again once it's done.
-  const listedAvatarUrl = people.get(ASSISTANT_ID)?.avatarUrl;
-  const changedElsewhere = !busy && listedAvatarUrl !== undefined && avatarVersionOf(listedAvatarUrl) > avatarVersionOf(assistant.avatarUrl);
+  const listedEmber = people.get(ASSISTANT_ID);
+  const hasListedEmber = listedEmber !== undefined;
+  const listedAvatarUrl = listedEmber?.avatarUrl;
+  const listedInvertDark = listedEmber?.avatarInvertDark;
+  const seenListedInvertDark = useRef(listedInvertDark);
+  const avatarChangedElsewhere = !busy && listedAvatarUrl !== undefined && avatarVersionOf(listedAvatarUrl) > avatarVersionOf(assistant.avatarUrl);
+  const currentInvertDark = useEffectEvent(() => Boolean(assistant.avatarInvertDark));
   const showRead = useEffectEvent(({ assistant: read }: WorkspaceSettings) => (read ? onChanged(read) : onStopped()));
   const readFailed = useEffectEvent((error: unknown) => onFailed(error));
   useEffect(() => {
-    if (!changedElsewhere) return;
+    const invertChangedElsewhere =
+      !busy && hasListedEmber && listedInvertDark !== seenListedInvertDark.current && Boolean(listedInvertDark) !== currentInvertDark();
+    if (!busy && hasListedEmber) seenListedInvertDark.current = listedInvertDark;
+    if (!avatarChangedElsewhere && !invertChangedElsewhere) return;
     let stopped = false;
     fetchWorkspaceSettings().then(
       (settings) => {
@@ -249,7 +257,7 @@ export function EmberSettings({ me, assistant, onSetUp, onStopped, onChanged, on
       },
     );
     return () => void (stopped = true);
-  }, [changedElsewhere, listedAvatarUrl]);
+  }, [avatarChangedElsewhere, busy, hasListedEmber, listedAvatarUrl, listedInvertDark]);
 
   /** Shows Ember AI as `changed` at once, and saves it with `save`, showing it as it was, `shown`, again if it isn't saved. */
   const saveShown = (shown: Assistant, changed: Assistant, save: () => Promise<Assistant>) => {
@@ -323,11 +331,14 @@ export function EmberSettings({ me, assistant, onSetUp, onStopped, onChanged, on
     );
   };
 
-  /** Saves `file` as @ember's avatar, once a picture is picked. */
+  /** Saves `file` as @ember's avatar, once a picture is picked, auto-detecting dark monochrome marks. */
   const saveAvatar = (file: File) => {
     if (file.size > MAX_AVATAR_SIZE) return flash("alert", AVATAR_TOO_LARGE);
     setPickedAvatar(URL.createObjectURL(file));
-    showAvatar(avatarVariantOf(file).then((variant) => changeAssistantAvatar({ file, variant })), CHANGES_SAVED);
+    showAvatar(
+      botAvatarVariantOf(file).then(({ variant, darkMonochrome }) => changeAssistantAvatar({ file, variant }, darkMonochrome)),
+      CHANGES_SAVED,
+    );
   };
 
   /** Shows @ember's avatar as `change` saves it, flashing `notice` once it has. */
@@ -356,13 +367,20 @@ export function EmberSettings({ me, assistant, onSetUp, onStopped, onChanged, on
     onSetUp();
   };
 
+  const toggleInvertDark = (avatarInvertDark: boolean) => {
+    const { avatarInvertDark: _, ...without } = assistant;
+    saveShown(assistant, avatarInvertDark ? { ...without, avatarInvertDark: true } : without, () => changeAssistantSettings({ avatarInvertDark }));
+  };
+
   return (
     <section aria-label="@ember" className="flex flex-col gap-3 rounded-[10px] border bg-surface px-[2ch] pb-4 text-start max-md:px-3 [&>:first-child]:border-t-0">
       <Avatar
         src={pickedAvatar ?? latestAvatarUrl(assistant.avatarUrl, listedAvatarUrl)}
         uploaded={assistant.avatar}
+        invertDark={Boolean(assistant.avatarInvertDark)}
         disabled={busy}
         onChoose={saveAvatar}
+        onInvertDark={toggleInvertDark}
         // Use Ember's flame: no confirmation first, and no notice after, as Remove icon.
         onRemove={() => showAvatar(removeAssistantAvatar())}
       />
@@ -528,13 +546,39 @@ const latestAvatarUrl = (shown: string, listed: string | undefined) => (listed &
 
 /**
  * @ember's avatar, while Ember AI is on: the picture `src` in a circle with a camera on its corner, which
- * picks a picture to replace it at once, as your avatar on your profile, and Use Ember's flame, which
- * takes away the picture an administrator `uploaded`, where one did.
+ * picks a picture to replace it at once, as your avatar on your profile, light and dark previews with an
+ * Invert in dark mode checkbox, and Use Ember's flame, which takes away the picture an administrator
+ * `uploaded`, where one did.
  */
-function Avatar({ src, uploaded, disabled, onChoose, onRemove }: { src: string; uploaded: boolean; disabled: boolean; onChoose: (file: File) => void; onRemove: () => void }) {
+function Avatar({
+  src,
+  uploaded,
+  invertDark,
+  disabled,
+  onChoose,
+  onInvertDark,
+  onRemove,
+}: {
+  src: string;
+  uploaded: boolean;
+  invertDark: boolean;
+  disabled: boolean;
+  onChoose: (file: File) => void;
+  onInvertDark: (invertDark: boolean) => void;
+  onRemove: () => void;
+}) {
   return (
-    <div className="flex items-center gap-x-[2ch] border-t pt-4">
-      <PictureField id="assistant_avatar" src={src} alt="@ember's avatar" label="Upload @ember's avatar" size="small" disabled={disabled} onChoose={onChoose} />
+    <div className={cn("flex gap-x-[2ch] border-t pt-4", uploaded ? "items-start" : "items-center")}>
+      <PictureField
+        id="assistant_avatar"
+        src={src}
+        alt="@ember's avatar"
+        label="Upload @ember's avatar"
+        size="small"
+        invertDark={uploaded && invertDark}
+        disabled={disabled}
+        onChoose={onChoose}
+      />
       <div className="flex min-w-0 flex-1 flex-col items-start gap-2">
         <div>
           <h3 className="text-sm font-semibold">Avatar</h3>
@@ -542,6 +586,7 @@ function Avatar({ src, uploaded, disabled, onChoose, onRemove }: { src: string; 
             {uploaded ? UPLOADED_AVATAR_EXPLAINED : AVATAR_EXPLAINED}
           </p>
         </div>
+        {uploaded && <AvatarDarkPreview align="start" src={src} invertDark={invertDark} disabled={disabled} onChange={onInvertDark} />}
         {uploaded && (
           <button type="button" disabled={disabled} onClick={onRemove} className={BUTTON}>
             Use Ember's flame

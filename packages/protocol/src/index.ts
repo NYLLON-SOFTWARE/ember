@@ -262,6 +262,11 @@ export interface DirectoryUser extends User {
   /** Their avatar, `/users/<token>/avatar?v=<version>`, whose address changes whenever they do, and @ember's with each release too. */
   avatarUrl: string;
   /**
+   * Whether their avatar inverts its colors in dark mode, so a dark monochrome mark on transparent
+   * stays visible on dark backgrounds. Left out when it doesn't.
+   */
+  avatarInvertDark?: true;
+  /**
    * Whether they're an AI agent, @ember or one an administrator made, which the Agent badge shows, even
    * once it's deleted, as its answers stay. Left out for anyone else.
    */

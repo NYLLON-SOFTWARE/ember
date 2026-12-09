@@ -57,7 +57,7 @@ import { lengthOf, searchingWith, TEXTAREA } from "./ember-settings";
 import { LevelDials } from "./level-dials";
 import { MessageBody } from "./message-body";
 import { dollars, ModelPicker, startingModelOf } from "./model-picker";
-import { PicturePicker } from "./picture-picker";
+import { PicturePicker, AvatarDarkPreview } from "./picture-picker";
 import { PromptPreview } from "./prompt-preview";
 import { DeleteButton, isMissing } from "./room-settings-page";
 import { PageHeading, Panel, SettingsPage } from "./settings-page";
@@ -135,8 +135,9 @@ interface Setup {
 
 /**
  * An agent's page as it's filled in: its rooms every open one, or the ones chosen, which choosing every one
- * keeps, and its two admin switches, of which Only available in admin DMs means Admins only too, however
- * that one was left, and no rooms, whichever were chosen.
+ * keeps, its two admin switches, of which Only available in admin DMs means Admins only too, however
+ * that one was left, and no rooms, whichever were chosen, and whether its uploaded avatar inverts its
+ * colors in dark mode.
  */
 interface Fields {
   name: string;
@@ -151,6 +152,7 @@ interface Fields {
   chosenRooms: RoomId[];
   adminsOnly: boolean;
   adminDms: boolean;
+  avatarInvertDark: boolean;
 }
 
 /** Why what the page sends is refused, said on the field it's about, or else, with none, under Create agent or Save changes. */
@@ -159,7 +161,7 @@ interface Refusal {
   error: string;
 }
 
-const AGENT_FIELDS: readonly string[] = ["name", "description", "instructions", "promptTemplate", "model", "levels", "webSearch", "access", "rooms", "question"] satisfies AgentField[];
+const AGENT_FIELDS: readonly string[] = ["name", "description", "instructions", "promptTemplate", "model", "levels", "webSearch", "access", "rooms", "avatarInvertDark", "question"] satisfies AgentField[];
 
 /** The field of the page an answer's `field` names, or null for none of them. */
 const fieldOf = (field: string | undefined) => (field !== undefined && AGENT_FIELDS.includes(field) ? (field as AgentField) : null);
@@ -181,6 +183,7 @@ const newFields = ({ assistant, offered }: Setup): Fields => ({
   chosenRooms: [],
   adminsOnly: false,
   adminDms: false,
+  avatarInvertDark: false,
 });
 
 /** An agent's page as `agent` is saved. */
@@ -196,6 +199,7 @@ const fieldsOf = (agent: AgentSettings): Fields => ({
   chosenRooms: agent.rooms?.map(({ id }) => id) ?? [],
   adminsOnly: agent.access !== "everyone",
   adminDms: agent.access === "admin-dms",
+  avatarInvertDark: Boolean(agent.avatarInvertDark),
 });
 
 /** The rooms `fields` put the agent in: null for every open one, and none while only administrators' direct messages reach it. */
@@ -224,7 +228,7 @@ export function roomsToPick(rooms: readonly SidebarRoom[] | null, kept: readonly
 const templateSent = (template: string) => (template.trim() === AGENT_TEMPLATE ? null : template);
 
 /** The agent `fields` set up, as New agent sends it. */
-function newAgentOf({ name, description, instructions, promptTemplate, model, levels, webSearch, ...rest }: Fields): NewAgent {
+function newAgentOf({ name, description, instructions, promptTemplate, model, levels, webSearch, avatarInvertDark, ...rest }: Fields): NewAgent {
   const template = templateSent(promptTemplate);
   return {
     name,
@@ -237,6 +241,7 @@ function newAgentOf({ name, description, instructions, promptTemplate, model, le
     webSearch,
     access: accessOf(rest),
     rooms: roomsChosen(rest),
+    ...(avatarInvertDark && { avatarInvertDark: true }),
   };
 }
 
@@ -244,7 +249,7 @@ function newAgentOf({ name, description, instructions, promptTemplate, model, le
  * What `fields` change of `agent` as it's saved. Only they're sent, so that saving doesn't put back what
  * another administrator has saved since.
  */
-function changesOf(agent: AgentSettings, fields: Fields): AgentChanges {
+function changesOf(agent: AgentSettings, fields: Fields, removingAvatar = false): AgentChanges {
   const changes: AgentChanges = {};
   if (fields.name.trim() !== agent.name) changes.name = fields.name;
   if (fields.description.trim() !== agent.description) changes.description = fields.description;
@@ -257,6 +262,7 @@ function changesOf(agent: AgentSettings, fields: Fields): AgentChanges {
   if (accessOf(fields) !== agent.access) changes.access = accessOf(fields);
   const rooms = roomsChosen(fields);
   if (!sameRooms(rooms, agent.rooms)) changes.rooms = rooms;
+  if (!removingAvatar && fields.avatarInvertDark !== Boolean(agent.avatarInvertDark)) changes.avatarInvertDark = fields.avatarInvertDark;
   return changes;
 }
 
@@ -377,7 +383,12 @@ function AgentForm({ me, saved, setup, rooms, onFailed }: FormProps) {
   const [fields, setFields] = useState(() => (saved ? fieldsOf(saved) : newFields(setup)));
   // Whether anything's been typed or chosen on a new agent's page.
   const [touched, setTouched] = useState(false);
-  const photo = useChosenPhoto();
+  const manualInvert = useRef(false);
+  const photo = useChosenPhoto({
+    onDetectDark: (dark) => {
+      if (!manualInvert.current) setFields((current) => ({ ...current, avatarInvertDark: dark }));
+    },
+  });
   // Whether Remove avatar was pressed for the picture an administrator uploaded, which saving takes away.
   const [removingAvatar, setRemovingAvatar] = useState(false);
   const [refusal, setRefusal] = useState<Refusal | null>(null);
@@ -407,11 +418,13 @@ function AgentForm({ me, saved, setup, rooms, onFailed }: FormProps) {
   const web = webPromptFor(me.name, webTools, webTools.length > 0);
   const prompt: Prompt = promptAround(saved?.id ?? null, name || "Agent", me.name, where, ANSWER_WORDS[fields.levels.length], web, new Date(), fields.promptTemplate.trim());
   const price = offered?.price;
-  const changes = saved && changesOf(saved, fields);
+  const changes = saved && changesOf(saved, fields, removingAvatar && photo.preview === null);
   const access = accessOf(fields);
   const asksModel = !saved || changes?.model !== undefined || (changes?.webSearch === true && saved.webTools.length === 0);
   const changed = busy === null && (photo.preview !== null || (saved ? removingAvatar || Object.keys(changes ?? {}).length > 0 : touched));
   const openRooms = roomsToPick(rooms, saved?.rooms ?? []);
+  const hasAvatar = photo.preview !== null || (saved?.avatar === true && !removingAvatar);
+  const avatarSrc = photo.preview ?? (saved && !removingAvatar ? saved.avatarUrl : defaultBotAvatar);
 
   /** Changes `field`'s part of the page, forgetting why it, or the page, was refused, as what's changed may not be. */
   const change = (field: AgentField, changes: Partial<Fields>) => {
@@ -443,9 +456,12 @@ function AgentForm({ me, saved, setup, rooms, onFailed }: FormProps) {
       throw new Error(refused.error);
     }
     const avatar = await photo.photo();
-    if (!saved) return createAgent(newAgentOf(fields), avatar);
+    const avatarInvertDark = avatar && !manualInvert.current && avatar.darkMonochrome !== undefined ? avatar.darkMonochrome : fields.avatarInvertDark;
+    const effective = { ...fields, avatarInvertDark };
+    if (!saved) return createAgent(newAgentOf(effective), avatar);
+    const savedChanges = changesOf(saved, effective, removingAvatar && !avatar);
     let agent = saved;
-    if (Object.keys(changes ?? {}).length > 0 || avatar) agent = await changeAgent(saved.id, changes ?? {}, avatar);
+    if (Object.keys(savedChanges).length > 0 || avatar) agent = await changeAgent(saved.id, savedChanges, avatar);
     if (removingAvatar && !avatar) agent = await removeAgentAvatar(saved.id);
     return agent;
   };
@@ -506,26 +522,52 @@ function AgentForm({ me, saved, setup, rooms, onFailed }: FormProps) {
     <>
       <form ref={form} onSubmit={submit} className={AUTH_FORM}>
         <PageHeading title={saved ? `Edit ${saved.name}` : "New agent"}>{AGENT_EXPLAINED}</PageHeading>
-        <div>
+        <div className="mb-4 flex flex-col items-center">
           <PicturePicker
             id="agent_avatar"
-            src={photo.preview ?? (saved && !removingAvatar ? saved.avatarUrl : defaultBotAvatar)}
+            src={avatarSrc}
             alt={`${name || "The agent"}'s avatar`}
             label="Upload the agent's avatar"
             description="Everyone sees it beside the agent's answers."
             disabled={busy !== null}
+            invertDark={hasAvatar && fields.avatarInvertDark}
             onChoose={(file) => {
+              manualInvert.current = false;
               photo.take(file);
               setRemovingAvatar(false);
             }}
             remove={
-              photo.preview !== null || (saved?.avatar && !removingAvatar)
-                ? { label: "Remove avatar", onRemove: () => (photo.preview !== null ? photo.take(undefined) : setRemovingAvatar(true)) }
+              hasAvatar
+                ? {
+                    label: "Remove avatar",
+                    onRemove: () => {
+                      if (photo.preview !== null) {
+                        manualInvert.current = false;
+                        photo.take(undefined);
+                        setFields((current) => ({ ...current, avatarInvertDark: Boolean(saved?.avatarInvertDark) }));
+                      } else {
+                        manualInvert.current = true;
+                        setRemovingAvatar(true);
+                        setFields((current) => ({ ...current, avatarInvertDark: false }));
+                      }
+                    },
+                  }
                 : null
             }
           />
+          {hasAvatar && (
+            <AvatarDarkPreview
+              src={avatarSrc}
+              invertDark={fields.avatarInvertDark}
+              disabled={busy !== null}
+              onChange={(avatarInvertDark) => {
+                manualInvert.current = true;
+                change("avatarInvertDark", { avatarInvertDark });
+              }}
+            />
+          )}
           {photo.refusal && (
-            <p role="alert" className="-mt-2 mb-4 text-center text-[0.8rem] text-destructive">
+            <p role="alert" className="mt-2 text-center text-[0.8rem] text-destructive">
               {photo.refusal}
             </p>
           )}

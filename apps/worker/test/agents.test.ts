@@ -766,6 +766,41 @@ describe("AI agents", () => {
       // Without one, there's nothing to take away.
       expect(await agentOf(await removeAvatar(administrator, recap.id))).toEqual(plain);
     });
+
+    it("stores and broadcasts dark-mode inversion for an uploaded agent avatar, clears it on removal, and ignores it without an avatar", async () => {
+      const administrator = await setUp();
+      const recap = await made(administrator);
+
+      // Without an uploaded avatar, avatarInvertDark is ignored so the default bot icon is never inverted.
+      const ignored = await agentOf(await changeAgent(administrator, recap.id, { avatarInvertDark: true }));
+      expect(ignored.avatarInvertDark).toBeUndefined();
+      expect((await inDirectory(administrator, recap.id))?.avatarInvertDark).toBeUndefined();
+
+      // Uploading an avatar with avatarInvertDark: true sets and broadcasts it.
+      const tab = await openWorkspaceSocket(administrator);
+      const form = new FormData();
+      form.append("user", JSON.stringify({ avatarInvertDark: true }));
+      form.append("avatar", new File([recordedImage("moon-thumb.jpg")], "moon.jpg", { type: "image/jpeg" }));
+      form.append("variant", new File([recordedImage("moon-avatar.webp")], "blob", { type: "image/webp" }));
+      const pictured = await agentOf(await api(`/api/account/agents/${recap.id}`, { method: "PATCH", ...(await sent(form, administrator)) }));
+      expect(pictured).toMatchObject({ avatar: true, avatarInvertDark: true });
+      expect(await tab.next()).toMatchObject({ type: "user.updated", user: { id: recap.id, avatarInvertDark: true } });
+
+      // Toggling it off updates the directory and broadcasts user.updated without avatarInvertDark.
+      const uninverted = await agentOf(await changeAgent(administrator, recap.id, { avatarInvertDark: false }));
+      expect(uninverted.avatarInvertDark).toBeUndefined();
+      const cleared = await tab.next();
+      expect(cleared).toMatchObject({ type: "user.updated", user: { id: recap.id } });
+      expect((cleared as { user: { avatarInvertDark?: true } }).user.avatarInvertDark).toBeUndefined();
+
+      // Toggling back on, then removing the avatar clears avatar_invert_dark so the default icon isn't inverted.
+      expect((await agentOf(await changeAgent(administrator, recap.id, { avatarInvertDark: true }))).avatarInvertDark).toBe(true);
+      await tab.next();
+      const removed = await agentOf(await removeAvatar(administrator, recap.id));
+      expect(removed.avatar).toBe(false);
+      expect(removed.avatarInvertDark).toBeUndefined();
+      expect((await inDirectory(administrator, recap.id))?.avatarInvertDark).toBeUndefined();
+    });
   });
 
   describe("Delete agent", () => {

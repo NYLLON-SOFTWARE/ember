@@ -367,6 +367,8 @@ export interface DirectoryEntry extends User {
   role: Role;
   status: UserStatus;
   updatedAt: string;
+  /** Whether their uploaded avatar inverts its colors in dark mode. */
+  avatarInvertDark: boolean;
   /** Whether they're an AI agent, @ember or one an administrator made, deleted ones too. */
   agent: boolean;
   /**
@@ -587,13 +589,15 @@ export interface StoredBot extends DirectoryEntry {
  * null while it's in every open room, as its edit page shows it.
  */
 export interface StoredBotSettings extends StoredBot {
+  avatar: StoredPicture | null;
   webhookUrl: string | null;
   pickedRooms: BotRoom[] | null;
 }
 
 /**
  * A bot to add: its id, name and token, where its webhook delivers, or null for nowhere, its avatar, or
- * null for none, and the open rooms it's kept to, or null for every open room.
+ * null for none, whether its avatar inverts in dark mode, and the open rooms it's kept to, or null for
+ * every open room.
  */
 export interface NewStoredBot {
   id: UserId;
@@ -601,6 +605,7 @@ export interface NewStoredBot {
   token: string;
   webhookUrl: string | null;
   avatar: StoredPicture | null;
+  avatarInvertDark: boolean;
   rooms: RoomId[] | null;
 }
 
@@ -674,14 +679,16 @@ export interface NewStoredAgent extends AgentSetup {
   access: AgentAccess;
   rooms: RoomId[] | null;
   avatar: StoredPicture | null;
+  avatarInvertDark: boolean;
   createdBy: UserId;
 }
 
 /**
  * A change to an agent by `changedBy`: its new name, if it has one, its setup as it is then, who can ask
  * it then, if that changed, the open rooms it's in then, or null for every one, if they changed, and its
- * new avatar, or none, if that changed, with the key of the one it had, for R2 to delete at `dueAt`. One
- * only administrators' direct messages reach from then on leaves every room, whatever `rooms` says.
+ * new avatar, or none, if that changed, with the key of the one it had, for R2 to delete at `dueAt`, and
+ * whether its avatar inverts in dark mode, if that changed. One only administrators' direct messages
+ * reach from then on leaves every room, whatever `rooms` says.
  */
 export interface StoredAgentChange {
   name?: string;
@@ -689,6 +696,7 @@ export interface StoredAgentChange {
   access?: AgentAccess;
   rooms?: RoomId[] | null;
   avatar?: { avatar: StoredPicture | null; previous: string | null; dueAt: number };
+  avatarInvertDark?: boolean;
   changedBy: UserId;
 }
 
@@ -1470,6 +1478,7 @@ interface DirectoryRow {
   role: number;
   status: number;
   updated_at: string;
+  avatar_invert_dark: number;
   agent: number;
   agent_access: string | null;
   notifications_paused_until: string | null;
@@ -1488,10 +1497,15 @@ const keeping = (picture: StoredPicture | null): Statement[] => (picture ? [stat
 
 /**
  * What gives `userId` `avatar`, or none, recording when, and queues R2 deleting the one they had,
- * `previous`, at `dueAt`.
+ * `previous`, at `dueAt`. Removing an avatar always clears dark-mode inversion; replacing one sets it
+ * when `invertDark` is given.
  */
-const avatarChange = (userId: UserId, avatar: StoredPicture | null, previous: string | null, now: string, dueAt: number): Statement[] => [
-  statement(CHANGE_AVATAR, avatar?.key ?? null, avatar?.variant ?? null, now, userId),
+const avatarChange = (userId: UserId, avatar: StoredPicture | null, previous: string | null, now: string, dueAt: number, invertDark?: boolean): Statement[] => [
+  avatar === null
+    ? statement(REMOVE_AVATAR, now, userId)
+    : invertDark !== undefined
+      ? statement(CHANGE_AVATAR_WITH_INVERT, avatar.key, avatar.variant, invertDark ? 1 : 0, now, userId)
+      : statement(CHANGE_AVATAR, avatar.key, avatar.variant, now, userId),
   ...keeping(avatar),
   ...(previous ? [statement(QUEUE_PICTURE_DELETION, previous, dueAt)] : []),
 ];
@@ -1546,6 +1560,7 @@ const directoryEntry = (row: DirectoryRow): DirectoryEntry => ({
   role: ROLES[row.role] ?? "member",
   status: STATUSES[row.status] ?? "active",
   updatedAt: row.updated_at,
+  avatarInvertDark: row.avatar_invert_dark === 1,
   agent: row.agent === 1,
   keptFor: keptForIn(row.agent_access),
   pausedUntil: row.notifications_paused_until,
@@ -3859,6 +3874,7 @@ export const ACTIVE_PEOPLE = `SELECT id, name FROM users WHERE status = ${ACTIVE
  * (migrations/0063_agent_access.sql).
  */
 const DIRECTORY_COLUMNS = `users.id, users.name, users.username, users.bio, users.website, users.role, users.status, users.updated_at,
+  (users.avatar_variant IS NOT NULL AND users.avatar_invert_dark = 1) AS avatar_invert_dark,
   (users.role = ${BOT} AND users.bot_token IS NULL) AS agent, users.agent_access, users.notifications_paused_until`;
 
 /** Everyone ?1 is told of, for the people directory: removed and banned people too, whose messages stay (`listedTo`). */
@@ -3889,10 +3905,10 @@ const ACTIVE_BOTS_ROOMS = `SELECT memberships.user_id, rooms.id, rooms.name
   ORDER BY lower(rooms.name), rooms.id`;
 
 /**
- * An active bot, with its token, where its webhook delivers, and whether it's kept to the open rooms
- * picked. @ember and the agents aren't, as above.
+ * An active bot, with its token, its avatar, where its webhook delivers, and whether it's kept to the
+ * open rooms picked. @ember and the agents aren't, as above.
  */
-const ACTIVE_BOT = `SELECT ${DIRECTORY_COLUMNS}, users.bot_token, webhooks.url AS webhook_url, users.rooms_picked
+const ACTIVE_BOT = `SELECT ${DIRECTORY_COLUMNS}, users.bot_token, users.avatar_key, users.avatar_variant, webhooks.url AS webhook_url, users.rooms_picked
   FROM users LEFT JOIN webhooks ON webhooks.user_id = users.id
   WHERE users.id = ? AND users.status = ${ACTIVE} AND users.role = ${BOT} AND users.id <> '${ASSISTANT_ID}' AND ${NOT_AN_AGENT}`;
 
@@ -4033,7 +4049,7 @@ const ACTIVATE_ASSISTANT = `INSERT INTO users (id, name, role, created_at, updat
   ON CONFLICT (id) DO UPDATE SET status = ${ACTIVE}, updated_at = excluded.updated_at WHERE status <> ${ACTIVE}`;
 
 /** Adds a bot, with its avatar. */
-const INSERT_BOT = `INSERT INTO users (id, name, role, bot_token, avatar_key, avatar_variant, created_at, updated_at) VALUES (?, ?, ${BOT}, ?, ?, ?, ?, ?)`;
+const INSERT_BOT = `INSERT INTO users (id, name, role, bot_token, avatar_key, avatar_variant, avatar_invert_dark, created_at, updated_at) VALUES (?, ?, ${BOT}, ?, ?, ?, ?, ?, ?)`;
 
 /**
  * Has a bot's webhook deliver to ?2, adding one if it has none, and records when, unless it delivers
@@ -4142,7 +4158,7 @@ const DEACTIVATE = `UPDATE users SET status = ${DEACTIVATED}, email_address = re
  * username is free for anyone then, as their email address is.
  */
 const DELETE_ACCOUNT = `UPDATE users SET name = ?1, status = ${DEACTIVATED}, role = ${MEMBER}, email_address = NULL, email_verified_at = NULL, password_digest = NULL, username = NULL, bio = NULL, website = NULL,
-  avatar_key = NULL, avatar_variant = NULL, assistant_thinking = NULL, assistant_answer_length = NULL, assistant_model = NULL,
+  avatar_key = NULL, avatar_variant = NULL, avatar_invert_dark = 0, assistant_thinking = NULL, assistant_answer_length = NULL, assistant_model = NULL,
   huddle_music = 1, huddle_chimes = 1, huddle_ring = 1, notifications_paused_until = NULL, invitation_dismissed_at = NULL, theme = NULL, deleted_at = ?2, updated_at = ?2 WHERE id = ?3`;
 
 /**
@@ -4208,6 +4224,15 @@ interface PickColumns {
 
 /** Gives someone an avatar, or none, recording when, which changes its address. */
 const CHANGE_AVATAR = `UPDATE users SET avatar_key = ?, avatar_variant = ?, updated_at = ? WHERE id = ?`;
+
+/** Gives someone an avatar and sets whether it inverts in dark mode, recording when. */
+const CHANGE_AVATAR_WITH_INVERT = `UPDATE users SET avatar_key = ?, avatar_variant = ?, avatar_invert_dark = ?, updated_at = ? WHERE id = ?`;
+
+/** Takes away someone's avatar and clears its dark-mode inversion, recording when. */
+const REMOVE_AVATAR = `UPDATE users SET avatar_key = NULL, avatar_variant = NULL, avatar_invert_dark = 0, updated_at = ? WHERE id = ?`;
+
+/** Changes whether someone's uploaded avatar inverts its colors in dark mode, recording when, unless it already matches. */
+const CHANGE_AVATAR_INVERT_DARK = `UPDATE users SET avatar_invert_dark = ?1, updated_at = ?2 WHERE id = ?3 AND avatar_invert_dark <> ?1`;
 
 /** Gives the workspace a logo, or none, and records when. */
 const CHANGE_LOGO = `UPDATE accounts SET logo_key = ?, logo_variant = ?, updated_at = ?`;
@@ -6769,21 +6794,21 @@ export class WorkspaceStore {
    */
   async activeBot(botId: UserId): Promise<StoredBotSettings | null> {
     const [[row], rooms] = (await this.db.batch([statement(ACTIVE_BOT, botId), statement(BOT_ROOMS, botId)])) as [
-      Array<BotRow & { webhook_url: string | null; rooms_picked: number | null }>,
+      Array<BotRow & AvatarColumns & { webhook_url: string | null; rooms_picked: number | null }>,
       Array<BotRoom & { kind: string }>,
     ];
     if (!row) return null;
     const open = rooms.flatMap(({ id, name, kind }) => (kind === "open" ? [{ id, name }] : []));
-    return { ...storedBot(row, rooms.map(({ id, name }) => ({ id, name }))), webhookUrl: row.webhook_url, pickedRooms: row.rooms_picked === 1 ? open : null };
+    return { ...storedBot(row, rooms.map(({ id, name }) => ({ id, name }))), avatar: avatarOf(row), webhookUrl: row.webhook_url, pickedRooms: row.rooms_picked === 1 ? open : null };
   }
 
   /**
    * Adds a bot, with its webhook if it has somewhere to deliver and its avatar if it has one, in every
    * open room or the ones it's kept to, in one batch.
    */
-  async createBot({ id, name, token, webhookUrl, avatar, rooms }: NewStoredBot, now: string): Promise<void> {
+  async createBot({ id, name, token, webhookUrl, avatar, avatarInvertDark, rooms }: NewStoredBot, now: string): Promise<void> {
     await this.db.batch([
-      statement(INSERT_BOT, id, name, token, avatar?.key ?? null, avatar?.variant ?? null, now, now),
+      statement(INSERT_BOT, id, name, token, avatar?.key ?? null, avatar?.variant ?? null, avatarInvertDark ? 1 : 0, now, now),
       ...keeping(avatar),
       ...(webhookUrl === null ? [] : [statement(SAVE_WEBHOOK, id, webhookUrl, now)]),
       ...botRoomsChange(id, rooms, now),
@@ -6792,19 +6817,27 @@ export class WorkspaceStore {
 
   /**
    * Changes a bot, in one batch: its webhook first, which delivers to `webhookUrl`, or goes when that's
-   * "", then its name, then its avatar, as `changeAvatar` gives someone theirs, then the open rooms it's
-   * in (`botRoomsChange`), queuing turning away what it was let send to those it leaves, with `code`, due
-   * at `dueAt`, as taking someone out of a private room does. What's left out stays as it is. Answers
-   * whether it queued any revocations.
+   * "", then its name, then its avatar, as `changeAvatar` gives someone theirs, then whether its avatar
+   * inverts in dark mode, then the open rooms it's in (`botRoomsChange`), queuing turning away what it
+   * was let send to those it leaves, with `code`, due at `dueAt`, as taking someone out of a private room
+   * does. What's left out stays as it is. Answers whether it queued any revocations.
    */
-  async changeBot(botId: UserId, { name, webhookUrl, rooms }: BotChanges, code: CloseCode, dueAt: number, now: string, avatar: AvatarChange | null): Promise<boolean> {
+  async changeBot(
+    botId: UserId,
+    { name, webhookUrl, rooms, avatarInvertDark }: BotChanges,
+    code: CloseCode,
+    dueAt: number,
+    now: string,
+    avatar: AvatarChange | null,
+  ): Promise<boolean> {
     // First, while the rooms it leaves still have it.
     const revocations = rooms ? [statement(QUEUE_UNPICKED_ROOM_REVOCATIONS, botId, JSON.stringify(rooms), code, dueAt)] : [];
     const [revoked] = (await this.db.batch([
       ...revocations,
       ...(webhookUrl === undefined ? [] : [webhookUrl ? statement(SAVE_WEBHOOK, botId, webhookUrl, now) : statement(`DELETE FROM webhooks WHERE user_id = ?`, botId)]),
       ...(name === undefined ? [] : [statement(RENAME_BOT, name, now, botId)]),
-      ...(avatar ? avatarChange(botId, avatar.avatar, avatar.previous, now, avatar.dueAt) : []),
+      ...(avatar ? avatarChange(botId, avatar.avatar, avatar.previous, now, avatar.dueAt, avatarInvertDark) : []),
+      ...(!avatar && avatarInvertDark !== undefined ? [statement(CHANGE_AVATAR_INVERT_DARK, avatarInvertDark ? 1 : 0, now, botId)] : []),
       ...(rooms === undefined ? [] : botRoomsChange(botId, rooms, now)),
     ])) as unknown[][];
     return revocations.length > 0 && revoked!.length > 0;
@@ -6917,10 +6950,10 @@ export class WorkspaceStore {
    * agent, and its memberships of every open room, or of the open rooms picked, of those there are: of
    * none, for one only administrators' direct messages reach.
    */
-  async createAgent({ id, name, avatar, access, rooms: picked, createdBy, ...setup }: NewStoredAgent, now: string): Promise<void> {
+  async createAgent({ id, name, avatar, avatarInvertDark, access, rooms: picked, createdBy, ...setup }: NewStoredAgent, now: string): Promise<void> {
     const rooms = access === "admin-dms" ? [] : picked;
     await this.db.batch([
-      statement(INSERT_BOT, id, name, null, avatar?.key ?? null, avatar?.variant ?? null, now, now),
+      statement(INSERT_BOT, id, name, null, avatar?.key ?? null, avatar?.variant ?? null, avatarInvertDark ? 1 : 0, now, now),
       ...(access === "everyone" ? [] : [statement(KEEP_AGENT_FOR, access, id)]),
       ...keeping(avatar),
       statement(INSERT_AGENT, id, ...agentColumns(setup), rooms === null ? 1 : 0, createdBy, now),
@@ -6930,14 +6963,16 @@ export class WorkspaceStore {
 
   /**
    * Changes agent `agentId` as `change` has it, in one batch: its name, its avatar, as `changeAvatar` gives
-   * someone theirs, its setup, recording who changed it, and when, whom it's kept for, and the open rooms
-   * it's in: every one, or just the ones picked, keeping the rooms it's in that aren't open, or none at
-   * all, private rooms neither, once only administrators' direct messages reach it.
+   * someone theirs, whether its avatar inverts in dark mode, its setup, recording who changed it, and when,
+   * whom it's kept for, and the open rooms it's in: every one, or just the ones picked, keeping the rooms
+   * it's in that aren't open, or none at all, private rooms neither, once only administrators' direct
+   * messages reach it.
    */
-  async changeAgent(agentId: UserId, { name, setup, access, rooms, avatar, changedBy }: StoredAgentChange, now: string): Promise<void> {
+  async changeAgent(agentId: UserId, { name, setup, access, rooms, avatar, avatarInvertDark, changedBy }: StoredAgentChange, now: string): Promise<void> {
     await this.db.batch([
       ...(name === undefined ? [] : [statement(RENAME_BOT, name, now, agentId)]),
-      ...(avatar ? avatarChange(agentId, avatar.avatar, avatar.previous, now, avatar.dueAt) : []),
+      ...(avatar ? avatarChange(agentId, avatar.avatar, avatar.previous, now, avatar.dueAt, avatarInvertDark) : []),
+      ...(!avatar && avatarInvertDark !== undefined ? [statement(CHANGE_AVATAR_INVERT_DARK, avatarInvertDark ? 1 : 0, now, agentId)] : []),
       statement(CHANGE_AGENT, agentId, ...agentColumns(setup), changedBy, now),
       ...(access === undefined ? [] : [statement(KEEP_AGENT_FOR, keptForOf(access), agentId)]),
       ...(access === "admin-dms" ? leaveEveryRoom(agentId) : rooms === undefined ? [] : roomsChange(agentId, rooms, now)),
@@ -7356,10 +7391,16 @@ export class WorkspaceStore {
 
   /**
    * Gives someone `avatar`, which R2 has stored under a key reserved for it, or takes theirs away with
-   * null, recording when, and queues R2 deleting the one they had, `previous`, at `dueAt`.
+   * null, recording when, and queues R2 deleting the one they had, `previous`, at `dueAt`. With
+   * `invertDark`, sets whether the avatar inverts in dark mode too; taking the avatar away always clears it.
    */
-  async changeAvatar(userId: UserId, avatar: StoredPicture | null, previous: string | null, now: string, dueAt: number): Promise<void> {
-    await this.db.batch(avatarChange(userId, avatar, previous, now, dueAt));
+  async changeAvatar(userId: UserId, avatar: StoredPicture | null, previous: string | null, now: string, dueAt: number, invertDark?: boolean): Promise<void> {
+    await this.db.batch(avatarChange(userId, avatar, previous, now, dueAt, invertDark));
+  }
+
+  /** Changes whether someone's uploaded avatar inverts its colors in dark mode, recording when. */
+  async changeAvatarInvertDark(userId: UserId, invertDark: boolean, now: string): Promise<void> {
+    await this.db.run(CHANGE_AVATAR_INVERT_DARK, invertDark ? 1 : 0, now, userId);
   }
 
   /**

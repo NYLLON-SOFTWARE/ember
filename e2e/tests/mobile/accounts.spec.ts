@@ -266,6 +266,7 @@ const BOT: BotSettings = {
   rooms: [{ id: "0mgk3x2a9b4c5a", name: LONG_NAME }],
   webhookUrl: "https://ci.example.com/hook",
   pickedRooms: null,
+  avatar: false,
 };
 
 /** Shows `page` `BOT` as the only bot, without adding one to the test server, where it would join every other test's rooms. */

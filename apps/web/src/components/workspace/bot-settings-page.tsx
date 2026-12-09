@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useState, type FormEvent } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ChangeEvent, type FormEvent } from "react";
 import { MAX_USER_NAME_LENGTH, type Me, type RoomId, type SidebarRoom, type UserId } from "@ember/protocol";
 import { BOTS_FORBIDDEN, MAX_WEBHOOK_URL_LENGTH, type BotChanges, type BotRoom, type BotSettings, type NewBot } from "@ember/protocol/bots";
 import { AUTH_FORM } from "@/components/auth-page";
@@ -14,6 +14,7 @@ import { changeBot, createBot, deleteBot, fetchBot, isSignedOut, resetBotKey } f
 import { cn } from "@/lib/utils";
 import { CHOICE, roomsToPick } from "./agent-page";
 import { PostingCommands, useAdministratorsOnly } from "./bots-page";
+import { AvatarDarkPreview } from "./picture-picker";
 import { DeleteButton, isMissing, NEGATIVE_BUTTON } from "./room-settings-page";
 import { PageHeading, Panel, SettingsPage } from "./settings-page";
 
@@ -30,24 +31,27 @@ export const CONFIRM_NEW_KEY = "Are you sure you want to change the bot key? All
 export const ROOMS_EXPLAINED = "Where apps can post as the bot, and people can mention it. To put it in a private room, use that room's settings.";
 
 /**
- * The bot form's fields as typed: the bot's name, where its webhook delivers, "" for nowhere, and
- * whether it's in every open room or only the ones chosen.
+ * The bot form's fields as typed: the bot's name, where its webhook delivers, "" for nowhere,
+ * whether it's in every open room or only the ones chosen, and whether its uploaded avatar inverts
+ * its colors in dark mode.
  */
 interface Fields {
   name: string;
   webhookUrl: string;
   everyOpenRoom: boolean;
   chosenRooms: RoomId[];
+  avatarInvertDark: boolean;
 }
 
 /** A new bot's: nothing typed, in every open room, as a bot was before it could be kept to some. */
-const NO_FIELDS: Fields = { name: "", webhookUrl: "", everyOpenRoom: true, chosenRooms: [] };
+const NO_FIELDS: Fields = { name: "", webhookUrl: "", everyOpenRoom: true, chosenRooms: [], avatarInvertDark: false };
 
 const fieldsOf = (bot: BotSettings): Fields => ({
   name: bot.name,
   webhookUrl: bot.webhookUrl ?? "",
   everyOpenRoom: bot.pickedRooms === null,
   chosenRooms: bot.pickedRooms?.map(({ id }) => id) ?? [],
+  avatarInvertDark: Boolean(bot.avatarInvertDark),
 });
 
 /** The open rooms `fields` keep the bot to: null for every one. */
@@ -57,7 +61,12 @@ const sameRooms = (a: readonly RoomId[] | null, b: readonly RoomId[] | null) =>
   a === null || b === null ? a === b : a.length === b.length && b.every((id) => a.includes(id));
 
 /** The bot `fields` add, as New chat bot sends it. */
-const newBotOf = (fields: Fields): NewBot => ({ name: fields.name, webhookUrl: fields.webhookUrl, rooms: roomsChosen(fields) });
+const newBotOf = (fields: Fields): NewBot => ({
+  name: fields.name,
+  webhookUrl: fields.webhookUrl,
+  rooms: roomsChosen(fields),
+  ...(fields.avatarInvertDark && { avatarInvertDark: true }),
+});
 
 /**
  * The fields typed differently from `bot` as it loaded. Only they're sent, so a save doesn't put back
@@ -70,6 +79,7 @@ function changesOf(bot: BotSettings, typed: Fields): BotChanges {
   if (typed.webhookUrl !== loaded.webhookUrl) changes.webhookUrl = typed.webhookUrl;
   const rooms = roomsChosen(typed);
   if (!sameRooms(rooms, roomsChosen(loaded))) changes.rooms = rooms;
+  if (typed.avatarInvertDark !== loaded.avatarInvertDark) changes.avatarInvertDark = typed.avatarInvertDark;
   return changes;
 }
 
@@ -100,7 +110,13 @@ function useSending(failed: (error: unknown) => void): [boolean, (request: () =>
  */
 export function NewBotPage({ me, rooms, onFailed }: { me: Me; rooms: SidebarRoom[] | null; onFailed: (error: unknown) => void }) {
   const [fields, setFields] = useState(NO_FIELDS);
-  const photo = useChosenPhoto();
+  // Whether the admin toggled Invert in dark mode manually after picking a picture.
+  const manualInvert = useRef(false);
+  const photo = useChosenPhoto({
+    onDetectDark: (dark) => {
+      if (!manualInvert.current) setFields((current) => ({ ...current, avatarInvertDark: dark }));
+    },
+  });
   const { sendAway, failed } = useAdministratorsOnly(onFailed);
   const [saving, send] = useSending(failed);
   useTitle("New chat bot");
@@ -120,8 +136,23 @@ export function NewBotPage({ me, rooms, onFailed }: { me: Me; rooms: SidebarRoom
           photo={photo}
           fields={fields}
           onChange={setFields}
+          onChoosePhoto={(event) => {
+            manualInvert.current = false;
+            if (!event.target.files?.[0]) setFields((current) => ({ ...current, avatarInvertDark: false }));
+            photo.choose(event);
+          }}
+          onInvertDark={(avatarInvertDark) => {
+            manualInvert.current = true;
+            setFields((current) => ({ ...current, avatarInvertDark }));
+          }}
           saving={saving}
-          onSave={() => send(async () => createBot(newBotOf(fields), await photo.photo()))}
+          onSave={() =>
+            send(async () => {
+              const chosen = await photo.photo();
+              const avatarInvertDark = chosen && !manualInvert.current && chosen.darkMonochrome !== undefined ? chosen.darkMonochrome : fields.avatarInvertDark;
+              await createBot(newBotOf({ ...fields, avatarInvertDark }), chosen);
+            })
+          }
         />
       </Panel>
     </SettingsPage>
@@ -146,7 +177,12 @@ interface SettingsProps {
 export function BotSettingsPage({ botId, rooms, onMissing, onFailed }: SettingsProps) {
   const [bot, setBot] = useState<BotSettings | null>(null);
   const [fields, setFields] = useState(NO_FIELDS);
-  const photo = useChosenPhoto();
+  const manualInvert = useRef(false);
+  const photo = useChosenPhoto({
+    onDetectDark: (dark) => {
+      if (!manualInvert.current) setFields((current) => ({ ...current, avatarInvertDark: dark }));
+    },
+  });
   const administratorsOnly = useAdministratorsOnly(onFailed);
   const failed = (error: unknown) => (isMissing(error) ? onMissing() : administratorsOnly.failed(error));
   const [busy, send] = useSending(failed);
@@ -188,8 +224,23 @@ export function BotSettingsPage({ botId, rooms, onMissing, onFailed }: SettingsP
               photo={photo}
               fields={fields}
               onChange={setFields}
+              onChoosePhoto={(event) => {
+                manualInvert.current = false;
+                if (!event.target.files?.[0]) setFields((current) => ({ ...current, avatarInvertDark: Boolean(bot.avatarInvertDark) }));
+                photo.choose(event);
+              }}
+              onInvertDark={(avatarInvertDark) => {
+                manualInvert.current = true;
+                setFields((current) => ({ ...current, avatarInvertDark }));
+              }}
               saving={busy}
-              onSave={() => send(async () => changeBot(botId, changesOf(bot, fields), await photo.photo()))}
+              onSave={() =>
+                send(async () => {
+                  const chosen = await photo.photo();
+                  const avatarInvertDark = chosen && !manualInvert.current && chosen.darkMonochrome !== undefined ? chosen.darkMonochrome : fields.avatarInvertDark;
+                  await changeBot(botId, changesOf(bot, { ...fields, avatarInvertDark }), chosen);
+                })
+              }
             />
             <hr className="my-8 w-full" />
             <div className="flex flex-wrap items-center justify-between gap-x-[1ch] gap-y-4">
@@ -211,15 +262,17 @@ interface FormProps {
   avatar: string;
   /**
    * The bot as it's saved, whose key and rooms make the addresses it posts at, with the open rooms it's
-   * kept to, or null for one not yet added.
+   * kept to and whether it has an uploaded avatar, or null for one not yet added.
    */
-  saved: Pick<BotSettings, "name" | "key" | "rooms" | "pickedRooms"> | null;
+  saved: Pick<BotSettings, "name" | "key" | "rooms" | "pickedRooms" | "avatar"> | null;
   /** The sidebar's rooms, which Rooms picks from, or null until they're loaded. */
   rooms: SidebarRoom[] | null;
   /** The picture chosen to be its avatar, which saves with the form. */
   photo: PhotoChoice;
   fields: Fields;
   onChange: (fields: Fields) => void;
+  onChoosePhoto: (event: ChangeEvent<HTMLInputElement>) => void;
+  onInvertDark: (invertDark: boolean) => void;
   /** Whether the form or one of the page's buttons is on its way to the server, which Save changes waits for. */
   saving: boolean;
   onSave: () => void;
@@ -240,7 +293,7 @@ const SELECT = cn("w-full min-w-0 border outline-none dark:bg-input/30", FIELD_I
  * people say to it, and Save changes, which saves a picture chosen for its avatar too. The name and the
  * webhook URL have translation buttons.
  */
-function BotForm({ avatar, saved, rooms, photo, fields, onChange, saving, onSave }: FormProps) {
+function BotForm({ avatar, saved, rooms, photo, fields, onChange, onChoosePhoto, onInvertDark, saving, onSave }: FormProps) {
   const save = (event: FormEvent) => {
     event.preventDefault();
     if (!saving) onSave();
@@ -249,7 +302,15 @@ function BotForm({ avatar, saved, rooms, photo, fields, onChange, saving, onSave
   return (
     <form onSubmit={save} className={AUTH_FORM}>
       <PageHeading title="Chat bot setup">Connect another app or service to your workspace as a bot.</PageHeading>
-      <AvatarField src={avatar} photo={photo} disabled={saving} />
+      <AvatarField
+        src={avatar}
+        hasUploaded={saved?.avatar === true}
+        photo={photo}
+        invertDark={fields.avatarInvertDark}
+        onChoose={onChoosePhoto}
+        onInvertDark={onInvertDark}
+        disabled={saving}
+      />
       <Field id="user_name" label="Bot name" translation="bot_name">
         <Input
           id="user_name"
@@ -394,17 +455,30 @@ function Incoming({ saved }: { saved: FormProps["saved"] }) {
   );
 }
 
+interface AvatarFieldProps {
+  src: string;
+  hasUploaded: boolean;
+  photo: PhotoChoice;
+  invertDark: boolean;
+  onChoose: (event: ChangeEvent<HTMLInputElement>) => void;
+  onInvertDark: (invertDark: boolean) => void;
+  disabled: boolean;
+}
+
 /**
  * The bot's avatar field, styled by Campfire's avatars.css and inputs.css: Upload bot avatar, a circle
  * `.btn` the file field fills, unseen, beside the bot's avatar, which shows a picture as it's chosen, as
  * Campfire's upload_preview_controller.js shows it. They're the middle columns of three, the last empty and
  * as wide as the first, so the avatar is centered over the form, and both are 36px, or 44px for fingers.
  * Pressing any of it picks a picture, as it's all one label, but not while the form is sent with it. Ember
- * says why a picture over 16 MB isn't kept.
+ * says why a picture over 16 MB isn't kept. When the bot has an uploaded or chosen picture, light and dark
+ * previews appear underneath with an Invert in dark mode toggle.
  */
-function AvatarField({ src, photo, disabled }: { src: string; photo: PhotoChoice; disabled: boolean }) {
+function AvatarField({ src, hasUploaded, photo, invertDark, onChoose, onInvertDark, disabled }: AvatarFieldProps) {
+  const shown = photo.preview ?? src;
+  const hasAvatar = photo.preview !== null || hasUploaded;
   return (
-    <div className="mb-3 grid justify-items-center gap-2">
+    <div className="mb-3 grid justify-items-center gap-3">
       <label className="grid cursor-pointer grid-cols-[1fr_auto_1fr] items-center gap-x-[1ch] has-[input:disabled]:cursor-default">
         <span className="relative grid size-9 place-items-center rounded-full border bg-background touch:size-11 has-[input:focus-visible]:outline-2 has-[input:focus-visible]:outline-offset-2 has-[input:focus-visible]:outline-solid has-[input:focus-visible]:outline-foreground">
           <Camera className="h-5 w-[1.6em]" />
@@ -415,13 +489,20 @@ function AvatarField({ src, photo, disabled }: { src: string; photo: PhotoChoice
             accept="image/*"
             aria-invalid={photo.refusal ? true : undefined}
             disabled={disabled}
-            onChange={photo.choose}
+            onChange={onChoose}
             className="absolute inset-0 size-full cursor-pointer rounded-full opacity-0 disabled:cursor-default"
           />
           <span className="sr-only">Upload bot avatar</span>
         </span>
-        <img src={photo.preview ?? src} alt="Bot avatar" width={48} height={48} className="aspect-square size-9 rounded-full object-cover touch:size-11" />
+        <img
+          src={shown}
+          alt="Bot avatar"
+          width={48}
+          height={48}
+          className={cn("aspect-square size-9 rounded-full object-cover touch:size-11", hasAvatar && invertDark && "dark:invert")}
+        />
       </label>
+      {hasAvatar && <AvatarDarkPreview src={shown} invertDark={invertDark} onChange={onInvertDark} disabled={disabled} />}
       {photo.refusal && (
         <p role="alert" className="text-[0.8rem] text-destructive">
           {photo.refusal}

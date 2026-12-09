@@ -345,6 +345,11 @@ action-text-attachment[content-type~="application/vnd.actiontext.opengraph-embed
   object-fit: cover;
 }
 
+.dark :is(.mention, .autocomplete__item) .avatar--invert-dark {
+  background-color: transparent;
+  filter: invert(1);
+}
+
 .lexxy-content {
   pre {
     background-color: var(--background) !important;

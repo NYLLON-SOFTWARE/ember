@@ -53,6 +53,8 @@ export interface Bot extends DirectoryUser {
 export interface BotSettings extends Bot {
   webhookUrl: string | null;
   pickedRooms: BotRoom[] | null;
+  /** Whether an administrator uploaded its avatar. */
+  avatar: boolean;
 }
 
 /** What `GET /api/account/bots` answers: the active bots, by name. */
@@ -70,38 +72,45 @@ export interface BotAnswer {
 
 /**
  * What `PATCH /api/account/bots/<id>` changes, as the bot form saves it: the bot's name, where its
- * webhook delivers, "" for nowhere, and the open rooms it's kept to, or null for every open room, new
- * ones too. Private rooms it was put in keep it either way. What's left out stays as it is.
+ * webhook delivers, "" for nowhere, the open rooms it's kept to, or null for every open room, new
+ * ones too, and whether its uploaded avatar inverts its colors in dark mode. Private rooms it was put
+ * in keep it either way. What's left out stays as it is.
  */
 export interface BotChanges {
   name?: string;
   webhookUrl?: string;
   rooms?: RoomId[] | null;
+  avatarInvertDark?: boolean;
 }
 
 /**
  * What `POST /api/account/bots` takes, as the bot form adds one: a name, where its webhook delivers, if
- * anywhere, and the open rooms it's kept to, or null, or nothing, for every open room.
+ * anywhere, the open rooms it's kept to, or null, or nothing, for every open room, and whether its
+ * uploaded avatar inverts its colors in dark mode.
  */
 export interface NewBot {
   name: string;
   webhookUrl?: string;
   rooms?: RoomId[] | null;
+  avatarInvertDark?: boolean;
 }
 
 /** Why the rooms a bot's kept to are refused: they're rooms' IDs, each once, or null for every open room. */
 export const BOT_ROOMS_REFUSED = "Rooms must be a list of rooms' IDs, each once, or null for every open room";
 
+/** Why Invert in dark mode is refused: it's neither true nor false. */
+export const AVATAR_INVERT_DARK_REFUSED = "Invert in dark mode must be true or false";
+
 /**
  * Parses an untrusted change to a bot. Returns why it's refused instead: a name has to have more than
- * spaces, and no more than a person's name can (`MAX_USER_NAME_LENGTH`), and rooms are a list of rooms'
- * IDs, each once, or null (`roomsIn`). The name is saved as typed, and the webhook URL trimmed, as the
- * form's URL field sends it; the Worker checks that it's a URL. A room picked that isn't open isn't
- * joined.
+ * spaces, and no more than a person's name can (`MAX_USER_NAME_LENGTH`), rooms are a list of rooms'
+ * IDs, each once, or null (`roomsIn`), and `avatarInvertDark` is true or false. The name is saved as
+ * typed, and the webhook URL trimmed, as the form's URL field sends it; the Worker checks that it's a
+ * URL. A room picked that isn't open isn't joined.
  */
 export function parseBotChanges(data: unknown): BotChanges | string {
   if (typeof data !== "object" || data === null || Array.isArray(data)) return "Expected a JSON object";
-  const { name, webhookUrl, rooms } = data as Record<string, unknown>;
+  const { name, webhookUrl, rooms, avatarInvertDark } = data as Record<string, unknown>;
   const changes: BotChanges = {};
   if (name !== undefined) {
     if (typeof name !== "string") return "Name must be text";
@@ -119,6 +128,10 @@ export function parseBotChanges(data: unknown): BotChanges | string {
     const picked = roomsIn(rooms);
     if (picked === undefined) return BOT_ROOMS_REFUSED;
     changes.rooms = picked;
+  }
+  if (avatarInvertDark !== undefined) {
+    if (typeof avatarInvertDark !== "boolean") return AVATAR_INVERT_DARK_REFUSED;
+    changes.avatarInvertDark = avatarInvertDark;
   }
   return changes;
 }

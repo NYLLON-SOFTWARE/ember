@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { choosePoster } from "./clips";
-import { avatarVariantOf, fitted, posterTime, previewOf } from "./previews";
+import { avatarVariantOf, botAvatarVariantOf, fitted, isDarkMonochromePixels, posterTime, previewOf } from "./previews";
 
 // jsdom decodes no pictures, plays no videos and draws nothing, so these stand in for the browser's,
 // and e2e/ makes real previews.
@@ -11,17 +11,23 @@ let canvases: Array<{ width: number; height: number; drawn: unknown[] }>;
 let encodes: Set<string>;
 /** The videos made to take posters from. */
 let videos: HTMLVideoElement[];
+/** Pixel data returned by canvas `getImageData`, when set by a test. */
+let imagePixels: Uint8ClampedArray;
 
 beforeEach(() => {
   canvases = [];
   encodes = new Set(["image/webp", "image/jpeg"]);
   videos = [];
+  imagePixels = new Uint8ClampedArray(0);
   vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:file");
   vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
   vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(function (this: HTMLCanvasElement) {
     const canvas = { width: this.width, height: this.height, drawn: [] as unknown[] };
     canvases.push(canvas);
-    return { drawImage: (...args: unknown[]) => canvas.drawn.push(args) } as unknown as CanvasRenderingContext2D;
+    return {
+      drawImage: (...args: unknown[]) => canvas.drawn.push(args),
+      getImageData: () => ({ data: imagePixels }),
+    } as unknown as CanvasRenderingContext2D;
   });
   vi.spyOn(HTMLCanvasElement.prototype, "toBlob").mockImplementation((callback, type = "image/png", quality) => {
     callback(new Blob([`${type} at ${quality}`], { type: encodes.has(type) ? type : "image/png" }));
@@ -276,5 +282,69 @@ describe("Upload an avatar", () => {
     decodes(0, 0, false);
     expect(await avatarVariantOf(file("ada.heic", "image/heic"))).toBeNull();
     expect(canvases).toEqual([]);
+  });
+});
+
+/** Makes an RGBA pixel buffer by repeating `[r, g, b, a]` groups `count` times. */
+function rgba(groups: Array<[count: number, r: number, g: number, b: number, a: number]>): Uint8ClampedArray {
+  const total = groups.reduce((sum, [count]) => sum + count, 0);
+  const data = new Uint8ClampedArray(total * 4);
+  let offset = 0;
+  for (const [count, r, g, b, a] of groups) {
+    for (let i = 0; i < count; i++, offset += 4) {
+      data[offset] = r;
+      data[offset + 1] = g;
+      data[offset + 2] = b;
+      data[offset + 3] = a;
+    }
+  }
+  return data;
+}
+
+describe("Detect dark monochrome bot avatars", () => {
+  it("detects black and dark charcoal marks on transparent backgrounds", () => {
+    // Pure black mark on transparent background.
+    expect(isDarkMonochromePixels(rgba([[50, 0, 0, 0, 255], [50, 0, 0, 0, 0]]))).toBe(true);
+    // GitHub-slate (#24292f) filled circle with transparent corners and cutout.
+    expect(isDarkMonochromePixels(rgba([[75, 0x24, 0x29, 0x2f, 255], [25, 0, 0, 0, 0]]))).toBe(true);
+    // Dark mark with soft anti-aliased gray edge pixels.
+    expect(isDarkMonochromePixels(rgba([[45, 16, 16, 16, 255], [5, 100, 100, 100, 140], [50, 0, 0, 0, 0]]))).toBe(true);
+  });
+
+  it("rejects opaque photos, colored icons, light marks, mid-gray marks and empty images", () => {
+    // Opaque black square (no transparency, e.g. JPEG or filled badge).
+    expect(isDarkMonochromePixels(rgba([[100, 0, 0, 0, 255]]))).toBe(false);
+    // Black mark inside an opaque white circle/square.
+    expect(isDarkMonochromePixels(rgba([[40, 0, 0, 0, 255], [60, 255, 255, 255, 255]]))).toBe(false);
+    // White mark inside a dark circle on transparent (visible pixels include white).
+    expect(isDarkMonochromePixels(rgba([[60, 16, 16, 16, 255], [20, 255, 255, 255, 255], [20, 0, 0, 0, 0]]))).toBe(false);
+    // White mark on transparent.
+    expect(isDarkMonochromePixels(rgba([[50, 255, 255, 255, 255], [50, 0, 0, 0, 0]]))).toBe(false);
+    // Mid-gray mark on transparent (already readable on dark backgrounds).
+    expect(isDarkMonochromePixels(rgba([[50, 128, 128, 128, 255], [50, 0, 0, 0, 0]]))).toBe(false);
+    // Colored logos on transparent: Sentry purple (#362d59), red, blue.
+    expect(isDarkMonochromePixels(rgba([[50, 0x36, 0x2d, 0x59, 255], [50, 0, 0, 0, 0]]))).toBe(false);
+    expect(isDarkMonochromePixels(rgba([[50, 200, 20, 20, 255], [50, 0, 0, 0, 0]]))).toBe(false);
+    expect(isDarkMonochromePixels(rgba([[50, 20, 80, 200, 255], [50, 0, 0, 0, 0]]))).toBe(false);
+    // Fully transparent or empty.
+    expect(isDarkMonochromePixels(rgba([[100, 0, 0, 0, 0]]))).toBe(false);
+    expect(isDarkMonochromePixels(new Uint8ClampedArray(0))).toBe(false);
+  });
+
+  it("encodes a bot avatar once while detecting dark monochrome marks, skipping pixel inspection for opaque JPEGs", async () => {
+    decodes(256, 256);
+    imagePixels = rgba([[60, 0, 0, 0, 255], [40, 0, 0, 0, 0]]);
+    const mark = await botAvatarVariantOf(file("github.png", "image/png"));
+    expect(mark.variant?.type).toBe("image/webp");
+    expect(mark.darkMonochrome).toBe(true);
+    expect(canvases).toHaveLength(1);
+
+    // JPEG cannot hold transparency, so it's never flagged as a transparent monochrome mark.
+    const photo = await botAvatarVariantOf(file("photo.jpg", "image/jpeg"));
+    expect(photo.variant?.type).toBe("image/webp");
+    expect(photo.darkMonochrome).toBe(false);
+
+    // Unresizable files (such as SVG) return no variant and false.
+    expect(await botAvatarVariantOf(file("mark.svg", "image/svg+xml"))).toEqual({ variant: null, darkMonochrome: false });
   });
 });

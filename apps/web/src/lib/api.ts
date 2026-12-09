@@ -781,8 +781,10 @@ export async function removeAssistantModel(model: string): Promise<AssistantChan
  * it is then. Fails with a 409 ApiError while Ember AI is off, and a 403 one for anyone but an
  * administrator.
  */
-export async function changeAssistantAvatar(photo: ChosenPhoto): Promise<AssistantChanged["assistant"]> {
-  return (await request<AssistantChanged>("/api/account/assistant/avatar", { method: "PUT", body: photoForm(photo) })).assistant;
+export async function changeAssistantAvatar(photo: ChosenPhoto, invertDark = false): Promise<AssistantChanged["assistant"]> {
+  const form = photoForm(photo);
+  if (invertDark) form.set("invertDark", "true");
+  return (await request<AssistantChanged>("/api/account/assistant/avatar", { method: "PUT", body: form })).assistant;
 }
 
 /** Takes away the avatar @ember was given, bringing back Ember's flame, answering Ember AI as it is then. Fails as `changeAssistantAvatar` does. */

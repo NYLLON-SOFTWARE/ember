@@ -23,6 +23,7 @@ import { AccountContext, useAccount } from "@/hooks/use-account";
 import { agentSettingsPath, leave, navigate, NEW_AGENT_PATH } from "@/hooks/use-route";
 import { ApiError } from "@/lib/api";
 import { dateLabel } from "@/lib/messages";
+import { botAvatarVariantOf } from "@/lib/previews";
 import { AGENTS_PATH } from "./agent-list";
 import {
   accessExplained,
@@ -40,7 +41,10 @@ import { toolsExplained } from "./agent-tools";
 import { searchingWith } from "./ember-settings";
 import { cautionFor, PLACEHOLDER_MEANINGS } from "./prompt-preview";
 
-vi.mock("@/lib/previews", () => ({ avatarVariantOf: vi.fn(async () => new Blob(["variant"], { type: "image/webp" })) }));
+vi.mock("@/lib/previews", () => ({
+  avatarVariantOf: vi.fn(async () => new Blob(["variant"], { type: "image/webp" })),
+  botAvatarVariantOf: vi.fn(async () => ({ variant: new Blob(["variant"], { type: "image/webp" }), darkMonochrome: false })),
+}));
 
 const ada: Me = { id: "0mgk3x2a9b4c5d", name: "Ada Lovelace", administrator: true };
 
@@ -1059,15 +1063,48 @@ describe("An agent's settings", () => {
   });
 
   it("takes away the avatar an administrator uploaded with Remove avatar, once it's saved", async () => {
-    serve({ loaded: () => answer({ ...RECAP, avatar: true }) });
+    serve({ loaded: () => answer({ ...RECAP, avatar: true, avatarInvertDark: true }) });
     const { user } = showSettings();
     await loaded();
+    expect(screen.getByRole("checkbox", { name: "Invert in dark mode" })).toBeChecked();
+    expect(screen.getByRole("img", { name: "Recap's avatar" })).toHaveClass("dark:invert");
     await user.click(screen.getByRole("button", { name: "Remove avatar" }));
     expect(screen.getByRole("img", { name: "Recap's avatar" })).toHaveAttribute("src", defaultBotAvatar);
     expect(screen.queryByRole("button", { name: "Remove avatar" })).toBeNull();
+    expect(screen.queryByRole("checkbox", { name: "Invert in dark mode" })).toBeNull();
     await user.click(screen.getByRole("button", { name: "Save changes" }));
     await wentBack();
     expect(sent()).toEqual([[`DELETE /api/account/agents/${RECAP.id}/avatar`, undefined]]);
+  });
+
+  it("shows light and dark previews for an uploaded agent avatar and saves Invert in dark mode without re-uploading", async () => {
+    serve({ loaded: () => answer({ ...RECAP, avatar: true }) });
+    const { user } = showSettings();
+    await loaded();
+    const box = screen.getByRole("checkbox", { name: "Invert in dark mode" });
+    expect(box).not.toBeChecked();
+    expect(document.querySelector('[data-avatar-preview="dark"] img')).not.toHaveClass("invert");
+
+    await user.click(box);
+    expect(box).toBeChecked();
+    expect(document.querySelector('[data-avatar-preview="dark"] img')).toHaveClass("invert");
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    await wentBack();
+    expect(sent()).toEqual([[`PATCH /api/account/agents/${RECAP.id}`, { avatarInvertDark: true }]]);
+  });
+
+  it("auto-checks Invert in dark mode when uploading a dark monochrome mark for a new agent", async () => {
+    vi.mocked(botAvatarVariantOf).mockResolvedValueOnce({ variant: new Blob(["variant"], { type: "image/webp" }), darkMonochrome: true });
+    const { user } = showNewAgent();
+    await fillIn(user);
+    expect(screen.queryByRole("checkbox", { name: "Invert in dark mode" })).toBeNull();
+    await user.upload(avatarField(), robot());
+    const box = await screen.findByRole("checkbox", { name: "Invert in dark mode" });
+    await waitFor(() => expect(box).toBeChecked());
+    await user.click(screen.getByRole("button", { name: "Create agent" }));
+    await wentBack();
+    const form = vi.mocked(fetch).mock.calls.find(([input]) => String(input) === "/api/account/agents")![1]!.body as FormData;
+    expect(JSON.parse(String(form.get("user")))).toMatchObject({ name: "Recap", avatarInvertDark: true });
   });
 
   it("asks before the page is left with changes", async () => {

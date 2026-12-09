@@ -27,6 +27,8 @@ interface FieldProps {
   onChoose: (file: File) => void;
   /** Whether nothing can be picked, as while the page loads or saves. */
   disabled: boolean;
+  /** Whether the picture inverts its colors in dark mode. */
+  invertDark?: boolean;
   size?: keyof typeof SIZES;
 }
 
@@ -34,7 +36,7 @@ interface FieldProps {
  * A picture in a circle with a camera on its corner, which picks a picture to save at once, described by
  * what has the id `<id>-description`. The camera is white in dark mode, as the logo's is.
  */
-export function PictureField({ id, src, alt, label, onChoose, disabled, size = "large" }: FieldProps) {
+export function PictureField({ id, src, alt, label, onChoose, disabled, invertDark = false, size = "large" }: FieldProps) {
   const { circle, pixels, camera, icon } = SIZES[size];
   const choose = (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
@@ -46,11 +48,11 @@ export function PictureField({ id, src, alt, label, onChoose, disabled, size = "
     <label
       htmlFor={id}
       className={cn(
-        "group relative block flex-none cursor-pointer rounded-full has-[input:focus-visible]:outline-2 has-[input:focus-visible]:outline-offset-4 has-[input:focus-visible]:outline-solid has-[input:focus-visible]:outline-foreground",
+        "group relative block flex-none cursor-pointer rounded-full border bg-surface has-[input:focus-visible]:outline-2 has-[input:focus-visible]:outline-offset-4 has-[input:focus-visible]:outline-solid has-[input:focus-visible]:outline-foreground",
         circle,
       )}
     >
-      <img src={src} alt={alt} width={pixels} height={pixels} className="size-full rounded-[inherit] border bg-surface object-cover" />
+      <img src={src} alt={alt} width={pixels} height={pixels} className={cn("size-full rounded-[inherit] object-cover", invertDark && "dark:invert")} />
       <span
         aria-hidden="true"
         className={cn(
@@ -98,6 +100,49 @@ export function PicturePicker({ description, remove, ...field }: Props) {
           {remove.label}
         </button>
       )}
+    </div>
+  );
+}
+
+interface DarkPreviewProps {
+  /** The avatar image shown on the light and dark chips. */
+  src: string;
+  /** Whether the avatar inverts its colors in dark mode. */
+  invertDark: boolean;
+  /** Called as the checkbox toggles dark-mode inversion. */
+  onChange: (invertDark: boolean) => void;
+  disabled: boolean;
+  /** Centered under a centered avatar picker, or start-aligned inside a card row. */
+  align?: "center" | "start";
+}
+
+/**
+ * Side-by-side light and dark previews of an uploaded bot or agent avatar, with an "Invert in dark
+ * mode" checkbox, so administrators can check how a transparent mark reads on both backgrounds.
+ */
+export function AvatarDarkPreview({ src, invertDark, onChange, disabled, align = "center" }: DarkPreviewProps) {
+  return (
+    <div className={cn("flex flex-col gap-2", align === "center" ? "items-center" : "items-start")}>
+      <div aria-hidden="true" className="flex items-center gap-2">
+        <span data-avatar-preview="light" className="inline-flex items-center gap-2 rounded-lg border bg-preview-light px-2.5 py-1.5 text-xs text-preview-light-foreground">
+          <img src={src} alt="" width={28} height={28} className="size-7 rounded-full object-cover" />
+          <span>Light</span>
+        </span>
+        <span data-avatar-preview="dark" className="inline-flex items-center gap-2 rounded-lg border bg-preview-dark px-2.5 py-1.5 text-xs text-preview-dark-foreground">
+          <img src={src} alt="" width={28} height={28} className={cn("size-7 rounded-full object-cover", invertDark && "invert")} />
+          <span>Dark</span>
+        </span>
+      </div>
+      <label className="flex min-h-9 cursor-pointer items-center gap-2 text-[0.8rem] text-muted-foreground has-disabled:cursor-default touch:min-h-11">
+        <input
+          type="checkbox"
+          checked={invertDark}
+          disabled={disabled}
+          onChange={(event) => onChange(event.target.checked)}
+          className="size-4 flex-none accent-foreground"
+        />
+        <span>Invert in dark mode</span>
+      </label>
     </div>
   );
 }

@@ -251,7 +251,8 @@ export async function changeAssistantAvatar(request: Request, env: Env): Promise
   if (!(form instanceof FormData)) return problem(form.status, form.error);
   const avatar = await storeAvatar(env, env.FILES, form);
   if ("error" in avatar) return problem(avatar.status, avatar.error);
-  return assistantAvatarAnswer(await workspace(env).changeAssistantAvatar(credentials, avatar));
+  const invertDark = form.get("invertDark") === "true" || form.get("invertDark") === "1";
+  return assistantAvatarAnswer(await workspace(env).changeAssistantAvatar(credentials, avatar, invertDark));
 }
 
 /** `DELETE /api/account/assistant/avatar`: takes away the avatar @ember was given, as Use Ember's flame does, answering Ember AI as it is then. */

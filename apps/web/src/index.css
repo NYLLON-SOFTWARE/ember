@@ -123,6 +123,11 @@
   --send: var(--foreground);
   --send-foreground: var(--background);
   --field: var(--background);
+  /* The light and dark chips a bot or agent's avatar preview shows its picture on, in both modes. */
+  --preview-light: #ffffff;
+  --preview-light-foreground: #616061;
+  --preview-dark: #171717;
+  --preview-dark-foreground: #a3a3a3;
   color-scheme: light;
 }
 
@@ -594,6 +599,10 @@
   --color-send: var(--send);
   --color-send-foreground: var(--send-foreground);
   --color-field: var(--field);
+  --color-preview-light: var(--preview-light);
+  --color-preview-light-foreground: var(--preview-light-foreground);
+  --color-preview-dark: var(--preview-dark);
+  --color-preview-dark-foreground: var(--preview-dark-foreground);
   /* Workspace geometry, after Slack's: 40px top bar (52px `touch:`, none `no-top-bar:`), 70px rail, 280px sidebar (230px `narrow:`), 60px header. */
   --spacing-top-bar: var(--top-bar-height);
   --spacing-rail: 70px;

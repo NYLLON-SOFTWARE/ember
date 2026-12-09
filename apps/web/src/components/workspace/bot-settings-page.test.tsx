@@ -7,9 +7,13 @@ import defaultBotAvatar from "@/components/default-bot-avatar.svg";
 import { FlashProvider } from "@/components/flash";
 import { Sheet } from "@/components/ui/sheet";
 import { AccountContext } from "@/hooks/use-account";
+import { botAvatarVariantOf } from "@/lib/previews";
 import { BotSettingsPage, CONFIRM_DELETE_BOT, CONFIRM_NEW_KEY, NewBotPage, ROOMS_EXPLAINED } from "./bot-settings-page";
 
-vi.mock("@/lib/previews", () => ({ avatarVariantOf: vi.fn(async () => new Blob(["variant"], { type: "image/webp" })) }));
+vi.mock("@/lib/previews", () => ({
+  avatarVariantOf: vi.fn(async () => new Blob(["variant"], { type: "image/webp" })),
+  botAvatarVariantOf: vi.fn(async () => ({ variant: new Blob(["variant"], { type: "image/webp" }), darkMonochrome: false })),
+}));
 
 const account: Account = { name: "Analytical Engines", tagline: "", hideTranslationButtons: true, customStyles: "", restrictRoomCreation: false, restrictChannelMentions: false, restrictEveryoneMention: false, warnBeforeNotifying: true, joinMessages: true, logo: null, customDomain: null, joinLink: true, openSignUp: false, memberfulJoin: false, memberfulSignIn: false, ssoJoin: false, ssoSignIn: false, emailDomainSignUp: false, emailDomains: [], navigationIcons: {}, huddles: false, huddleCameras: true, huddleScreens: true, huddleVideo: "hd", theme: "ember" };
 const ada: Me = { id: "0mgk3x2a9b4c5d", name: "Ada Lovelace", administrator: true };
@@ -25,6 +29,7 @@ const BOT: BotSettings = {
   rooms: [{ id: "0mgk3x2a9b4c5a", name: "general" }],
   webhookUrl: "https://ci.example.com/hook",
   pickedRooms: null,
+  avatar: false,
 };
 
 const room = (id: string, name: string, kind: "open" | "closed" = "open"): SidebarRoom => ({ id, name, kind, icon: null, unread: false, involvement: "mentions" });
@@ -228,6 +233,52 @@ describe("Add and edit a bot", () => {
       avatar: expect.objectContaining({ name: "robot.png", type: "image/png" }),
       variant: expect.objectContaining({ type: "image/webp" }),
     });
+  });
+
+  it("shows light and dark previews and auto-checks Invert in dark mode for a dark monochrome upload, letting the admin override it", async () => {
+    vi.mocked(botAvatarVariantOf).mockResolvedValueOnce({ variant: new Blob(["variant"], { type: "image/webp" }), darkMonochrome: true });
+    const { user } = showNewBot();
+    expect(screen.queryByRole("checkbox", { name: "Invert in dark mode" })).toBeNull();
+
+    await user.upload(avatarField(), robot());
+    const box = await screen.findByRole("checkbox", { name: "Invert in dark mode" });
+    await waitFor(() => expect(box).toBeChecked());
+    expect(avatar()).toHaveClass("dark:invert");
+    expect(document.querySelector('[data-avatar-preview="dark"] img')).toHaveClass("invert");
+    expect(document.querySelector('[data-avatar-preview="light"] img')).not.toHaveClass("invert");
+
+    // Unchecking overrides auto-detection and leaves avatarInvertDark out of the new bot.
+    await user.click(box);
+    expect(box).not.toBeChecked();
+    expect(document.querySelector('[data-avatar-preview="dark"] img')).not.toHaveClass("invert");
+
+    // Re-checking sends avatarInvertDark: true with the new bot.
+    await user.click(box);
+    await user.type(nameField(), "GitHub");
+    await user.click(saveButton());
+    await waitFor(() => expect(location.pathname).toBe("/account/bots"));
+    expect(sentForm().user).toEqual({ name: "GitHub", webhookUrl: "", rooms: null, avatarInvertDark: true });
+  });
+
+  it("shows light and dark previews for an existing bot with an uploaded avatar so Invert in dark mode can be toggled without re-uploading", async () => {
+    serve({ loaded: () => answer({ ...BOT, avatar: true }) });
+    const { user } = showSettings();
+    await loaded();
+    const box = screen.getByRole("checkbox", { name: "Invert in dark mode" });
+    expect(box).not.toBeChecked();
+
+    await user.click(box);
+    expect(box).toBeChecked();
+    expect(avatar()).toHaveClass("dark:invert");
+    await user.click(saveButton());
+    await waitFor(() => expect(location.pathname).toBe("/account/bots"));
+    expect(sent()).toEqual([[`PATCH /api/account/bots/${BOT.id}`, { avatarInvertDark: true }]]);
+  });
+
+  it("hides light and dark previews for an existing bot still using the default avatar", async () => {
+    showSettings();
+    await loaded();
+    expect(screen.queryByRole("checkbox", { name: "Invert in dark mode" })).toBeNull();
   });
 
   it("refuses a picture over 16 MB at once, saying so", async () => {

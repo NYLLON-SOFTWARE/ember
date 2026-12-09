@@ -100,7 +100,7 @@ async function directWith(administrator: Session, bot: BotSettings): Promise<Dir
 }
 
 /** A bot as the bots page lists it, in `rooms`. */
-const listedAs = ({ webhookUrl: _, pickedRooms: __, ...bot }: BotSettings, rooms: BotRoom[]) => ({ ...bot, rooms });
+const listedAs = ({ webhookUrl: _, pickedRooms: __, avatar: ___, ...bot }: BotSettings, rooms: BotRoom[]) => ({ ...bot, rooms });
 
 /** Posts `text` to room `roomId` as the bot whose key is `key`, as curl does. */
 const postAs = (key: string, roomId: RoomId, text: string) =>
@@ -153,6 +153,7 @@ describe("Add and edit a bot", () => {
       rooms: [general, random],
       webhookUrl: "https://ci.example.com/hooks/ember",
       pickedRooms: null,
+      avatar: false,
     });
     expect(bot.key).toMatch(new RegExp(`^${bot.id}-[A-Za-z0-9]{12}$`));
     expect(await stored(bot.id)).toMatchObject({ name: "Build Bot", role: 2, status: 0, bot_token: `v2:${tokenOf(bot)}` });
