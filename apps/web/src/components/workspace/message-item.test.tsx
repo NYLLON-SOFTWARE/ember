@@ -1833,7 +1833,8 @@ describe("Thread follow in message actions", () => {
 
     await user.click(screen.getByRole("button", { name: "Message options" }));
     expect(ensureLoaded).toHaveBeenCalledTimes(1);
-    expect(listeners.size).toBe(1);
+    // One for whether the thread's followed, one for whether that's known yet.
+    expect(listeners.size).toBe(2);
 
     // Store updating while More actions is open (e.g. GET /thread-follows resolving) flips the item label in place.
     act(() => {
@@ -1862,6 +1863,49 @@ describe("Thread follow in message actions", () => {
     const replyMore = screen.getByRole("group", { name: "More actions" });
     expect(within(replyMore).queryByRole("button", { name: "Get notified about new replies" })).not.toBeInTheDocument();
     expect(within(replyMore).queryByRole("button", { name: "Turn off notifications for replies" })).not.toBeInTheDocument();
+  });
+
+  it("holds the follow toggle until the thread's state is known, as its label may be the default's", async () => {
+    withMouse();
+    const user = userEvent.setup();
+    let known = false;
+    const listeners = new Set<() => void>();
+    const store = {
+      isFollowing: () => true,
+      isKnown: () => known,
+      setFollowing: vi.fn(async () => {}),
+      ensureLoaded: vi.fn(),
+      subscribe: (listener: () => void) => {
+        listeners.add(listener);
+        return () => void listeners.delete(listener);
+      },
+    };
+    const actions = { boost: vi.fn(() => true), unboost: vi.fn(() => true), edit: vi.fn(() => true), remove: vi.fn(() => true), click: vi.fn(async () => true) };
+    const editors = { open: vi.fn(), close: vi.fn(), returnFocus: vi.fn(), attach: vi.fn(), reply: vi.fn() };
+    const root = message({ id: "m-root", creator: grace });
+    render(
+      <FlashProvider workspace>
+        <ThreadFollowContext value={store}>
+          <MessageItem message={root} me={{ ...ada, administrator: false }} threaded={false} editing={false} actions={actions} editors={editors} />
+        </ThreadFollowContext>
+      </FlashProvider>,
+    );
+
+    fireEvent.pointerEnter(screen.getByRole("article"), { pointerType: "mouse" });
+    await user.click(screen.getByRole("button", { name: "Message options" }));
+    expect(store.ensureLoaded).toHaveBeenCalledWith(root);
+    const toggle = within(screen.getByRole("group", { name: "More actions" })).getByRole("button", { name: "Turn off notifications for replies" });
+    expect(toggle).toBeDisabled();
+    await user.click(toggle);
+    expect(store.setFollowing).not.toHaveBeenCalled();
+
+    act(() => {
+      known = true;
+      for (const listener of listeners) listener();
+    });
+    expect(toggle).toBeEnabled();
+    await user.click(toggle);
+    expect(store.setFollowing).toHaveBeenCalledExactlyOnceWith("m-root", false);
   });
 
   it("keeps the follow toggle out of the touch action bar so narrow phones keep their two-rows-of-four layout", async () => {

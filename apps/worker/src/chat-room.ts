@@ -37,7 +37,7 @@ import {
   type UserId,
 } from "@ember/protocol";
 import { BLOCKED_WORDS_REFUSED } from "@ember/protocol/blocked-words";
-import { parseHuddleSocketParams } from "@ember/protocol/huddles";
+import { parseHangSocketParams } from "@ember/protocol/hangs";
 import { isQuiet } from "@ember/protocol/prompts";
 import {
   hasPreview,
@@ -106,8 +106,8 @@ import { attachedFile, Blobs, objectKey, previewKey, type Identified, type RoomB
 import type { ImageSize } from "./files/images";
 import { storeArriving, withPreview, type ArrivingFile, type StreamedFile } from "./files/streamed";
 import { NO_STORAGE, type Uploader } from "./files/uploads";
-import { HuddleMessage, type HuddleMessageFrame, type HuddleNow } from "./huddles/message";
-import { Huddle, HUDDLE_CHECK_MS, HUDDLE_TAG } from "./huddles/room";
+import { HangMessage, type HangMessageFrame, type HangNow } from "./hangs/message";
+import { Hang, HANG_CHECK_MS, HANG_TAG } from "./hangs/room";
 import { base36, sortableId } from "./ids";
 import { pushesInChunks, sendPushes } from "./push/delivery";
 import { urlOf } from "./request-url";
@@ -145,21 +145,21 @@ export const AUTHORIZED_AT_HEADER = "X-Ember-Authorized-At";
 export const ADDRESS_HEADER = "X-Ember-Address";
 /** "true" when a ban blocks the IP address the socket comes from. */
 export const BANNED_HEADER = "X-Ember-Banned";
-/** "true" on a socket for the room's huddle, rather than for the room itself. */
-export const HUDDLE_HEADER = "X-Ember-Huddle";
+/** "true" on a socket for the room's hang, rather than for the room itself. */
+export const HANG_HEADER = "X-Ember-Huddle";
 
 /** What a deleted room's object keeps in its own storage until its alarm: the room's id, whose records the alarm erases. */
 const DELETED_ROOM = "deletedRoom";
 /**
  * What it keeps beside that once its alarm has been set for sooner, to have the SFU close what's left
- * of the room's huddle: when the alarm was to erase the room, which it doesn't before.
+ * of the room's hang: when the alarm was to erase the room, which it doesn't before.
  */
 const ERASE_DUE = "eraseDue";
 /** What a room's object keeps in its own storage while its alarm is to send its logs: the room's id. */
 const UNDELIVERED_ROOM = "undeliveredRoom";
 /**
- * What it keeps beside that: when the logs are to be sent, since while a huddle goes on the alarm rings
- * sooner than that, to check the huddle.
+ * What it keeps beside that: when the logs are to be sent, since while a hang goes on the alarm rings
+ * sooner than that, to check the hang.
  */
 const LOGS_DUE = "logsDue";
 
@@ -183,8 +183,8 @@ const UNREADABLE = "That message couldn't be saved.";
 export const EMPTY = "Your message is empty.";
 /** Why the room changes nothing of a bot's message with cards that a person edits, as the editor can't hold a card. */
 const HAS_CARDS = "Messages with cards can't be edited.";
-/** Why it changes nothing of a huddle's message that a person edits: the room writes it, and it shows its huddle rather than its text. */
-const OF_A_HUDDLE = "A huddle's message can't be edited.";
+/** Why it changes nothing of a hang's message that a person edits: the room writes it, and it shows its hang rather than its text. */
+const OF_A_HANG = "A hang's message can't be edited.";
 /** Why it changes nothing of a join line that a person edits: the room writes it, and it shows who joined rather than its text. */
 const A_JOIN_LINE = "A join line can't be edited.";
 /** What the room tells a tab running an app older than its protocol, whose messages and edits it refuses. */
@@ -462,8 +462,8 @@ interface Couriers {
   index: Courier;
   /** Has R2 delete the files the room has marked deleted. */
   files: Courier;
-  /** Sends the Workspace the huddles' messages its list of the huddles that are over has yet to hear of. */
-  huddles: Courier;
+  /** Sends the Workspace the hangs' messages its list of the hangs that are over has yet to hear of. */
+  hangs: Courier;
 }
 
 /**
@@ -534,17 +534,17 @@ export class ChatRoom extends DurableObject<Env> {
    * until it asks (`hasBlockedWord`). Kept in memory only.
    */
   private blockedWords: KeptBlockedWords | null = null;
-  /** The room's huddle, whose sockets it keeps beside the room's own. */
-  private readonly huddle: Huddle;
-  /** The message the room keeps of its huddle, among its own. */
-  private readonly huddleMessage: HuddleMessage;
+  /** The room's hang, whose sockets it keeps beside the room's own. */
+  private readonly hang: Hang;
+  /** The message the room keeps of its hang, among its own. */
+  private readonly hangMessage: HangMessage;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     // Heartbeats are answered by the runtime without waking the object.
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('{"type":"ping"}', '{"type":"pong"}'));
-    this.huddle = new Huddle(ctx, env, (time) => this.serially(() => this.checkHuddleBy(time)), (pushes) => this.push(pushes), (huddle) => this.serially(() => this.keepHuddleMessage(huddle)));
-    this.huddleMessage = new HuddleMessage(ctx.storage);
+    this.hang = new Hang(ctx, env, (time) => this.serially(() => this.checkHangBy(time)), (pushes) => this.push(pushes), (hang) => this.serially(() => this.keepHangMessage(hang)));
+    this.hangMessage = new HangMessage(ctx.storage);
   }
 
   override async fetch(request: Request): Promise<Response> {
@@ -559,10 +559,10 @@ export class ChatRoom extends DurableObject<Env> {
     const address = request.headers.get(ADDRESS_HEADER);
     const banned = request.headers.get(BANNED_HEADER) === "true";
     const tags = [user.id, sessionTag(sessionId), ...(address ? [addressTag(address)] : [])];
-    if (request.headers.get(HUDDLE_HEADER) === "true") {
-      // A banned address reads the room and changes nothing in it, and the Worker turns it away from the huddle.
+    if (request.headers.get(HANG_HEADER) === "true") {
+      // A banned address reads the room and changes nothing in it, and the Worker turns it away from the hang.
       if (banned) return closedAtOnce(CloseCode.NotFound);
-      return this.joinHuddle(user, roomId, tags, authorizedAt, parseHuddleSocketParams(urlOf(request).searchParams).muted);
+      return this.joinHang(user, roomId, tags, authorizedAt, parseHangSocketParams(urlOf(request).searchParams).muted);
     }
     const { visible, since, around, apart, protocol } = parseRoomSocketParams(urlOf(request).searchParams);
 
@@ -595,27 +595,27 @@ export class ChatRoom extends DurableObject<Env> {
       if (visible && !apart) void this.serially(() => this.read(roomId, user.id)).catch((error) => console.error("Could not log a read", error));
       // Otherwise the first socket since the object started sends whatever a restart left in the log.
       else if (!couriers.workspace.checked) couriers.workspace.deliver();
-      // And the search index's, which nothing else here sends, the files to delete, and the huddles
+      // And the search index's, which nothing else here sends, the files to delete, and the hangs
       // there were before the Workspace listed them, which their log starts with.
       if (!couriers.index.checked) couriers.index.deliver();
       if (!couriers.files.checked) couriers.files.deliver();
-      if (!couriers.huddles.checked) couriers.huddles.deliver();
+      if (!couriers.hangs.checked) couriers.hangs.deliver();
       return new Response(null, { status: 101, webSocket: client });
     });
   }
 
   /**
-   * Lets `user` into the room's huddle on a socket of its own, which carries the tags a socket of the
-   * room's does, so whatever ends their access to the room takes them out of its huddle. Like one of the
+   * Lets `user` into the room's hang on a socket of its own, which carries the tags a socket of the
+   * room's does, so whatever ends their access to the room takes them out of its hang. Like one of the
    * room's, it's turned away when the Workspace's word for it is too old, or older than a revocation.
    */
-  private async joinHuddle(user: User, roomId: RoomId, tags: string[], authorizedAt: number, muted: boolean): Promise<Response> {
+  private async joinHang(user: User, roomId: RoomId, tags: string[], authorizedAt: number, muted: boolean): Promise<Response> {
     // Cloudflare is asked for the relay's servers before the join takes its turn, so that nothing else the room does waits on its answer.
-    const iceServers = await this.huddle.iceServers(roomId);
+    const iceServers = await this.hang.iceServers(roomId);
     return this.serially(async () => {
       if (await this.revocationsFor(roomId).refuse(tags, authorizedAt)) return closedAtOnce(CloseCode.Reconnect);
-      const response = await this.huddle.join(user, roomId, tags, muted, iceServers, await this.huddleMessage.resumed(user.id));
-      if (this.huddle.live) await this.checkHuddleBy(Date.now() + HUDDLE_CHECK_MS);
+      const response = await this.hang.join(user, roomId, tags, muted, iceServers, await this.hangMessage.resumed(user.id));
+      if (this.hang.live) await this.checkHangBy(Date.now() + HANG_CHECK_MS);
       return response;
     });
   }
@@ -657,8 +657,8 @@ export class ChatRoom extends DurableObject<Env> {
       const leaving = new Map<UserId, User>();
       for (const { tag, code } of revocations) {
         for (const socket of this.ctx.getWebSockets(tag)) {
-          if (this.huddle.has(socket)) {
-            this.huddle.remove(socket, code);
+          if (this.hang.has(socket)) {
+            this.hang.remove(socket, code);
             continue;
           }
           const user = this.close(socket, code);
@@ -670,7 +670,7 @@ export class ChatRoom extends DurableObject<Env> {
   }
 
   /**
-   * Closes every socket in a room the Workspace has deleted, with `code`, its huddle's among them, which
+   * Closes every socket in a room the Workspace has deleted, with `code`, its hang's among them, which
    * the SFU stops carrying, and deletes its messages, with their files, and has the search index forget
    * them, each `MESSAGES_DELETED_AT_ONCE` at a time, and the messages scheduled there. Nobody is left to hear who leaves. The record that
    * the room was deleted stays, turning away sockets let through before then, until none of those could
@@ -678,9 +678,9 @@ export class ChatRoom extends DurableObject<Env> {
    * the batch that failed.
    */
   private async destroy(roomId: RoomId, code: CloseCode): Promise<void> {
-    this.huddle.end(code, true);
+    this.hang.end(code, true);
     for (const socket of this.roomSockets()) this.close(socket, code);
-    await this.huddleMessage.forget();
+    await this.hangMessage.forget();
     while (await this.storeFor(roomId).deleteMessages(MESSAGES_DELETED_AT_ONCE));
     await this.logFor(roomId).forget();
     await this.waitingCallsFor(roomId).forget();
@@ -695,34 +695,34 @@ export class ChatRoom extends DurableObject<Env> {
 
   /**
    * Erases what's left of a deleted room, once R2 has deleted its files. Otherwise, checks the room's
-   * huddle, and comes back to check it while one goes on, and sends the room's logs. While a huddle
+   * hang, and comes back to check it while one goes on, and sends the room's logs. While a hang
    * goes on, the alarm rings far more often than a log that failed is sent again, so the logs wait
-   * until they're due, as they do while the room's message of a huddle has yet to catch up with it.
+   * until they're due, as they do while the room's message of a hang has yet to catch up with it.
    */
   override async alarm(): Promise<void> {
     const [deleted, undelivered, logsDue] = await this.serially(() =>
       Promise.all([this.ctx.storage.get<RoomId>(DELETED_ROOM), this.ctx.storage.get<RoomId>(UNDELIVERED_ROOM), this.ctx.storage.get<number>(LOGS_DUE)]),
     );
     if (deleted !== undefined) return this.erase(deleted);
-    const nextCheck = await this.checkHuddle();
+    const nextCheck = await this.checkHang();
     const logsWait = nextCheck !== null && logsDue !== undefined && logsDue > Date.now();
     if (undelivered !== undefined && !logsWait) await this.sendLogs(undelivered);
-    // Logs that waited are due before the huddle's next check, or after it. Logs just sent have set the alarm for whatever is left of them.
-    if (nextCheck !== null) await this.serially(() => this.checkHuddleBy(logsWait ? Math.min(nextCheck, logsDue) : nextCheck));
+    // Logs that waited are due before the hang's next check, or after it. Logs just sent have set the alarm for whatever is left of them.
+    if (nextCheck !== null) await this.serially(() => this.checkHangBy(logsWait ? Math.min(nextCheck, logsDue) : nextCheck));
   }
 
   /**
-   * Checks the room's huddle, and brings the room's message of it in step with it, which is what makes
-   * up for a message that couldn't be written, or was left saying that a huddle goes on which ended as
+   * Checks the room's hang, and brings the room's message of it in step with it, which is what makes
+   * up for a message that couldn't be written, or was left saying that a hang goes on which ended as
    * the room's object did. Answers when to check next, or null when nothing is left to come back for.
    */
-  private async checkHuddle(): Promise<number | null> {
-    const nextCheck = await this.huddle.check().catch((error: unknown) => {
-      console.error("Checking the room's huddle failed:", error instanceof Error ? error.name : "unknown error");
-      return Date.now() + HUDDLE_CHECK_MS;
+  private async checkHang(): Promise<number | null> {
+    const nextCheck = await this.hang.check().catch((error: unknown) => {
+      console.error("Checking the room's hang failed:", error instanceof Error ? error.name : "unknown error");
+      return Date.now() + HANG_CHECK_MS;
     });
-    const inStep = await this.serially(() => this.keepHuddleMessage(this.huddle.now()));
-    return inStep ? nextCheck : Math.min(nextCheck ?? Infinity, Date.now() + HUDDLE_CHECK_MS);
+    const inStep = await this.serially(() => this.keepHangMessage(this.hang.now()));
+    return inStep ? nextCheck : Math.min(nextCheck ?? Infinity, Date.now() + HANG_CHECK_MS);
   }
 
   /**
@@ -738,13 +738,13 @@ export class ChatRoom extends DurableObject<Env> {
     // Before the logs are sent, which then send what these post.
     const scheduledRetry = await this.sendDueScheduled(roomId);
     const couriers = this.couriersFor(roomId);
-    await Promise.all([couriers.workspace.retry(), couriers.index.retry(), couriers.files.retry(), couriers.huddles.retry()]);
+    await Promise.all([couriers.workspace.retry(), couriers.index.retry(), couriers.files.retry(), couriers.hangs.retry()]);
     // Whatever the couriers came to, so that a call is forgotten in time while a delivery keeps failing.
     const nextLateCall = await this.forgetLateCalls(roomId);
     // Kept until then, so an alarm cut off as it sends, as a deploy can do, sends the rest when it's
     // retried. A courier whose last call failed has set the alarm again, for its next try, which comes
     // sooner for a call that will have waited too long by then, or a message due by then.
-    if (couriers.workspace.failing || couriers.index.failing || couriers.files.failing || couriers.huddles.failing) {
+    if (couriers.workspace.failing || couriers.index.failing || couriers.files.failing || couriers.hangs.failing) {
       const next = Math.min(nextLateCall ?? Infinity, await this.serially(() => this.nextScheduled(roomId, scheduledRetry)));
       if (next !== Infinity) await this.wakeAt(roomId, next);
       return;
@@ -768,18 +768,18 @@ export class ChatRoom extends DurableObject<Env> {
    * Erases what's left of deleted room `roomId` once R2 has deleted its files: its revocations, and the
    * object's own storage, which on DO SQLite is everything it kept. An object with nothing stored ceases
    * to exist. Until R2 has, the alarm tries again later, since the room's record of its files goes too.
-   * So does the list of what the SFU has yet to close of the room's huddle, which the alarm comes
+   * So does the list of what the SFU has yet to close of the room's hang, which the alarm comes
    * sooner for: it asks the SFU again, and erases nothing before the room was to be erased.
    */
   private async erase(roomId: RoomId): Promise<void> {
-    if (await this.huddle.closeUnclosed()) return this.ctx.storage.setAlarm(Date.now() + HUDDLE_CHECK_MS);
+    if (await this.hang.closeUnclosed()) return this.ctx.storage.setAlarm(Date.now() + HANG_CHECK_MS);
     const due = await this.ctx.storage.get<number>(ERASE_DUE);
     if (due !== undefined && due > Date.now()) return this.ctx.storage.setAlarm(due);
-    const { workspace, index, files, huddles } = this.couriersFor(roomId);
+    const { workspace, index, files, hangs } = this.couriersFor(roomId);
     await files.retry();
     if (files.failing) return this.ctx.storage.setAlarm(Date.now() + ERASE_RETRY_MS);
     // A call still out would read its log once the tables are gone, which makes them again.
-    await Promise.all([workspace.settled(), index.settled(), huddles.settled()]);
+    await Promise.all([workspace.settled(), index.settled(), hangs.settled()]);
     await this.serially(async () => {
       await this.revocationsFor(roomId).forget();
       await this.ctx.storage.deleteAll();
@@ -879,6 +879,21 @@ export class ChatRoom extends DurableObject<Env> {
   /** Validates an undeleted top-level message for manual follow and returns its latest reply time, or null. */
   async threadTarget(roomId: RoomId, threadId: string): Promise<{ latestAt: string | null } | null> {
     return this.serially(() => this.storeFor(roomId).parentSummary(threadId));
+  }
+
+  /**
+   * Whether `userId` follows the thread of message `parentId` with no follow of theirs saying, as
+   * `thread.open` decides it: in a DM of two (`directPair`), as the message's author or someone it
+   * mentions, or as someone who wrote a reply or was mentioned in one. Null if the room has no such message.
+   */
+  async followsByDefault(roomId: RoomId, parentId: string, userId: UserId, directPair: boolean): Promise<boolean | null> {
+    return this.serially(async () => {
+      const store = this.storeFor(roomId);
+      const parent = await store.find(parentId);
+      if (!parent || parent.parentId !== undefined) return null;
+      if (directPair || parent.creator.id === userId || parent.mentions.some((person) => person.id === userId)) return true;
+      return store.participatedInThread(parentId, userId);
+    });
   }
 
   /**
@@ -1288,7 +1303,7 @@ export class ChatRoom extends DurableObject<Env> {
   }
 
   override async webSocketMessage(ws: WebSocket, raw: string | ArrayBuffer): Promise<void> {
-    if (this.huddle.has(ws)) return this.huddle.message(ws, raw);
+    if (this.hang.has(ws)) return this.hang.message(ws, raw);
     if (isTooLarge(raw, MAX_ROOM_FRAME_SIZE)) return closeTooLarge(ws);
     const frame = typeof raw === "string" ? parseClientFrame(raw) : null;
     if (!frame) return this.send(ws, { type: "error", message: "Unrecognized frame" });
@@ -1309,12 +1324,12 @@ export class ChatRoom extends DurableObject<Env> {
 
   override async webSocketClose(ws: WebSocket, code: number): Promise<void> {
     ws.close(RESERVED_CLOSE_CODES.has(code) ? 1000 : code, "Closing");
-    if (this.huddle.has(ws)) return this.huddle.left(ws);
+    if (this.hang.has(ws)) return this.hang.left(ws);
     await this.serially(async () => this.leave(ws));
   }
 
   override async webSocketError(ws: WebSocket): Promise<void> {
-    if (this.huddle.has(ws)) return this.huddle.left(ws);
+    if (this.hang.has(ws)) return this.hang.left(ws);
     await this.serially(async () => this.leave(ws));
   }
 
@@ -1369,7 +1384,7 @@ export class ChatRoom extends DurableObject<Env> {
         if (!message || !(await this.canAdminister(user, message))) return this.refuse(ws, "You can only edit your own messages");
         if (isOutdated(ws)) return this.send(ws, { type: "error", message: OUTDATED, failed: frame.type });
         if (message.cards) return this.send(ws, { type: "error", message: HAS_CARDS, failed: frame.type });
-        if (message.huddle) return this.send(ws, { type: "error", message: OF_A_HUDDLE, failed: frame.type });
+        if (message.huddle) return this.send(ws, { type: "error", message: OF_A_HANG, failed: frame.type });
         if (message.joined) return this.send(ws, { type: "error", message: A_JOIN_LINE, failed: frame.type });
         const body = await this.prepare(frame.body);
         if (typeof body === "string") return this.send(ws, { type: "error", message: body, failed: frame.type });
@@ -1436,11 +1451,8 @@ export class ChatRoom extends DurableObject<Env> {
           this.waitingCallsFor(store.roomId).cardsFor(user.id),
           workspace(this.env).threadState(user.id, store.roomId, frame.parentId),
         ]);
-        if (!thread.parent) {
-          this.closeThread(ws, frame.parentId);
-        } else if (attachment.visible) {
-          await this.readThread(store.roomId, user.id, frame.parentId);
-        }
+        // A hang's thread can open before the room has written its message, and is viewed from then on.
+        if (thread.parent && attachment.visible) await this.readThread(store.roomId, user.id, frame.parentId);
         // With the cards of the calls asked in the thread that wait on them, as a welcome brings the room's.
         const ephemeral = isOutdated(ws) ? [] : cards.filter((message) => message.parentId === frame.parentId);
         let following = false;
@@ -1496,7 +1508,7 @@ export class ChatRoom extends DurableObject<Env> {
   /**
    * Who sees a message in the room as it comes: everyone viewing the room, and for a reply sent there
    * from the thread it's `inThread`, everyone viewing that thread too, as someone is who has it open
-   * apart from the room, in its huddle.
+   * apart from the room, in its hang.
    */
   private viewersOfNew(inThread?: InThread): UserId[] {
     const viewers = viewersOf(this.ctx);
@@ -1675,8 +1687,8 @@ export class ChatRoom extends DurableObject<Env> {
     const couriers = this.couriersFor(store.roomId);
     couriers.workspace.deliver();
     couriers.index.deliver();
-    // A reply in a huddle's thread is counted in the list of the huddles that are over, once it is.
-    if (inThread?.parent.huddle) couriers.huddles.deliver();
+    // A reply in a hang's thread is counted in the list of the hangs that are over, once it is.
+    if (inThread?.parent.huddle) couriers.hangs.deliver();
     return { message, parent: parent?.message ?? null };
   }
 
@@ -1836,17 +1848,17 @@ export class ChatRoom extends DurableObject<Env> {
 
   /**
    * Deletes each message `ids` names, as `MessageStore.delete` does, telling everyone in the room, and
-   * the Workspace's list of the huddles that are over when a huddle's message is deleted, or its thread
-   * loses replies. The room's message of its huddle stays deleted when it's one of them, though the room
-   * has yet to hear that it was written (./huddles/message.ts).
+   * the Workspace's list of the hangs that are over when a hang's message is deleted, or its thread
+   * loses replies. The room's message of its hang stays deleted when it's one of them, though the room
+   * has yet to hear that it was written (./hangs/message.ts).
    */
   private async deleteEach(store: MessageStore, ids: string[]): Promise<void> {
     const deletion = await store.delete(ids);
     this.broadcastDeletion(deletion);
     const couriers = this.couriersFor(store.roomId);
     if (deletion.threads) couriers.workspace.deliver();
-    if (deletion.huddles) couriers.huddles.deliver();
-    await this.huddleMessage.deleted(deletion.deletedIds);
+    if (deletion.hangs) couriers.hangs.deliver();
+    await this.hangMessage.deleted(deletion.deletedIds);
   }
 
   /** Tells everyone in the room what deleting messages did: the deletions, then the messages it changed. */
@@ -2047,15 +2059,15 @@ export class ChatRoom extends DurableObject<Env> {
    * What sends each of the room's logs. Each has a call of its own out at a time, and waits on its own
    * failures. The search index's is patient, since a search can find a message a moment late: its call
    * doesn't go with the Workspace's as a message is written, so the unread marks the Workspace sends
-   * everyone away don't wait behind its queries, as on D1 they would. The huddles' is too, as the list
-   * of the huddles that are over can be a moment late.
+   * everyone away don't wait behind its queries, as on D1 they would. The hangs' is too, as the list
+   * of the hangs that are over can be a moment late.
    */
   private couriersFor(roomId: RoomId): Couriers {
     return (this.couriers ??= {
       workspace: new Courier(() => this.sendEvents(roomId), (time) => this.wakeAt(roomId, time), `room ${roomId}'s log to the Workspace`),
       index: new Courier(() => this.sendMessages(roomId), (time) => this.wakeAt(roomId, time), `room ${roomId}'s messages to the search index`, true),
       files: new Courier(() => this.purgeFiles(roomId), (time) => this.wakeAt(roomId, time), `room ${roomId}'s deleted files to R2`, true),
-      huddles: new Courier(() => this.sendHuddles(roomId), (time) => this.wakeAt(roomId, time), `room ${roomId}'s huddles to the Workspace`, true),
+      hangs: new Courier(() => this.sendHangs(roomId), (time) => this.wakeAt(roomId, time), `room ${roomId}'s hangs to the Workspace`, true),
     });
   }
 
@@ -3003,7 +3015,7 @@ export class ChatRoom extends DurableObject<Env> {
   }
 
   /**
-   * Sends new messages' pushes, or those of an invitation into the huddle, as the Workspace still allows
+   * Sends new messages' pushes, or those of an invitation into the hang, as the Workspace still allows
    * each when its turn comes, and has it forget the subscriptions they found gone: the first
    * `PUSHES_PER_INVOCATION` itself, and the rest through the Workspace, as many a call, so that a message
    * that notifies a big room reaches everyone in it.
@@ -3049,17 +3061,17 @@ export class ChatRoom extends DurableObject<Env> {
   }
 
   /**
-   * Sends the Workspace the huddles' messages changed longest ago that its list of the huddles that are
+   * Sends the Workspace the hangs' messages changed longest ago that its list of the hangs that are
    * over hasn't taken, as many as one call takes, each once, as it is now, and forgets them once it has.
    * Answers how many it read.
    */
-  private async sendHuddles(roomId: RoomId): Promise<number> {
+  private async sendHangs(roomId: RoomId): Promise<number> {
     const log = this.logFor(roomId);
-    const logged = await log.changedHuddles(ENTRIES_PER_CALL);
+    const logged = await log.changedHangs(ENTRIES_PER_CALL);
     if (logged.length === 0) return 0;
     const changes = new Map(logged.map(({ change }) => [change.messageId, change]));
     await workspace(this.env).applyHuddleChanges(roomId, [...changes.values()]);
-    await log.huddlesListed(logged.at(-1)!.seq);
+    await log.hangsListed(logged.at(-1)!.seq);
     return logged.length;
   }
 
@@ -3109,48 +3121,48 @@ export class ChatRoom extends DurableObject<Env> {
   }
 
   /**
-   * Sets the alarm to check the room's huddle by `time`, unless it's set for sooner. A deleted room's
-   * alarm is left as it is, as `wakeAt` leaves it, unless the SFU has tracks of its huddle to close
+   * Sets the alarm to check the room's hang by `time`, unless it's set for sooner. A deleted room's
+   * alarm is left as it is, as `wakeAt` leaves it, unless the SFU has tracks of its hang to close
    * still: the alarm then comes sooner, to ask it again, and when it was to erase the room is kept.
    * Like `wakeAt`, this runs one event at a time with deleting the room.
    */
-  private async checkHuddleBy(time: number): Promise<void> {
+  private async checkHangBy(time: number): Promise<void> {
     const alarm = await this.ctx.storage.getAlarm();
     if (alarm !== null && alarm <= time) return;
     if (await this.isDeleted()) {
-      if (!(await this.huddle.hasUnclosed())) return;
+      if (!(await this.hang.hasUnclosed())) return;
       if (alarm !== null && (await this.ctx.storage.get(ERASE_DUE)) === undefined) await this.ctx.storage.put(ERASE_DUE, alarm);
     }
     await this.ctx.storage.setAlarm(time);
   }
 
   /**
-   * Brings the room's message of its huddle in step with `huddle`, the huddle as it is, or null with
+   * Brings the room's message of its hang in step with `hang`, the hang as it is, or null with
    * nobody in one, telling everyone in the room of what that writes, and sending the search index its
-   * log and the Workspace the huddles': the message as a huddle starts, and what it says once the
-   * huddle is over. The huddle has this done whenever who's in it changes, with the huddle as that left
+   * log and the Workspace the hangs': the message as a hang starts, and what it says once the
+   * hang is over. The hang has this done whenever who's in it changes, with the hang as that left
    * it, since someone can have left again by the time the room gets to it, and the alarm with each
-   * check of the huddle. The message of a huddle that nobody joined is deleted instead, once the huddle
+   * check of the hang. The message of a hang that nobody joined is deleted instead, once the hang
    * is over, as the room deletes any. Answers whether it could: the alarm comes back when not. A room
-   * deleted by then has forgotten the message of its last huddle, and gets no other.
+   * deleted by then has forgotten the message of its last hang, and gets no other.
    */
-  private async keepHuddleMessage(huddle: HuddleNow | null): Promise<boolean> {
+  private async keepHangMessage(hang: HangNow | null): Promise<boolean> {
     try {
       if (await this.isDeleted()) return true;
-      const roomId = huddle?.roomId ?? (await this.huddleMessage.roomId());
-      // No huddle here has had a message.
+      const roomId = hang?.roomId ?? (await this.hangMessage.roomId());
+      // No hang here has had a message.
       if (roomId === undefined) return true;
       const [store, couriers] = [this.storeFor(roomId), this.couriersFor(roomId)];
-      const tell = (frames: HuddleMessageFrame[]) => {
+      const tell = (frames: HangMessageFrame[]) => {
         for (const frame of frames) this.broadcast(frame);
         if (frames.length === 0) return;
         couriers.index.deliver();
-        couriers.huddles.deliver();
+        couriers.hangs.deliver();
       };
-      await this.huddleMessage.keepUp(store, huddle, tell, (message) => this.deleteMessage(store, message));
+      await this.hangMessage.keepUp(store, hang, tell, (message) => this.deleteMessage(store, message));
       return true;
     } catch (error) {
-      console.error("Keeping the message of the room's huddle failed:", error instanceof Error ? error.name : "unknown error");
+      console.error("Keeping the message of the room's hang failed:", error instanceof Error ? error.name : "unknown error");
       return false;
     }
   }
@@ -3164,20 +3176,20 @@ export class ChatRoom extends DurableObject<Env> {
   }
 
   /**
-   * The room's own sockets, all of them or those carrying `tag`: every socket but the huddle's, whose
-   * people hear of the huddle alone, and aren't in the room for being in it.
+   * The room's own sockets, all of them or those carrying `tag`: every socket but the hang's, whose
+   * people hear of the hang alone, and aren't in the room for being in it.
    */
   private roomSockets(tag?: string): WebSocket[] {
     const sockets = tag === undefined ? this.ctx.getWebSockets() : this.ctx.getWebSockets(tag);
-    const inHuddle = this.ctx.getWebSockets(HUDDLE_TAG);
-    if (inHuddle.length === 0) return sockets;
-    const huddle = new Set(inHuddle);
-    return sockets.filter((socket) => !huddle.has(socket));
+    const inHang = this.ctx.getWebSockets(HANG_TAG);
+    if (inHang.length === 0) return sockets;
+    const hang = new Set(inHang);
+    return sockets.filter((socket) => !hang.has(socket));
   }
 
   /**
    * Everyone with at least one open socket that has them in the room, once each. A socket that shows a
-   * thread apart from the room's timeline doesn't, any more than the huddle's does whose thread it is.
+   * thread apart from the room's timeline doesn't, any more than the hang's does whose thread it is.
    */
   private present(): User[] {
     const users = new Map<string, User>();

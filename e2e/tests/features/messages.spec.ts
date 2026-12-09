@@ -789,6 +789,8 @@ test.describe("Quote a message", () => {
   test("quotes from the bar on touch screens, where Quote follows Reply in thread", async ({ members, participant }) => {
     await (await participant("Grace")).say("Quote me by touch");
     const ada = await members.signIn("Ada", { context: phone });
+    // The room shows its messages before it builds the composer's editor, and a quote tapped in between is lost.
+    await expect(ada.composer()).toBeVisible();
     const message = ada.message("Quote me by touch");
     await message.getByRole("button", { name: "Message options" }).tap();
     const actions = message.getByRole("group", { name: "Message actions" });

@@ -50,8 +50,8 @@ import {
   type EmailLinkKind,
   type EmailSettings,
   type Favorites,
-  type HuddlesSettings,
-  type LiveHuddle,
+  type HangsSettings,
+  type LiveHang,
   type Mailbox,
   type Invited,
   type Involvement,
@@ -134,7 +134,7 @@ import {
   type YourAppSignedOut,
 } from "@ember/protocol/apps";
 import { blockedWordsCheck, type BlockedWordsCheck } from "@ember/protocol/blocked-words";
-import { hearsAllHuddleSounds, type HuddleSoundChanges, type HuddleSounds, type PastHuddle } from "@ember/protocol/huddles";
+import { hearsAllHangSounds, type HangSoundChanges, type HangSounds, type PastHang } from "@ember/protocol/hangs";
 import type { MemberfulKeysChange, MemberfulSaved } from "@ember/protocol/memberful";
 import type { HandledReports, NewReport, ReportOutcome, Reports, ReportSubject } from "@ember/protocol/reports";
 import { PRIVATE_ROOM_NAME, type MentionRoom } from "@ember/richtext";
@@ -146,7 +146,7 @@ import { eachAtMost, ROOMS_AT_ONCE } from "./at-once";
 import { directoryOf, TooSoon, tooSoonAfter, versionOf } from "./avatar-tokens";
 import { banProblem, type BanProblem } from "./bans";
 import { blockedWordsVersion, type BlockedWords } from "./blocked-words";
-import { botKeyOf, isBotToken, newBotToken, webhookTokenOf } from "./bots/keys";
+import { botKeyOf, directBotToken, isBotToken, newBotToken, webhookTokenOf } from "./bots/keys";
 import { openDb, type Db } from "./db";
 import {
   alreadyAMemberEmail,
@@ -160,8 +160,8 @@ import {
 } from "./emails";
 import { guestSignIn, type Env } from "./env";
 import { pictureObjects, type StoredPicture } from "./files/pictures";
-import type { RelayKey } from "./huddles/relay";
-import type { HuddleApp, RoomHuddles, SfuApp } from "./huddles/sfu";
+import type { RelayKey } from "./hangs/relay";
+import type { HangApp, RoomHangs, SfuApp } from "./hangs/sfu";
 import { alphanumeric, sortableId } from "./ids";
 import { sendEmail, sendEmails, senderOf, type Email, type Sender } from "./mail";
 import {
@@ -186,7 +186,7 @@ import { reportPayload } from "./push/payload";
 import { AddressLimit, FixedWindowLimit } from "./rate-limit";
 import { urlOf } from "./request-url";
 import { OPEN_ROOMS_ONLY, sessionTag } from "./revocations";
-import type { HuddleChange, RoomEvent } from "./room-log";
+import type { HangChange, RoomEvent } from "./room-log";
 import { searchIndex } from "./search-index";
 import type { RoomReaders } from "./search-words";
 import { appConnector } from "./apps/connector";
@@ -206,7 +206,7 @@ import type { Transfer } from "./transfers";
 import type { TurnstileKeys } from "./turnstile";
 import {
   allowingChannelMentions,
-  allowingHuddles,
+  allowingHangs,
   listenedBy,
   NEW_ACCOUNT_LOOKS,
   NOTHING_KEPT,
@@ -535,7 +535,7 @@ const onlyWayOf = ({ memberfulSignIn, ssoSignIn }: Pick<Account, "memberfulSignI
 
 /**
  * The account as every page shows it, without its join code, which only the people in it see, nor its
- * email domains while Email domain is off, and with whether huddles are on, `huddles`, in place of the
+ * email domains while Email domain is off, and with whether hangs are on, `huddles`, in place of the
  * app they run through.
  */
 const accountOf = (
@@ -566,7 +566,7 @@ const accountOf = (
     updatedAt,
     storedLogo,
   }: JoinableAccount,
-  huddles: boolean,
+  hangs: boolean,
 ): Account => ({
   name,
   tagline,
@@ -588,7 +588,7 @@ const accountOf = (
   emailDomainSignUp,
   emailDomains: emailDomainSignUp ? emailDomains : [],
   navigationIcons,
-  huddles,
+  huddles: hangs,
   huddleCameras,
   huddleScreens,
   huddleVideo,
@@ -1031,7 +1031,7 @@ const NO_EMAIL_FROM = "Give Ember a From address first.";
 /** Why there's no test email to an administrator without an email address. */
 const NO_EMAIL_ADDRESS = "Your profile has no email address to send it to.";
 
-/** The workspace as pages show it before first run: named "Ember" and looking as a new one does, with huddles off. */
+/** The workspace as pages show it before first run: named "Ember" and looking as a new one does, with hangs off. */
 export const ACCOUNT_BEFORE_SETUP: Account = { name: ACCOUNT_NAME, ...NEW_ACCOUNT_LOOKS, logo: null, huddles: false };
 
 /** A join link's code: 12 random letters and digits in fours, like aB3d-Ef5h-iJ7k. */
@@ -1470,11 +1470,11 @@ export class Workspace extends DurableObject<Env> {
   }
 
   /**
-   * `account` as every page shows it, with huddles on while the app they run through opens, as rooms
-   * and the Huddles card have it (`openedHuddleApp`).
+   * `account` as every page shows it, with hangs on while the app they run through opens, as rooms
+   * and the Hangs card have it (`openedHangApp`).
    */
   private async shownAccount(account: JoinableAccount): Promise<Account> {
-    return accountOf(account, (await this.openedHuddleApp(account)) !== null);
+    return accountOf(account, (await this.openedHangApp(account)) !== null);
   }
 
   private async joinableAccount(): Promise<JoinableAccount | null> {
@@ -1674,7 +1674,7 @@ export class Workspace extends DurableObject<Env> {
       blockedWords: canAdminister ? account.blockedWords : [],
       addresses: canAdminister ? { deployed: account.deployedAddress, others: account.otherAddresses } : { deployed: null, others: [] },
       assistant: canAdminister ? await this.assistantSettings(account) : null,
-      huddles: canAdminister ? await this.huddlesSettings(account) : null,
+      huddles: canAdminister ? await this.hangsSettings(account) : null,
       sso: sso && ssoSettingsOf(sso),
       outsideAi: canAdminister && account.outsideAi,
     };
@@ -2175,20 +2175,20 @@ export class Workspace extends DurableObject<Env> {
   }
 
   /**
-   * Turns huddles on as the person `credentials` signs in, through the Realtime SFU app whose keys `app`
+   * Turns hangs on as the person `credentials` signs in, through the Realtime SFU app whose keys `app`
    * are, which the Worker has had Cloudflare start a session with, its secret sealed under SESSION_SECRET
    * (`seal`), or changes the app while they're on, or turns them off with null, which forgets the app's
-   * keys, answering huddles as the Huddles card then shows them: "forbidden" unless they're an
-   * administrator, or null without a valid session. Every page hears whether huddles are on, which is
-   * what gives a room's header its huddle button, so every workspace socket hears the account.
+   * keys, answering hangs as the Hangs card then shows them: "forbidden" unless they're an
+   * administrator, or null without a valid session. Every page hears whether hangs are on, which is
+   * what gives a room's header its hang button, so every workspace socket hears the account.
    */
-  async changeHuddles(credentials: Credentials, app: SfuApp | null): Promise<{ huddles: HuddlesSettings | null } | "forbidden" | null> {
+  async changeHuddles(credentials: Credentials, app: SfuApp | null): Promise<{ huddles: HangsSettings | null } | "forbidden" | null> {
     return this.administerAccount(credentials, async (account) => {
       if (app === null && account.huddles === null) return { huddles: null };
-      // The relay is the account's, by a key of its own, so huddles keep it through a change of app.
-      const huddles = app && { appId: app.appId, sealedAppSecret: await seal(this.env.SESSION_SECRET, "sfu-app-secret", app.appSecret), relay: account.huddles?.relay ?? null };
-      await this.publishAccount({ ...account, huddles }, (now) => this.store.changeAccount({ huddles }, now));
-      return { huddles: await this.huddlesSettings({ huddles }) };
+      // The relay is the account's, by a key of its own, so hangs keep it through a change of app.
+      const hangs = app && { appId: app.appId, sealedAppSecret: await seal(this.env.SESSION_SECRET, "sfu-app-secret", app.appSecret), relay: account.huddles?.relay ?? null };
+      await this.publishAccount({ ...account, huddles: hangs }, (now) => this.store.changeAccount({ huddles: hangs }, now));
+      return { huddles: await this.hangsSettings({ huddles: hangs }) };
     });
   }
 
@@ -2210,106 +2210,106 @@ export class Workspace extends DurableObject<Env> {
   }
 
   /**
-   * Gives huddles a relay as the person `credentials` signs in, by the TURN key `key`, which the Worker
+   * Gives hangs a relay as the person `credentials` signs in, by the TURN key `key`, which the Worker
    * has had Cloudflare make a relay's servers with, its API token sealed under SESSION_SECRET (`seal`),
    * or changes the key they have one by, or takes it away with null, which forgets the key, answering
-   * huddles as the Huddles tab then shows them: "off" for a key given while huddles are off, which is
+   * hangs as the Hangs tab then shows them: "off" for a key given while hangs are off, which is
    * kept with the app they run through, "forbidden" unless they're an administrator, or null without a
-   * valid session. A room asks what huddles run through afresh as a tab joins, so whoever joins one from
+   * valid session. A room asks what hangs run through afresh as a tab joins, so whoever joins one from
    * then on goes by the relay, or without it. Pages show nothing of it, so no socket hears of it.
    */
-  async changeHuddleRelay(credentials: Credentials, key: RelayKey | null): Promise<{ huddles: HuddlesSettings | null } | "off" | "forbidden" | null> {
+  async changeHuddleRelay(credentials: Credentials, key: RelayKey | null): Promise<{ huddles: HangsSettings | null } | "off" | "forbidden" | null> {
     return this.administerAccount(credentials, async (account) => {
       const { huddles: saved } = account;
-      if (saved === null || (await this.openedHuddleApp(account)) === null) return key === null ? { huddles: null } : "off";
-      if (key === null && saved.relay === null) return { huddles: await this.huddlesSettings(account) };
+      if (saved === null || (await this.openedHangApp(account)) === null) return key === null ? { huddles: null } : "off";
+      if (key === null && saved.relay === null) return { huddles: await this.hangsSettings(account) };
       const relay = key && { keyId: key.keyId, sealedApiToken: await seal(this.env.SESSION_SECRET, "turn-key-api-token", key.apiToken) };
-      const huddles = { ...saved, relay };
-      return { huddles: await this.huddlesSettings(await this.saveAccount({ ...account, huddles }, (now) => this.store.changeAccount({ huddles }, now))) };
+      const hangs = { ...saved, relay };
+      return { huddles: await this.hangsSettings(await this.saveAccount({ ...account, huddles: hangs }, (now) => this.store.changeAccount({ huddles: hangs }, now))) };
     });
   }
 
   /**
-   * Huddles as the Huddles tab shows them: the SFU app they run through, by its ID, while `account` keeps
+   * Hangs as the Hangs tab shows them: the SFU app they run through, by its ID, while `account` keeps
    * its keys, or null while it keeps none, or while the app's secret doesn't open under SESSION_SECRET,
-   * as once that's changed, when it's as if huddles were off until an administrator sets them up again.
+   * as once that's changed, when it's as if hangs were off until an administrator sets them up again.
    * With it, the TURN key their relay goes by, by its ID, while its API token opens.
    */
-  private async huddlesSettings(account: Pick<JoinableAccount, "huddles">): Promise<HuddlesSettings | null> {
-    const app = await this.openedHuddleApp(account);
+  private async hangsSettings(account: Pick<JoinableAccount, "huddles">): Promise<HangsSettings | null> {
+    const app = await this.openedHangApp(account);
     return app && { appId: app.appId, relayKeyId: (await this.openedRelay(account))?.keyId ?? null };
   }
 
   /**
-   * The Realtime SFU app huddles run through, with its secret opened, for a room to ask the SFU as,
+   * The Realtime SFU app hangs run through, with its secret opened, for a room to ask the SFU as,
    * whether cameras may go on in them and screens be shared, and the TURN key their relay goes by, with
    * its API token opened, for the room to ask Cloudflare for the relay's servers as, or null while
-   * huddles are off. Rooms ask as a huddle goes on, so turning huddles off, or changing the app, ends
+   * hangs are off. Rooms ask as a hang goes on, so turning hangs off, or changing the app, ends
    * the ones under way, and turning cameras or screen sharing off takes down the ones that are on. The
    * secret and the token go no further than the room's memory.
    */
-  async huddleApp(): Promise<HuddleApp | null> {
+  async huddleApp(): Promise<HangApp | null> {
     const account = await this.joinableAccount();
-    const app = account && (await this.openedHuddleApp(account));
+    const app = account && (await this.openedHangApp(account));
     return account && app && { ...app, cameras: account.huddleCameras, screens: account.huddleScreens, relay: await this.openedRelay(account) };
   }
 
   /**
-   * The same for room `roomId`, with whether the room's settings allow huddles in it. The room asks as
-   * someone joins its huddle and each time it checks one, so turning huddles off in a room's settings
+   * The same for room `roomId`, with whether the room's settings allow hangs in it. The room asks as
+   * someone joins its hang and each time it checks one, so turning hangs off in a room's settings
    * ends the one under way there.
    */
-  async huddlesIn(roomId: RoomId): Promise<RoomHuddles> {
-    const [app, allowed] = await Promise.all([this.huddleApp(), this.store.roomAllowsHuddles(roomId)]);
+  async huddlesIn(roomId: RoomId): Promise<RoomHangs> {
+    const [app, allowed] = await Promise.all([this.huddleApp(), this.store.roomAllowsHangs(roomId)]);
     return { app, allowed };
   }
 
   /** The SFU app `account` keeps the keys of, with its secret opened, or null while it keeps none or the secret doesn't open. */
-  private async openedHuddleApp({ huddles: saved }: Pick<JoinableAccount, "huddles">): Promise<SfuApp | null> {
+  private async openedHangApp({ huddles: saved }: Pick<JoinableAccount, "huddles">): Promise<SfuApp | null> {
     if (!saved) return null;
     const appSecret = await unseal(this.env.SESSION_SECRET, "sfu-app-secret", saved.sealedAppSecret);
-    if (appSecret === null) console.error("The SFU app secret Ember was given doesn't open under SESSION_SECRET, so huddles are off.");
+    if (appSecret === null) console.error("The SFU app secret Ember was given doesn't open under SESSION_SECRET, so hangs are off.");
     return appSecret === null ? null : { appId: saved.appId, appSecret };
   }
 
-  /** The TURN key `account`'s huddles have their relay by, with its API token opened, or null while they have none or the token doesn't open. */
+  /** The TURN key `account`'s hangs have their relay by, with its API token opened, or null while they have none or the token doesn't open. */
   private async openedRelay({ huddles: saved }: Pick<JoinableAccount, "huddles">): Promise<RelayKey | null> {
     if (!saved?.relay) return null;
     const apiToken = await unseal(this.env.SESSION_SECRET, "turn-key-api-token", saved.relay.sealedApiToken);
-    if (apiToken === null) console.error("The TURN key's API token Ember was given doesn't open under SESSION_SECRET, so huddles have no relay.");
+    if (apiToken === null) console.error("The TURN key's API token Ember was given doesn't open under SESSION_SECRET, so hangs have no relay.");
     return apiToken === null ? null : { keyId: saved.relay.keyId, apiToken };
   }
 
   /**
-   * Takes room `roomId`'s word for who's in its huddle, as the room reported it at `at` by its own clock:
-   * `huddle`, or null once nobody is. Everyone in the room hears of a report that changes what the
-   * Workspace keeps, in the huddle or not. A room's reports can arrive out of order, and one made no
+   * Takes room `roomId`'s word for who's in its hang, as the room reported it at `at` by its own clock:
+   * `hang`, or null once nobody is. Everyone in the room hears of a report that changes what the
+   * Workspace keeps, in the hang or not. A room's reports can arrive out of order, and one made no
    * later than the latest the Workspace has heard counts for nothing, whatever that one said: this
    * answers when that one was made, for the room to report again after it, and null otherwise.
    */
-  async reportHuddle(roomId: RoomId, at: number, huddle: LiveHuddle | null): Promise<number | null> {
-    const { memberIds, outdatedBy } = await this.store.reportHuddle(roomId, at, huddle);
-    if (memberIds) this.tell(memberIds, { type: "room.huddle", roomId, huddle });
+  async reportHuddle(roomId: RoomId, at: number, hang: LiveHang | null): Promise<number | null> {
+    const { memberIds, outdatedBy } = await this.store.reportHuddle(roomId, at, hang);
+    if (memberIds) this.tell(memberIds, { type: "room.huddle", roomId, huddle: hang });
     return outdatedBy;
   }
 
   /**
-   * Takes room `roomId`'s word for what its huddles' messages say now, each as the room read it, for the
-   * list of the huddles that are over: one that's over is listed, with how many replies its thread has,
+   * Takes room `roomId`'s word for what its hangs' messages say now, each as the room read it, for the
+   * list of the hangs that are over: one that's over is listed, with how many replies its thread has,
    * unless nobody else joined it and its thread has none, and one that goes on after all, or whose
    * message is deleted, goes from the list. Everyone in the room hears that the list changed, when it
    * did, to load it again: the room says the same again after a call whose answer it never had.
    */
-  async applyHuddleChanges(roomId: RoomId, changes: HuddleChange[]): Promise<void> {
+  async applyHuddleChanges(roomId: RoomId, changes: HangChange[]): Promise<void> {
     const memberIds = await this.store.applyHuddleChanges(roomId, changes);
     if (memberIds) this.tell(memberIds, { type: "huddles.changed" });
   }
 
   /**
-   * The huddles that are over in the rooms the person `credentials` signs in is in and hasn't hidden, the
-   * latest to have started first, as many as the Huddles page lists, or null without a valid session.
+   * The hangs that are over in the rooms the person `credentials` signs in is in and hasn't hidden, the
+   * latest to have started first, as many as the Hangs page lists, or null without a valid session.
    */
-  async pastHuddles(credentials: Credentials): Promise<PastHuddle[] | null> {
+  async pastHuddles(credentials: Credentials): Promise<PastHang[] | null> {
     const user = await this.authenticate(credentials);
     return user && this.store.pastHuddles(user.id);
   }
@@ -2370,7 +2370,7 @@ export class Workspace extends DurableObject<Env> {
   }
 
   /**
-   * Invites into room `roomId`'s huddle the people `userIds` names, as the room says `by`, who's in it,
+   * Invites into room `roomId`'s hang the people `userIds` names, as the room says `by`, who's in it,
    * does: each of them who's in the room, hears its @mentions of them or more and hasn't blocked `by` is
    * told on every tab they have open, where it rings. Nobody else is told, so nobody hears of a room they
    * aren't in, and nothing is kept of an invitation. Whoever of them has Ember in view nowhere, with no tab open or
@@ -2380,7 +2380,7 @@ export class Workspace extends DurableObject<Env> {
    * not Web Push is on.
    */
   async inviteToHuddle(roomId: RoomId, by: UserId, userIds: UserId[]): Promise<InvitationPush[]> {
-    const invited = await this.store.huddleInvitees(roomId, by, userIds);
+    const invited = await this.store.hangInvitees(roomId, by, userIds);
     this.tell(invited, { type: "huddle.invited", roomId, by });
     const away = invited.filter((userId) => !this.presence.inView(userId));
     if (away.length === 0) return [];
@@ -2392,7 +2392,7 @@ export class Workspace extends DurableObject<Env> {
   }
 
   /**
-   * The person `credentials` signs in has answered an invitation into room `roomId`'s huddle, joining
+   * The person `credentials` signs in has answered an invitation into room `roomId`'s hang, joining
    * from it or declining it: every tab of theirs hears so, and rings no longer. Nothing is kept of an
    * invitation, so there's none to check this against, and they alone hear of it. Answers whether they
    * did, which they can't without a valid session.
@@ -4049,15 +4049,15 @@ export class Workspace extends DurableObject<Env> {
   /**
    * The sidebar of the person `credentials` signs in: the rooms they're in, the ones they've starred and
    * the shared order of the rest, with the welcome card's invitation if they're an administrator in the
-   * workspace's first room who hasn't dismissed the card, the huddles going on in their rooms, which of
-   * a huddle's sounds they hear, once they've turned one off, for an administrator, how many open
+   * workspace's first room who hasn't dismissed the card, the hangs going on in their rooms, which of
+   * a hang's sounds they hear, once they've turned one off, for an administrator, how many open
    * reports they see, and the sections: every one for an administrator, or else the ones with a room of
    * theirs. Null without a valid session.
    */
   async sidebar(credentials: Credentials): Promise<Sidebar | null> {
     const user = await this.authenticate(credentials);
     if (!user) return null;
-    const [{ rooms, favorites, sharedOrder, sections, huddles, blocks, huddleSounds, invitationRoomId, openReports, unreadThreads, threadMentions, badgeUnreadThreads }, account] =
+    const [{ rooms, favorites, sharedOrder, sections, hangs, blocks, huddleSounds, invitationRoomId, openReports, unreadThreads, threadMentions, badgeUnreadThreads }, account] =
       await Promise.all([this.store.roomsFor(user.id), this.joinableAccount()]);
     const invited = invitationRoomId !== null && rooms.some((room) => room.id === invitationRoomId);
     const invitation = account && invited ? { roomId: invitationRoomId, joinCode: account.joinCode } : null;
@@ -4067,9 +4067,9 @@ export class Workspace extends DurableObject<Env> {
       sharedOrder,
       ...(sections.length > 0 && { sections }),
       invitation,
-      huddles,
+      huddles: hangs,
       blocks,
-      ...(!hearsAllHuddleSounds(huddleSounds) && { huddleSounds }),
+      ...(!hearsAllHangSounds(huddleSounds) && { huddleSounds }),
       ...(openReports !== null && { openReports }),
       ...(unreadThreads > 0 && { unreadThreads }),
       ...(threadMentions > 0 && { threadMentions }),
@@ -4097,12 +4097,12 @@ export class Workspace extends DurableObject<Env> {
   }
 
   /**
-   * Turns each of a huddle's sounds that `changes` names on or off for the person `credentials` signs
+   * Turns each of a hang's sounds that `changes` names on or off for the person `credentials` signs
    * in, the rest staying as they are, answering which they hear then, or null without a valid session.
    * Every tab of theirs hears which, wherever they're signed in. It's one change at a time, so that the
    * last a tab hears of is the last kept: on D1 a later change could otherwise be answered first.
    */
-  async setHuddleSounds(credentials: Credentials, changes: HuddleSoundChanges): Promise<HuddleSounds | null> {
+  async setHuddleSounds(credentials: Credentials, changes: HangSoundChanges): Promise<HangSounds | null> {
     const user = await this.authenticate(credentials);
     if (!user) return null;
     return this.oneAtATime(async () => {
@@ -4115,7 +4115,7 @@ export class Workspace extends DurableObject<Env> {
   /**
    * Pauses the notifications of the person `credentials` signs in until `until`, an ISO time, or resumes
    * them with null, as Slack's Do Not Disturb does: nothing is pushed to them, nor does an invitation into
-   * a huddle ring for them, until then. Everyone's tabs hear of it as the people directory lists them, as
+   * a hang ring for them, until then. Everyone's tabs hear of it as the people directory lists them, as
    * theirs do. Answers them as it lists them then, or null without a valid session. It's one change at a
    * time, so that the last a tab hears of is the last kept.
    */
@@ -5003,7 +5003,9 @@ export class Workspace extends DurableObject<Env> {
 
   /** Bots as administrators see them: with their avatars' addresses, and their keys in place of their tokens. */
   private async shownBots(bots: StoredBot[]): Promise<Bot[]> {
-    return (await directoryOf(bots, this.env.SESSION_SECRET)).map(({ token, ...bot }) => ({ ...bot, key: botKeyOf(bot.id, token) }));
+    const secret = this.env.SESSION_SECRET;
+    const directory = await directoryOf(bots, secret);
+    return Promise.all(directory.map(async ({ token, ...bot }) => ({ ...bot, key: botKeyOf(bot.id, await directBotToken(secret, bot.id, token)) })));
   }
 
   /** A bot as its edit page shows it to administrators. */
@@ -6157,14 +6159,14 @@ export class Workspace extends DurableObject<Env> {
   /**
    * Makes `changes` to room `roomId` as the person `credentials` signs in, answering the room as it
    * is then: "not found" as for its settings, "forbidden" unless they can change it, "administrators
-   * only" for turning huddles on or off in it unless they're one, "mentions administrators only" for
+   * only" for turning hangs on or off in it unless they're one, "mentions administrators only" for
    * @channel, @here and @everyone likewise, "listener administrators only" for picking the AI agent in
    * its conversation likewise, "not a listener" for one that can't be (`canListen`), "blocked words" for
    * a new name with a word Blocked words keeps out, though the name it has stays, why the section it
    * chooses is refused (`chosenSection`), or null without a valid session. Anyone it takes out of the
    * room is told to reconnect, and finds it gone, and it leaves their sidebars. Everyone in it sees it as
    * it is now in theirs, under its section, or, when only who's in it changed, the people it puts in do.
-   * A huddle going on in a room it turns huddles off in is left by each tab that hears so, and ends for
+   * A hang going on in a room it turns hangs off in is left by each tab that hears so, and ends for
    * whoever is in it still as the room next checks it (`huddlesIn`).
    */
   async changeRoom(
@@ -6204,7 +6206,7 @@ export class Workspace extends DurableObject<Env> {
         ...(changes.name && { name: changes.name }),
         ...(changes.kind && { kind: changes.kind }),
         ...(changes.icon !== undefined && { icon: changes.icon || null }),
-        ...allowingHuddles(changes.huddles ?? allowed),
+        ...allowingHangs(changes.huddles ?? allowed),
         ...allowingChannelMentions(changes.channelMentions ?? mentionsAllowed),
       };
       const switched = changes.huddles !== undefined || changes.channelMentions !== undefined || picked !== undefined;
@@ -6269,7 +6271,7 @@ export class Workspace extends DurableObject<Env> {
   /**
    * Tells whoever a change to room `roomId` took out that it's gone, and everyone in it, or only those it
    * put in where only who's in it changed, and not the AI agent in its conversation with it, that it's
-   * `room` now, as it was `before`, in `section`: with any huddle going on there, which the people it put
+   * `room` now, as it was `before`, in `section`: with any hang going on there, which the people it put
    * in have heard nothing of, and the shared order, which their sidebars have left it out of.
    */
   private async tellOfChange(roomId: RoomId, room: SharedRoom, before: SharedRoom, saved: SavedRoomChange, section: Section | null): Promise<void> {
@@ -6280,9 +6282,9 @@ export class Workspace extends DurableObject<Env> {
       room,
       ...((section || saved.sectionChanged) && { section }),
     });
-    // Whoever it puts in has heard nothing of a huddle going on there.
-    const huddle = saved.addedIds.length > 0 ? await this.store.liveHuddle(roomId) : null;
-    if (huddle) this.tell(saved.addedIds, { type: "room.huddle", roomId, huddle });
+    // Whoever it puts in has heard nothing of a hang going on there.
+    const hang = saved.addedIds.length > 0 ? await this.store.liveHang(roomId) : null;
+    if (hang) this.tell(saved.addedIds, { type: "room.huddle", roomId, huddle: hang });
     // The shared order their sidebars have leaves out the rooms they weren't in, so they load it again.
     if (saved.ranked) this.tell(saved.addedIds, { type: "rooms.reordered" });
     // Threads they followed there before count again, or stop counting.
@@ -6534,7 +6536,9 @@ export class Workspace extends DurableObject<Env> {
     // Before anything is read, as `roomAccess` takes it.
     const authorizedAt = Date.now();
     const [found, account] = await Promise.all([this.store.activeBotKey(botId, roomId), this.joinableAccount()]);
-    if (!found || !(isBotToken(token, found.token) || (await this.isWebhookToken(token, roomId, found)))) return null;
+    if (!found) return null;
+    const direct = await directBotToken(this.env.SESSION_SECRET, botId, found.token);
+    if (!isBotToken(token, direct) && !(await this.isWebhookToken(token, roomId, found))) return null;
     return found.member ? { bot: found.bot, authorizedAt, customDomain: account?.customDomain ?? null, takesClicks: found.webhook !== null } : "not found";
   }
 

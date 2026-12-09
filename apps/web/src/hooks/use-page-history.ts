@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from "react";
 import { isSearchable, normalizedSearch, searchOfQuery, searchPath, type UserId } from "@ember/protocol";
-import { HUDDLES_PATH, personPath, roomPath, threadPath, THREADS_PATH, type Route } from "./use-route";
+import { HANGS_PATH, personPath, roomPath, threadPath, THREADS_PATH, type Route } from "./use-route";
 
 // The pages this browser has shown someone lately, newest first, for the top bar's History, as Slack's
 // lists the places its window showed. Each person's are kept apart, as their drafts are, so whoever signs
@@ -19,7 +19,7 @@ const keyOf = (userId: UserId) => `ember:history:${userId}`;
 
 /**
  * The address History keeps for a page: a room's or a DM's, a thread's, a search's, someone's page,
- * Huddles, or Threads. A permalink keeps its room's, or its thread's, and a search drops its order, so
+ * Hangs, or Threads. A permalink keeps its room's, or its thread's, and a search drops its order, so
  * each place is listed once. Null for the pages it leaves out: settings, an empty search, and those that
  * go on to another.
  */
@@ -33,8 +33,8 @@ export function historyAddressOf(route: Route, query: string): string | null {
       const { search } = searchOfQuery(new URLSearchParams(query));
       return isSearchable(search) ? searchPath(normalizedSearch(search)) : null;
     }
-    case "huddles":
-      return HUDDLES_PATH;
+    case "hangs":
+      return HANGS_PATH;
     case "threads":
       return THREADS_PATH;
     default:

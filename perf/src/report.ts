@@ -240,20 +240,20 @@ function backendSection(backend: Results["backend"]): string[] {
     );
   }
 
-  const huddles = runs.filter(([, r]) => r.huddle);
-  if (huddles.length) {
-    const { reactions, rate } = huddles[0]![1].huddle!;
+  const hangs = runs.filter(([, r]) => r.hang);
+  if (hangs.length) {
+    const { reactions, rate } = hangs[0]![1].hang!;
     out.push(
       "",
-      "### Huddles",
+      "### Hangs",
       "",
-      `One huddle grown a person at a time, each joining with their voice once the last is heard by everyone. The SFU is a stand-in on this machine that answers at once, so the times are the room's own: nothing anyone says passes through Ember. Welcome is opening the huddle's socket to the room's welcome. Hears all is from someone's welcome to the room saying that they receive everyone who was in the huddle, and heard by all to the last of those receiving them. SFU requests are what the room asked of the SFU for the last of them to join. Then ${reactions} reactions, ${rate} a second, from the people in turn: reaction is one reaching each person in the huddle.`,
+      `One hang grown a person at a time, each joining with their voice once the last is heard by everyone. The SFU is a stand-in on this machine that answers at once, so the times are the room's own: nothing anyone says passes through Ember. Welcome is opening the hang's socket to the room's welcome. Hears all is from someone's welcome to the room saying that they receive everyone who was in the hang, and heard by all to the last of those receiving them. SFU requests are what the room asked of the SFU for the last of them to join. Then ${reactions} reactions, ${rate} a second, from the people in turn: reaction is one reaching each person in the hang.`,
       "",
     );
     out.push(
       table(
         ["Storage", "People", "Welcome p50", "p95", "Hears all p50", "p95", "Heard by all p50", "p95", "SFU requests", "Reaction p50", "p95", "Lost", "Busiest process CPU"],
-        huddles.flatMap(([storage, { huddle: r }]) =>
+        hangs.flatMap(([storage, { hang: r }]) =>
           r!.steps.map((step) => [
             STORAGE_NAMES[storage],
             num(step.people),
@@ -272,7 +272,7 @@ function backendSection(backend: Results["backend"]): string[] {
         ),
       ),
     );
-    for (const [storage, { huddle: r }] of huddles) {
+    for (const [storage, { hang: r }] of hangs) {
       if (r!.stopped) out.push("", `${STORAGE_NAMES[storage]} stopped: ${r!.stopped}.`);
       if (r!.errors) out.push("", `${STORAGE_NAMES[storage]}: the room told its tabs of ${num(r!.errors)} errors.`);
     }

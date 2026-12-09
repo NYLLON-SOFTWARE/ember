@@ -98,7 +98,7 @@ describe("Open a thread", () => {
     expect(frame(state, { type: "typing", user: ada, typing: true, threadId: "m9" })).toBe(state);
   });
 
-  it("has its message once the room writes it, as a huddle's thread can be open before its message is there, and as the room tells of it again", () => {
+  it("has its message once the room writes it, as a hang's thread can be open before its message is there, and as the room tells of it again", () => {
     const without = opened(initialThreadState({ parentId: "m1" }), [], { of: null });
     const written = frame(without, { type: "message.created", message: parent, seq: 1 });
     expect(written.parent).toEqual(parent);

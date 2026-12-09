@@ -1,9 +1,9 @@
-// The pages few visits need, Available Agents, Report, a huddle's preview, bar and view, the invitations into one, the
-// Huddles page, the composer's clip recorders, and first run's question about huddles, which load together apart from
-// the rest of the app (`rarePage` in workspace.tsx, `loadSetupHuddles` in setup-page.tsx, and the composer's clips).
-// Loading them apart would split what they share, the huddles' cameras among it, into a chunk of its own, and the
+// The pages few visits need, Available Agents, Report, a hang's preview, bar and view, the invitations into one, the
+// Hangs page, the composer's clip recorders, and first run's question about hangs, which load together apart from
+// the rest of the app (`rarePage` in workspace.tsx, `loadSetupHangs` in setup-page.tsx, and the composer's clips).
+// Loading them apart would split what they share, the hangs' cameras among it, into a chunk of its own, and the
 // app's script with it (see oneAppScript in vite.config.ts).
-export { SetupHuddles } from "../setup-huddles";
+export { SetupHangs } from "../setup-hangs";
 export { AgentSettingsPage, NewAgentPage } from "./agent-page";
 export { AppSettingsPage, NewAppPage } from "./app-page";
 export { AppSignedInPage } from "./app-signed-in-page";
@@ -14,11 +14,11 @@ export { BotsPage } from "./bots-page";
 export { CustomStylesPage } from "./custom-styles-page";
 export { DirectSettingsPage } from "./direct-settings-page";
 export { EmberPage } from "./ember-settings";
-export { HuddleBar } from "./huddle-bar";
-export { HuddleInvitations } from "./huddle-invitations";
-export { HuddlePreview } from "./huddle-preview";
-export { HuddleView } from "./huddle-view";
-export { HuddlesPage } from "./huddles-page";
+export { HangBar } from "./hang-bar";
+export { HangInvitations } from "./hang-invitations";
+export { HangPreview } from "./hang-preview";
+export { HangView } from "./hang-view";
+export { HangsPage } from "./hangs-page";
 export { NewRoomPage } from "./new-room-page";
 export { PersonPage } from "./person-page";
 export { ProfilePage } from "./profile-page";

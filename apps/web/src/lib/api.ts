@@ -38,14 +38,14 @@ import {
   type EmailSettings,
   type Favorites,
   type FollowedThreads,
-  type HuddleRelaySetup,
-  type HuddleSoundChanges,
-  type HuddleSounds,
-  type HuddleSoundsChanged,
-  type HuddlesForgotten,
-  type HuddlesSaved,
-  type HuddlesSettings,
-  type HuddlesSetup,
+  type HangRelaySetup,
+  type HangSoundChanges,
+  type HangSounds,
+  type HangSoundsChanged,
+  type HangsForgotten,
+  type HangsSaved,
+  type HangsSettings,
+  type HangsSetup,
   type InvitationOutcome,
   type Invited,
   type Involvement,
@@ -73,8 +73,8 @@ import {
   type NotificationsPaused,
   type NotifiedCounts,
   type OpenSignUp,
-  type PastHuddle,
-  type PastHuddles,
+  type PastHang,
+  type PastHangs,
   type PasswordResetDone,
   type PasswordResetRequest,
   type PasswordResetWithCode,
@@ -689,17 +689,17 @@ export async function saveMemberfulKeys(keys: MemberfulKeysChange): Promise<Memb
 }
 
 /**
- * Gives Ember a Realtime SFU app's ID and secret to run huddles through, answering huddles as they are
+ * Gives Ember a Realtime SFU app's ID and secret to run hangs through, answering hangs as they are
  * then. Fails with a 422 ApiError on the field Ember or Cloudflare refuses, a 502 one when Ember couldn't
  * ask Cloudflare, and a 403 one for anyone but an administrator.
  */
-export async function saveHuddles(setup: HuddlesSetup): Promise<HuddlesSettings> {
-  return (await request<HuddlesSaved>("/api/account/huddles", { method: "PUT", body: JSON.stringify(setup) })).huddles;
+export async function saveHangs(setup: HangsSetup): Promise<HangsSettings> {
+  return (await request<HangsSaved>("/api/account/huddles", { method: "PUT", body: JSON.stringify(setup) })).huddles;
 }
 
-/** Turns huddles off, forgetting the SFU app's keys Ember was given. Fails with a 403 ApiError for anyone but an administrator. */
-export async function forgetHuddles(): Promise<null> {
-  return (await request<HuddlesForgotten>("/api/account/huddles", { method: "DELETE" })).huddles;
+/** Turns hangs off, forgetting the SFU app's keys Ember was given. Fails with a 403 ApiError for anyone but an administrator. */
+export async function forgetHangs(): Promise<null> {
+  return (await request<HangsForgotten>("/api/account/huddles", { method: "DELETE" })).huddles;
 }
 
 /**
@@ -720,21 +720,21 @@ export async function forgetSso(): Promise<SsoSettings | null> {
 }
 
 /**
- * Gives Ember a TURN key's ID and API token for huddles' relay to go by, answering huddles as they are
+ * Gives Ember a TURN key's ID and API token for hangs' relay to go by, answering hangs as they are
  * then. Fails with a 422 ApiError on the field Ember or Cloudflare refuses, a 502 one when Ember couldn't
- * ask Cloudflare, a 409 one while huddles are off, and a 403 one for anyone but an administrator.
+ * ask Cloudflare, a 409 one while hangs are off, and a 403 one for anyone but an administrator.
  */
-export async function saveHuddleRelay(setup: HuddleRelaySetup): Promise<HuddlesSettings> {
-  return (await request<HuddlesSaved>("/api/account/huddles/relay", { method: "PUT", body: JSON.stringify(setup) })).huddles;
+export async function saveHangRelay(setup: HangRelaySetup): Promise<HangsSettings> {
+  return (await request<HangsSaved>("/api/account/huddles/relay", { method: "PUT", body: JSON.stringify(setup) })).huddles;
 }
 
 /**
- * Takes huddles' relay away, forgetting the TURN key Ember was given, answering huddles as they are
+ * Takes hangs' relay away, forgetting the TURN key Ember was given, answering hangs as they are
  * then, which is null where they've been turned off since. Fails with a 403 ApiError for anyone but an
  * administrator.
  */
-export async function forgetHuddleRelay(): Promise<HuddlesSettings | null> {
-  return (await request<HuddlesSaved | HuddlesForgotten>("/api/account/huddles/relay", { method: "DELETE" })).huddles;
+export async function forgetHangRelay(): Promise<HangsSettings | null> {
+  return (await request<HangsSaved | HangsForgotten>("/api/account/huddles/relay", { method: "DELETE" })).huddles;
 }
 
 /**
@@ -1001,11 +1001,11 @@ export async function changeYourAssistant(changes: YourAssistantChanges): Promis
 }
 
 /**
- * Turns each of a huddle's sounds that `changes` names on or off for this person, wherever they're signed
+ * Turns each of a hang's sounds that `changes` names on or off for this person, wherever they're signed
  * in, answering which they hear then.
  */
-export async function changeHuddleSounds(changes: HuddleSoundChanges): Promise<HuddleSounds> {
-  return (await request<HuddleSoundsChanged>("/api/users/me/huddle-sounds", { method: "PATCH", body: JSON.stringify(changes) })).sounds;
+export async function changeHangSounds(changes: HangSoundChanges): Promise<HangSounds> {
+  return (await request<HangSoundsChanged>("/api/users/me/huddle-sounds", { method: "PATCH", body: JSON.stringify(changes) })).sounds;
 }
 
 /**
@@ -1131,18 +1131,18 @@ export async function dismissInvitation(): Promise<void> {
   await request("/api/sidebar/invitation", { method: "DELETE" });
 }
 
-/** Stops an invitation into room `roomId`'s huddle ringing in every tab this person has open, as joining from it or declining it does. */
+/** Stops an invitation into room `roomId`'s hang ringing in every tab this person has open, as joining from it or declining it does. */
 export async function answerHuddleInvitation(roomId: RoomId): Promise<void> {
   await request(`/api/rooms/${encodeURIComponent(roomId)}/huddle/invitation`, { method: "DELETE" });
 }
 
 /**
- * The latest huddles that are over in this person's rooms and DMs, but for the ones they've hidden, the
- * latest first, as the Huddles page lists them: those someone else joined, and those whose threads have
+ * The latest hangs that are over in this person's rooms and DMs, but for the ones they've hidden, the
+ * latest first, as the Hangs page lists them: those someone else joined, and those whose threads have
  * a reply.
  */
-export async function fetchHuddles(): Promise<PastHuddle[]> {
-  return (await request<PastHuddles>("/api/huddles")).huddles;
+export async function fetchHangs(): Promise<PastHang[]> {
+  return (await request<PastHangs>("/api/huddles")).huddles;
 }
 
 /**
@@ -1162,6 +1162,11 @@ export async function markAllThreadsRead(): Promise<void> {
 /** Which threads in room `roomId` this person explicitly follows or has explicitly unfollowed. */
 export async function fetchRoomThreadFollows(roomId: RoomId): Promise<RoomThreadFollows> {
   return request<RoomThreadFollows>(`/api/rooms/${encodeURIComponent(roomId)}/thread-follows`);
+}
+
+/** Whether this person follows `threadId` in room `roomId`, as Ember has it whether or not a follow of theirs names it. */
+export async function fetchThreadFollow(roomId: RoomId, threadId: string): Promise<boolean> {
+  return (await request<ThreadFollowBody>(`/api/rooms/${encodeURIComponent(roomId)}/threads/${encodeURIComponent(threadId)}/follow`)).following;
 }
 
 /** Follows or unfollows `threadId` in room `roomId`, answering the saved follow state. */

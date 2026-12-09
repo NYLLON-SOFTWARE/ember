@@ -1,4 +1,4 @@
-import type { DirectoryUser, FollowedThread, FollowedThreads, Me, Message, SidebarRoom, ThreadRepliesPage, ThreadReplyCreated, User } from "@ember/protocol";
+import type { DirectoryUser, FollowedThread, FollowedThreads, Me, Message, SidebarRoom, ThreadRepliesPage, ThreadReplyBody, ThreadReplyCreated, User } from "@ember/protocol";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -143,23 +143,39 @@ interface ShowOptions {
   blocked?: string[];
 }
 
-function showPage(initial: ShowOptions = {}) {
+/** What shows the Threads page, which a page loaded again loads afresh. */
+const PAGE_MODULES = { ThreadsPage, ThreadFollowBusContext, threadFollowBus, PeopleContext, BlockingContext, Sheet };
+
+/** What a page loaded again shows the Threads page with, keeping nothing but what this browser stored. */
+async function reloadedModules(): Promise<typeof PAGE_MODULES> {
+  vi.resetModules();
+  const [threadsPage, follows, directory, blocking, sheet] = await Promise.all([
+    import("./threads-page"),
+    import("@/hooks/use-thread-follows"),
+    import("@/hooks/use-directory"),
+    import("@/hooks/use-blocking"),
+    import("@/components/ui/sheet"),
+  ]);
+  return { ...threadsPage, ...follows, ...directory, ...blocking, ...sheet };
+}
+
+function showPage(initial: ShowOptions = {}, modules = PAGE_MODULES) {
   const onFailed = vi.fn();
-  const bus = threadFollowBus();
+  const bus = modules.threadFollowBus();
   const directory = new Map([ada, grace, linus].map((user) => [user.id, listed(user)]));
   let current: Required<ShowOptions> = { rooms: [general, design, hiddenRoom, withGrace], unreadThreads: 0, changes: 0, blocked: [], ...initial };
 
   function Page({ rooms, unreadThreads, changes, blocked }: Required<ShowOptions>) {
     return (
-      <PeopleContext value={directory}>
-        <ThreadFollowBusContext value={bus}>
-          <BlockingContext value={{ blocked: new Set(blocked), setBlocked: async () => true }}>
-            <Sheet>
-              <ThreadsPage me={ada} rooms={rooms} unreadThreads={unreadThreads} changes={changes} onFailed={onFailed} />
-            </Sheet>
-          </BlockingContext>
-        </ThreadFollowBusContext>
-      </PeopleContext>
+      <modules.PeopleContext value={directory}>
+        <modules.ThreadFollowBusContext value={bus}>
+          <modules.BlockingContext value={{ blocked: new Set(blocked), setBlocked: async () => true }}>
+            <modules.Sheet>
+              <modules.ThreadsPage me={ada} rooms={rooms} unreadThreads={unreadThreads} changes={changes} onFailed={onFailed} />
+            </modules.Sheet>
+          </modules.BlockingContext>
+        </modules.ThreadFollowBusContext>
+      </modules.PeopleContext>
     );
   }
 
@@ -289,6 +305,27 @@ describe("ThreadsPage", () => {
     await waitFor(() => expect(within(cards[0]!).getByText("Shipped it!")).toBeInTheDocument());
     expect(postedBody).toMatchObject({ body: "<p>Shipped it!</p>", alsoSend: true });
     expect(within(cards[0]!).getByText("3 replies")).toBeInTheDocument();
+  });
+
+  it("keeps a card whose unfollow was answered after a newer follow of its thread was heard", async () => {
+    let answer!: (response: Response) => void;
+    serve({
+      "GET /api/threads": () => Response.json({ threads: [readThread], next: null } satisfies FollowedThreads),
+      "PUT /api/rooms/design/threads/m2/follow": () => new Promise<Response>((resolve) => (answer = resolve)),
+    });
+
+    const { user, bus } = showPage();
+    const card = await screen.findByRole("listitem");
+    const heard = vi.fn();
+    bus.listen(heard);
+    await user.click(within(card).getByRole("button", { name: "Thread options" }));
+    await user.click(await screen.findByRole("menuitem", { name: UNFOLLOW_THREAD_LABEL }));
+    // Another tab follows it again, which the workspace's socket tells of before this answer comes.
+    act(() => bus.hear({ roomId: "design", threadId: "m2", following: true }));
+    await act(async () => answer(Response.json({ following: false })));
+
+    expect(screen.getByRole("listitem")).toHaveAttribute("data-thread-card", "m2");
+    expect(heard).toHaveBeenCalledExactlyOnceWith({ roomId: "design", threadId: "m2", following: true });
   });
 
   it("loads earlier replies when Show earlier replies is clicked and preserves them across refreshes", async () => {
@@ -466,6 +503,19 @@ describe("ThreadsPage", () => {
     expect(screen.queryByRole("button", { name: "Mark all read" })).not.toBeInTheDocument();
   });
 
+  it("offers Load more, not the empty state, when a page shows no cards but more pages follow", async () => {
+    serve({
+      "GET /api/threads": () => Response.json({ threads: [hiddenThread], next: "cursor-2" } satisfies FollowedThreads),
+      "GET /api/threads?cursor=cursor-2": () => Response.json({ threads: [readThread], next: null } satisfies FollowedThreads),
+    });
+
+    const { user } = showPage();
+    await user.click(await screen.findByRole("button", { name: "Load more" }));
+    expect(await screen.findByText("New icon set")).toBeInTheDocument();
+    expect(screen.queryByText(/No threads yet/)).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Load more" })).not.toBeInTheDocument();
+  });
+
   it("keeps an older unread card at index 0 with its NewSeparator and open inline Composer intact after auto-mark-read reorders page 1", async () => {
     const newerRead: FollowedThread = {
       ...readThread,
@@ -615,6 +665,178 @@ describe("ThreadsPage", () => {
     act(() => resolvePost(Response.json({ error: "Server busy" }, { status: 503 })));
     await waitFor(() => expect(onFailed).toHaveBeenCalledTimes(1));
     expect(localStorage.getItem(draftKey)).toBe("<p>Important reply</p>");
+  });
+
+  it("sends an inline reply again with the client id it went with when Ember didn't answer, so the room posts it once", async () => {
+    const sent: string[] = [];
+    serve({
+      "GET /api/threads": () => Response.json({ threads: [readThread], next: null } satisfies FollowedThreads),
+      "POST /api/rooms/design/threads/m2/replies": async (_path, init) => {
+        const { clientMessageId, body, alsoSend } = JSON.parse(String(init?.body)) as ThreadReplyBody;
+        sent.push(clientMessageId);
+        // The first goes without an answer, as when the connection drops after the room posted it.
+        if (sent.length === 1) throw new TypeError("Failed to fetch");
+        const created = msg(`r-${sent.length}`, "Reply", { roomId: "design", clientMessageId, body, parentId: "m2", alsoSent: alsoSend, createdAt: "2026-11-17T10:10:00.000Z" });
+        return Response.json({ message: created, parent: readThread.parent } satisfies ThreadReplyCreated, { status: 201 });
+      },
+    });
+
+    const { user } = showPage();
+    const card = await screen.findByRole("listitem");
+    await user.click(within(card).getByRole("button", { name: /Reply…/ }));
+    const box = await within(card).findByRole("textbox", { name: "Write a reply" });
+    await user.type(box, "On it{Enter}");
+    await waitFor(() => expect(within(card).getByRole("alert")).toHaveTextContent("Couldn't reach Ember."));
+
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(box).toHaveValue(""));
+    expect(sent).toEqual([sent[0], sent[0]]);
+
+    // The next reply is a new one, with an id of its own.
+    await user.type(box, "On it{Enter}");
+    await waitFor(() => expect(sent).toHaveLength(3));
+    expect(sent[2]).not.toBe(sent[0]);
+  });
+
+  it("sends an unanswered inline reply's draft with the client id it went with after the page is loaded again", async () => {
+    const sent: ThreadReplyBody[] = [];
+    serve({
+      "GET /api/threads": () => Response.json({ threads: [readThread], next: null } satisfies FollowedThreads),
+      "POST /api/rooms/design/threads/m2/replies": async (_path, init) => {
+        const reply = JSON.parse(String(init?.body)) as ThreadReplyBody;
+        sent.push(reply);
+        if (sent.length === 1) throw new TypeError("Failed to fetch");
+        const created = msg("r-1", "Reply", { roomId: "design", clientMessageId: reply.clientMessageId, body: reply.body, parentId: "m2", alsoSent: true, createdAt: "2026-11-17T10:10:00.000Z" });
+        return Response.json({ message: created, parent: readThread.parent } satisfies ThreadReplyCreated, { status: 201 });
+      },
+    });
+
+    const first = showPage();
+    const card = await screen.findByRole("listitem");
+    await first.user.click(within(card).getByRole("button", { name: /Reply…/ }));
+    const written = await within(card).findByRole("textbox", { name: "Write a reply" });
+    await first.user.click(within(card).getByRole("checkbox", { name: "Also send to #Design" }));
+    await first.user.type(written, "On it{Enter}");
+    await waitFor(() => expect(within(card).getByRole("alert")).toHaveTextContent("Couldn't reach Ember."));
+    first.unmount();
+
+    // Loaded again, the page has only what this browser kept: the draft, and how it went, to the room too.
+    const { user } = showPage({}, await reloadedModules());
+    const reloaded = await screen.findByRole("listitem");
+    await user.click(within(reloaded).getByRole("button", { name: /Reply…/ }));
+    const box = await within(reloaded).findByRole("textbox", { name: "Write a reply" });
+    expect(box).toHaveValue("On it");
+    expect(within(reloaded).getByRole("checkbox", { name: "Also send to #Design" })).toBeChecked();
+    await user.type(box, "{Enter}");
+    await waitFor(() => expect(box).toHaveValue(""));
+    expect(sent.map(({ clientMessageId, alsoSend }) => [clientMessageId, alsoSend])).toEqual([
+      [sent[0]!.clientMessageId, true],
+      [sent[0]!.clientMessageId, true],
+    ]);
+    expect(localStorage.length).toBe(0);
+  });
+
+  it("sends an unanswered inline reply again with the client id it went with when this browser couldn't keep it over an older one", async () => {
+    const sent: string[] = [];
+    serve({
+      "GET /api/threads": () => Response.json({ threads: [readThread], next: null } satisfies FollowedThreads),
+      "POST /api/rooms/design/threads/m2/replies": async (_path, init) => {
+        const { clientMessageId, body, alsoSend } = JSON.parse(String(init?.body)) as ThreadReplyBody;
+        sent.push(clientMessageId);
+        if (sent.length < 3) throw new TypeError("Failed to fetch");
+        const created = msg("r-1", "Reply", { roomId: "design", clientMessageId, body, parentId: "m2", alsoSent: alsoSend, createdAt: "2026-11-17T10:10:00.000Z" });
+        return Response.json({ message: created, parent: readThread.parent } satisfies ThreadReplyCreated, { status: 201 });
+      },
+    });
+
+    const { user } = showPage();
+    const card = await screen.findByRole("listitem");
+    await user.click(within(card).getByRole("button", { name: /Reply…/ }));
+    const box = await within(card).findByRole("textbox", { name: "Write a reply" });
+    await user.type(box, "On it{Enter}");
+    await waitFor(() => expect(sent).toHaveLength(1));
+    await waitFor(() => expect(within(card).getByRole("alert")).toHaveTextContent("Couldn't reach Ember."));
+
+    // Storage fills up, keeping the first reply, which the next isn't kept over.
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new DOMException("Storage is full", "QuotaExceededError");
+    });
+    await user.clear(box);
+    await user.type(box, "Done{Enter}");
+    await waitFor(() => expect(sent).toHaveLength(2));
+    await waitFor(() => expect(within(card).getByRole("alert")).toHaveTextContent("Couldn't reach Ember."));
+    await user.type(box, "{Enter}");
+    await waitFor(() => expect(box).toHaveValue(""));
+    expect(sent).toEqual([sent[0], sent[1], sent[1]]);
+    expect(sent[1]).not.toBe(sent[0]);
+  });
+
+  it("sends an unanswered inline reply as another once Also send is ticked, so the room posts it there as asked", async () => {
+    const sent: ThreadReplyBody[] = [];
+    serve({
+      "GET /api/threads": () => Response.json({ threads: [readThread], next: null } satisfies FollowedThreads),
+      "POST /api/rooms/design/threads/m2/replies": async (_path, init) => {
+        const reply = JSON.parse(String(init?.body)) as ThreadReplyBody;
+        sent.push(reply);
+        if (sent.length === 1) throw new TypeError("Failed to fetch");
+        const created = msg("r-1", "Reply", { roomId: "design", clientMessageId: reply.clientMessageId, body: reply.body, parentId: "m2", alsoSent: reply.alsoSend, createdAt: "2026-11-17T10:10:00.000Z" });
+        return Response.json({ message: created, parent: readThread.parent } satisfies ThreadReplyCreated, { status: 201 });
+      },
+    });
+
+    const { user } = showPage();
+    const card = await screen.findByRole("listitem");
+    await user.click(within(card).getByRole("button", { name: /Reply…/ }));
+    const box = await within(card).findByRole("textbox", { name: "Write a reply" });
+    await user.type(box, "On it{Enter}");
+    await waitFor(() => expect(within(card).getByRole("alert")).toHaveTextContent("Couldn't reach Ember."));
+
+    await user.click(within(card).getByRole("checkbox", { name: "Also send to #Design" }));
+    await user.type(box, "{Enter}");
+    await waitFor(() => expect(box).toHaveValue(""));
+    expect(sent.map(({ alsoSend }) => alsoSend)).toEqual([false, true]);
+    expect(sent[1]!.clientMessageId).not.toBe(sent[0]!.clientMessageId);
+  });
+
+  it("keeps a newer reply unread when a refresh brings it before the card's own reply is answered", async () => {
+    const mine = msg("r-mine", "Mine", { creator: ada, parentId: "m1", alsoSent: false, createdAt: "2026-11-17T10:10:00.000Z" });
+    const newer = msg("r-newer", "Newer from Grace", { creator: grace, parentId: "m1", alsoSent: false, createdAt: "2026-11-17T10:12:00.000Z" });
+    let page: FollowedThreads = { threads: [{ ...unreadThread, unread: 0, unreadAt: null, unreadMessageId: null }], next: null };
+    let answer!: (response: Response) => void;
+    serve({
+      "GET /api/threads": () => Response.json(page),
+      "POST /api/rooms/general/threads/m1/replies": () => new Promise<Response>((resolve) => (answer = resolve)),
+    });
+
+    const { user, show } = showPage();
+    const card = await screen.findByRole("listitem");
+    await user.click(within(card).getByRole("button", { name: /Reply…/ }));
+    const box = await within(card).findByRole("textbox", { name: "Write a reply" });
+    await user.type(box, "Mine{Enter}");
+
+    // While it goes, a refresh brings it with Grace's newer reply, unread.
+    page = {
+      threads: [
+        {
+          ...unreadThread,
+          parent: { ...unreadThread.parent, thread: { count: 4, latestAt: newer.createdAt, people: [grace, ada] } },
+          replies: [...unreadThread.replies, mine, newer],
+          unreadAt: newer.createdAt,
+          unreadMessageId: newer.id,
+          repliedAt: newer.createdAt,
+        },
+      ],
+      next: null,
+    };
+    show({ changes: 1 });
+    await within(card).findByText("Newer from Grace");
+    expect(screen.getByRole("button", { name: "Mark all read" })).toBeInTheDocument();
+
+    const parent = { ...unreadThread.parent, thread: { count: 3, latestAt: mine.createdAt, people: [grace, ada] } };
+    act(() => answer(Response.json({ message: mine, parent } satisfies ThreadReplyCreated, { status: 201 })));
+    await waitFor(() => expect(box).toHaveValue(""));
+    expect(screen.getByRole("button", { name: "Mark all read" })).toBeInTheDocument();
+    expect([...card.querySelectorAll("[data-message-id]")].map((reply) => reply.getAttribute("data-message-id"))).toEqual(["r1", "r2", "r-mine", "r-newer"]);
   });
 
   it("refreshes the full paginated range and cursor after Load more, leaving no gaps and dropping deleted cards", async () => {

@@ -71,9 +71,9 @@ export default defineConfig<MobileOptions>({
     // address of the AI Gateway the Ember AI spec fakes, which Ember asks models through once it's
     // given an account in Set up Ember AI, and which serves the models file too, in place of the one on
     // Ember's main branch, the ID of the account Ember is deployed to, as `pnpm run deploy` gives it,
-    // which Set up Ember AI fills in, and the address of the Realtime SFU the huddles spec fakes, which
-    // Ember asks to start a session with an app's keys before it keeps them in Set up huddles, then to
-    // carry what's said in a huddle, and, as Cloudflare's TURN service, for a relay's servers. Servers
+    // which Set up Ember AI fills in, and the address of the Realtime SFU the hangs spec fakes, which
+    // Ember asks to start a session with an app's keys before it keeps them in Set up hangs, then to
+    // carry what's said in a hang, and, as Cloudflare's TURN service, for a relay's servers. Servers
     // start in turn, so the app is built by then.
     {
       command: [

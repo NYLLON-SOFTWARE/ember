@@ -15,8 +15,8 @@ import {
 } from "@ember/protocol";
 import { MENTION_CONTENT_TYPE, mentionSgid } from "@ember/richtext";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { LOG_PARENT_THREAD_CHANGED } from "../src/room-log";
-import { NEWEST_REPLIES, REPLIES_BEFORE, THREAD_PARTICIPANT_BEFORE, THREAD_TARGET } from "../src/store";
+import { LOG_PARENT_THREAD_CHANGED, logThreadChanged, logThreadsChanged } from "../src/room-log";
+import { NEWEST_REPLIES, REPLIES_BEFORE, THREAD_PARTICIPANT, THREAD_PARTICIPANT_BEFORE, THREAD_TARGET } from "../src/store";
 import {
   EMPTY_THREAD,
   FOLLOW_REPLY,
@@ -35,6 +35,7 @@ import {
   THREAD_REPLY_NOTIFICATIONS,
   THREAD_REPLY_PUSHES,
   THREAD_STATE,
+  TRIM_THREAD,
   UNFOLLOW_THREAD,
   UNREAD_THREAD_FOLLOWERS,
   UNREAD_THREADS,
@@ -255,6 +256,9 @@ describe("Auto-follow triggers & stateful survival", () => {
     // Keep a second reply so deleting Grace's reply doesn't empty the thread.
     await reply(ada, parent, "<p>Sounds good</p>");
     await delivered(room);
+    // A room sends a reply's pushes in the background as it empties its log, so they can come after
+    // `delivered`: Lin's for Grace's reply, and Grace's and Lin's for Ada's.
+    await vi.waitFor(() => expect(pushed.map(({ endpoint }) => endpoint.split("/").pop()).sort()).toEqual(["grace", "lin", "lin"]), { timeout: 5_000 });
     pushed.length = 0;
 
     // Edit out Lin's mention, then delete Grace's only reply.
@@ -390,6 +394,44 @@ describe("3-way visibility (alsoSend) and thread viewer snapshots", () => {
     // An explicit unfollow row still takes precedence over historical participation.
     expect((await setFollow(grace.session, room, parent.id, false)).status).toBe(200);
     expect(await openThread(grace, parent.id)).toMatchObject({ hasMore: true, following: false });
+  });
+
+  it("answers whether you follow a thread no follow of yours names as thread.opened infers it, for a room's More actions to say", async () => {
+    const room = await freshRoom("follow-lookup");
+    const [ada, grace, lin, max, sam] = [
+      await connect(room, "Ada", { visible: false }),
+      await connect(room, "Grace", { visible: false }),
+      await connect(room, "Lin", { visible: false }),
+      await connect(room, "Max", { visible: false }),
+      await connect(room, "Sam", { visible: false }),
+    ];
+    const parent = await post(ada, "<p>A thread from before follows were kept</p>");
+    const early = await reply(grace, parent, `<p>Early reply ${mention(lin.me)}</p>`);
+    const legacy = await reply(ada, parent, "<p>Legacy mention reply</p>");
+    await roomSql(room, "UPDATE messages SET mentions = ? WHERE room_id = ? AND id = ?", JSON.stringify([max.me.id]), room, legacy.id);
+    await delivered(room);
+    await workspaceSql("DELETE FROM thread_follows WHERE room_id = ?", room);
+
+    const followOf = async (session: Session, roomId: RoomId, threadId: string) => {
+      const response = await api(`/api/rooms/${roomId}/threads/${threadId}/follow`, { headers: { Cookie: session.cookie } });
+      return response.status === 200 ? ((await response.json()) as { following: boolean }).following : response.status;
+    };
+    // Its author, its replier, someone a reply mentions, by object or by a legacy bare id, but no bystander.
+    for (const [person, following] of [[ada, true], [grace, true], [lin, true], [max, true], [sam, false]] as const) {
+      expect(await followOf(person.session, room, parent.id), person.me.name).toBe(following);
+    }
+
+    // A follow of yours says.
+    expect((await setFollow(grace.session, room, parent.id, false)).status).toBe(200);
+    expect((await setFollow(sam.session, room, parent.id, true)).status).toBe(200);
+    expect(await followOf(grace.session, room, parent.id)).toBe(false);
+    expect(await followOf(sam.session, room, parent.id)).toBe(true);
+
+    // No such message, a reply, and a room you aren't in answer 404.
+    expect(await followOf(sam.session, room, "missing-id")).toBe(404);
+    expect(await followOf(sam.session, room, early.id)).toBe(404);
+    const secret = await createRoom("Secret", { as: ada.session, closedTo: [ada.me.id] });
+    expect(await followOf(grace.session, secret.id, parent.id)).toBe(404);
   });
 });
 
@@ -822,6 +864,53 @@ describe("Muted rooms, hidden rooms, badges, lifecycle & deletion", () => {
     call.release();
     await delivered(holdRoom);
   });
+
+  it("takes a deleted reply's unread mention and its time from its thread, so neither the badge nor the thread's place in Threads outlives it", async () => {
+    const room = await freshRoom("deleted-replies");
+    const [ada, grace] = [await connect(room, "Ada", { visible: false }), await connect(room, "Grace", { visible: false })];
+    const read = async (threadId: string) => {
+      const response = await api(`/api/rooms/${room}/threads/${threadId}/read`, {
+        method: "POST",
+        headers: { Cookie: ada.session.cookie, "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+      });
+      expect(response.status).toBe(204);
+    };
+    const listed = async () => (await threadsOf(ada.session)).threads.map((thread) => thread.parent.id);
+
+    // Ada has read both her threads, the first's reply older than the second's.
+    const [first, second] = [await post(ada, "<p>First</p>"), await post(ada, "<p>Second</p>")];
+    const kept = await reply(grace, first, "<p>Kept</p>");
+    await reply(grace, second, "<p>Later</p>");
+    await delivered(room);
+    await read(first.id);
+    await read(second.id);
+    const adasWs = await openWorkspaceSocket(ada.session);
+
+    // Grace's mention of her pins the first above the second, unread...
+    const deleted = await reply(grace, first, `<p>Wrong thread ${mention(ada.me)}</p>`);
+    await delivered(room);
+    expect(await until(adasWs, "threads.changed")).toEqual({ type: "threads.changed", unread: 1, mentions: 1, badgeUnread: 1 });
+    expect(await listed()).toEqual([first.id, second.id]);
+
+    // ...until she deletes it, which leaves the first as it was: read, and older than the second.
+    grace.send({ type: "message.delete", messageId: deleted.id });
+    await grace.next("message.deleted");
+    expect(await until(adasWs, "threads.changed")).toEqual({ type: "threads.changed", unread: 0, mentions: 0, badgeUnread: 0 });
+    await delivered(room);
+    expect((await followsIn(room, first.id)).Ada).toMatchObject({ unread_count: 0, mention_count: 0, unread_at: null, unread_message_id: null, replied_at: kept.createdAt });
+    expect(await listed()).toEqual([second.id, first.id]);
+
+    // Deleting the newest of two unread replies leaves the other unread, and the thread as new as it.
+    const older = await reply(grace, second, "<p>Older</p>");
+    const newest = await reply(grace, second, "<p>Newest</p>");
+    await delivered(room);
+    grace.send({ type: "message.delete", messageId: newest.id });
+    await grace.next("message.deleted");
+    await delivered(room);
+    expect((await followsIn(room, second.id)).Ada).toMatchObject({ unread_at: older.createdAt, unread_message_id: older.id, replied_at: older.createdAt });
+    expect((await threadsOf(ada.session)).threads.find((thread) => thread.parent.id === second.id)).toMatchObject({ repliedAt: older.createdAt });
+  });
 });
 
 describe("HTTP API (/api/threads, replies, mark read, pagination, SPA shell)", () => {
@@ -998,7 +1087,7 @@ describe("EXPLAIN QUERY PLAN — zero full-table SCAN and zero TEMP B-TREE on bo
   const TEMP_BTREE = /TEMP B-TREE/;
 
   const explainSteps = async (rows: Promise<unknown[]>) => (await rows).map((row) => (row as { detail: string }).detail);
-  const tableScans = (steps: string[]) => steps.filter((step) => step.startsWith("SCAN ") && !step.includes("VIRTUAL TABLE") && !/^SCAN \(?subquery-/.test(step));
+  const tableScans = (steps: string[]) => steps.filter((step) => step.startsWith("SCAN ") && step !== "SCAN CONSTANT ROW" && !step.includes("VIRTUAL TABLE") && !/^SCAN \(?subquery-/.test(step));
 
   it("uses indexes with zero full-table SCAN and zero TEMP B-TREE for every workspace and room thread statement", async () => {
     const room = await freshRoom("plans");
@@ -1015,7 +1104,8 @@ describe("EXPLAIN QUERY PLAN — zero full-table SCAN and zero TEMP B-TREE on bo
       ["MARK_ALL_THREADS_READ", MARK_ALL_THREADS_READ, ["u-1"]],
       ["FORGET_THREAD", FORGET_THREAD, [room, "t-1", 1]],
       ["EMPTY_THREAD", EMPTY_THREAD, [room, "t-1", 1]],
-      ["THREAD_CHANGED_FOLLOWERS", THREAD_CHANGED_FOLLOWERS, [room, "t-1", 1]],
+      ["THREAD_CHANGED_FOLLOWERS", THREAD_CHANGED_FOLLOWERS, [room, "t-1", 1, ts]],
+      ["TRIM_THREAD", TRIM_THREAD, [room, "t-1", 1, ts]],
       ["FOLLOW_THREAD", FOLLOW_THREAD, ["u-1", room, "t-1", ts]],
       ["UNFOLLOW_THREAD", UNFOLLOW_THREAD, ["u-1", room, "t-1"]],
       ["UNREAD_THREADS", UNREAD_THREADS, ['["u-1"]']],
@@ -1043,19 +1133,27 @@ describe("EXPLAIN QUERY PLAN — zero full-table SCAN and zero TEMP B-TREE on bo
     expect(replyPushSteps.join("; ")).toContain("thread_follows");
 
     // Room statements
+    const replyChanged = logThreadChanged(room, "t-1", ts);
+    const repliesDeleted = logThreadsChanged(room, '["t-1"]', ts);
     const roomPlans: Array<[string, string, Array<string | number>]> = [
       ["THREAD_TARGET", THREAD_TARGET, [room, "t-1"]],
       ["NEWEST_REPLIES", NEWEST_REPLIES, [room, "t-1", 4]],
       ["REPLIES_BEFORE", REPLIES_BEFORE, [room, "t-1", "m-9", 41]],
       ["THREAD_PARTICIPANT_BEFORE", THREAD_PARTICIPANT_BEFORE, [room, "t-1", "m-9", "u-1"]],
+      ["THREAD_PARTICIPANT", THREAD_PARTICIPANT, [room, "t-1", "u-1"]],
       ["LOG_PARENT_THREAD_CHANGED", LOG_PARENT_THREAD_CHANGED, [room, "t-1", ts]],
+      ["logThreadChanged", replyChanged.query, replyChanged.params as Array<string | number>],
+      ["logThreadsChanged", repliesDeleted.query, repliesDeleted.params as Array<string | number>],
     ];
 
+    // What logs a change to a thread reads when its newest reply came from one entry, not from every reply.
+    const byReplyTime = new Set(["LOG_PARENT_THREAD_CHANGED", "logThreadChanged", "logThreadsChanged"]);
     for (const [name, sql, params] of roomPlans) {
       const steps = await explainSteps(roomSql(room, `EXPLAIN QUERY PLAN ${sql}`, ...params));
       const plan = steps.join("; ");
       expect(tableScans(steps), `${name} had a table SCAN: ${plan}`).toEqual([]);
       expect(plan, `${name} used a TEMP B-TREE: ${plan}`).not.toMatch(TEMP_BTREE);
+      if (byReplyTime.has(name)) expect(plan, `${name} read every reply: ${plan}`).toContain("USING COVERING INDEX index_messages_on_parent_id_and_created_at");
     }
   });
 });

@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { SetupPage } from "./setup-page";
 
 // Set up Ember where the pages few visits need can't load, as when the connection drops once the form is
-// sent: the question about huddles is among them.
+// sent: the question about hangs is among them.
 vi.mock("@/components/workspace/pages", () => {
   throw new TypeError("Failed to fetch dynamically imported module");
 });
@@ -17,7 +17,7 @@ afterEach(() => {
 });
 
 describe("Set up the workspace", () => {
-  it("opens general without asking about huddles where the question can't load, which leaves them to community settings", async () => {
+  it("opens general without asking about hangs where the question can't load, which leaves them to community settings", async () => {
     history.replaceState(null, "", "/first_run");
     const length = history.length;
     vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json(workspace, { status: 201 }));

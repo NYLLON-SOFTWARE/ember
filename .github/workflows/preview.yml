@@ -1,26 +1,7 @@
 name: Preview
 
-# Deploys main to a Worker named ember-production on the account's workers.dev subdomain, then checks
-# it end to end. It runs only when started from the Actions tab, so nothing brings back a Worker that
-# was deleted, or binds the bucket wrangler.jsonc names, `ember`, which a Deploy to Cloudflare copy in
-# the same account may use too, without someone choosing to. It needs the CLOUDFLARE_API_TOKEN and
-# CLOUDFLARE_ACCOUNT_ID repository secrets and skips without them, so forks don't try to deploy. A new
-# Worker takes its setup token from an EMBER_SETUP_TOKEN repository secret, if there is one (`openssl
-# rand -hex 32`), since this log may be public and the deploy prints no token into it; without one,
-# nobody can set the Worker up until a deploy from a terminal, or `wrangler secret put
-# EMBER_SETUP_TOKEN`, gives it a token. EMBER_SETUP_NAME_PLACEHOLDER and EMBER_SETUP_EMAIL_PLACEHOLDER
-# repository variables, if set, are the name and email address its Set up Ember form suggests in place
-# of Kevin Rose's. MEMBERFUL_URL, MEMBERFUL_CLIENT_ID and MEMBERFUL_CLIENT_SECRET repository secrets,
-# if set, are a Memberful custom app's keys, which go up with each deploy so its members can sign in
-# once an administrator turns that on, and MEMBERFUL_API_KEY and MEMBERFUL_WEBHOOK_SECRET the app's
-# API key and its site's webhook secret, with which Ember hears when a membership lapses.
-# SSO_ISSUER, SSO_CLIENT_ID and SSO_CLIENT_SECRET repository secrets, if set, are a single sign-on
-# provider's issuer and the keys of the app registered there, in place of any an administrator sets up
-# on the Single sign-on card.
-# TURNSTILE_SITE_KEY and TURNSTILE_SECRET_KEY repository secrets, if set, are a Turnstile widget's
-# keys, with which open sign-up and the forms that email someone check that whoever uses them is a
-# person, in place of any an administrator gave in Set up Turnstile, and a RESEND_API_KEY repository
-# secret, if set, has Ember send its email with Resend rather than Cloudflare Email Service.
+# Deploy main to ember-production. Configure the preview environment and its main-only deployment
+# branch rule before adding its credentials. See docs/self-hosting.md for setup and migration.
 on:
   workflow_dispatch:
 
@@ -33,25 +14,8 @@ permissions:
   contents: read
 
 jobs:
-  check-secrets:
-    runs-on: ubuntu-latest
-    outputs:
-      present: ${{ steps.check.outputs.present }}
-    steps:
-      - id: check
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-        run: |
-          if [ -n "$CLOUDFLARE_API_TOKEN" ] && [ -n "$CLOUDFLARE_ACCOUNT_ID" ]; then
-            echo "present=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "::notice::No preview: add the CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID repository secrets to deploy one."
-          fi
-
   deploy:
-    needs: check-secrets
-    if: needs.check-secrets.outputs.present == 'true'
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment:
@@ -61,40 +25,59 @@ jobs:
       WORKER_NAME: ember-production
       WRANGLER_SEND_METRICS: "false"
     steps:
+      - name: Check preview configuration
+        id: credentials
+        env:
+          PRESENT: ${{ secrets.DEPLOY_CLOUDFLARE_API_TOKEN != '' && secrets.DEPLOY_CLOUDFLARE_ACCOUNT_ID != '' }}
+        run: |
+          echo "present=$PRESENT" >> "$GITHUB_OUTPUT"
+          if [ "$PRESENT" != true ]; then
+            echo "::notice::Preview skipped. Configure the deployment credentials in the preview environment."
+          fi
       # Pinned to commits, not tags, because this job holds the Cloudflare token: a moved tag
       # can't change what runs before the deploy step. These are the commits the tags beside them pointed at.
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+      - if: steps.credentials.outputs.present == 'true'
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          # Keep the admitted commit immutable even if main moves while this run waits.
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - if: steps.credentials.outputs.present == 'true'
+        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5
+      - if: steps.credentials.outputs.present == 'true'
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: 22
           cache: pnpm
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm build
+      - if: steps.credentials.outputs.present == 'true'
+        run: pnpm install --frozen-lockfile
+      - if: steps.credentials.outputs.present == 'true'
+        run: pnpm build
       - name: Deploy
         id: deploy
+        if: steps.credentials.outputs.present == 'true'
         env:
           # Only this step sees the token and the secrets, not the install or build scripts.
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.DEPLOY_CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.DEPLOY_CLOUDFLARE_ACCOUNT_ID }}
           # Optional: the setup token for a Worker that has none yet, which its setup link carries.
-          EMBER_SETUP_TOKEN: ${{ secrets.EMBER_SETUP_TOKEN }}
+          EMBER_SETUP_TOKEN: ${{ secrets.DEPLOY_EMBER_SETUP_TOKEN }}
           # Optional: a Memberful custom app's keys, for its members to sign in, and what hearing its
           # site's webhooks takes, for lapsed members to be signed out.
-          MEMBERFUL_URL: ${{ secrets.MEMBERFUL_URL }}
-          MEMBERFUL_CLIENT_ID: ${{ secrets.MEMBERFUL_CLIENT_ID }}
-          MEMBERFUL_CLIENT_SECRET: ${{ secrets.MEMBERFUL_CLIENT_SECRET }}
-          MEMBERFUL_API_KEY: ${{ secrets.MEMBERFUL_API_KEY }}
-          MEMBERFUL_WEBHOOK_SECRET: ${{ secrets.MEMBERFUL_WEBHOOK_SECRET }}
+          MEMBERFUL_URL: ${{ secrets.DEPLOY_MEMBERFUL_URL }}
+          MEMBERFUL_CLIENT_ID: ${{ secrets.DEPLOY_MEMBERFUL_CLIENT_ID }}
+          MEMBERFUL_CLIENT_SECRET: ${{ secrets.DEPLOY_MEMBERFUL_CLIENT_SECRET }}
+          MEMBERFUL_API_KEY: ${{ secrets.DEPLOY_MEMBERFUL_API_KEY }}
+          MEMBERFUL_WEBHOOK_SECRET: ${{ secrets.DEPLOY_MEMBERFUL_WEBHOOK_SECRET }}
           # Optional: a single sign-on provider's issuer and the keys of the app registered there.
-          SSO_ISSUER: ${{ secrets.SSO_ISSUER }}
-          SSO_CLIENT_ID: ${{ secrets.SSO_CLIENT_ID }}
-          SSO_CLIENT_SECRET: ${{ secrets.SSO_CLIENT_SECRET }}
+          SSO_ISSUER: ${{ secrets.DEPLOY_SSO_ISSUER }}
+          SSO_CLIENT_ID: ${{ secrets.DEPLOY_SSO_CLIENT_ID }}
+          SSO_CLIENT_SECRET: ${{ secrets.DEPLOY_SSO_CLIENT_SECRET }}
           # Optional: a Turnstile widget's keys, in place of any given in Set up Turnstile, for open sign-up to check that whoever signs up is a person.
-          TURNSTILE_SITE_KEY: ${{ secrets.TURNSTILE_SITE_KEY }}
-          TURNSTILE_SECRET_KEY: ${{ secrets.TURNSTILE_SECRET_KEY }}
+          TURNSTILE_SITE_KEY: ${{ secrets.DEPLOY_TURNSTILE_SITE_KEY }}
+          TURNSTILE_SECRET_KEY: ${{ secrets.DEPLOY_TURNSTILE_SECRET_KEY }}
           # Optional: a Resend API key, for Ember to send its email with Resend.
-          RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
+          RESEND_API_KEY: ${{ secrets.DEPLOY_RESEND_API_KEY }}
           # Optional, and not secret: what the setup form suggests.
           EMBER_SETUP_NAME_PLACEHOLDER: ${{ vars.EMBER_SETUP_NAME_PLACEHOLDER }}
           EMBER_SETUP_EMAIL_PLACEHOLDER: ${{ vars.EMBER_SETUP_EMAIL_PLACEHOLDER }}
@@ -117,6 +100,7 @@ jobs:
           echo "url=$url" >> "$GITHUB_OUTPUT"
           echo "Deployed to $url" >> "$GITHUB_STEP_SUMMARY"
       - name: Check the preview
+        if: steps.deploy.outputs.url != ''
         env:
           PREVIEW_URL: ${{ steps.deploy.outputs.url }}
         run: node apps/worker/scripts/check-deploy.ts "$PREVIEW_URL"
