@@ -1,4 +1,4 @@
-import { SIGN_IN_REJECTED } from "@ember/protocol";
+import { PASSWORD_RESET_CODE_WRONG, SIGN_IN_REJECTED, type Bootstrap } from "@ember/protocol";
 import { ADMINISTRATOR, useOwnAddress } from "../../fixtures";
 import { expect, test } from "./fixtures";
 
@@ -26,6 +26,40 @@ test("why a sign-in was refused fits the phone", async ({ page, screenIsFine }) 
   await page.getByLabel("Password").fill("incorrect horse battery");
   await page.getByRole("button", { name: "Sign in" }).tap();
   await expect(page.getByRole("alert")).toHaveText(SIGN_IN_REJECTED);
+  await screenIsFine();
+});
+
+test("the password reset screens fit the phone", async ({ page, screenIsFine }) => {
+  // Without email configured, the fallback message fits cleanly.
+  await page.goto("/passwords/new");
+  await expect(page.getByRole("heading", { level: 1, name: "Reset your password" })).toBeVisible();
+  await screenIsFine();
+
+  // With email configured, both the email request step and the code + new password step fit cleanly.
+  await page.route("**/api/bootstrap", async (route) => {
+    const response = await route.fetch();
+    const body = (await response.json()) as Bootstrap;
+    await route.fulfill({ response, json: { ...body, passwordResetCodes: true } });
+  });
+  await page.route("**/api/password_resets", (route) => {
+    if (route.request().method() === "POST") return route.fulfill({ status: 202, json: {} });
+    return route.fulfill({ status: 422, json: { error: PASSWORD_RESET_CODE_WRONG, field: "code" } });
+  });
+
+  await page.goto("/passwords/new");
+  await expect(page.getByRole("textbox", { name: "Email address" })).toBeVisible();
+  await screenIsFine();
+
+  await page.getByLabel("Email address").fill(ADMINISTRATOR.emailAddress);
+  await page.getByRole("button", { name: "Email me a code" }).tap();
+  await expect(page.getByRole("heading", { level: 1, name: "Check your email" })).toBeVisible();
+  await screenIsFine();
+
+  await page.getByLabel("Code").fill("1234 5678");
+  await page.getByLabel("New password").fill("difference engine");
+  await page.getByRole("button", { name: "Show password" }).tap();
+  await page.getByRole("button", { name: "Reset password" }).tap();
+  await expect(page.getByRole("alert")).toHaveText(PASSWORD_RESET_CODE_WRONG);
   await screenIsFine();
 });
 

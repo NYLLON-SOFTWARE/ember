@@ -152,6 +152,8 @@ import {
   invitationEmail,
   memberfulCodeEmail,
   memberfulConnectionCodeEmail,
+  noPasswordSignInEmail,
+  passwordChangedEmail,
   passwordResetCodeEmail,
   testEmail,
   type EmailBranding,
@@ -232,6 +234,7 @@ import {
   type NewPerson,
   type OwnAppSignIn,
   type OwnProfileEntry,
+  type PasswordResetTarget,
   type PendingRevocation,
   type ProfileEntry,
   type PushDelivery,
@@ -1302,16 +1305,11 @@ export class Workspace extends DurableObject<Env> {
   /** The last delivery of revocations, which the next one waits for (see `deliverRevocations`). */
   private lastDelivery: Promise<unknown> = Promise.resolve();
   /**
-   * The last code to reset a password emailed, which the next one waits for, so that codes are emailed,
-   * and kept, in the order they were asked for (see `askForPasswordReset`).
-   */
-  private lastResetCode: Promise<unknown> = Promise.resolve();
-  /**
-   * The emails on their way to each address, links to join with and codes to sign in with Memberful, by
-   * the address as storage compares it (`asStored`): how many, and the last of them, which the next one
-   * for that address waits for, so that an address's emails are sent, and what they hold kept, in the
-   * order the Workspace was asked for them, while another address's never wait for them (see
-   * `emailInTurn`). An address is forgotten once its last email has gone.
+   * The emails on their way to each address (links to join with, password reset codes and notices,
+   * Memberful codes, and password-changed security alerts), by the address as storage compares it
+   * (`asStored`): how many, and the last of them, which the next one for that address waits for, so
+   * that an address's emails are sent, and what they hold kept, in order, while another address's never
+   * wait for them (see `emailInTurn`). An address is forgotten once its last email has gone.
    */
   private readonly emailsOnTheirWay = new Map<string, { asked: number; last: Promise<unknown> }>();
   /** The query that finds a member by email address at the Memberful site, with the site and API key it was found with (`memberfulMemberWith`). */
@@ -2992,14 +2990,15 @@ export class Workspace extends DurableObject<Env> {
   /**
    * Has `send` email `emailAddress`, in turn with the other emails on their way to the address, and
    * without waiting for another address's, as none did when each ask waited for its own, logging
-   * `failure` with whatever goes wrong. No more are on their way to an address at once than it's emailed
-   * in an hour, since no more of them could be sent: one past that is dropped, so that asks for an
-   * address the provider is slow with, or refuses, can't pile up.
+   * `failure` with whatever goes wrong. When `bounded` (default), no more are on their way to an
+   * address at once than it's emailed in an hour, since no more of them could be sent: one past that
+   * is dropped, so that asks for an address the provider is slow with, or refuses, can't pile up.
+   * Security alerts pass `bounded = false` so they are never dropped behind pending code requests.
    */
-  private emailInTurn(emailAddress: string, send: () => Promise<void>, failure: string): void {
+  private emailInTurn(emailAddress: string, send: () => Promise<void>, failure: string, bounded = true): void {
     const address = asStored(emailAddress);
     const line = this.emailsOnTheirWay.get(address) ?? { asked: 0, last: Promise.resolve() };
-    if (line.asked >= EMAILS_PER_ADDRESS) return;
+    if (bounded && line.asked >= EMAILS_PER_ADDRESS) return;
     line.asked++;
     line.last = line.last
       .then(send)
@@ -3762,14 +3761,17 @@ export class Workspace extends DurableObject<Env> {
    * outbox. Their push subscriptions are forgotten too, so that a browser no longer signed in as them
    * gets none of their pushes.
    */
-  async resetPassword(emailAddress: string, passwordDigest: string): Promise<"reset" | "not found" | "bot"> {
-    return this.closingSockets(async () => {
-      const person = await this.store.personWithEmailAddress(emailAddress);
-      if (!person) return "not found";
-      if (person.bot) return "bot";
-      await this.replacePassword(person.id, passwordDigest);
-      return "reset";
+  async resetPassword(emailAddress: string, passwordDigest: string, origin?: string): Promise<"reset" | "not found" | "bot"> {
+    const person = await this.closingSockets(async () => {
+      const found = await this.store.personWithEmailAddress(emailAddress);
+      if (!found || found.bot) return found;
+      await this.replacePassword(found.id, passwordDigest);
+      return found;
     });
+    if (!person) return "not found";
+    if (person.bot) return "bot";
+    if (person.active) await this.notifyPasswordChanged([emailAddress], origin);
+    return "reset";
   }
 
   /**
@@ -3796,64 +3798,138 @@ export class Workspace extends DurableObject<Env> {
   }
 
   /**
-   * Emails a code to reset their password, the one `code` holds, to whoever has exactly the email address
-   * `emailAddress`, as sign-in matches it, while they're active and have a password, from the workspace's
-   * From address. Asks from `ip` count against the network's limit while they're `limited`, as they are
-   * while Ember lacks Turnstile's keys. It answers "asked" before anything is emailed, and whether or not
-   * anyone has the address, so that neither the answer nor how soon it comes says who has an account:
-   * looking for them changes what's stored either way (`passwordToReset`), and the code is emailed
-   * afterwards, one at a time with the others asked for (`emailResetCode`).
+   * Emails a link-free security confirmation to each distinct non-empty address in `emailAddresses` once
+   * a password has changed, when Ember can send email. Queues per address without the code-request cap
+   * or hourly quota so security alerts are never dropped.
    */
-  async askForPasswordReset(ip: string, emailAddress: string, code: NewResetCode, limited: boolean, origin?: string): Promise<PasswordResetAsk> {
+  private async notifyPasswordChanged(emailAddresses: ReadonlyArray<string | null>, origin?: string): Promise<void> {
+    const seen = new Set<string>();
+    const recipients: string[] = [];
+    for (const raw of emailAddresses) {
+      const address = raw?.trim();
+      if (!address) continue;
+      const key = asStored(address);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      recipients.push(address);
+    }
+    if (recipients.length === 0) return;
+    const account = await this.joinableAccount();
+    const sending = account && (await this.emailSender(account));
+    if (!account || !sending) return;
+    const branding = emailBrandingOf(account, origin);
+    for (const address of recipients) {
+      this.emailInTurn(
+        address,
+        async () => {
+          await sendEmail(sending.sender, sending.from, passwordChangedEmail(address, account.name, branding));
+        },
+        "Could not email a password change alert",
+        false,
+      );
+    }
+  }
+
+  /**
+   * Emails a code to reset their password, the one `code` holds, to whoever unambiguously has
+   * `emailAddress` (exact match first, or case-insensitive when only one user has it) while they're
+   * active and have a password, or a link-free notice naming their external sign-in provider(s) if
+   * they sign in with Memberful or SSO without a password. Asks from `ip` count against the network's
+   * limit while they're `limited`, as they are while Ember lacks Turnstile's keys. It answers "asked"
+   * before anything is emailed, and whether or not anyone has the address, so that neither the answer
+   * nor how soon it comes says who has an account: looking for them changes what's stored either way
+   * (`passwordResetTarget`), and each address's emails go in turn (`emailInTurn`).
+   */
+  async askForPasswordReset(
+    ip: string,
+    emailAddress: string,
+    code: NewResetCode,
+    limited: boolean,
+    origin?: string,
+    memberfulSite: string | null = null,
+  ): Promise<PasswordResetAsk> {
     const account = await this.joinableAccount();
     const sending = account && (await this.emailSender(account));
     if (!account || !sending) return "unsendable";
     if (limited && !this.passwordResetAsks.attempt(ip)) return "limited";
-    const person = await this.store.passwordToReset(emailAddress);
-    if (person) {
+    const target = await this.store.passwordResetTarget(emailAddress);
+    if (target) {
       const branding = emailBrandingOf(account, origin);
-      const emailing = this.lastResetCode
-        .then(() => this.emailResetCode(person, emailAddress, code, account.name, branding, sending))
-        .catch((error: unknown) => console.error("Could not email a code to reset a password", error));
-      this.lastResetCode = emailing;
-      this.ctx.waitUntil(emailing);
+      this.emailInTurn(
+        target.emailAddress,
+        () => this.emailPasswordReset(target, code, account, branding, sending, memberfulSite),
+        "Could not email a code to reset a password",
+      );
     }
     return "asked";
   }
 
   /**
-   * Emails `person` the code `code` holds at `emailAddress`, from the workspace named `workspace`, with
-   * `sending`, unless the address has been emailed as often as it is in an hour, whoever asked, and keeps
-   * the code once the provider has taken the email, in place of any sent before, for the address and the
-   * password the person has now, so that changing either ends it. An email the provider refuses reaches
-   * nobody, so it isn't counted, and changes no code.
+   * The external sign-in providers (Memberful and/or SSO) linked to `userId` that are currently usable
+   * on the sign-in page, so a passwordless user asking for a reset hears which way they sign in.
    */
-  private async emailResetCode(
-    person: { userId: UserId; passwordDigest: string },
-    emailAddress: string,
+  private async passwordlessProvidersFor(userId: UserId, account: JoinableAccount, memberfulSite: string | null): Promise<string[]> {
+    const [issuers, sso] = await Promise.all([this.store.identityIssuersOf(userId), this.ssoProvider()]);
+    if (issuers.length === 0) return [];
+    const providers: string[] = [];
+    if (memberfulSite !== null && !rulesOf(account, "memberful").closed && issuers.includes(memberfulSite)) providers.push("Memberful");
+    if (sso !== null && !rulesOf(account, "sso").closed && issuers.includes(sso.issuer)) providers.push(sso.name);
+    return providers;
+  }
+
+  /**
+   * Emails `target` either the reset code (re-verifying their active password right before sending and
+   * stamping expiry once the provider accepts the email) or, for a passwordless user with a linked
+   * external provider, a link-free notice naming that provider. Counts against `email_link_requests`
+   * (uncounted on provider refusal), leaving any previous code intact on failure.
+   */
+  private async emailPasswordReset(
+    target: PasswordResetTarget,
     code: NewResetCode,
-    workspace: string,
+    account: JoinableAccount,
     branding: EmailBranding,
     sending: { sender: Sender; from: Mailbox },
+    memberfulSite: string | null,
   ): Promise<void> {
-    const now = Date.now();
-    const { count, countedSince } = await this.store.countEmailRequest(emailAddress, new Date(now).toISOString(), new Date(now - EMAIL_ASK_WINDOW_MS).toISOString());
-    // The count is of the emails sent, or being sent, so that one the provider refuses frees a place.
-    if (count > EMAILS_PER_ADDRESS) return this.store.uncountEmailRequest(emailAddress, countedSince);
-    if ((await sendEmail(sending.sender, sending.from, passwordResetCodeEmail(emailAddress, workspace, code.code, branding))) !== null) {
-      return this.store.uncountEmailRequest(emailAddress, countedSince);
+    if (target.kind === "passwordless") {
+      const providers = await this.passwordlessProvidersFor(target.userId, account, memberfulSite);
+      if (providers.length === 0) return;
+      const now = Date.now();
+      const { count, countedSince } = await this.store.countEmailRequest(target.emailAddress, new Date(now).toISOString(), new Date(now - EMAIL_ASK_WINDOW_MS).toISOString());
+      if (count > EMAILS_PER_ADDRESS) return this.store.uncountEmailRequest(target.emailAddress, countedSince);
+      if ((await sendEmail(sending.sender, sending.from, noPasswordSignInEmail(target.emailAddress, account.name, providers, branding))) !== null) {
+        return this.store.uncountEmailRequest(target.emailAddress, countedSince);
+      }
+      return;
     }
-    const { userId, passwordDigest } = person;
-    const [createdAt, expiresAt] = [new Date(now).toISOString(), new Date(now + PASSWORD_RESET_CODE_MS).toISOString()];
-    await this.store.savePasswordReset({ userId, codeDigest: code.digest, emailAddress, passwordDigest, createdAt, expiresAt });
+
+    const now = Date.now();
+    const { count, countedSince } = await this.store.countEmailRequest(target.emailAddress, new Date(now).toISOString(), new Date(now - EMAIL_ASK_WINDOW_MS).toISOString());
+    // The count is of the emails sent, or being sent, so that one the provider refuses frees a place.
+    if (count > EMAILS_PER_ADDRESS) return this.store.uncountEmailRequest(target.emailAddress, countedSince);
+    const current = await this.store.passwordFor(target.emailAddress);
+    if (!current || current.userId !== target.userId) return this.store.uncountEmailRequest(target.emailAddress, countedSince);
+    if ((await sendEmail(sending.sender, sending.from, passwordResetCodeEmail(target.emailAddress, account.name, code.code, branding))) !== null) {
+      return this.store.uncountEmailRequest(target.emailAddress, countedSince);
+    }
+    const savedAt = Date.now();
+    const [createdAt, expiresAt] = [new Date(savedAt).toISOString(), new Date(savedAt + PASSWORD_RESET_CODE_MS).toISOString()];
+    await this.store.savePasswordReset({
+      userId: current.userId,
+      codeDigest: code.digest,
+      emailAddress: target.emailAddress,
+      passwordDigest: current.passwordDigest,
+      createdAt,
+      expiresAt,
+    });
   }
 
   /**
    * Counts a try of a code to reset a password from `ip` against sign-in's limit, then against the code
-   * that works for exactly `emailAddress`, if one does, all before the Worker hashes the new password:
-   * "limited" past sign-in's limit, "right" if `codeDigest` is the code's digest, and else "wrong", the
-   * same whether nobody has the address, no code works for them, or it's been tried as often as it can
-   * be.
+   * that works for `emailAddress` (exact or unambiguous case-insensitive match), if one does, all before
+   * the Worker hashes the new password: "limited" past sign-in's limit, "right" if `codeDigest` is the
+   * code's digest, and else "wrong", the same whether nobody has the address, no code works for them, or
+   * it's been tried as often as it can be.
    */
   async beginPasswordReset(ip: string, emailAddress: string, codeDigest: string): Promise<"limited" | "right" | "wrong"> {
     if (!this.signInAttempts.attempt(ip)) return "limited";
@@ -3862,25 +3938,33 @@ export class Workspace extends DurableObject<Env> {
   }
 
   /**
-   * Gives the person whose email address is exactly `emailAddress` the password `passwordDigest` is the
-   * digest of, with the code whose digest is `codeDigest`, spending it, as `beginPasswordReset` found it,
-   * and ends all their sessions, as `resetPassword` does. Then it signs this browser in as them, with the
-   * session `tokenDigest` names, answering who they are, or null when they sign in themselves, as someone
-   * does who signs in elsewhere while that's the only way in. Answers "wrong" if the code stopped working
-   * once it was checked.
+   * Gives the person unambiguously matching `emailAddress` the password `passwordDigest` is the digest
+   * of, with the code whose digest is `codeDigest`, spending it, as `beginPasswordReset` found it, ends
+   * all their sessions as `resetPassword` does, and emails a security alert to their stored address.
+   * Then it signs this browser in as them, with the session `tokenDigest` names, answering who they are
+   * (or null with their canonical `emailAddress` when they sign in themselves, as someone does who signs
+   * in elsewhere while that's the only way in). Answers "wrong" if the code stopped working once checked.
    */
-  async resetPasswordWithCode(emailAddress: string, codeDigest: string, passwordDigest: string, tokenDigest: string, client: Client): Promise<Me | "wrong" | null> {
-    const userId = await this.closingSockets(async () => {
+  async resetPasswordWithCode(
+    emailAddress: string,
+    codeDigest: string,
+    passwordDigest: string,
+    tokenDigest: string,
+    client: Client,
+    origin?: string,
+  ): Promise<{ user: Me | null; emailAddress: string } | "wrong"> {
+    const holder = await this.closingSockets(async () => {
       // One at a time with the other changes, so nothing else resets the password between reading the
       // code and replacing it, which spends the code in the same transaction (`resetPassword`): a new
       // password that can't be saved leaves the code working, to try again.
-      const holder = await this.store.passwordResetHolder(emailAddress, codeDigest, new Date().toISOString());
-      if (holder !== null) await this.replacePassword(holder, passwordDigest);
-      return holder;
+      const found = await this.store.passwordResetHolder(emailAddress, codeDigest, new Date().toISOString());
+      if (found !== null) await this.replacePassword(found.userId, passwordDigest);
+      return found;
     });
-    if (userId === null) return "wrong";
-    const session = await this.startSession(userId, passwordDigest, null, tokenDigest, client);
-    return typeof session === "string" ? null : session;
+    if (holder === null) return "wrong";
+    await this.notifyPasswordChanged([holder.emailAddress], origin);
+    const session = await this.startSession(holder.userId, passwordDigest, null, tokenDigest, client);
+    return { user: typeof session === "string" ? null : session, emailAddress: holder.emailAddress };
   }
 
   /**
@@ -5966,13 +6050,28 @@ export class Workspace extends DurableObject<Env> {
     const { name, username, emailAddress, bio, website, avatar, password, membershipNeeded } = person;
     const [{ avatarUrl }, account] = await Promise.all([this.directoryUser(person), this.joinableAccount()]);
     const membersOnly = account?.memberfulSignIn ?? false;
+    const sendsEmail = account !== null && this.sendsEmail(account);
     // As the sign-in page's code is offered (`Bootstrap.memberfulCodes`): while Ember can send email, and the Worker has the API key.
-    const memberfulCodes = account !== null && membersOnly && this.sendsEmail(account);
+    const memberfulCodes = membersOnly && sendsEmail;
     const elsewhere = session.guest ? null : { membersOnly, ssoOnly: account?.ssoSignIn ?? false, accounts: person.accounts, memberfulCodes };
     const [apps, outsideAi] = await Promise.all([this.yourApps(person.id, session.guest, account), this.yourOutsideAi(person.id, session.guest, account)]);
     return {
       transfer: { userId: person.id, sessionId: session.id, shownAt: Date.now() },
-      profile: { name, username, emailAddress, bio, website, avatarUrl, avatar: avatar !== null, password, membershipNeeded, assistant: yourAssistantOf(account, person.picks), apps, outsideAi },
+      profile: {
+        name,
+        username,
+        emailAddress,
+        bio,
+        website,
+        avatarUrl,
+        avatar: avatar !== null,
+        password,
+        ...(sendsEmail && { passwordResetCodes: true as const }),
+        membershipNeeded,
+        assistant: yourAssistantOf(account, person.picks),
+        apps,
+        outsideAi,
+      },
       elsewhere,
     };
   }
@@ -6016,7 +6115,8 @@ export class Workspace extends DurableObject<Env> {
    * sockets close and are told to reconnect, here at once and in every room they're in through the
    * outbox, and their push subscriptions are forgotten but this browser's, at `pushEndpoint`, and a
    * password that replaces one they had unlinks the accounts elsewhere they connected with it. Any new
-   * password ends the sign-in links this session showed until now, too. Everyone's workspace sockets
+   * password ends the sign-in links this session showed until now, too, and emails a security alert to
+   * their email address (and their previous address if changed together). Everyone's workspace sockets
    * hear of a new name, username, bio or website, which the people directory lists. A new name can't be
    * @ember's ("name reserved"), or an agent's ("agent's name"), unless it was theirs before, and a blank
    * username is saved as none, while one that's someone else's, whatever their status, or @ember's or an
@@ -6030,8 +6130,10 @@ export class Workspace extends DurableObject<Env> {
     checked: string | null,
     pushEndpoint: string | null,
     memberfulSite: string | null,
+    origin?: string,
   ): Promise<YourProfile | "email address taken" | "password needed" | SignInElsewhere | "name reserved" | NameRefusal | "username taken" | null> {
-    return this.closingSockets(async () => {
+    let notifyAddresses: Array<string | null> | null = null;
+    const result = await this.closingSockets(async () => {
       // Checked in line, unlike most changes: a password reset ahead of it ends their sessions, and a
       // save whose session was still valid before then mustn't put back a password of its own.
       const session = await this.session(credentials);
@@ -6088,10 +6190,13 @@ export class Workspace extends DurableObject<Env> {
         if (queued) await this.revocationsQueued(now);
         if (unlinked) await this.forgetUnlinked();
       }
+      if (passwordDigest !== null) notifyAddresses = [person.emailAddress, profile.emailAddress];
       const changed = { ...person, ...profile, password: person.password || passwordDigest !== null, accounts: unlinked ? [] : person.accounts, updatedAt: at };
       if (listed) this.broadcast({ type: "user.updated", user: await this.directoryUser(changed) });
       return this.yourProfile(changed, session);
     });
+    if (notifyAddresses) await this.notifyPasswordChanged(notifyAddresses, origin);
+    return result;
   }
 
   /**

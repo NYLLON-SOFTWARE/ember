@@ -858,17 +858,22 @@ Objects, D1 or speed call for something else.
   counts it in one batch with deleting the counts whose hour is over, through the index on
   `counted_since`, so the table holds only the last hour's addresses. An ask past the limit, or an
   email the provider refuses, is taken off the count it was added to, so that it counts the emails
-  sent or being sent. The codes that reset a forgotten password count there too, and each is a row
-  in `password_resets` (workspace migration 0043), one a person, by the HMAC of the code, with the
-  address it was sent to and the password digest the person had then, so that changing either ends
-  it: trying it is one `UPDATE … RETURNING` that counts the try only while the address, the password
-  and the expiry still match and it has tries left. Using it reads it with the same conditions and
-  the digest, one at a time with the Workspace's other changes that end sessions, then spends it in
-  the batch that resets the password, which deletes the person's as the recovery script's reset
-  does, so two at once spend it once and a password that can't be saved leaves it working. Their
-  subqueries find the person through the unique index on `users.email_address`, and saving one
+  sent or being sent. The codes that reset a forgotten password count there too, queued per address
+  like the Workspace's other emails, and each is a row in `password_resets` (workspace migration
+  0043), one a person, by the HMAC of the code, with the canonical address it was sent to, the
+  password digest the person had then, and an expiry stamped once the email provider accepts the
+  message, so that changing either ends it: trying it is one batch of `UPDATE … RETURNING`
+  statements (exact address, or unambiguous lowercase match) that counts the try only while the
+  address, the password and the expiry still match and it has tries left. Using it reads it with the
+  same exact-or-unambiguous-lowercase lookup and the digest, one at a time with the Workspace's
+  other changes that end sessions, then spends it in the batch that resets the password, which
+  deletes the person's as the recovery script's reset, a profile password change, deactivation and
+  banning do, so two at once spend it once and a password that can't be saved leaves it working.
+  Their subqueries find the person through the unique index on `users.email_address` and the
+  expression index on `lower(users.email_address)` (workspace migration 0041), and saving one
   deletes those that have expired, through the index on `expires_at`. Asking for a code looks for
-  the account, and trying one counts the try, in a batch that first counts a time nobody was asked
+  the account (including passwordless accounts linked to a usable Memberful or single sign-on
+  provider), and trying one counts the try, in a batch that first counts a time nobody was asked
   for in `email_link_requests`, under a name no address is counted under, and deletes it: a Durable
   Object keeps an answer back until what it wrote is stored for good, so writing only for an
   address with an account, or a code, would answer later for it. The codes Ember emails Memberful's
