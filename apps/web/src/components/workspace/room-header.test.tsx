@@ -105,6 +105,48 @@ describe("Room header", () => {
   });
 });
 
+describe("Room topic", () => {
+  const topic = "Ship the redesign";
+
+  it("shows a room's topic after its name, on one line, and the whole of it when pointed at", async () => {
+    const user = userEvent.setup();
+    renderHeader({ room: { ...general, topic } });
+    const heading = screen.getByRole("heading", { level: 1 });
+    const shown = screen.getByText(topic);
+    expect(shown.compareDocumentPosition(heading) & Node.DOCUMENT_POSITION_PRECEDING).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Favorite room" }).compareDocumentPosition(shown) & Node.DOCUMENT_POSITION_PRECEDING).toBeTruthy();
+    expect(shown).toHaveClass("truncate", "text-muted-foreground");
+    expect(heading).toHaveClass("max-w-[50%]", "shrink-0");
+    expect(screen.getByRole("navigation", { name: "Page" })).toHaveTextContent(/^#general/);
+    expect(heading).toHaveAccessibleName("general");
+    await user.hover(shown);
+    expect(screen.getByRole("tooltip")).toHaveTextContent(topic);
+  });
+
+  it("shows the whole topic to the keyboard too, which can tab to it", async () => {
+    const user = userEvent.setup();
+    renderHeader({ room: { ...general, topic } });
+    const shown = screen.getByText(topic);
+    for (let i = 0; i < 20 && document.activeElement !== shown; i++) await user.tab();
+    expect(shown).toHaveFocus();
+    expect(screen.getByRole("tooltip")).toHaveTextContent(topic);
+  });
+
+  it("shows none while the room has none, so the star follows its name", () => {
+    renderHeader();
+    expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 1 }).nextElementSibling).toContainElement(screen.getByRole("button", { name: "Favorite room" }));
+  });
+
+  it("shows none in a direct message, which keeps an agent's badge next to its name", () => {
+    renderHeader({ room: { ...adaDirect, members: [{ id: "ada", name: "Ada" }, ember], topic: "nope" } as Room, name: "Ember" });
+    expect(screen.queryByText("nope")).not.toBeInTheDocument();
+    const heading = screen.getByRole("heading", { level: 1 });
+    expect(heading).toHaveTextContent(/^Direct message with Ember$/);
+    expect(heading.nextElementSibling).toHaveTextContent(/^Agent$/);
+  });
+});
+
 describe("Star rooms", () => {
   it("has a star after the room's name, pressed while it's starred", () => {
     const { unmount } = renderHeader();

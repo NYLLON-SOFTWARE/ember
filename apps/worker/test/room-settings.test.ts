@@ -1,4 +1,4 @@
-import { CloseCode, type NewRoomForm, type RoomId, type RoomSettings, type SharedRoom, type Sidebar, type UserId } from "@ember/protocol";
+import { CloseCode, ROOM_TOPIC_MAX, TOPIC_NOT_TEXT, TOPIC_TOO_LONG, type NewRoomForm, type RoomId, type RoomSettings, type SharedRoom, type Sidebar, type UserId } from "@ember/protocol";
 import { runInDurableObject } from "cloudflare:test";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Workspace } from "../src/workspace";
@@ -415,6 +415,97 @@ describe("Allow @channel, @here and @everyone in a room", () => {
     }
     expect(await nameOf(room.id)).toBe("Design");
     expect(await kept(room.id)).toEqual([{ channel_mentions_allowed: 1 }]);
+  });
+});
+
+describe("Give a room a topic", () => {
+  /** A room as `session`'s sidebar lists it. */
+  const listed = async (roomId: RoomId, session: Session) => ((await (await api("/api/sidebar", as(session))).json()) as Sidebar).rooms.find((room) => room.id === roomId);
+
+  /** What the Workspace keeps of a room's topic. */
+  const kept = (roomId: RoomId) => workspaceSql("SELECT topic FROM rooms WHERE id = ?", roomId);
+
+  it("lets the room's creator and an administrator set one, which every member's sidebar shows, and tells them as it does a rename", async () => {
+    const [ada, grace] = [await signIn("Ada"), await signIn("Grace")];
+    const [room, other, dm] = [await createRoom("Design", { as: ada }), await createRoom("Leads", { as: ada }), await direct(ada, grace)];
+    expect(room).not.toHaveProperty("topic");
+    expect(await kept(room.id)).toEqual([{ topic: "" }]);
+    const gracesTab = await openWorkspaceSocket(grace);
+
+    const response = await change(room.id, ada, { topic: "  Ship the redesign  " });
+    expect(response.status).toBe(200);
+    const withTopic: SharedRoom = { ...room, topic: "Ship the redesign" };
+    expect(await response.json()).toEqual({ room: withTopic });
+    expect(((await (await settings(room.id, grace)).json()) as RoomSettings).room).toEqual(withTopic);
+    expect(await listed(room.id, grace)).toMatchObject(withTopic);
+    expect(await kept(room.id)).toEqual([{ topic: "Ship the redesign" }]);
+    expect(await gracesTab.next()).toEqual({ type: "room.saved", room: withTopic });
+    // In that room alone, and never on a DM.
+    expect(await listed(other.id, grace)).not.toHaveProperty("topic");
+    expect(await listed(dm.id, ada)).not.toHaveProperty("topic");
+    expect((await change(dm.id, ada, { topic: "Hello" })).status).toBe(404);
+
+    await promote(grace);
+    const news: SharedRoom = { ...withTopic, name: "News" };
+    expect(await (await change(room.id, grace, { name: "News" })).json()).toEqual({ room: news });
+    expect(await kept(room.id)).toEqual([{ topic: "Ship the redesign" }]);
+  });
+
+  it("clears a topic that's only whitespace, however long, and refuses one longer than Slack's limit", async () => {
+    const [ada, grace] = [await signIn("Ada"), await signIn("Grace")];
+    const room = await createRoom("Design", { as: ada });
+    expect((await change(room.id, ada, { topic: "Ship it" })).status).toBe(200);
+
+    const cleared = await change(room.id, ada, { topic: ` \n\t${" ".repeat(ROOM_TOPIC_MAX)}` });
+    expect(cleared.status).toBe(200);
+    expect(await cleared.json()).toEqual({ room });
+    expect(await kept(room.id)).toEqual([{ topic: "" }]);
+    expect(await listed(room.id, grace)).not.toHaveProperty("topic");
+
+    const tooLong = "x".repeat(ROOM_TOPIC_MAX + 1);
+    const refused = await change(room.id, ada, { name: "Renamed", topic: `  ${tooLong}` });
+    expect(refused.status).toBe(400);
+    expect(await refused.json()).toEqual({ error: TOPIC_TOO_LONG });
+    expect(await nameOf(room.id)).toBe("Design");
+    expect(await kept(room.id)).toEqual([{ topic: "" }]);
+
+    const full = "x".repeat(ROOM_TOPIC_MAX);
+    expect(await (await change(room.id, ada, { topic: `  ${full}  ` })).json()).toEqual({ room: { ...room, topic: full } });
+    expect(await kept(room.id)).toEqual([{ topic: full }]);
+  });
+
+  it("refuses a topic that isn't text, and a member who can't change the room, before anything changes", async () => {
+    const [ada, grace] = [await signIn("Ada"), await signIn("Grace")];
+    const room = await createRoom("Design", { as: ada });
+    expect((await change(room.id, ada, { topic: "Ship it" })).status).toBe(200);
+
+    for (const topic of [null, 7, true]) {
+      const response = await change(room.id, ada, { name: "Renamed", topic });
+      expect(response.status, JSON.stringify(topic)).toBe(422);
+      expect(await response.json()).toEqual({ error: TOPIC_NOT_TEXT });
+    }
+    const asGrace = await change(room.id, grace, { topic: "Mine", name: "Mine" });
+    expect(asGrace.status).toBe(403);
+    expect(await asGrace.json()).toEqual({ error: "Only administrators and the room's creator can change it" });
+    expect((await change(room.id, grace, { topic: "x".repeat(ROOM_TOPIC_MAX + 1) })).status).toBe(403);
+    expect(await nameOf(room.id)).toBe("Design");
+    expect(await kept(room.id)).toEqual([{ topic: "Ship it" }]);
+    expect(((await (await settings(room.id, grace)).json()) as RoomSettings).room).toEqual({ ...room, topic: "Ship it" });
+  });
+
+  it("records no change when the topic is already what was sent", async () => {
+    const ada = await signIn("Ada");
+    const room = await createRoom("Design", { as: ada });
+    expect((await change(room.id, ada, { topic: "Ship it" })).status).toBe(200);
+    const changedAt = () => workspaceSql("SELECT updated_at FROM rooms WHERE id = ?", room.id);
+    await workspaceSql("UPDATE rooms SET updated_at = 'then' WHERE id = ?", room.id);
+
+    expect((await change(room.id, ada, { topic: "Ship it" })).status).toBe(200);
+    expect(await changedAt()).toEqual([{ updated_at: "then" }]);
+    expect((await change(room.id, ada, { topic: "  Ship it  " })).status).toBe(200);
+    expect(await changedAt()).toEqual([{ updated_at: "then" }]);
+    expect((await change(room.id, ada, {})).status).toBe(200);
+    expect(await changedAt()).toEqual([{ updated_at: "then" }]);
   });
 });
 
