@@ -8,11 +8,13 @@ import {
   CloseCode,
   DELETED_PERSON_NAME,
   domainOfEmailAddress,
+  EMAIL_ADDRESS_NEEDED,
   EMAILS_PER_ADDRESS,
   EMAIL_LINKS_PER_NETWORK,
   emailSignUpLink,
   INVITATION_DAYS,
   invitationLink,
+  isEmailAddress,
   isReservedName,
   isRoomId,
   mailboxOf,
@@ -2692,6 +2694,7 @@ export class Workspace extends DurableObject<Env> {
     const from = fromOf(account);
     if (!from) return { status: 422, refusal: NO_EMAIL_FROM };
     if (!person?.emailAddress) return { status: 422, refusal: NO_EMAIL_ADDRESS };
+    if (!isEmailAddress(person.emailAddress)) return { status: 422, refusal: EMAIL_ADDRESS_NEEDED };
     const refusal = await sendEmail(sender, from, testEmail(person.emailAddress, account.name, origin, emailBrandingOf(account, origin)));
     return refusal === null ? { to: person.emailAddress } : { status: 502, refusal };
   }
@@ -3810,9 +3813,8 @@ export class Workspace extends DurableObject<Env> {
   private async notifyPasswordChanged(emailAddresses: ReadonlyArray<string | null>, origin?: string): Promise<void> {
     const seen = new Set<string>();
     const recipients: string[] = [];
-    for (const raw of emailAddresses) {
-      const address = raw?.trim();
-      if (!address) continue;
+    for (const address of emailAddresses) {
+      if (!address || !isEmailAddress(address)) continue;
       const key = asStored(address);
       if (seen.has(key)) continue;
       seen.add(key);
@@ -3858,7 +3860,7 @@ export class Workspace extends DurableObject<Env> {
     if (!account || !sending) return "unsendable";
     if (limited && !this.passwordResetAsks.attempt(ip)) return "limited";
     const target = await this.store.passwordResetTarget(emailAddress);
-    if (target) {
+    if (target && isEmailAddress(target.emailAddress)) {
       const branding = emailBrandingOf(account, origin);
       const pending = { cancelled: false };
       const queued = this.emailInTurn(

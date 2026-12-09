@@ -2,6 +2,7 @@ import {
   CloseCode,
   CURRENT_PASSWORD_NEEDED,
   CURRENT_PASSWORD_WRONG,
+  EMAIL_ADDRESS_NEEDED,
   MAX_BIO_LENGTH,
   MAX_USERNAME_LENGTH,
   PASSWORD_TOO_SHORT,
@@ -384,6 +385,18 @@ describe("Edit your profile", () => {
       expect((await save(administrator, { emailAddress: "countess@example.com", password: "analytical engine", currentPassword: "difference engine" })).status).toBe(200);
       await drain();
       expect(sent.map((email) => email.to).sort()).toEqual(["ada@example.com", "countess@example.com"]);
+
+      // Malformed email addresses are refused on save.
+      const malformed = await save(administrator, { emailAddress: '"Your account is locked" <victim@example.net>', currentPassword: "analytical engine" });
+      expect(malformed.status).toBe(422);
+      expect(await malformed.json()).toEqual({ error: EMAIL_ADDRESS_NEEDED });
+
+      // A legacy malformed address already in storage is never emailed on password change.
+      sent.length = 0;
+      await workspaceSql("UPDATE users SET email_address = ? WHERE id = ?", '"Your account is locked" <victim@example.net>', administrator.user.id);
+      expect((await save(administrator, { password: "difference engine", currentPassword: "analytical engine" })).status).toBe(200);
+      await drain();
+      expect(sent).toEqual([]);
     });
   });
 

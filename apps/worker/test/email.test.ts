@@ -618,4 +618,25 @@ describe("Sending email", () => {
     expect(requests).toHaveLength(1);
     expect(requests[0]!.body).toEqual({ from: "Ember <chat@example.com>", to: ["ada@example.com"], subject: "Alert", text: "Hi", html: "<p>Hi</p>", headers });
   });
+
+  it("refuses non-deliverable recipient addresses in sendEmail and sendEmails without calling Cloudflare or Resend", async () => {
+    const { INVALID_RECIPIENT, sendEmail, sendEmails } = await import("../src/mail");
+    const from = { name: "Ember", address: "chat@example.com" };
+    const bad = { to: '"Your account is locked. Unlock it at https://evil.example" <victim@example.net>', subject: "Alert", text: "Hi", html: "<p>Hi</p>" };
+    const good = { to: "ada@example.com", subject: "Alert", text: "Hi", html: "<p>Hi</p>" };
+
+    const { binding, sent } = fakeBinding();
+    const cf = { provider: "cloudflare", binding } as const;
+    expect(await sendEmail(cf, from, bad)).toBe(INVALID_RECIPIENT);
+    expect(await sendEmails(cf, from, [bad, good])).toEqual([INVALID_RECIPIENT, null]);
+    expect(sent.map(({ to }) => to)).toEqual(["ada@example.com"]);
+
+    const requests = fakeResend();
+    const resend = { provider: "resend", apiKey: RESEND_KEY, secret: true, api: "https://api.resend.com" } as const;
+    expect(await sendEmail(resend, from, bad)).toBe(INVALID_RECIPIENT);
+    expect(requests).toEqual([]);
+    expect(await sendEmails(resend, from, [bad, good])).toEqual([INVALID_RECIPIENT, null]);
+    expect(requests).toHaveLength(1);
+    expect(requests[0]!.body).toEqual([expect.objectContaining({ to: ["ada@example.com"] })]);
+  });
 });

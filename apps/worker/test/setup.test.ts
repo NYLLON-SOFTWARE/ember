@@ -1,4 +1,5 @@
 import {
+  EMAIL_ADDRESS_NEEDED,
   EMAIL_ADDRESS_TOO_LONG,
   MAX_EMAIL_ADDRESS_LENGTH,
   MAX_PASSWORD_LENGTH,
@@ -144,9 +145,11 @@ describe("Set up the workspace", () => {
   });
 
   it.each([
-    ["a name", { ...ada, name: "x".repeat(MAX_USER_NAME_LENGTH + 1) }, { error: NAME_TOO_LONG, field: "name" }],
-    ["an email address", { ...ada, emailAddress: `${"x".repeat(MAX_EMAIL_ADDRESS_LENGTH - 11)}@example.com` }, { error: EMAIL_ADDRESS_TOO_LONG, field: "emailAddress" }],
-  ])("answers 422 to %s longer than Ember keeps, and creates nothing", async (_, form, body) => {
+    ["a name longer than Ember keeps", { ...ada, name: "x".repeat(MAX_USER_NAME_LENGTH + 1) }, { error: NAME_TOO_LONG, field: "name" }],
+    ["an email address longer than Ember keeps", { ...ada, emailAddress: `${"x".repeat(MAX_EMAIL_ADDRESS_LENGTH - 11)}@example.com` }, { error: EMAIL_ADDRESS_TOO_LONG, field: "emailAddress" }],
+    ["an email address with a display name", { ...ada, emailAddress: '"Your account is locked" <victim@example.net>' }, { error: EMAIL_ADDRESS_NEEDED, field: "emailAddress" }],
+    ["what isn't an email address", { ...ada, emailAddress: "ada" }, { error: EMAIL_ADDRESS_NEEDED, field: "emailAddress" }],
+  ])("answers 422 to %s, and creates nothing", async (_, form, body) => {
     const response = await setUp(form);
     expect(response.status).toBe(422);
     expect(await response.json()).toEqual(body);

@@ -1,4 +1,5 @@
 import {
+  EMAIL_ADDRESS_NEEDED,
   EMAIL_ADDRESS_TOO_LONG,
   MAX_EMAIL_ADDRESS_LENGTH,
   MAX_PASSWORD_LENGTH,
@@ -179,6 +180,8 @@ describe("Sign up with the join link", () => {
     ["a password longer than the form sends", { ...grace, password: "x".repeat(MAX_PASSWORD_LENGTH + 1) }, 422, { error: PASSWORD_TOO_LONG, field: "password" }],
     ["a name longer than Ember keeps", { ...grace, name: "x".repeat(MAX_USER_NAME_LENGTH + 1) }, 422, { error: NAME_TOO_LONG, field: "name" }],
     ["an email address longer than any deliverable one", { ...grace, emailAddress: `${"x".repeat(MAX_EMAIL_ADDRESS_LENGTH - 11)}@example.com` }, 422, { error: EMAIL_ADDRESS_TOO_LONG, field: "emailAddress" }],
+    ["an email address with a display name", { ...grace, emailAddress: '"Your account is locked" <victim@example.net>' }, 422, { error: EMAIL_ADDRESS_NEEDED, field: "emailAddress" }],
+    ["what isn't an email address", { ...grace, emailAddress: "grace" }, 422, { error: EMAIL_ADDRESS_NEEDED, field: "emailAddress" }],
     ["a blank name", { ...grace, name: " " }, 400, { error: "Name, email address and password are required" }],
     ["no email address", { ...grace, emailAddress: undefined }, 400, { error: "Name, email address and password are required" }],
     ["no body", null, 400, { error: "Expected a JSON object" }],

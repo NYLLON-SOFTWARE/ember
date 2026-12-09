@@ -284,9 +284,17 @@ describe("Reset a forgotten password with an emailed code", () => {
       const now = new Date().toISOString();
       await workspaceSql("INSERT INTO users (id, name, email_address, role, created_at, updated_at) VALUES ('robot', 'Build Bot', 'bot@example.com', 2, ?, ?)", now, now);
       await workspaceSql("INSERT INTO users (id, name, email_address, password_digest, created_at, updated_at) VALUES ('member', 'Linus', 'linus@example.com', '', ?, ?)", now, now);
+      const malformed = '"Your account is locked" <victim@example.net>';
+      await workspaceSql(
+        "INSERT INTO users (id, name, email_address, password_digest, created_at, updated_at) VALUES ('legacy-bad', 'Legacy', ?, ?, ?, ?)",
+        malformed,
+        await passwordDigestOf("ada@example.com"),
+        now,
+        now,
+      );
 
-      // Nobody, someone deactivated, a bot, and someone without a password or linked external provider.
-      for (const emailAddress of ["nobody@example.com", grace.emailAddress, "bot@example.com", "linus@example.com"]) {
+      // Nobody, someone deactivated, a bot, someone without a password or linked external provider, and a legacy malformed address.
+      for (const emailAddress of ["nobody@example.com", grace.emailAddress, "bot@example.com", "linus@example.com", malformed]) {
         expect(await asked(emailAddress), emailAddress).toEqual([]);
       }
       expect(await count("password_resets")).toBe(0);
