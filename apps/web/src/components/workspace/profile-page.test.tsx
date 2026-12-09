@@ -402,6 +402,15 @@ describe("Edit your profile", () => {
     expect(current).toHaveValue("");
   });
 
+  it("links to resetting a forgotten password under Current password while Ember can email reset codes", async () => {
+    serve({
+      loaded: () => Response.json({ profile: { ...profile, passwordResetCodes: true }, transferId: LOADED_LINK } satisfies ProfileAnswer),
+    });
+    showPage();
+    await loaded();
+    expect(screen.getByRole("link", { name: "Forgot your password?" })).toHaveAttribute("href", "/passwords/new?email_address=ada%40example.com");
+  });
+
   it("asks for no current password while you have none, until a save gives you one", async () => {
     const without = { ...profile, emailAddress: null, password: false };
     serve({

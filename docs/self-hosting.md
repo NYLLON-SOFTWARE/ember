@@ -1864,14 +1864,22 @@ link in Membership. Leave the box unchecked to deploy an update to an existing d
 ### Resetting a password
 
 While Ember can send email, above, someone who forgot their password resets it themselves: the
-sign-in page's "Forgot your password? Reset it" opens `https://<Ember's address>/passwords/new`,
-where they give their email address, and Ember emails them an 8-digit code. The code works for 15
-minutes, 5 tries and only until a newer one is sent, and with it they choose a new password, which
-signs them in and ends their other sessions. The page says the same whether or not the address has an
-account. Ember emails an address at most 3 times an hour, counting Email domain's links, and until
-Ember has Turnstile's keys, each network can ask for 10 codes an hour. Each try of a code counts
-against sign-in's limit, 10 tries from a network in 3 minutes. A network is an IPv4 address, or an
-IPv6 address's /64, since whoever has one address in a /64 has them all.
+sign-in page's "Forgot your password? Reset it" and a profile's "Forgot your password?" open
+`https://<Ember's address>/passwords/new`, where they give their email address, and Ember emails
+them an 8-digit code with no links, marked `Auto-Submitted: auto-generated` with a unique
+`X-Entity-Ref-ID` so mail clients do not thread codes together. Addresses match the exact stored
+casing first, or case-insensitively when only one account shares that address. The code works for
+15 minutes from when the email provider accepts it, 5 tries, and only until a newer one is sent, or
+the account's email, password, or status changes; with it they choose a new password, which signs
+them in and ends their other sessions. Someone whose account has no password because it signs in
+with Memberful or single sign-on receives a link-free notice naming that provider instead. The page
+says the same whether or not the address has an account. Whenever a password changes—by reset code,
+the recovery script for an active account, or a profile edit—Ember emails a link-free confirmation
+to the account's address (and the previous address if the email changed at the same time). Ember
+emails an address at most 3 reset or sign-in codes/links an hour, counting Email domain's links,
+and until Ember has Turnstile's keys, each network can ask for 10 codes an hour. Each try of a code
+counts against sign-in's limit, 10 tries from a network in 3 minutes. A network is an IPv4 address,
+or an IPv6 address's /64, since whoever has one address in a /64 has them all.
 
 Otherwise, someone who can't sign in gets a new password from `apps/worker/scripts/reset-password.ts`.
 The Worker takes recovery requests only while its `EMBER_RECOVERY_TOKEN` secret is set, and the
@@ -1887,10 +1895,11 @@ pnpm exec wrangler secret delete EMBER_RECOVERY_TOKEN
 
 The script asks for the new password twice without showing it, or reads one line from stdin. All
 the person's sessions end, with the sign-in links they showed, and their open tabs go to sign in.
-Their browsers get no pushes until they sign in again. Their role and status stay as they
-were, so someone deactivated or banned still can't sign in. Whoever has the token can take over any
-account, so delete the secret once you're done; without it, the endpoint answers 404, as any
-address the API doesn't have does.
+Their browsers get no pushes until they sign in again. If the account is active and Ember can send
+email, it emails them that their password was changed. Their role and status stay as they were, so
+someone deactivated or banned still can't sign in. Whoever has the token can take over any account,
+so delete the secret once you're done; without it, the endpoint answers 404, as any address the API
+doesn't have does.
 
 ### Security notes
 
@@ -1972,7 +1981,10 @@ What a self-hoster should know, beyond keeping the setup password and link to th
   joins, unless they join with an invitation or Email domain, so someone could join with another
   person's address, whose owner could then reset its password. A code is kept only as its digest,
   and at 3 codes an hour and 5 tries each, guessing one would take centuries. The page answers before
-  Ember emails anything, so neither what it says nor how soon tells who has an account.
+  Ember emails anything, so neither what it says nor how soon tells who has an account. Whenever a
+  password changes—by reset, recovery script for an active account, or profile edit—Ember emails a
+  link-free notice to the account's address (and the old address if the email changed at the same
+  time).
 - Email domain lets in whoever can read mail at its domains, so list only domains whose addresses
   your organization hands out: Membership warns of ones anyone can have an address at, such as
   gmail.com. Its page answers the same whether or not an address has an account, emailing someone

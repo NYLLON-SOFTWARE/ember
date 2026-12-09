@@ -1150,9 +1150,10 @@ const passingChange = (): Statement[] => [
 /**
  * Keeps the code the person ?1 was emailed to reset their password, whose digest is ?2, in place of any
  * they had, for the address ?3 and the password whose digest is ?4, made at ?5 and working until ?6, and
- * not tried yet.
+ * not tried yet—only while they are still active with that address and password.
  */
-const SAVE_PASSWORD_RESET = `INSERT INTO password_resets (user_id, code_digest, email_address, password_digest, created_at, expires_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+const SAVE_PASSWORD_RESET = `INSERT INTO password_resets (user_id, code_digest, email_address, password_digest, created_at, expires_at)
+  SELECT id, ?2, ?3, ?4, ?5, ?6 FROM users WHERE id = ?1 AND status = ${ACTIVE} AND email_address = ?3 AND password_digest = ?4
   ON CONFLICT (user_id) DO UPDATE SET code_digest = excluded.code_digest, email_address = excluded.email_address, password_digest = excluded.password_digest,
     created_at = excluded.created_at, expires_at = excluded.expires_at, attempts = 0`;
 
@@ -1161,17 +1162,33 @@ const FORGET_EXPIRED_PASSWORD_RESETS = `DELETE FROM password_resets WHERE expire
 
 /**
  * The code to reset a password that works, at ?2, for the active person whose email address is exactly
- * ?1, as sign-in matches it: one emailed to that address, for the password they have now, which hasn't
- * expired.
+ * ?1: one emailed to that address, for the password they have now, which hasn't expired.
  */
-const WORKING_PASSWORD_RESET = `user_id = (SELECT id FROM users WHERE email_address = ?1 AND status = ${ACTIVE})
+const WORKING_PASSWORD_RESET_EXACT = `user_id = (SELECT id FROM users WHERE email_address = ?1 AND status = ${ACTIVE})
   AND password_digest = (SELECT password_digest FROM users WHERE email_address = ?1) AND email_address = ?1 AND expires_at > ?2`;
 
-/** Counts a try of that code, while it has been tried fewer than ?3 times, answering its digest. */
-const TRY_PASSWORD_RESET = `UPDATE password_resets SET attempts = attempts + 1 WHERE ${WORKING_PASSWORD_RESET} AND attempts < ?3 RETURNING code_digest`;
+/**
+ * The same when no user has ?1 in its exact case, and exactly one user has it in another case
+ * (`index_users_on_lower_email_address`): requires the stored address and password digest to still match.
+ */
+const WORKING_PASSWORD_RESET_LOWER = `NOT EXISTS (SELECT 1 FROM users WHERE email_address = ?1)
+  AND (SELECT count(*) FROM users WHERE lower(email_address) = lower(?1)) = 1
+  AND user_id = (SELECT id FROM users WHERE lower(email_address) = lower(?1) AND status = ${ACTIVE})
+  AND password_digest = (SELECT password_digest FROM users WHERE lower(email_address) = lower(?1))
+  AND email_address = (SELECT email_address FROM users WHERE lower(email_address) = lower(?1))
+  AND expires_at > ?2`;
 
-/** Whose that code is, if its digest is ?3. */
-const PASSWORD_RESET_HOLDER = `SELECT user_id FROM password_resets WHERE ${WORKING_PASSWORD_RESET} AND code_digest = ?3`;
+/** Counts a try of that code (exact address match), while it has been tried fewer than ?3 times, answering its digest. */
+const TRY_PASSWORD_RESET_EXACT = `UPDATE password_resets SET attempts = attempts + 1 WHERE ${WORKING_PASSWORD_RESET_EXACT} AND attempts < ?3 RETURNING code_digest`;
+
+/** Counts a try of that code (unambiguous case-insensitive match), while it has been tried fewer than ?3 times, answering its digest. */
+const TRY_PASSWORD_RESET_LOWER = `UPDATE password_resets SET attempts = attempts + 1 WHERE ${WORKING_PASSWORD_RESET_LOWER} AND attempts < ?3 RETURNING code_digest`;
+
+/** Whose that code is (exact address match), and their stored email address, if its digest is ?3. */
+const PASSWORD_RESET_HOLDER_EXACT = `SELECT user_id, email_address FROM password_resets WHERE ${WORKING_PASSWORD_RESET_EXACT} AND code_digest = ?3`;
+
+/** Whose that code is (unambiguous case-insensitive match), and their stored email address, if its digest is ?3. */
+const PASSWORD_RESET_HOLDER_LOWER = `SELECT user_id, email_address FROM password_resets WHERE ${WORKING_PASSWORD_RESET_LOWER} AND code_digest = ?3`;
 
 /**
  * Keeps the code Ember emailed the address ?1 to sign in with Memberful, whose digest is ?2, for the
@@ -1193,10 +1210,32 @@ const SPEND_MEMBERFUL_CODE = `DELETE FROM memberful_codes WHERE email_address = 
 /** The active person whose email address is exactly ?, and their password's digest, unless they have no password. */
 const PASSWORD_FOR = `SELECT id, password_digest FROM users WHERE email_address = ? AND status = ${ACTIVE} AND password_digest <> ''`;
 
+/** Whoever has exactly the email address ?, whatever their status, for unambiguous password-reset resolution. */
+const RESET_TARGET_EXACT = `SELECT id, email_address, password_digest, status, role FROM users WHERE email_address = ?1`;
+
+/** Up to two rows matching ?1 in any case through `index_users_on_lower_email_address`, to confirm unambiguity. */
+const RESET_TARGET_LOWER = `SELECT id, email_address, password_digest, status, role FROM users WHERE lower(email_address) = lower(?1) LIMIT 2`;
+
+/** The issuers of external identities linked to a user, via `index_identities_on_user_id_and_issuer`. */
+const IDENTITY_ISSUERS = `SELECT issuer FROM identities WHERE user_id = ?`;
+
 interface PasswordRow {
   id: UserId;
   password_digest: string;
 }
+
+interface ResetTargetRow {
+  id: UserId;
+  email_address: string | null;
+  password_digest: string | null;
+  status: number;
+  role: number;
+}
+
+/** Who a password reset request resolved to unambiguously: an active human with a password, or one without. */
+export type PasswordResetTarget =
+  | { kind: "password"; userId: UserId; emailAddress: string; passwordDigest: string }
+  | { kind: "passwordless"; userId: UserId; emailAddress: string };
 
 /** The person `PASSWORD_FOR` found, if anyone. */
 const passwordIn = ([row]: PasswordRow[]) => (row ? { userId: row.id, passwordDigest: row.password_digest } : null);
@@ -5270,24 +5309,34 @@ export class WorkspaceStore {
 
   /**
    * Counts a try of the code to reset a password that works, at `now`, for the active person whose email
-   * address is exactly `emailAddress`, while it has tries left, answering its digest to check the code
-   * tried against, or null while no code works for them, whoever they are. Either way it changes what's
-   * stored (`passingChange`), so that how soon it answers doesn't say which.
+   * address is `emailAddress` (exact match, or unambiguous case-insensitive match), while it has tries
+   * left, answering its digest to check the code tried against, or null while no code works for them,
+   * whoever they are. Either way it changes what's stored (`passingChange`), so that how soon it answers
+   * doesn't say which.
    */
   async tryPasswordReset(emailAddress: string, now: string): Promise<string | null> {
-    const results = await this.db.batch([...passingChange(), statement(TRY_PASSWORD_RESET, emailAddress, now, PASSWORD_RESET_CODE_TRIES)]);
-    const [row] = results.at(-1) as Array<{ code_digest: string }>;
-    return row?.code_digest ?? null;
+    const results = await this.db.batch([
+      ...passingChange(),
+      statement(TRY_PASSWORD_RESET_EXACT, emailAddress, now, PASSWORD_RESET_CODE_TRIES),
+      statement(TRY_PASSWORD_RESET_LOWER, emailAddress, now, PASSWORD_RESET_CODE_TRIES),
+    ]);
+    const exact = results.at(-2) as Array<{ code_digest: string }>;
+    const lower = results.at(-1) as Array<{ code_digest: string }>;
+    return (exact[0] ?? lower[0])?.code_digest ?? null;
   }
 
   /**
-   * Whose the code to reset a password whose digest is `codeDigest` is, while it works for the person
-   * whose email address is exactly `emailAddress` at `now`, or null. Resetting their password spends it
-   * (`resetPassword`).
+   * Whose the code to reset a password whose digest is `codeDigest` is, and their stored email address,
+   * while it works for `emailAddress` (exact or unambiguous case-insensitive match) at `now`, or null.
+   * Resetting their password spends it (`resetPassword`).
    */
-  async passwordResetHolder(emailAddress: string, codeDigest: string, now: string): Promise<UserId | null> {
-    const [row] = await this.db.all<{ user_id: UserId }>(PASSWORD_RESET_HOLDER, emailAddress, now, codeDigest);
-    return row?.user_id ?? null;
+  async passwordResetHolder(emailAddress: string, codeDigest: string, now: string): Promise<{ userId: UserId; emailAddress: string } | null> {
+    const [exact, lower] = (await this.db.batch([
+      statement(PASSWORD_RESET_HOLDER_EXACT, emailAddress, now, codeDigest),
+      statement(PASSWORD_RESET_HOLDER_LOWER, emailAddress, now, codeDigest),
+    ])) as [Array<{ user_id: UserId; email_address: string }>, Array<{ user_id: UserId; email_address: string }>];
+    const row = exact[0] ?? lower[0];
+    return row ? { userId: row.user_id, emailAddress: row.email_address } : null;
   }
 
   /**
@@ -5382,12 +5431,29 @@ export class WorkspaceStore {
   }
 
   /**
-   * The person `passwordFor` finds, for someone asking to reset their password, which changes what's
-   * stored whether or not there is one (`passingChange`), so that how soon it answers doesn't say which.
+   * Resolves `emailAddress` unambiguously for a password reset request (exact match first, or
+   * case-insensitive when only one user has it in any case), returning an active non-bot user with or
+   * without a password, or null. Always writes via `passingChange` so response timing says nothing of
+   * who has an account.
    */
-  async passwordToReset(emailAddress: string): Promise<{ userId: UserId; passwordDigest: string } | null> {
-    const results = await this.db.batch([...passingChange(), statement(PASSWORD_FOR, emailAddress)]);
-    return passwordIn(results.at(-1) as PasswordRow[]);
+  async passwordResetTarget(emailAddress: string): Promise<PasswordResetTarget | null> {
+    const results = await this.db.batch([
+      ...passingChange(),
+      statement(RESET_TARGET_EXACT, emailAddress),
+      statement(RESET_TARGET_LOWER, emailAddress),
+    ]);
+    const exact = results.at(-2) as ResetTargetRow[];
+    const lower = results.at(-1) as ResetTargetRow[];
+    const row = exact[0] ?? (lower.length === 1 ? lower[0] : undefined);
+    if (!row || row.status !== ACTIVE || ROLES[row.role] === "bot" || !row.email_address) return null;
+    if (row.password_digest) return { kind: "password", userId: row.id, emailAddress: row.email_address, passwordDigest: row.password_digest };
+    return { kind: "passwordless", userId: row.id, emailAddress: row.email_address };
+  }
+
+  /** The external identity issuers linked to `userId`. */
+  async identityIssuersOf(userId: UserId): Promise<string[]> {
+    const rows = await this.db.all<{ issuer: string }>(IDENTITY_ISSUERS, userId);
+    return rows.map((row) => row.issuer);
   }
 
   /**
@@ -5467,11 +5533,11 @@ export class WorkspaceStore {
 
   /**
    * Whoever has exactly the email address `emailAddress`, whatever their status, and whether they're a
-   * bot.
+   * bot or active.
    */
-  async personWithEmailAddress(emailAddress: string): Promise<{ id: UserId; bot: boolean } | null> {
-    const [row] = await this.db.all<{ id: UserId; role: number }>(`SELECT id, role FROM users WHERE email_address = ?`, emailAddress);
-    return row ? { id: row.id, bot: ROLES[row.role] === "bot" } : null;
+  async personWithEmailAddress(emailAddress: string): Promise<{ id: UserId; bot: boolean; active: boolean } | null> {
+    const [row] = await this.db.all<{ id: UserId; role: number; status: number }>(`SELECT id, role, status FROM users WHERE email_address = ?`, emailAddress);
+    return row ? { id: row.id, bot: ROLES[row.role] === "bot", active: row.status === ACTIVE } : null;
   }
 
   /**
@@ -5499,10 +5565,10 @@ export class WorkspaceStore {
   /**
    * Removes someone from the workspace, in one transaction: queues closing each of their sessions'
    * sockets with `code` in every room they're in, DMs included, due at `dueAt`, takes them out of every
-   * room but their DMs, ends their sessions, forgets their recent searches, their push subscriptions
-   * the sign-ins they made to apps and the AI apps connected as them, and marks them removed, recording when, with
-   * `-deactivated-<uuid>` before each "@" of their email address. Their messages, boosts, DMs, role and
-   * avatar stay. Answers whether it queued any.
+   * room but their DMs, ends their sessions, forgets their recent searches, their push subscriptions,
+   * any pending password reset code, the sign-ins they made to apps and the AI apps connected as them,
+   * and marks them removed, recording when, with `-deactivated-<uuid>` before each "@" of their email
+   * address. Their messages, boosts, DMs, role and avatar stay. Answers whether it queued any.
    */
   async removePerson(userId: UserId, uuid: string, code: CloseCode, dueAt: number, now: string): Promise<boolean> {
     const [queued] = await this.db.batch([
@@ -5512,6 +5578,7 @@ export class WorkspaceStore {
       statement(`DELETE FROM sessions WHERE user_id = ?`, userId),
       ...forgettingSearches(userId),
       statement(`DELETE FROM push_subscriptions WHERE user_id = ?`, userId),
+      statement(`DELETE FROM password_resets WHERE user_id = ?`, userId),
       statement(`DELETE FROM own_app_sign_ins WHERE user_id = ?`, userId),
       statement(`DELETE FROM outside_spent_tokens WHERE connection_id IN (SELECT id FROM outside_connections WHERE user_id = ?)`, userId),
       statement(`DELETE FROM outside_connections WHERE user_id = ?`, userId),
@@ -5585,6 +5652,7 @@ export class WorkspaceStore {
       statement(`DELETE FROM sessions WHERE user_id = ?`, userId),
       statement(`UPDATE users SET status = ${BANNED}, updated_at = ? WHERE id = ? AND status <> ${BANNED}`, now, userId),
       statement(QUEUE_PURGES, userId, dueAt),
+      statement(`DELETE FROM password_resets WHERE user_id = ?`, userId),
       statement(`DELETE FROM own_app_sign_ins WHERE user_id = ?`, userId),
       statement(`DELETE FROM outside_spent_tokens WHERE connection_id IN (SELECT id FROM outside_connections WHERE user_id = ?)`, userId),
       statement(`DELETE FROM outside_connections WHERE user_id = ?`, userId),
@@ -5628,6 +5696,7 @@ export class WorkspaceStore {
       statement(QUEUE_PERSON_SESSION_REVOCATIONS, SESSION_TAG_PREFIX, code, dueAt, userId),
       statement(`DELETE FROM sessions WHERE user_id = ?`, userId),
       statement(`DELETE FROM push_subscriptions WHERE user_id = ?`, userId),
+      statement(`DELETE FROM password_resets WHERE user_id = ?`, userId),
       statement(`UPDATE users SET status = ${SUSPENDED}, updated_at = ? WHERE id = ? AND status = ${ACTIVE}`, now, userId),
       statement(STAMP_MEMBERSHIPS, issuer, JSON.stringify([subject]), readAt, 1),
     ]);
@@ -7204,6 +7273,7 @@ export class WorkspaceStore {
       statement(`DELETE FROM push_subscriptions WHERE user_id = ? AND endpoint IS NOT ?`, userId, ended.pushEndpoint),
       statement(`DELETE FROM pending_identities WHERE user_id = ?`, userId),
       statement(`DELETE FROM memberful_connection_codes WHERE user_id = ?`, userId),
+      statement(`DELETE FROM password_resets WHERE user_id = ?`, userId),
       statement(UNLINK_ON_NEW_PASSWORD, userId, emailAddress),
       change,
     ]);

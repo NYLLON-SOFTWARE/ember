@@ -10,7 +10,8 @@ import {
   type SetupPlaceholders,
 } from "@ember/protocol";
 import avatarPlaceholder from "@/components/avatar-placeholder.svg";
-import { ArrowRight, Camera, Eye, Lock, Mail, User as UserIcon, type IconoirIconProps } from "@/components/icons/iconoir";
+import { PasswordToggle } from "@/components/field";
+import { ArrowRight, Camera, Lock, Mail, User as UserIcon, type IconoirIconProps } from "@/components/icons/iconoir";
 import { SETUP_TITLE, SetupCard, STEP_BUTTON } from "@/components/setup-card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -482,21 +483,5 @@ function PasswordField({ ref, tooShort }: { ref: Ref<HTMLInputElement>; tooShort
         </p>
       )}
     </div>
-  );
-}
-
-/** A password field's show and hide toggle, over the field's right end. */
-function PasswordToggle({ controls, visible, onToggle }: { controls: string; visible: boolean; onToggle: () => void }) {
-  return (
-    <button
-      type="button"
-      aria-controls={controls}
-      aria-label={visible ? "Hide password" : "Show password"}
-      aria-pressed={visible}
-      onClick={onToggle}
-      className="absolute top-1/2 right-[0.2rem] grid size-9 -translate-y-1/2 touch:size-11 cursor-pointer place-items-center rounded-lg text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring aria-pressed:text-foreground"
-    >
-      <Eye className="size-[1.125rem]" />
-    </button>
   );
 }

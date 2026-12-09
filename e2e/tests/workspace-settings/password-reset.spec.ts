@@ -76,25 +76,46 @@ test.describe("Reset a forgotten password with an emailed code", () => {
 
     const page = await signedOut(browser, baseURL!);
     await page.goto("/session/new");
-    await page.getByLabel("Email address").fill(hal);
+    // Mixed case still matches unambiguously and emails the stored address.
+    const mixedCase = hal.toUpperCase();
+    await page.getByLabel("Email address").fill(mixedCase);
     await page.getByRole("link", { name: "Reset it" }).click();
-    await expect(page).toHaveURL(`${baseURL}/passwords/new?email_address=${encodeURIComponent(hal)}`);
+    await expect(page).toHaveURL(`${baseURL}/passwords/new?email_address=${encodeURIComponent(mixedCase)}`);
     await expect(page.getByRole("heading", { level: 1 })).toHaveText("Reset your password");
-    await expect(page.getByRole("textbox", { name: "Email address" })).toHaveValue(hal);
+    await expect(page.getByRole("textbox", { name: "Email address" })).toHaveValue(mixedCase);
     const code = await askForCode(page, hal);
+    const codeEmail = resend.sent.at(-1)!;
+    expect(codeEmail.headers).toEqual({
+      "Auto-Submitted": "auto-generated",
+      "X-Entity-Ref-ID": expect.any(String) as unknown,
+    });
+    expect(codeEmail.html).not.toMatch(/<a\b/i);
 
-    // A code that's wrong is said so, keeping what was typed.
+    // A code that's wrong is said so, keeping what was typed, and the password can be shown.
     const codeField = page.getByRole("textbox", { name: "Code" });
     await codeField.fill(code === "00000000" ? "11111111" : "00000000");
     await page.getByLabel("New password").fill("a password of my own");
+    await page.getByRole("button", { name: "Show password" }).click();
+    await expect(page.getByLabel("New password")).toHaveAttribute("type", "text");
     await page.getByRole("button", { name: "Reset password" }).click();
     await expect(page.getByRole("alert")).toHaveText(PASSWORD_RESET_CODE_WRONG);
     await expect(page.getByLabel("New password")).toHaveValue("a password of my own");
 
+    const beforeReset = resend.sent.length;
     await codeField.fill(`${code.slice(0, 4)} ${code.slice(4)}`);
     await page.getByRole("button", { name: "Reset password" }).click();
     await expect(page.getByRole("textbox", { name: "Write a message" })).toBeVisible();
     await expect(page.getByRole("alert")).toHaveText("Your password has been reset.");
+    await expect.poll(() => resend.sent.length).toBe(beforeReset + 1);
+    const alertEmail = resend.sent.at(-1)!;
+    expect(alertEmail).toEqual(
+      expect.objectContaining({
+        to: [hal],
+        subject: expect.stringMatching(/^Your password at .* was changed$/) as unknown,
+        headers: { "Auto-Submitted": "auto-generated", "X-Entity-Ref-ID": expect.any(String) as unknown },
+      }),
+    );
+    expect(alertEmail.html).not.toMatch(/<a\b/i);
     await page.context().close();
 
     expect(await signInStatus(request, hal, PASSWORD)).toBe(401);
