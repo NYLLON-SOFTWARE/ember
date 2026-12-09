@@ -34,16 +34,18 @@ export interface PhotoChoice {
  * pixels are checked for a dark monochrome mark on transparent (`botAvatarVariantOf`) and reported once
  * ready, unless another picture has been picked since.
  */
-export function useChosenPhoto(options?: { onDetectDark?: (dark: boolean) => void }): PhotoChoice {
+export function useChosenPhoto(options?: { onDetectDark?: (dark: boolean) => void; onClear?: () => void }): PhotoChoice {
   const input = useRef<HTMLInputElement>(null);
   const [preview, setPreview] = useState<string | null>(null);
   const [refusal, setRefusal] = useState<string | null>(null);
   const chosen = useRef<Promise<SettledPhoto> | null>(null);
   const pick = useRef(0);
   const onDetectDark = useRef(options?.onDetectDark);
+  const onClear = useRef(options?.onClear);
 
   useEffect(() => {
     onDetectDark.current = options?.onDetectDark;
+    onClear.current = options?.onClear;
   });
 
   // Invalidate any in-flight detection if the form unmounts before decoding finishes.
@@ -58,6 +60,7 @@ export function useChosenPhoto(options?: { onDetectDark?: (dark: boolean) => voi
     chosen.current = null;
     setPreview(null);
     setRefusal(reason);
+    onClear.current?.();
   }
 
   function take(file: File | undefined) {
@@ -66,7 +69,11 @@ export function useChosenPhoto(options?: { onDetectDark?: (dark: boolean) => voi
     setRefusal(null);
     if (!file) {
       chosen.current = null;
-    } else if (onDetectDark.current) {
+      setPreview(null);
+      onClear.current?.();
+      return;
+    }
+    if (onDetectDark.current) {
       chosen.current = botAvatarVariantOf(file).then(({ variant, darkMonochrome }) => {
         if (pick.current === id) onDetectDark.current?.(darkMonochrome);
         return { file, variant, darkMonochrome };
@@ -74,7 +81,7 @@ export function useChosenPhoto(options?: { onDetectDark?: (dark: boolean) => voi
     } else {
       chosen.current = avatarVariantOf(file).then((variant) => ({ file, variant }));
     }
-    setPreview(file ? URL.createObjectURL(file) : null);
+    setPreview(URL.createObjectURL(file));
   }
 
   const choose = (event: ChangeEvent<HTMLInputElement>) => take(event.target.files?.[0]);

@@ -281,6 +281,30 @@ describe("Add and edit a bot", () => {
     expect(screen.queryByRole("checkbox", { name: "Invert in dark mode" })).toBeNull();
   });
 
+  it("restores the saved dark-mode inversion when an oversized replacement photo is refused", async () => {
+    serve({ loaded: () => answer({ ...BOT, avatar: true }) });
+    vi.mocked(botAvatarVariantOf).mockResolvedValueOnce({ variant: new Blob(["variant"], { type: "image/webp" }), darkMonochrome: true });
+    const { user } = showSettings();
+    await loaded();
+    const box = screen.getByRole("checkbox", { name: "Invert in dark mode" });
+    expect(box).not.toBeChecked();
+
+    await user.upload(avatarField(), robot());
+    await waitFor(() => expect(box).toBeChecked());
+
+    const huge = robot();
+    Object.defineProperty(huge, "size", { value: MAX_AVATAR_SIZE + 1 });
+    await user.upload(avatarField(), huge);
+    expect(screen.getByRole("alert")).toHaveTextContent(AVATAR_TOO_LARGE);
+    expect(box).not.toBeChecked();
+    expect(avatar()).toHaveAttribute("src", BOT.avatarUrl);
+    expect(avatar()).not.toHaveClass("dark:invert");
+
+    await user.click(saveButton());
+    await waitFor(() => expect(location.pathname).toBe("/account/bots"));
+    expect(sent()).toEqual([[`PATCH /api/account/bots/${BOT.id}`, {}]]);
+  });
+
   it("refuses a picture over 16 MB at once, saying so", async () => {
     const { user } = showNewBot();
     const huge = robot();

@@ -388,6 +388,10 @@ function AgentForm({ me, saved, setup, rooms, onFailed }: FormProps) {
     onDetectDark: (dark) => {
       if (!manualInvert.current) setFields((current) => ({ ...current, avatarInvertDark: dark }));
     },
+    onClear: () => {
+      manualInvert.current = false;
+      setFields((current) => ({ ...current, avatarInvertDark: Boolean(saved?.avatarInvertDark) }));
+    },
   });
   // Whether Remove avatar was pressed for the picture an administrator uploaded, which saving takes away.
   const [removingAvatar, setRemovingAvatar] = useState(false);
@@ -542,9 +546,7 @@ function AgentForm({ me, saved, setup, rooms, onFailed }: FormProps) {
                     label: "Remove avatar",
                     onRemove: () => {
                       if (photo.preview !== null) {
-                        manualInvert.current = false;
                         photo.take(undefined);
-                        setFields((current) => ({ ...current, avatarInvertDark: Boolean(saved?.avatarInvertDark) }));
                       } else {
                         manualInvert.current = true;
                         setRemovingAvatar(true);

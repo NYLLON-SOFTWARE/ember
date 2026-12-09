@@ -116,6 +116,10 @@ export function NewBotPage({ me, rooms, onFailed }: { me: Me; rooms: SidebarRoom
     onDetectDark: (dark) => {
       if (!manualInvert.current) setFields((current) => ({ ...current, avatarInvertDark: dark }));
     },
+    onClear: () => {
+      manualInvert.current = false;
+      setFields((current) => ({ ...current, avatarInvertDark: false }));
+    },
   });
   const { sendAway, failed } = useAdministratorsOnly(onFailed);
   const [saving, send] = useSending(failed);
@@ -138,7 +142,6 @@ export function NewBotPage({ me, rooms, onFailed }: { me: Me; rooms: SidebarRoom
           onChange={setFields}
           onChoosePhoto={(event) => {
             manualInvert.current = false;
-            if (!event.target.files?.[0]) setFields((current) => ({ ...current, avatarInvertDark: false }));
             photo.choose(event);
           }}
           onInvertDark={(avatarInvertDark) => {
@@ -181,6 +184,10 @@ export function BotSettingsPage({ botId, rooms, onMissing, onFailed }: SettingsP
   const photo = useChosenPhoto({
     onDetectDark: (dark) => {
       if (!manualInvert.current) setFields((current) => ({ ...current, avatarInvertDark: dark }));
+    },
+    onClear: () => {
+      manualInvert.current = false;
+      setFields((current) => ({ ...current, avatarInvertDark: Boolean(bot?.avatarInvertDark) }));
     },
   });
   const administratorsOnly = useAdministratorsOnly(onFailed);
@@ -226,7 +233,6 @@ export function BotSettingsPage({ botId, rooms, onMissing, onFailed }: SettingsP
               onChange={setFields}
               onChoosePhoto={(event) => {
                 manualInvert.current = false;
-                if (!event.target.files?.[0]) setFields((current) => ({ ...current, avatarInvertDark: Boolean(bot.avatarInvertDark) }));
                 photo.choose(event);
               }}
               onInvertDark={(avatarInvertDark) => {

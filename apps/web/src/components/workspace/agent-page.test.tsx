@@ -1107,6 +1107,29 @@ describe("An agent's settings", () => {
     expect(JSON.parse(String(form.get("user")))).toMatchObject({ name: "Recap", avatarInvertDark: true });
   });
 
+  it("restores the saved dark-mode inversion when an oversized replacement photo is refused", async () => {
+    serve({ loaded: () => answer({ ...RECAP, avatar: true }) });
+    vi.mocked(botAvatarVariantOf).mockResolvedValueOnce({ variant: new Blob(["variant"], { type: "image/webp" }), darkMonochrome: true });
+    const { user } = showSettings();
+    await loaded();
+    const box = screen.getByRole("checkbox", { name: "Invert in dark mode" });
+    expect(box).not.toBeChecked();
+
+    await user.upload(avatarField(), robot());
+    await waitFor(() => expect(box).toBeChecked());
+
+    const huge = robot();
+    Object.defineProperty(huge, "size", { value: 16 * 1024 * 1024 + 1 });
+    await user.upload(avatarField(), huge);
+    expect(box).not.toBeChecked();
+    expect(screen.getByRole("img", { name: "Recap's avatar" })).toHaveAttribute("src", RECAP.avatarUrl);
+    expect(screen.getByRole("img", { name: "Recap's avatar" })).not.toHaveClass("dark:invert");
+
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    await wentBack();
+    expect(sent()).toEqual([]);
+  });
+
   it("asks before the page is left with changes", async () => {
     const { user } = showSettings();
     await user.type(await loaded(), " Bot");
