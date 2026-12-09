@@ -313,6 +313,19 @@ async function toMessages(rows: MessageRow[], signer: () => Promise<Signer>): Pr
  */
 export type StoredBody = Pick<PreparedBody, "html" | "plainText" | "mentions"> & { specialMentions?: SpecialMention[]; cards?: Card[]; notifies?: SpecialMention };
 
+/**
+ * What a bot's message stands for outside Ember, whose thread takes what the bot posts for it next, and the
+ * scope it's from while it's still going on, whose thread takes what else comes from there meanwhile.
+ */
+export interface Keyed {
+  key: string;
+  scope?: string;
+  /** Until when what else comes from its scope goes in its thread, or null while what it stands for is going on. */
+  openUntil?: string | null;
+  /** When what it shows happened outside Ember, if it says. */
+  at?: string;
+}
+
 /** A file message's file, as the batch that stores the message posts it, with what records that its upload has finished as that message. */
 export interface PostedFile {
   file: AttachedFile;
@@ -695,6 +708,56 @@ export class MessageStore {
   }
 
   /**
+   * The newest message `creatorId` posted for `threadKey` that's still in the room, whose thread takes what
+   * follows it, or null when there's none: one deleted while it had replies starts no more of them.
+   */
+  async withThreadKey(creatorId: UserId, threadKey: string): Promise<Message | null> {
+    return this.newestKeyed(`thread_key = ?`, creatorId, threadKey);
+  }
+
+  /**
+   * The newest message `creatorId` posted for something from `scope` whose thread still takes what else comes
+   * from there at `now`, as `withThreadKey` finds one.
+   */
+  async withThreadScope(creatorId: UserId, scope: string, now: string): Promise<Message | null> {
+    return this.newestKeyed(`thread_scope = ? AND (thread_open_until IS NULL OR thread_open_until > ?)`, creatorId, scope, now);
+  }
+
+  /** What the message `id` names stands for outside Ember, or null when it has no key or the room has no such message. */
+  async keyedOf(id: string): Promise<Keyed | null> {
+    const [row] = await this.db.all<{ thread_key: string | null; thread_open_until: string | null; thread_updated_at: string | null }>(
+      `SELECT thread_key, thread_open_until, thread_updated_at FROM messages WHERE room_id = ? AND id = ?`,
+      this.roomId,
+      id,
+    );
+    if (!row?.thread_key) return null;
+    return { key: row.thread_key, openUntil: row.thread_open_until, ...(row.thread_updated_at !== null && { at: row.thread_updated_at }) };
+  }
+
+  /** Whether the thread of the message `parentId` names has a reply with the key `threadKey`. */
+  async hasKeyedReply(parentId: string, threadKey: string): Promise<boolean> {
+    const rows = await this.db.all(`SELECT 1 FROM messages WHERE parent_id = ? AND room_id = ? AND thread_key = ? LIMIT 1`, parentId, this.roomId, threadKey);
+    return rows.length > 0;
+  }
+
+  /** Records until when the thread of the message `id` takes what else comes from its scope, and when what it shows happened. */
+  async setThreadState(id: string, openUntil: string | null, at: string | null): Promise<void> {
+    await this.changingMessages(() =>
+      this.db.run(`UPDATE messages SET thread_open_until = ?, thread_updated_at = ? WHERE room_id = ? AND id = ?`, openUntil, at, this.roomId, id),
+    );
+  }
+
+  private async newestKeyed(condition: string, creatorId: UserId, ...values: string[]): Promise<Message | null> {
+    const [row] = await this.db.all<MessageRow>(
+      `${SELECT_MESSAGES} WHERE room_id = ? AND creator_id = ? AND ${condition} AND parent_id IS NULL AND deleted = 0 ORDER BY id DESC LIMIT 1`,
+      this.roomId,
+      creatorId,
+      ...values,
+    );
+    return row ? (await this.messagesOf([row]))[0]! : null;
+  }
+
+  /**
    * The number of the change that deleted the message `id` names, or null when the room keeps no
    * deletion of it: a later deletion drops those that have fallen out of its latest `CHANGES_KEPT`
    * changes.
@@ -722,13 +785,14 @@ export class MessageStore {
     kind: "message" | "reply" = "message",
     posted?: PostedFile,
     inThread?: InThread,
+    keyed?: Keyed,
   ): Promise<{ message: Message; seq: number; parent: Changed | null }> {
     const inRoom = !inThread || inThread.alsoSend;
     const seq = await this.change(
       (seq) => [
         statement(
-          `INSERT INTO messages (id, room_id, client_message_id, creator_id, creator_name, body, plain_text, mentions, notifies, created_at, updated_at, change_seq, attachment, cards, parent_id, in_room)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO messages (id, room_id, client_message_id, creator_id, creator_name, body, plain_text, mentions, notifies, created_at, updated_at, change_seq, attachment, cards, parent_id, in_room, thread_key, thread_scope, thread_open_until, thread_updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           id,
           this.roomId,
           clientMessageId,
@@ -745,6 +809,10 @@ export class MessageStore {
           body.cards ? JSON.stringify(body.cards) : null,
           inThread?.parent.id ?? null,
           inRoom ? 1 : 0,
+          keyed?.key ?? null,
+          keyed?.scope ?? null,
+          keyed?.openUntil ?? null,
+          keyed?.at ?? null,
         ),
         logEvent(this.roomId, kind, creator.id, now, id, inRoom),
         logIndexing(this.roomId, id),

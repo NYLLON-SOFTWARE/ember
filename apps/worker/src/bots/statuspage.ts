@@ -2,14 +2,16 @@ import { parseParts, showsAnything, type Card, type CardField, type CardPart } f
 import { cardAddress } from "@ember/richtext";
 import { markdownHtml, MAX_MARKDOWN_LENGTH } from "./markdown";
 import { escapeText, plainTextHtml, utcTime } from "./mrkdwn";
+import type { Threading } from "./slack";
 
 // What Atlassian Statuspage's webhooks send (https://support.atlassian.com/statuspage/docs/enable-webhook-notifications/),
 // which pages such as githubstatus.com offer their subscribers: its own JSON, with no `text`, so tools that only
 // know Statuspage can post to a bot's Slack-compatible address. Cloudflare's status page sends the same `{ meta, incident }`
 // from its generic webhook (https://www.cloudflarestatus.com/docs/notifications), with the incident's `latest_update`
-// in place of its list of updates. An incident shows as a card of its name, linked, its latest update as the page shows
-// it, its status, impact and affected components, in a bar the color of its impact, green once it's resolved, and a
-// maintenance as one in blue with its window; a component's change of status shows as a line.
+// in place of its list of updates. An incident shows as a card of the status page it's from, its name, linked, its
+// latest update as the page shows it, its status, impact and affected components, in a bar the color of its impact,
+// green once it's resolved, and a maintenance as one in blue with its window; a component's change of status shows as
+// a line under the page it's from.
 
 type Payload = Record<string, unknown>;
 
@@ -35,9 +37,69 @@ const LINE_BREAK = /<br\s*\/?>/gi;
 /** The card a Statuspage webhook's payload shows, or null when `payload` isn't one. */
 export function statuspageCard(payload: Payload): Card | null {
   if (!isObject(payload.meta)) return null;
-  if (isObject(payload.incident)) return incidentCard(payload.incident);
-  if (isObject(payload.component_update)) return componentCard(payload.component_update, isObject(payload.component) ? payload.component : {});
+  const source = sourceOf(payload.meta);
+  if (isObject(payload.incident)) return incidentCard(payload.incident, source);
+  if (isObject(payload.component_update)) return componentCard(payload.component_update, isObject(payload.component) ? payload.component : {}, source);
   return null;
+}
+
+/**
+ * The status page a payload is from, as the card's author: the host its subscribers unsubscribe at, such as
+ * status.claude.com, linked to the page. Statuspage names the page no other way: its shortlinks are all stspg.io.
+ */
+function sourceOf(meta: Payload): CardPart | null {
+  const unsubscribe = addressOf(meta.unsubscribe);
+  if (!unsubscribe) return null;
+  const { protocol, host } = new URL(unsubscribe);
+  return { kind: "author", name: host, href: `${protocol}//${host}/` };
+}
+
+/** The most of a thread's key or scope a message keeps, which a page's id or host and an incident's never come near. */
+const MAX_THREAD_KEY_LENGTH = 200;
+
+/**
+ * How a payload's message ties to the others from its page, so the room shows each incident once: an
+ * incident's updates go in its first one's thread, keyed by its id and its page, the page's id or else the host
+ * it's unsubscribed at, as ids are only a page's own, and while it's underway, a component's change of status
+ * on its page goes there too. Undefined for an incident without an id, and for a component's change of status
+ * from a page that names itself no way.
+ */
+export function statuspageThreading(payload: Payload): Threading | undefined {
+  if (!isObject(payload.meta)) return undefined;
+  const page = (isObject(payload.page) ? stringOf(payload.page.id).trim() : "") || hostOf(payload.meta.unsubscribe);
+  const scope = `statuspage:${page}`.slice(0, MAX_THREAD_KEY_LENGTH);
+  if (isObject(payload.incident)) {
+    const incident = stringOf(payload.incident.id).trim();
+    if (!incident) return undefined;
+    const status = statusOf(payload.incident);
+    const phase = ENDED.has(status) ? "over" : status === "scheduled" ? "upcoming" : "underway";
+    const at = isoOf(updatedAt(payload.incident));
+    return { key: `${scope}:${incident}`.slice(0, MAX_THREAD_KEY_LENGTH), scope, ...(at && { at }), phase };
+  }
+  return isObject(payload.component_update) && page ? { joins: scope } : undefined;
+}
+
+/** The host of the address `url` names, or "" when it names none. */
+function hostOf(url: unknown): string {
+  const address = addressOf(url);
+  return address ? new URL(address).host : "";
+}
+
+/** When an incident's latest update was shown, or made, or else when the incident last changed. */
+function updatedAt(incident: Payload): unknown {
+  const update = latestUpdate([...listOf(incident.incident_updates), incident.latest_update]);
+  return update?.display_at ?? update?.created_at ?? incident.updated_at;
+}
+
+/** A time a payload says, as an ISO string, so two compare as text, or undefined when it says none. */
+function isoOf(value: unknown): string | undefined {
+  const seconds = secondsOf(value);
+  return seconds === undefined ? undefined : new Date(seconds * 1000).toISOString();
+}
+
+/** An incident's status as its latest update says it, or as the incident does. */
+function statusOf(incident: Payload): string {
+  return stringOf(latestUpdate([...listOf(incident.incident_updates), incident.latest_update])?.status) || stringOf(incident.status);
 }
 
 /**
@@ -45,9 +107,9 @@ export function statuspageCard(payload: Payload): Card | null {
  * affects; or a maintenance, which Statuspage gives the impact `maintenance` and Cloudflare the `incident_type`, with
  * its window in place of its impact.
  */
-function incidentCard(incident: Payload): Card | null {
+function incidentCard(incident: Payload, source: CardPart | null): Card | null {
   const update = latestUpdate([...listOf(incident.incident_updates), incident.latest_update]);
-  const status = stringOf(update?.status) || stringOf(incident.status);
+  const status = statusOf(incident);
   const maintenance = incident.incident_type === "maintenance" || incident.impact === "maintenance";
   const impact = maintenance ? "maintenance" : stringOf(incident.impact_override) || stringOf(incident.impact);
   const name = stringOf(incident.name).trim();
@@ -59,8 +121,9 @@ function incidentCard(incident: Payload): Card | null {
     ...field("Components", componentsOf(update, incident), false),
   ];
   const body = updateHtml(update);
-  const at = secondsOf(update?.display_at ?? update?.created_at ?? incident.updated_at);
+  const at = secondsOf(updatedAt(incident));
   const candidates: (CardPart | null)[] = [
+    source,
     name ? { kind: "title", text: name, ...(href && { href }) } : null,
     body ? { kind: "text", html: body } : null,
     fields.length > 0 ? { kind: "fields", fields } : null,
@@ -84,14 +147,15 @@ function updateHtml(update: Payload | undefined): string {
 }
 
 /** A component's change of status, on one line: its name, and its status before and after. */
-function componentCard(update: Payload, component: Payload): Card | null {
+function componentCard(update: Payload, component: Payload, source: CardPart | null): Card | null {
   const name = stringOf(component.name).trim();
   const after = stringOf(update.new_status) || stringOf(component.status);
   const before = stringOf(update.old_status);
   if (!name || !after) return null;
   const change = before && before !== after ? `${label(before)} → ${label(after)}` : label(after);
   const color = colorOf(after);
-  return { source: "attachment", ...(color && { color }), parts: [{ kind: "text", html: `<p><strong>${escapeText(name)}</strong>: ${escapeText(change)}</p>` }] };
+  const line: CardPart = { kind: "text", html: `<p><strong>${escapeText(name)}</strong>: ${escapeText(change)}</p>` };
+  return { source: "attachment", ...(color && { color }), parts: source ? [source, line] : [line] };
 }
 
 /** The update an incident's subscribers were last told of: the one shown latest, or the first listed when none says when. */

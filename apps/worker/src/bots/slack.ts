@@ -17,7 +17,7 @@ import {
 import { cardAddress } from "@ember/richtext";
 import { markdownHtml, MAX_MARKDOWN_LENGTH } from "./markdown";
 import { anchor, emojiNamed, escapeText, linkHref, mrkdwnHtml, mrkdwnText, plainText, plainTextHtml, utcTime, type Formatting } from "./mrkdwn";
-import { statuspageCard } from "./statuspage";
+import { statuspageCard, statuspageThreading } from "./statuspage";
 
 // What a Slack incoming webhook is sent (https://docs.slack.dev/messaging/sending-messages-using-incoming-webhooks),
 // read into the message a bot posts: its `text`, or, in its place, as Slack shows them, its Block Kit `blocks` as a
@@ -25,7 +25,8 @@ import { statuspageCard } from "./statuspage";
 // What Slack lets a payload change about who posts and where (`username`, `icon_emoji`, `icon_url`, `channel`,
 // `thread_ts`) is left out: the bot posts as itself, to the room whose address the payload was sent to. A Block Kit
 // button with an `action_id` and no `url` acts, where the room has somewhere to report its click (clicks.ts).
-// Atlassian Statuspage's webhooks, which send their own JSON in place of Slack's, show as a card (./statuspage.ts).
+// Atlassian Statuspage's webhooks, which send their own JSON in place of Slack's, show as a card (./statuspage.ts), each
+// incident once, with its updates in its thread.
 
 /** Why Slack's webhooks post nothing, in their words. */
 export type SlackError = "invalid_payload" | "no_text" | "too_many_attachments" | "msg_too_long";
@@ -33,11 +34,22 @@ export type SlackError = "invalid_payload" | "no_text" | "too_many_attachments" 
 /** A payload, as JSON decodes an object. */
 export type SlackPayload = Record<string, unknown>;
 
-/** What a payload posts: the message's markup, and its cards. */
+/** What a payload posts: the message's markup, and its cards, and how it ties to the bot's others, if it does. */
 export interface SlackMessage {
   markup: string;
   cards: Card[];
+  threading?: Threading;
 }
+
+/**
+ * How a bot's message ties to its others: as an update `at` a time, if it says one, about what `key` names outside
+ * Ember, such as a status page's incident, which is from `scope` and is `upcoming`, `underway` or `over`; or as
+ * something else from `scope`, which `joins` the thread of what's underway there, if anything is.
+ */
+export type Threading = { key: string; scope: string; at?: string; phase: Phase } | { joins: string };
+
+/** Where what a bot's keyed message stands for is: not begun, as a scheduled maintenance; going on; or over. */
+export type Phase = "upcoming" | "underway" | "over";
 
 /** The most attachments Slack takes. */
 const MAX_ATTACHMENTS = 100;
@@ -70,7 +82,11 @@ export function payloadOf(json: string | null): SlackPayload | null {
  */
 export function slackMessage(payload: SlackPayload, acting = false, notifying = false): SlackMessage | SlackError {
   const statuspage = statuspageCard(payload);
-  if (statuspage) return JSON.stringify(statuspage).length > MAX_MESSAGE_HTML_LENGTH ? "msg_too_long" : { markup: "", cards: [statuspage] };
+  if (statuspage) {
+    if (JSON.stringify(statuspage).length > MAX_MESSAGE_HTML_LENGTH) return "msg_too_long";
+    const threading = statuspageThreading(payload);
+    return { markup: "", cards: [statuspage], ...(threading && { threading }) };
+  }
   const attachments = listOf(payload.attachments);
   if (attachments.length > MAX_ATTACHMENTS) return "too_many_attachments";
   const attachmentBlocks = attachments.flatMap((attachment) => (isObject(attachment) ? listOf(attachment.blocks) : []));

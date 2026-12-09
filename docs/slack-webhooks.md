@@ -30,7 +30,13 @@ as the webhook in the page's Subscribe to updates dialog. Their webhooks send St
 rather than Slack's, which the address recognizes. An incident shows as a card of its name, linked to
 the incident, its latest update, with its line breaks and a postmortem's Markdown as the status page
 shows them, its status, impact and affected components, with a bar the color of its impact that turns
-green once it's resolved, and a component's change of status shows as a line.
+green once it's resolved, and a component's change of status shows as a line. The card names the
+status page it's from. Each incident shows once in the room, as it stands now: from its second update
+on, every update, the first too, is in that message's thread, and so is each change of status of its
+page's components while it's underway, and those its resolution brings, but not while a maintenance is
+only scheduled. An update older than the one the message shows, arriving late, goes only in the
+thread, and one sent again goes nowhere. Once the message is deleted, the next update starts a new
+one.
 A maintenance shows in blue, with its window. Cloudflare's status page sends the same JSON from its
 generic webhook, which shows the same way.
 
