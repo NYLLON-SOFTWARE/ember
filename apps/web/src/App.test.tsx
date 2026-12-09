@@ -391,6 +391,50 @@ describe("Set up the workspace", () => {
     await waitFor(() => expect(screen.queryByRole("region", { name: "Settings notifications" })).not.toBeInTheDocument());
   });
 
+  it("refreshes the email notification when returning to an open Admin tab after email changes elsewhere", async () => {
+    history.replaceState(null, "", "/account/bots");
+    let configuredElsewhere = false;
+    const fetch = serve({ signedIn: true, passwordResetCodes: false });
+    const original = fetch.getMockImplementation()!;
+    fetch.mockImplementation(async (input, init) => {
+      const response = await original(input, init);
+      if (`${init?.method ?? "GET"} ${String(input)}` === "GET /api/account") {
+        const body = (await response.json()) as WorkspaceSettings;
+        return Response.json({
+          ...body,
+          email: configuredElsewhere
+            ? { provider: "resend", resendKey: "saved", cloudflare: true, from: "chat@acme.example" }
+            : { provider: "cloudflare", resendKey: null, cloudflare: true, from: null },
+        });
+      }
+      return response;
+    });
+
+    render(<App />);
+    expect(await screen.findByRole("region", { name: "Settings notifications" })).toHaveTextContent("Email isn't set up");
+
+    const setVisibility = (state: DocumentVisibilityState) => {
+      Object.defineProperty(document, "visibilityState", { configurable: true, value: state });
+      act(() => void document.dispatchEvent(new Event("visibilitychange")));
+    };
+
+    try {
+      // Another administrator sets up email while this tab is hidden; returning clears the warning.
+      configuredElsewhere = true;
+      setVisibility("hidden");
+      setVisibility("visible");
+      await waitFor(() => expect(screen.queryByRole("region", { name: "Settings notifications" })).not.toBeInTheDocument());
+
+      // Another administrator stops email while this tab is hidden; returning brings the warning back.
+      configuredElsewhere = false;
+      setVisibility("hidden");
+      setVisibility("visible");
+      expect(await screen.findByRole("region", { name: "Settings notifications" })).toHaveTextContent("Email isn't set up");
+    } finally {
+      Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" });
+    }
+  });
+
   it("turns hangs on as Ember is set up, with an SFU app's keys, which gives general's header its hang button", async () => {
     WorkspaceSocket.all = [];
     vi.stubGlobal("WebSocket", WorkspaceSocket);
