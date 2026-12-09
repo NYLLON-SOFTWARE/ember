@@ -17,8 +17,10 @@ import { clientOf, newSessionToken, sessionCookie, tokenDigest } from "./auth";
 import { jsonBodyOf } from "./bodies";
 import type { Env } from "./env";
 import { digits } from "./ids";
+import { memberfulSiteFor } from "./memberful";
 import { appPage, empty, formAnswer } from "./pages";
 import { passwordHasher } from "./passwords";
+import { urlOf } from "./request-url";
 import { passedTurnstile, turnstileKeysFor } from "./turnstile";
 import { workspace, type NewResetCode } from "./workspace";
 
@@ -60,13 +62,20 @@ async function newResetCode(env: Env): Promise<NewResetCode> {
 export async function askForPasswordReset(request: Request, env: Env): Promise<Response> {
   const asked = parsePasswordResetRequest(await jsonBodyOf(request));
   if (typeof asked === "string") return formAnswer({ error: asked, field: "emailAddress" }, 422);
-  const client = clientOf(request);
+  const client = clientOf(request, env);
   const turnstile = await turnstileKeysFor(env);
   if (turnstile && !(await passedTurnstile(env, turnstile.secretKey, asked.turnstileToken, client.ip))) {
     return formAnswer({ error: TURNSTILE_FAILED, field: "turnstile" }, 422);
   }
   // Turnstile's check stops the scripts the network's limit guards against, so it holds only without its keys.
-  const outcome = await workspace(env).askForPasswordReset(client.ip ?? "unknown", asked.emailAddress, await newResetCode(env), turnstile === null);
+  const outcome = await workspace(env).askForPasswordReset(
+    client.ip ?? "unknown",
+    asked.emailAddress.trim(),
+    await newResetCode(env),
+    turnstile === null,
+    urlOf(request).origin,
+    await memberfulSiteFor(env),
+  );
   if (outcome === "unsendable") return formAnswer({ error: CANT_EMAIL_CODES }, 503);
   if (outcome === "limited") return formAnswer({ error: PASSWORD_RESETS_LIMITED }, 429);
   return formAnswer({}, 202);
@@ -87,16 +96,24 @@ export async function resetPasswordWithCode(request: Request, env: Env): Promise
   if ("error" in reset) return formAnswer(reset, reset.field ? 422 : 400);
   if (isPasswordTooLong(reset.password)) return formAnswer({ error: PASSWORD_TOO_LONG, field: "password" }, 422);
   if (isPasswordTooShort(reset.password)) return formAnswer({ error: PASSWORD_TOO_SHORT, field: "password" }, 422);
-  const client = clientOf(request);
+  const emailAddress = reset.emailAddress.trim();
+  const client = clientOf(request, env);
   const codeDigest = await resetCodeDigest(reset.code, env);
-  const checked = await workspace(env).beginPasswordReset(client.ip ?? "unknown", reset.emailAddress, codeDigest);
+  const checked = await workspace(env).beginPasswordReset(client.ip ?? "unknown", emailAddress, codeDigest);
   if (checked === "limited") return formAnswer({ error: PASSWORD_RESET_LIMITED }, 429);
   if (checked === "wrong") return codeWrong();
 
   const token = newSessionToken();
   const passwordDigest = await passwordHasher(env).hash(reset.password);
-  const user = await workspace(env).resetPasswordWithCode(reset.emailAddress, codeDigest, passwordDigest, await tokenDigest(token, env.SESSION_SECRET), client);
-  if (user === "wrong") return codeWrong();
-  if (user === null) return formAnswer({ user } satisfies PasswordResetDone, 200);
-  return formAnswer({ user } satisfies PasswordResetDone, 201, sessionCookie(request, token));
+  const result = await workspace(env).resetPasswordWithCode(
+    emailAddress,
+    codeDigest,
+    passwordDigest,
+    await tokenDigest(token, env.SESSION_SECRET),
+    client,
+    urlOf(request).origin,
+  );
+  if (result === "wrong") return codeWrong();
+  if (result.user === null) return formAnswer({ user: null, emailAddress: result.emailAddress } satisfies PasswordResetDone, 200);
+  return formAnswer({ user: result.user } satisfies PasswordResetDone, 201, sessionCookie(request, token));
 }

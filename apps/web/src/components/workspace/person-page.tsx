@@ -1,5 +1,5 @@
 import { useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { DirectoryUser, Me, Person, PersonAnswer, User, UserId } from "@ember/protocol";
+import { websiteLabelOf, type DirectoryUser, type Me, type Person, type PersonAnswer, type User, type UserId } from "@ember/protocol";
 import type { AgentProfile } from "@ember/protocol/agents";
 import { isWorkersAiModel } from "@ember/protocol/assistant";
 import { ChatLines, EditPencil, Prohibition, TriangleFlag, UserXmark } from "@/components/icons/iconoir";
@@ -10,7 +10,7 @@ import { useMounted } from "@/hooks/use-mounted";
 import { ReportingContext } from "@/hooks/use-reporting";
 import { leave, PROFILE_PATH, useBackPath } from "@/hooks/use-route";
 import { useTitle } from "@/hooks/use-title";
-import { asListed, canAsk } from "@/lib/agents";
+import { adminsOnlyAsk, asListed, canAsk } from "@/lib/agents";
 import { banPerson, fetchPerson, isSignedOut, unbanPerson } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { AgentBadge, isAgent } from "./agent-badge";
@@ -19,9 +19,6 @@ import { isMissing } from "./room-settings-page";
 import { Panel, SettingsPage } from "./settings-page";
 import { SignInLink } from "./sign-in-link";
 import { UserAvatar } from "./user-avatar";
-
-/** What the page of an AI agent kept for administrators, called `name`, says to anyone else, in place of the button that starts a DM with it. */
-export const adminsOnlyAsk = (name: string) => `Only administrators can ask ${name}.`;
 
 /** What Ban and Remove ban ask first. */
 export const CONFIRM_BAN = "Are you sure you want to ban this user? This will log them out, delete their messages, and block their IP addresses.";
@@ -52,18 +49,18 @@ const DIRECT_BUTTON =
 /**
  * The page for someone, at `/users/<id>`, whatever their status, titled with their name: Go Back to the
  * page it was opened from, a pencil to Edit my profile on your own, and their avatar. Active and banned
- * people show their name and bio, with their email address for administrators, and active people a
- * button that starts a DM with them, or opens the one you have. Removed people show their name and that
- * they're no longer on this account, and bots their avatar, with the agent badge under an AI agent's
- * and, for an agent an administrator made, what `AboutAgent` says of it, then the DM button while
- * they're active, or, for an agent only administrators can ask, to anyone else, that they can't.
- * Administrators get a new sign-in link for anyone active who isn't a bot, themselves included, and Ban
- * for anyone else active or Remove ban for anyone banned. Everyone gets Block for anyone else active,
- * bots too, and Unblock for anyone they've blocked, whose page offers no DM, and Report for anyone else
- * active, for their name, picture or bio. The people directory keeps
- * what it lists of them current. Members suspended for their Memberful membership's lapsing show as
- * removed people do, but to administrators, who see them as banned people, with why they can't sign in,
- * and Ban.
+ * people show their name, bio and website, which opens in a new tab, with their email address for
+ * administrators, and active people a button that starts a DM with them, or opens the one you have.
+ * Removed people show their name and that they're no longer on this account, and bots their avatar,
+ * with the agent badge under an AI agent's and, for an agent an administrator made, what `AboutAgent`
+ * says of it, then the DM button while they're active, or, for an agent only administrators can ask, to
+ * anyone else, that they can't. Administrators get a new sign-in link for anyone active who isn't a
+ * bot, themselves included, and Ban for anyone else active or Remove ban for anyone banned. Everyone
+ * gets Block for anyone else active, bots too, and Unblock for anyone they've blocked, whose page
+ * offers no DM, and Report for anyone else active, for their name, picture, bio or website. The people
+ * directory keeps what it lists of them current. Members suspended for their Memberful membership's
+ * lapsing show as removed people do, but to administrators, who see them as banned people, with why
+ * they can't sign in, and Ban.
  */
 export function PersonPage({ userId, me, onStartDirect, onPersonChanged, reloadPeople, onMissing, onFailed }: Props) {
   const [fetched, setFetched] = useState<PersonAnswer | null>(null);
@@ -211,6 +208,13 @@ export function PersonPage({ userId, me, onStartDirect, onPersonChanged, reloadP
                     </div>
                   )}
                   <div>{person.bio}</div>
+                  {person.website && (
+                    <div>
+                      <a href={person.website} target="_blank" rel="noopener" className="wrap-anywhere text-link underline hover:not-active:brightness-130">
+                        {websiteLabelOf(person.website)}
+                      </a>
+                    </div>
+                  )}
                 </div>
                 {person.status === "active" && (
                   <>

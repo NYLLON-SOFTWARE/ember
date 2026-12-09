@@ -57,11 +57,13 @@ async function joinAsGrace(): Promise<Session> {
 
 const turn = (session: Session | null, on: unknown) => api("/api/account/outside_ai", { method: "PUT", headers: as(session), body: JSON.stringify({ on }) });
 
-/** Sets Ember up with outside AI on, and Grace in it. */
+/** Sets Ember up with outside AI on, and Grace in it, once the rooms show she joined, before anything's written there. */
 async function setUpOn(): Promise<{ administrator: Session; member: Session }> {
   const administrator = await setUp();
   expect((await turn(administrator, true)).status).toBe(200);
-  return { administrator, member: await joinAsGrace() };
+  const member = await joinAsGrace();
+  await vi.waitFor(async () => expect(await workspaceSql("SELECT count(*) AS n FROM pending_join_lines")).toEqual([{ n: 0 }]), { timeout: 5_000 });
+  return { administrator, member };
 }
 
 const form = (fields: Record<string, string>) => ({ method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: new URLSearchParams(fields).toString() });
@@ -682,7 +684,9 @@ describe("What a connected AI app reads", () => {
     expect(newest.older).toBe(written[2]!.id);
 
     const older = await found<typeof newest>(token, "read_room", { room_id: general, before: newest.older });
-    expect(older.messages.map(({ text }) => text)).toEqual(["Message 1", "Message 2"]);
+    expect(older.messages.map(({ text }) => text)).toEqual(["joined the room", "Message 1", "Message 2"]);
+    // Grace's join line, which says only that she joined.
+    expect(older.messages[0]).toEqual({ id: expect.any(String), at: expect.any(String), from: "Grace Hopper", text: "joined the room", joined: true });
     expect(older.older).toBeNull();
 
     const thread = await found<{ message: unknown; replies: unknown[] }>(token, "read_thread", { room_id: general, message_id: last.id });
@@ -902,7 +906,7 @@ describe("What a connected AI app sends", () => {
     // A reply has no thread of its own.
     expect(await refusal(token, "send_message", { room_id: general, text: "Hello", thread_id: yes.id })).toBe("That message no longer exists");
     expect(await refusal(token, "send_message", { room_id: general, text: "Hello", thread_id: 7 })).toMatch(/^Input validation error/);
-    expect((await found<{ messages: unknown[] }>(token, "read_room", { room_id: general })).messages).toHaveLength(1);
+    expect((await found<{ messages: Array<{ text: string }> }>(token, "read_room", { room_id: general })).messages.map(({ text }) => text)).toEqual(["joined the room", "Shall we ship?"]);
     ada.close();
   });
 
@@ -927,8 +931,9 @@ describe("Where a connected AI app reaches", () => {
     return message;
   }
 
-  /** The plain text of what room `room` has, oldest first. */
-  const textsIn = async (room: RoomId) => ((await roomSql(room, "SELECT plain_text FROM messages WHERE room_id = ? ORDER BY created_at", room)) as Array<{ plain_text: string }>).map(({ plain_text }) => plain_text);
+  /** The plain text of what was written in room `room`, oldest first, which its join lines aren't. */
+  const textsIn = async (room: RoomId) =>
+    ((await roomSql(room, "SELECT plain_text FROM messages WHERE room_id = ? AND joined = 0 ORDER BY created_at", room)) as Array<{ plain_text: string }>).map(({ plain_text }) => plain_text);
 
   /**
    * Ada and Grace, with outside AI on: the general room, their DM, Leads, a private room of theirs, and

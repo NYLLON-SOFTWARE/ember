@@ -25,6 +25,7 @@ export function PageHeader({ children }: { children?: ReactNode }) {
     <>
       <nav
         aria-label="Page"
+        data-page="header"
         className={cn(
           "flex min-h-header items-center gap-3 border-b bg-background py-2.5 pr-[max(22px,env(safe-area-inset-right))] pl-[22px] narrow:pr-[max(18px,env(safe-area-inset-right))] narrow:pl-[18px] max-md:min-h-14 max-md:gap-1.5 max-md:pt-[env(safe-area-inset-top)] max-md:pb-0 max-md:pr-[max(8px,env(safe-area-inset-right))] max-md:pl-[max(8px,env(safe-area-inset-left))]",
           settings && "md:col-span-2",
@@ -40,7 +41,7 @@ export function PageHeader({ children }: { children?: ReactNode }) {
           <Menu className="size-[22px]" />
         </SheetTrigger>
         {children}
-        {settings && <h1 className="min-w-0 flex-1 text-[17px] leading-[1.4] font-[650] max-md:text-base">Community settings</h1>}
+        {settings && <h1 className="min-w-0 flex-1 text-[18px] leading-[1.4] font-extrabold max-md:text-base">Community settings</h1>}
       </nav>
       {settings && <SettingsNavigation {...settings} />}
     </>

@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { Env } from "../src/env";
 import { storeArriving, type ArrivingFile } from "../src/files/streamed";
 import { UPLOAD_PART_SIZE } from "../src/files/uploads";
+import type { FileMultipartPart, FileStore } from "../src/runtime";
 import { recordedImage } from "./support";
 
 // Storing a file in R2 as it arrives, where nothing says first how large it is, as a bot's form and a
@@ -12,12 +13,12 @@ import { recordedImage } from "./support";
 type Stored = { put: true } | { parts: number[]; ended?: "completed" | "aborted" };
 
 /** R2, recording what it's asked to do with each file. */
-function recordingBucket(): { bucket: R2Bucket; stored: Stored[] } {
+function recordingBucket(): { bucket: FileStore; stored: Stored[] } {
   const files = (env as unknown as Env).FILES!;
   const stored: Stored[] = [];
   const bucket = {
-    put: (...args: Parameters<R2Bucket["put"]>) => (stored.push({ put: true }), files.put(...args)),
-    createMultipartUpload: async (...args: Parameters<R2Bucket["createMultipartUpload"]>) => {
+    put: (...args: Parameters<FileStore["put"]>) => (stored.push({ put: true }), files.put(...args)),
+    createMultipartUpload: async (...args: Parameters<FileStore["createMultipartUpload"]>) => {
       const upload = await files.createMultipartUpload(...args);
       const recorded: Stored & { parts: number[] } = { parts: [] };
       stored.push(recorded);
@@ -25,11 +26,11 @@ function recordingBucket(): { bucket: R2Bucket; stored: Stored[] } {
         key: upload.key,
         uploadId: upload.uploadId,
         uploadPart: (number: number, part: Uint8Array) => (recorded.parts.push(part.byteLength), upload.uploadPart(number, part)),
-        complete: (parts: R2UploadedPart[]) => ((recorded.ended = "completed"), upload.complete(parts)),
+        complete: (parts: FileMultipartPart[]) => ((recorded.ended = "completed"), upload.complete(parts)),
         abort: () => ((recorded.ended = "aborted"), upload.abort()),
       };
     },
-  } as unknown as R2Bucket;
+  } as unknown as FileStore;
   return { bucket, stored };
 }
 

@@ -1,7 +1,7 @@
-import { DurableObject } from "cloudflare:workers";
 import { scrypt } from "node:crypto";
 import { fromBase64, toBase64 } from "./encoding";
 import type { Env } from "./env";
+import { DurableObject, timingSafeEqual } from "./runtime";
 
 // Passwords are kept as scrypt digests that name their scheme and cost, in the PHC string format:
 // `$scrypt$ln=<log2 N>,r=<r>,p=<p>$<salt>$<hash>`. Campfire uses bcrypt, which Workers could only run
@@ -73,7 +73,7 @@ export const isCurrentDigest = (digest: string) => digest.startsWith(CURRENT);
 /** Whether `password` is the one `digest` was made from. */
 export async function verifyPassword(password: string, digest: string): Promise<boolean> {
   const candidate = await candidateFor(password, digest);
-  return candidate !== null && crypto.subtle.timingSafeEqual(candidate.made, candidate.stored);
+  return candidate !== null && timingSafeEqual(candidate.made, candidate.stored);
 }
 
 /**

@@ -27,16 +27,22 @@ export const SITEVERIFY_PORT = Number(process.env.E2E_SITEVERIFY_PORT ?? 8792);
 export const AI_GATEWAY_PORT = Number(process.env.E2E_AI_GATEWAY_PORT ?? 8793);
 /** The Cloudflare account that AI Gateway knows, and its API token, which the Ember AI spec gives Ember. Neither is real. */
 export const AI_GATEWAY_ACCOUNT = { accountId: "e2e0e2e0e2e0e2e0e2e0e2e0e2e0e2e0", apiToken: "e2e-only-not-a-cloudflare-api-token" };
-/** Where the Realtime SFU the huddles spec fakes listens, which the second server's REALTIME_SFU_URL names. */
+/** Where the Realtime SFU the hangs spec fakes listens, which the second server's REALTIME_SFU_URL names. */
 export const SFU_PORT = Number(process.env.E2E_SFU_PORT ?? 8794);
-/** The SFU app that SFU knows, by its ID and its secret, which the huddles spec gives Ember. Neither is real. */
+/** The SFU app that SFU knows, by its ID and its secret, which the hangs spec gives Ember. Neither is real. */
 export const SFU_APP = { appId: "ca11".repeat(8), appSecret: "e2e0".repeat(16) };
-/** The TURN key it knows as Cloudflare's TURN service, by its ID and its API token, which the huddles spec gives Ember too. Neither is real. */
+/** The TURN key it knows as Cloudflare's TURN service, by its ID and its API token, which the hangs spec gives Ember too. Neither is real. */
 export const TURN_KEY = { keyId: "7e1a".repeat(8), apiToken: "e2e-only-not-a-turn-key-api-token" };
 /** The port the relay's servers it makes for that key are at, on this machine, where nothing listens. */
 export const TURN_PORT = Number(process.env.E2E_TURN_PORT ?? 8795);
 /** The project that sets the second server up. */
 export const SETTINGS_FIRST_RUN = "workspace-settings-first-run";
+/**
+ * The spec that signs someone up without a link, which Ember stops once SIGN_UPS_PER_HOUR people have
+ * joined in the hour, as the other specs' new people soon have, so it goes before them.
+ */
+const OPEN_SIGN_UP = "ways-to-join.spec.ts";
+const OPEN_SIGN_UP_PROJECT = "workspace-settings-open-sign-up";
 
 /** A desktop Chromium on the second server, which is served over HTTPS, as a deployment is. */
 const ON_SETTINGS_SERVER: Project<PlaywrightTestOptions, PlaywrightWorkerOptions>["use"] = {
@@ -50,7 +56,7 @@ const ON_SETTINGS_SERVER: Project<PlaywrightTestOptions, PlaywrightWorkerOptions
     executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE || undefined,
     args: [
       "--ignore-certificate-errors",
-      // For the huddles spec: microphones that beep, speakers, and three cameras with a made-up picture, which a page
+      // For the hangs spec: microphones that beep, speakers, and three cameras with a made-up picture, which a page
       // may use without asking anyone. The second camera's picture is a depth camera's, which no connection sends.
       "--use-fake-device-for-media-stream=device-count=3",
       "--use-fake-ui-for-media-stream",
@@ -61,11 +67,21 @@ const ON_SETTINGS_SERVER: Project<PlaywrightTestOptions, PlaywrightWorkerOptions
 export const workspaceSettingsProjects: Project<PlaywrightTestOptions, PlaywrightWorkerOptions>[] = [
   { name: SETTINGS_FIRST_RUN, testDir: "./tests/first-run", use: ON_SETTINGS_SERVER },
   {
-    name: "workspace-settings",
+    name: OPEN_SIGN_UP_PROJECT,
     testDir: "./tests/workspace-settings",
+    testMatch: OPEN_SIGN_UP,
     fullyParallel: false,
     workers: 1,
     dependencies: [SETTINGS_FIRST_RUN],
+    use: ON_SETTINGS_SERVER,
+  },
+  {
+    name: "workspace-settings",
+    testDir: "./tests/workspace-settings",
+    testIgnore: OPEN_SIGN_UP,
+    fullyParallel: false,
+    workers: 1,
+    dependencies: [OPEN_SIGN_UP_PROJECT],
     use: ON_SETTINGS_SERVER,
   },
 ];

@@ -7,7 +7,7 @@ API through the same gateway, as AI Gateway's credits don't pay for it at the xA
 main branch once a day, at
 
 ```
-https://raw.githubusercontent.com/NYLLON-SOFTWARE/ember-cloudflare/main/models.json
+https://raw.githubusercontent.com/NYLLON-SOFTWARE/ember/main/models.json
 ```
 
 so that a model can be offered, or stop being, without anyone updating their copy. Until a copy has
@@ -64,7 +64,7 @@ what the file lists within a day. Keep each model on one line, as the weekly che
 
 - **To offer a model**, add its line. Try it first in a copy of your own that reads the branch's file:
   set `EMBER_MODELS_URL` to the file's raw address on the branch, such as
-  `https://raw.githubusercontent.com/NYLLON-SOFTWARE/ember-cloudflare/<branch>/models.json`, in
+  `https://raw.githubusercontent.com/NYLLON-SOFTWARE/ember/<branch>/models.json`, in
   `.dev.vars` for `pnpm dev`, and choose the model in Set up Ember AI. Ember asks it a test question,
   then the same question at each Thinking level, and turning on Search the web asks it a question it
   has to search the web for, which shows whether AI Gateway takes the tools its `web` lists. A copy

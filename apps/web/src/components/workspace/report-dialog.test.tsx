@@ -137,10 +137,10 @@ describe("Report", () => {
     expect(within(dialog()).getByRole("button", { name: "Done" })).toHaveFocus();
   });
 
-  it("reports someone for their name, picture or bio, asking why them", async () => {
+  it("reports someone for their name, picture, bio or website, asking why them", async () => {
     const fetched = reported();
     const { user } = await openReport(OF_GRACE);
-    expect(screen.getByRole("dialog", { name: "Report Grace Hopper" })).toHaveAccessibleDescription("For their name, picture or bio. Nobody is told who reported them.");
+    expect(screen.getByRole("dialog", { name: "Report Grace Hopper" })).toHaveAccessibleDescription("For their name, picture, bio or website. Nobody is told who reported them.");
     expect(within(dialog()).getByRole("group", { name: "Why are you reporting them?" })).toBeInTheDocument();
     await report(user, "Something else");
     expect(fetched).toHaveBeenCalledExactlyOnceWith("/api/users/grace/report", expect.objectContaining({ method: "POST", body: JSON.stringify({ reason: "other", note: "" }) }));

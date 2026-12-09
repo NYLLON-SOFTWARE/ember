@@ -1,7 +1,7 @@
 import { notTakingDirects, type ChangedBlocks, type Involvement, type RoomId, type Sidebar, type WorkspaceServerFrame } from "@ember/protocol";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { RoomEvent } from "../src/room-log";
-import { BLOCKED_BY_USER, HUDDLE_INVITEES, MARK_UNREAD, MESSAGE_PUSHES, type MessagePush } from "../src/workspace-store";
+import { BLOCKED_BY_USER, HANG_INVITEES, MARK_UNREAD, MESSAGE_PUSHES, type MessagePush } from "../src/workspace-store";
 import { api, createRoom, direct, freshDeploy, freshRoom, openWorkspaceSocket, pushBrowser, signIn, startDirect, workspaceSql, workspaceStub, type Session } from "./support";
 
 // Block someone, on their page and in their messages' More actions, which Apple asks of every app where
@@ -227,20 +227,20 @@ describe("Someone you've blocked", () => {
       message: { id: crypto.randomUUID(), plainText: "Hey @Ada @Linus", mentionIds: [ada.user.id, linus.user.id], followerIds: [ada.user.id, linus.user.id] },
     };
     expect(labelsOf((await workspaceStub().applyRoomEvents(room, [event], [])).pushes)).toEqual(["linus"]);
-    const plan = ((await workspaceSql(`EXPLAIN QUERY PLAN ${MESSAGE_PUSHES}`, room, grace.user.id, "[]", 1, 1, "2026-11-20T23:30:00.000Z", "2026-11-20T23:29:00.000Z", 1, "[]", "[]")) as Array<{ detail: string }>)
+    const plan = ((await workspaceSql(`EXPLAIN QUERY PLAN ${MESSAGE_PUSHES}`, room, grace.user.id, "[]", 1, 1, "2026-11-20T23:30:00.000Z", "2026-11-20T23:29:00.000Z", "[]")) as Array<{ detail: string }>)
       .map(({ detail }) => detail)
       .join("; ");
     expect(plan).toMatch(/SEARCH blocks USING (COVERING )?INDEX sqlite_autoindex_blocks_1 \(user_id=\? AND blocked_id=\?\)/);
   });
 
-  it("can't invite you into a huddle, though anyone else can", async () => {
+  it("can't invite you into a hang, though anyone else can", async () => {
     const [ada, grace, linus] = await people("Ada", "Grace", "Linus");
     const { id: room } = await createRoom("Standup");
     await block(ada, grace.user.id);
     const named = JSON.stringify([ada.user.id, linus.user.id]);
 
-    expect(await workspaceSql(HUDDLE_INVITEES, room, named, grace.user.id)).toEqual([{ user_id: linus.user.id }]);
-    expect(await workspaceSql(HUDDLE_INVITEES, room, JSON.stringify([ada.user.id]), linus.user.id)).toEqual([{ user_id: ada.user.id }]);
+    expect(await workspaceSql(HANG_INVITEES, room, named, grace.user.id)).toEqual([{ user_id: linus.user.id }]);
+    expect(await workspaceSql(HANG_INVITEES, room, JSON.stringify([ada.user.id]), linus.user.id)).toEqual([{ user_id: ada.user.id }]);
 
     const [adasTab, linusTab] = [await openWorkspaceSocket(ada), await openWorkspaceSocket(linus)];
     await workspaceStub().inviteToHuddle(room, grace.user.id, [ada.user.id, linus.user.id]);

@@ -114,11 +114,11 @@ function fakeBinding(refusal: () => unknown = () => undefined, held?: Promise<vo
   return { binding, sent };
 }
 
-/** Waits for the codes, and the links to join with, that the Workspace is emailing, which it emails once it has answered. */
+/** Waits for the codes, alerts, and links that the Workspace is emailing, which it emails once it has answered. */
 const emailed = () =>
   runInDurableObject(workspaceStub(), async (instance: Workspace) => {
-    const { lastResetCode, emailsOnTheirWay } = instance as unknown as { lastResetCode: Promise<unknown>; emailsOnTheirWay: Map<string, { last: Promise<unknown> }> };
-    await Promise.all([lastResetCode, ...Array.from(emailsOnTheirWay.values(), ({ last }) => last)]);
+    const { emailsOnTheirWay } = instance as unknown as { emailsOnTheirWay: Map<string, { last: Promise<unknown> }> };
+    await Promise.all(Array.from(emailsOnTheirWay.values(), ({ last }) => last));
   });
 
 /** Runs `run` with the Workspace sending email through a fake binding, answering what it was asked to send once it has sent it. */
@@ -140,8 +140,8 @@ async function asked(emailAddress: string, options: Parameters<typeof ask>[1] = 
   });
 }
 
-/** The code in an email. */
-const codeIn = (email: EmailMessageBuilder) => /Your code: (\d+)/.exec(email.text ?? "")![1]!;
+/** The code in an email, formatted in two groups of four digits. */
+const codeIn = (email: EmailMessageBuilder) => /^\s*(\d{4}) (\d{4})\s*$/m.exec(email.text ?? "")!.slice(1).join("");
 
 /** Asks for a code for `emailAddress`, which has an account, answering the code Ember emailed. */
 async function codeFor(emailAddress: string): Promise<string> {
@@ -236,12 +236,31 @@ describe("Reset a forgotten password with an emailed code", () => {
       expect(more).toEqual([]);
       const code = codeIn(email!);
       expect(code).toMatch(/^[0-9]{8}$/);
+      const spaced = `${code.slice(0, 4)} ${code.slice(4)}`;
       expect(email).toEqual({
         from: { name: "Ember", email: "ember@example.com" },
         to: "ada@example.com",
         subject: "Reset your password at Ember",
-        text: `Someone asked to reset the password for this email address at Ember.\n\nYour code: ${code}\n\nEnter it within ${PASSWORD_RESET_CODE_MINUTES} minutes, with a new password, where you asked for it. Don't give it to anyone.\n\nIf you didn't ask, you can ignore this email: your password stays as it is.\n`,
-        html: expect.stringContaining(`>${code}</strong>`) as unknown,
+        text: [
+          "Ember — Password reset",
+          "",
+          "Reset your password",
+          "",
+          "Enter this one-time code where you asked to reset the password for ada@example.com at Ember, along with a new password:",
+          "",
+          `    ${spaced}`,
+          "",
+          `Expires in ${PASSWORD_RESET_CODE_MINUTES} minutes. Please keep this code private and don't share it with anyone.`,
+          "",
+          "Didn't ask to reset your password? You can safely ignore this email — your password at Ember stays as it is, and please don't share this code with anyone.",
+          "",
+          "—",
+          "Sent to ada@example.com for Ember",
+          "ember.test",
+          "",
+        ].join("\n"),
+        html: expect.stringContaining(`>${spaced}</div>`) as unknown,
+        headers: { "Auto-Submitted": "auto-generated", "X-Entity-Ref-ID": expect.any(String) as unknown },
       });
 
       const [row] = (await workspaceSql("SELECT user_id, code_digest, email_address, password_digest, created_at, expires_at, attempts FROM password_resets")) as Array<Record<string, string | number>>;
@@ -266,12 +285,67 @@ describe("Reset a forgotten password with an emailed code", () => {
       await workspaceSql("INSERT INTO users (id, name, email_address, role, created_at, updated_at) VALUES ('robot', 'Build Bot', 'bot@example.com', 2, ?, ?)", now, now);
       await workspaceSql("INSERT INTO users (id, name, email_address, password_digest, created_at, updated_at) VALUES ('member', 'Linus', 'linus@example.com', '', ?, ?)", now, now);
 
-      // Nobody, someone else's address in another case, someone deactivated, a bot, and someone without a password.
-      for (const emailAddress of ["nobody@example.com", "ADA@example.com", grace.emailAddress, "bot@example.com", "linus@example.com"]) {
+      // Nobody, someone deactivated, a bot, and someone without a password or linked external provider.
+      for (const emailAddress of ["nobody@example.com", grace.emailAddress, "bot@example.com", "linus@example.com"]) {
         expect(await asked(emailAddress), emailAddress).toEqual([]);
       }
       expect(await count("password_resets")).toBe(0);
       expect(await count("email_link_requests")).toBe(0);
+    });
+
+    it("trims whitespace and matches case-insensitively when unambiguous, emailing the stored address, and refuses ambiguous case collisions", async () => {
+      await setUp();
+      const [email, ...more] = await asked(" ADA@Example.com ");
+      expect(more).toEqual([]);
+      expect(email!.to).toBe("ada@example.com");
+      expect(email!.text).toContain("reset the password for ada@example.com at Ember");
+      const code = codeIn(email!);
+
+      // Step 2 also matches the trimmed uppercase input unambiguously and resets the password.
+      expect((await reset(" ADA@Example.com ", code, "difference engine")).status).toBe(201);
+      expect((await signInWith("ada@example.com", "difference engine")).status).toBe(201);
+
+      // If two accounts differ only in case, a third casing is ambiguous and emails nobody, while an exact match still works.
+      const now = new Date().toISOString();
+      const digest = await passwordDigestOf("ada@example.com");
+      await workspaceSql(
+        "INSERT INTO users (id, name, email_address, password_digest, created_at, updated_at) VALUES ('ada-upper', 'Ada Upper', 'Ada@example.com', ?, ?, ?)",
+        digest,
+        now,
+        now,
+      );
+      expect(await asked("ADA@EXAMPLE.COM")).toEqual([]);
+      const [exactEmail] = await asked("ada@example.com");
+      expect(exactEmail!.to).toBe("ada@example.com");
+      const exactCode = codeIn(exactEmail!);
+      await expectWrong(await reset("ADA@EXAMPLE.COM", exactCode, "another password"));
+      expect((await reset("ada@example.com", exactCode, "another password")).status).toBe(201);
+    });
+
+    it("emails a link-free sign-in notice for a passwordless user linked to Memberful or SSO, counting against the hourly limit", async () => {
+      const administrator = await setUp();
+      const ssoKeys = { SSO_ISSUER: "https://idp.example.com", SSO_CLIENT_ID: "ember-sso", SSO_CLIENT_SECRET: "sso-secret" };
+      await change(administrator, { settings: { memberfulJoin: true, ssoJoin: true } }, { ...MEMBERFUL_KEYS, ...ssoKeys });
+      const now = new Date().toISOString();
+      await workspaceSql("INSERT INTO users (id, name, email_address, password_digest, created_at, updated_at) VALUES ('member-only', 'Katherine', 'katherine@example.com', '', ?, ?)", now, now);
+      await workspaceSql(
+        "INSERT INTO identities (issuer, subject, user_id, created_at, updated_at) VALUES (?, 'sub-1', 'member-only', ?, ?)",
+        "https://example.memberful.com",
+        now,
+        now,
+      );
+
+      const sent = await asked("KATHERINE@example.com", { changes: { ...MEMBERFUL_KEYS, ...ssoKeys } });
+      expect(sent).toHaveLength(1);
+      expect(sent[0]).toMatchObject({
+        to: "katherine@example.com",
+        subject: "How to sign in to Ember",
+        headers: { "Auto-Submitted": "auto-generated", "X-Entity-Ref-ID": expect.any(String) as unknown },
+      });
+      expect(sent[0]!.html).not.toMatch(/<a\b/i);
+      expect(sent[0]!.text).toContain("signs in with Memberful rather than a password.");
+      expect(await count("password_resets")).toBe(0);
+      expect(await workspaceSql("SELECT email_address, count FROM email_link_requests")).toEqual([{ email_address: "katherine@example.com", count: 1 }]);
     });
 
     it("answers before it emails the code, so how soon it answers says nothing of who has an account", async () => {
@@ -363,27 +437,48 @@ describe("Reset a forgotten password with an emailed code", () => {
       expect((await reset("ada@example.com", code)).status).toBe(201);
     });
 
-    it.each([
-      [EMAILS_PER_ADDRESS + 1, 1, EMAILS_PER_ADDRESS + 1, EMAILS_PER_ADDRESS],
-      [EMAILS_PER_ADDRESS + 2, 1, EMAILS_PER_ADDRESS + 1, EMAILS_PER_ADDRESS],
-      [2 * EMAILS_PER_ADDRESS, EMAILS_PER_ADDRESS, 2 * EMAILS_PER_ADDRESS, EMAILS_PER_ADDRESS],
-      [2 * EMAILS_PER_ADDRESS, 2 * EMAILS_PER_ADDRESS, 2 * EMAILS_PER_ADDRESS, 0],
-    ])("of %i asks waiting, the first %i of which the provider refuses, tries to email %i and counts the %i it takes", async (asks, refusals, tried, taken) => {
+    it("queues per address bounded to the hourly limit without stalling another user's reset code", async () => {
       await setUp();
-      let release!: () => void;
-      const held = new Promise<void>((resolve) => (release = resolve));
-      let refused = 0;
-      const { binding, sent } = fakeBinding(() => (refused++ < refusals ? new Error("the provider is down") : undefined), held);
+      await joinAsGrace();
+      let releaseAda!: () => void;
+      const heldAda = new Promise<void>((resolve) => (releaseAda = resolve));
+      const sent: EmailMessageBuilder[] = [];
+      const binding = {
+        send: async (message: EmailMessageBuilder) => {
+          sent.push(message);
+          if (message.to === "ada@example.com") {
+            await heldAda;
+            throw new Error("the provider is slow for Ada");
+          }
+          return { messageId: `<${crypto.randomUUID()}@example.com>` };
+        },
+      } as unknown as SendEmail;
+
       await withWorkspaceEnv({ EMAIL: binding }, async () => {
-        // The first is being sent while the rest are asked for, so each of them is counted at its turn.
-        for (let n = 1; n <= asks; n++) expect((await ask("ada@example.com")).status).toBe(202);
-        release();
+        for (let n = 1; n <= EMAILS_PER_ADDRESS + 2; n++) expect((await ask(n % 2 ? "ada@example.com" : "ADA@example.com")).status).toBe(202);
+        await vi.waitFor(() => expect(sent).toHaveLength(1));
+        expect(
+          await runInDurableObject(
+            workspaceStub(),
+            (instance: Workspace) => (instance as unknown as { emailsOnTheirWay: Map<string, { asked: number }> }).emailsOnTheirWay.get("ada@example.com")?.asked,
+          ),
+        ).toBe(EMAILS_PER_ADDRESS);
+
+        // Grace's reset code is emailed right away without waiting for Ada's slow send.
+        expect((await ask(grace.emailAddress)).status).toBe(202);
+        await vi.waitFor(() => expect(sent.map(({ to }) => to)).toEqual(["ada@example.com", grace.emailAddress]));
+
+        releaseAda();
         await emailed();
       });
-      expect(sent).toHaveLength(tried);
-      expect(await workspaceSql("SELECT count FROM email_link_requests")).toEqual([{ count: taken }]);
-      expect(await count("password_resets")).toBe(taken > 0 ? 1 : 0);
-      if (taken > 0) expect((await reset("ada@example.com", codeIn(sent.at(-1)!))).status).toBe(201);
+
+      expect(sent.filter(({ to }) => to === "ada@example.com")).toHaveLength(EMAILS_PER_ADDRESS);
+      expect(await workspaceSql("SELECT email_address, count FROM email_link_requests ORDER BY email_address")).toEqual([
+        { email_address: "ada@example.com", count: 0 },
+        { email_address: grace.emailAddress, count: 1 },
+      ]);
+      // Once Ada's queue drains, she can ask again.
+      expect(await asked("ada@example.com")).toHaveLength(1);
     });
 
     it(`lets a network ask ${PASSWORD_RESETS_PER_NETWORK} times an hour until the deployment has Turnstile's keys, then asks Turnstile instead`, async () => {
@@ -436,13 +531,16 @@ describe("Reset a forgotten password with an emailed code", () => {
   });
 
   describe("choosing a new password with the code", () => {
-    it("gives the account the new password, ending all its sessions, and signs this browser in as them, spending the code", async () => {
+    it("gives the account the new password, ending all its sessions, signs this browser in as them, emails a notice, and spends the code", async () => {
       const administrator = await setUp();
       const phone = await signInWith(ada.emailAddress, ada.password);
       expect(phone.status).toBe(201);
       const code = await codeFor("ada@example.com");
 
-      const response = await reset("ada@example.com", code);
+      let response!: Response;
+      const notices = await emailing(async () => {
+        response = await reset("ada@example.com", code);
+      });
       expect(response.status).toBe(201);
       expect(await response.json()).toEqual({ user: { id: administrator.user.id, name: ada.name, administrator: true } } satisfies PasswordResetDone);
       const cookie = cookieOf(response);
@@ -452,6 +550,17 @@ describe("Reset a forgotten password with an emailed code", () => {
       expect(await verifyPassword("difference engine", await passwordDigestOf("ada@example.com"))).toBe(true);
       expect((await signInWith(ada.emailAddress, ada.password)).status).toBe(401);
       expect((await signInWith(ada.emailAddress, "difference engine")).status).toBe(201);
+
+      expect(notices).toHaveLength(1);
+      expect(notices[0]).toMatchObject({
+        from: { name: "Ember", email: "ember@example.com" },
+        to: "ada@example.com",
+        subject: "Your password at Ember was changed",
+        headers: { "Auto-Submitted": "auto-generated", "X-Entity-Ref-ID": expect.any(String) as unknown },
+      });
+      expect(notices[0]!.html).not.toMatch(/<a\b/i);
+      expect(notices[0]!.text).toContain("The password for ada@example.com at Ember was just changed, and your other sessions were signed out.");
+      expect(notices[0]!.text).toContain("Didn't change your password? Reset it right away on the sign-in page at Ember, or contact a workspace administrator.");
 
       expect(await count("password_resets")).toBe(0);
       await expectWrong(await reset("ada@example.com", code, "another password"));
@@ -486,7 +595,6 @@ describe("Reset a forgotten password with an emailed code", () => {
       for (const [emailAddress, tried] of [
         ["nobody@example.com", code],
         [grace.emailAddress, code],
-        ["ADA@example.com", code],
         ["ada@example.com", otherThan(code)],
       ]) {
         await expectWrong(await reset(emailAddress, tried));
@@ -570,7 +678,7 @@ describe("Reset a forgotten password with an emailed code", () => {
       expect(await workspaceSql("SELECT attempts FROM password_resets")).toEqual([{ attempts: 0 }]);
     });
 
-    it("stops working once the account's email address or password changes", async () => {
+    it("stops working and is deleted once the account's password changes", async () => {
       const administrator = await setUp();
       /** Changes Ada's profile, which has to work. */
       const save = async (changes: ProfileChanges) =>
@@ -578,6 +686,7 @@ describe("Reset a forgotten password with an emailed code", () => {
 
       const beforeNewPassword = await codeFor("ada@example.com");
       await save({ password: "a password of her own" });
+      expect(await count("password_resets")).toBe(0);
       await expectWrong(await reset("ada@example.com", beforeNewPassword));
       // The recovery script's reset ends a code too.
       const beforeRecovery = await codeFor("ada@example.com");
@@ -591,6 +700,107 @@ describe("Reset a forgotten password with an emailed code", () => {
       await expectWrong(await reset("ada@example.com", beforeRecovery));
     });
 
+    it("is deleted when an account is deactivated or banned, and unbanning does not revive it", async () => {
+      const administrator = await setUp();
+      const member = await joinAsGrace();
+
+      const beforeBan = await codeFor(grace.emailAddress);
+      expect((await api(`/api/users/${member.user.id}/ban`, { method: "POST", headers: as(administrator) })).status).toBe(200);
+      expect(await count("password_resets")).toBe(0);
+      expect((await api(`/api/users/${member.user.id}/ban`, { method: "DELETE", headers: as(administrator) })).status).toBe(200);
+      await expectWrong(await reset(grace.emailAddress, beforeBan));
+
+      const beforeRemoval = await codeFor(grace.emailAddress);
+      expect((await api(`/api/account/users/${member.user.id}`, { method: "DELETE", headers: as(administrator) })).status).toBe(200);
+      expect(await count("password_resets")).toBe(0);
+      await expectWrong(await reset(grace.emailAddress, beforeRemoval));
+    });
+
+    it("discards queued and in-flight reset requests when the password changes before they finish", async () => {
+      const administrator = await setUp();
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => (release = resolve));
+      const sent: EmailMessageBuilder[] = [];
+      const binding = {
+        send: async (message: EmailMessageBuilder) => {
+          sent.push(message);
+          if (sent.length === 1) await held;
+          return { messageId: `<${crypto.randomUUID()}@example.com>` };
+        },
+      } as unknown as SendEmail;
+
+      await withWorkspaceEnv({ EMAIL: binding }, async () => {
+        expect((await ask("ada@example.com")).status).toBe(202);
+        await vi.waitFor(() => expect(sent).toHaveLength(1));
+        expect((await ask("ada@example.com")).status).toBe(202);
+
+        const changed = await api("/api/users/me/profile", {
+          method: "PATCH",
+          headers: as(administrator),
+          body: JSON.stringify({ password: "a password of her own", currentPassword: ada.password }),
+        });
+        expect(changed.status).toBe(200);
+
+        release();
+        await emailed();
+      });
+
+      expect(sent.map(({ subject }) => subject)).toEqual(["Reset your password at Ember", "Your password at Ember was changed"]);
+      expect(await count("password_resets")).toBe(0);
+      await expectWrong(await reset("ada@example.com", codeIn(sent[0]!)));
+    });
+
+    it("saves no code if the account is banned (or banned and unbanned) while the provider is sending it", async () => {
+      const administrator = await setUp();
+      const member = await joinAsGrace();
+
+      // Case 1: banned while the provider is paused, then unbanned after it finishes.
+      let releaseFirst!: () => void;
+      const heldFirst = new Promise<void>((resolve) => (releaseFirst = resolve));
+      const firstSent: EmailMessageBuilder[] = [];
+      const firstBinding = {
+        send: async (message: EmailMessageBuilder) => {
+          firstSent.push(message);
+          await heldFirst;
+          return { messageId: `<${crypto.randomUUID()}@example.com>` };
+        },
+      } as unknown as SendEmail;
+
+      await withWorkspaceEnv({ EMAIL: firstBinding }, async () => {
+        expect((await ask(grace.emailAddress)).status).toBe(202);
+        await vi.waitFor(() => expect(firstSent).toHaveLength(1));
+        expect((await api(`/api/users/${member.user.id}/ban`, { method: "POST", headers: as(administrator) })).status).toBe(200);
+        releaseFirst();
+        await emailed();
+      });
+      expect(await count("password_resets")).toBe(0);
+      expect((await api(`/api/users/${member.user.id}/ban`, { method: "DELETE", headers: as(administrator) })).status).toBe(200);
+      await expectWrong(await reset(grace.emailAddress, codeIn(firstSent[0]!)));
+
+      // Case 2: banned and unbanned before the provider finishes sending.
+      let releaseSecond!: () => void;
+      const heldSecond = new Promise<void>((resolve) => (releaseSecond = resolve));
+      const secondSent: EmailMessageBuilder[] = [];
+      const secondBinding = {
+        send: async (message: EmailMessageBuilder) => {
+          secondSent.push(message);
+          await heldSecond;
+          return { messageId: `<${crypto.randomUUID()}@example.com>` };
+        },
+      } as unknown as SendEmail;
+
+      await withWorkspaceEnv({ EMAIL: secondBinding }, async () => {
+        expect((await ask(grace.emailAddress)).status).toBe(202);
+        await vi.waitFor(() => expect(secondSent).toHaveLength(1));
+        expect((await api(`/api/users/${member.user.id}/ban`, { method: "POST", headers: as(administrator) })).status).toBe(200);
+        expect((await api(`/api/users/${member.user.id}/ban`, { method: "DELETE", headers: as(administrator) })).status).toBe(200);
+        releaseSecond();
+        await emailed();
+      });
+      expect(await count("password_resets")).toBe(0);
+      await expectWrong(await reset(grace.emailAddress, codeIn(secondSent[0]!)));
+    });
+
     it("stops working once the account's email address changes, for either address", async () => {
       const administrator = await setUp();
       const code = await codeFor("ada@example.com");
@@ -600,15 +810,15 @@ describe("Reset a forgotten password with an emailed code", () => {
       await expectWrong(await reset("ada@lovelace.example", code));
     });
 
-    it("signs in nobody who signs in with Memberful while it's members only, though their password changes", async () => {
+    it("signs in nobody who signs in with Memberful while it's members only, though their password changes, answering the stored address", async () => {
       const administrator = await setUp();
       const member = await joinAsGrace();
       await change(administrator, { settings: { memberfulSignIn: true } }, MEMBERFUL_KEYS);
       const code = await codeFor(grace.emailAddress);
 
-      const response = await reset(grace.emailAddress, code);
+      const response = await reset(grace.emailAddress.toUpperCase(), code);
       expect(response.status).toBe(200);
-      expect(await response.json()).toEqual({ user: null } satisfies PasswordResetDone);
+      expect(await response.json()).toEqual({ user: null, emailAddress: grace.emailAddress } satisfies PasswordResetDone);
       expect(response.headers.get("Set-Cookie")).toBeNull();
       expect(await sessionsOf(member.user.id)).toBe(0);
       expect(await verifyPassword("difference engine", await passwordDigestOf(grace.emailAddress))).toBe(true);

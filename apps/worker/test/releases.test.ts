@@ -441,7 +441,7 @@ describe("Ember's newest beta", () => {
     const logged = vi.spyOn(console, "warn").mockImplementation(() => {});
     const failures: Array<() => Response | Promise<Response>> = [
       () => new Response("Unavailable", { status: 503 }),
-      () => new Response("<html>ember-cloudflare</html>", { headers: { "Content-Type": "text/html; charset=utf-8" } }),
+      () => new Response("<html>ember</html>", { headers: { "Content-Type": "text/html; charset=utf-8" } }),
       () => new Response(new TextEncoder().encode("0000")),
       () => Promise.reject(new DOMException("The operation was aborted due to timeout", "TimeoutError")),
     ];

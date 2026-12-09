@@ -98,7 +98,7 @@ describe("Open a thread", () => {
     expect(frame(state, { type: "typing", user: ada, typing: true, threadId: "m9" })).toBe(state);
   });
 
-  it("has its message once the room writes it, as a huddle's thread can be open before its message is there, and as the room tells of it again", () => {
+  it("has its message once the room writes it, as a hang's thread can be open before its message is there, and as the room tells of it again", () => {
     const without = opened(initialThreadState({ parentId: "m1" }), [], { of: null });
     const written = frame(without, { type: "message.created", message: parent, seq: 1 });
     expect(written.parent).toEqual(parent);
@@ -278,5 +278,49 @@ describe("Messages only you see in a thread", () => {
     // As when the replies it showed go back further than the newest page, which takes their place.
     const paged = frame(state, { type: "thread.opened", parentId: "m1", parent, messages: [reply("r2")], hasMore: true, ephemeral: [card({ id: "e2" })] });
     expect([paged.replies.ephemeral, paged.replies.messages.map((m) => m.id)]).toEqual([[card({ id: "e2" })], ["r2"]]);
+  });
+});
+
+describe("Thread follow state and unread bookmark", () => {
+  it("keeps unreadAt and unreadMessageId from first thread.opened across reconnects, while updating following", () => {
+    let state = frame(initialThreadState({ parentId: "m1" }), {
+      type: "thread.opened",
+      parentId: "m1",
+      parent,
+      messages: [reply("r1"), reply("r2")],
+      hasMore: false,
+      following: true,
+      unreadAt: "2026-10-12T10:05:00.000Z",
+      unreadMessageId: "r2",
+    });
+    expect(state.following).toBe(true);
+    expect(state.unreadAt).toBe("2026-10-12T10:05:00.000Z");
+    expect(state.unreadMessageId).toBe("r2");
+
+    // Local toggle updates following without disturbing the unread bookmark.
+    state = threadReducer(state, { type: "following", following: false });
+    expect(state.following).toBe(false);
+    expect(state.unreadMessageId).toBe("r2");
+
+    // Reconnect clears unread fields on the wire, but the open panel keeps its bookmark and adopts the server's follow state.
+    state = frame(state, {
+      type: "thread.opened",
+      parentId: "m1",
+      parent,
+      messages: [reply("r1"), reply("r2"), reply("r3")],
+      hasMore: false,
+      following: true,
+      unreadAt: null,
+      unreadMessageId: null,
+    });
+    expect(state.following).toBe(true);
+    expect(state.unreadAt).toBe("2026-10-12T10:05:00.000Z");
+    expect(state.unreadMessageId).toBe("r2");
+
+    // Focusing the end or failing thread.before preserves following and bookmark too.
+    state = threadReducer(state, { type: "focus", messageId: null });
+    state = frame(state, { type: "error", message: "failed", failed: "thread.before" });
+    expect(state.following).toBe(true);
+    expect(state.unreadMessageId).toBe("r2");
   });
 });

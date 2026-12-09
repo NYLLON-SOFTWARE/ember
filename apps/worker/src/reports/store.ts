@@ -17,7 +17,8 @@ import { ACTIVE, ADMINISTRATOR, badgeOf, deliveryOf, notPaused, type DeliveryRow
 // their messages or for themselves, why, and the message or the person as they were then, until an
 // administrator handles it. Every list and count of them leaves out the reports of whoever it's for, so
 // an administrator never learns who reported them. Once someone deletes their account, the reports of
-// them keep nothing they wrote, nor their name or bio (`CLEAR_REPORTS_OF`), and no new one is kept.
+// them keep nothing they wrote, nor their name, bio or website (`CLEAR_REPORTS_OF`), and no new one is
+// kept.
 
 /** A report to keep: its id, who made it, of whom, as Report asked, and when. A message's names its room and itself. */
 export interface ReportToKeep extends NewReport {

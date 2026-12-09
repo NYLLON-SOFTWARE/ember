@@ -24,7 +24,7 @@ import { CONFIRM_BAN } from "./person-page";
 export const CONFIRM_DELETE = "Are you sure you want to delete this message?";
 
 /** What the list shows in place of what a report kept of someone, once they've deleted their account. */
-export const DELETED_WITH_ACCOUNT = { message: "Deleted with their account", person: "Name and bio deleted with their account" };
+export const DELETED_WITH_ACCOUNT = { message: "Deleted with their account", person: "Name, bio and website deleted with their account" };
 
 /** What the list says of a report once it's handled. */
 export const HANDLED_AS: Record<ReportOutcome, string> = { deleted: "Message deleted", removed: "Removed", banned: "Banned", dismissed: "Dismissed" };
@@ -222,7 +222,8 @@ function ReportedBy({ report, people }: { report: Report; people: People }) {
 
 /**
  * What a report is of, as it was when reported: the message, by whom, as the people directory names them
- * now, and where, or the person, by the name and bio they had, and the name they have now if it's another.
+ * now, and where, or the person, by the name, bio and website they had, and the name they have now if
+ * it's another.
  */
 function Subject({ report }: { report: Report }) {
   const nameOf = useNameOf();
@@ -240,10 +241,18 @@ function Subject({ report }: { report: Report }) {
         </p>
         {person.accountDeleted ? (
           <p className={NOTE}>{DELETED_WITH_ACCOUNT.person}</p>
-        ) : person.bio ? (
-          <p className="wrap-anywhere whitespace-pre-wrap">{person.bio}</p>
         ) : (
-          <p className={NOTE}>No bio</p>
+          <>
+            {person.bio ? <p className="wrap-anywhere whitespace-pre-wrap">{person.bio}</p> : <p className={NOTE}>No bio</p>}
+            {person.website && (
+              // The whole address, scheme and all, as it's being judged.
+              <p>
+                <a href={person.website} target="_blank" rel="noopener" className="wrap-anywhere text-link underline hover:not-active:brightness-130">
+                  {person.website}
+                </a>
+              </p>
+            )}
+          </>
         )}
       </div>
     );

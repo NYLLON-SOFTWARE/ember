@@ -28,7 +28,7 @@ const as = (session?: Session | null): Record<string, string> => (session ? { Co
 
 const emailSettings = async (session: Session) => ((await (await api("/api/account", { headers: as(session) })).json()) as WorkspaceSettings).email;
 
-/** Gives the workspace the From address `emailFrom` as `session`, as the Email card's Save does. */
+/** Gives the workspace the From address `emailFrom` as `session`, as Admin's Email tab's Save changes does. */
 const giveFrom = (session: Session | null, emailFrom: unknown) => api("/api/account", { method: "PATCH", headers: as(session), body: JSON.stringify({ emailFrom }) });
 
 /** Gives the workspace the From address `emailFrom` as `administrator`, which has to work. */
@@ -86,16 +86,16 @@ const sendingOnly = () => Response.json({ statusCode: 401, name: "restricted_api
 /** Stands in for Resend's API as a key that can only send has it: refused the domains, but sending. */
 const fakeSendingKey = () => fakeResend((url) => (url.endsWith("/domains") ? sendingOnly() : Response.json({ id: crypto.randomUUID() })));
 
-/** Gives Ember the Resend API key `apiKey` as `session`, as Set up email does. */
+/** Gives Ember the Resend API key `apiKey` as `session`, as Admin's Email tab does. */
 const giveResendKey = (session: Session | null, apiKey: unknown) => api("/api/account/resend_api_key", { method: "PUT", headers: as(session), body: JSON.stringify({ apiKey }) });
 
-/** Takes Ember's Resend API key away as `session`, as Set up email does when Cloudflare Email Service is chosen. */
+/** Takes Ember's Resend API key away as `session`, as Admin's Email tab does when Cloudflare Email Service is chosen. */
 const forgetResendKey = (session: Session | null) => api("/api/account/resend_api_key", { method: "DELETE", headers: as(session) });
 
 /** How a workspace sends email from `from` with the Resend API key an administrator gave it. */
 const withSavedKey = (from: string | null): EmailSettings => ({ provider: "resend", resendKey: "saved", cloudflare: true, from });
 
-/** Asks, as `session`, whether `domain` is onboarded to Cloudflare Email Sending, as Set up email's From step does. */
+/** Asks, as `session`, whether `domain` is onboarded to Cloudflare Email Sending, as Admin's Email tab does. */
 const checkDomain = (session: Session | null, domain: unknown) =>
   api("/api/account/sending_domain_checks", { method: "POST", headers: as(session), body: JSON.stringify({ domain }) });
 
@@ -209,11 +209,27 @@ describe("Sending email", () => {
         from: { name: "Ember Team", email: "chat@example.com" },
         to: "ada@example.com",
         subject: "Test email from Ember",
-        text: "This is a test email from Ember, at https://ember.test.\n\nIt reached you, so Ember can send email.\n",
-        html: expect.stringContaining('<a href="https://ember.test">https://ember.test</a>') as unknown,
+        text: [
+          "Ember — Email delivery test",
+          "",
+          "Email delivery is working",
+          "",
+          "This is a test email from Ember, at https://ember.test. Since it reached your inbox, your workspace is ready to send email.",
+          "",
+          "Workspace address: https://ember.test",
+          "",
+          "You requested this test from workspace settings at Ember. No action is needed.",
+          "",
+          "—",
+          "Sent to ada@example.com for Ember",
+          "ember.test",
+          "",
+        ].join("\n"),
+        html: expect.stringContaining('href="https://ember.test"') as unknown,
       },
       expect.objectContaining({ from: { name: "Ember", email: "chat@example.com" }, to: "ada@example.com" }),
     ]);
+    expect(sent[0]!.html).toContain(">https://ember.test</a>");
   });
 
   it("sends under the workspace's name while the From address has none, as a From line can hold it", async () => {
@@ -238,7 +254,21 @@ describe("Sending email", () => {
     await withWorkspaceEnv({ EMAIL: binding }, async () => expect((await sendTest(administrator)).status).toBe(200));
     expect(sent[0]!.subject).toBe("Test email from Grace's <b>lab</b>");
     expect(sent[0]!.text).toContain("from Grace's <b>lab</b>, at https://chat.example.com.");
-    expect(sent[0]!.html).toContain('from Grace&#39;s &lt;b&gt;lab&lt;/b&gt;, at <a href="https://chat.example.com">https://chat.example.com</a>.');
+    expect(sent[0]!.html).toContain("Grace&#39;s &lt;b&gt;lab&lt;/b&gt;");
+    expect(sent[0]!.html).not.toContain("<b>lab</b>");
+    expect(sent[0]!.html).toContain('href="https://chat.example.com"');
+    expect(sent[0]!.html).toContain(">https://chat.example.com</a>");
+    expect(sent[0]!.html).toContain(">chat.example.com</div>");
+  });
+
+  it("brands sent emails with the workspace's theme", async () => {
+    const administrator = await setUp();
+    await saveFrom(administrator, "chat@example.com");
+    const themed = await api("/api/account", { method: "PATCH", headers: as(administrator), body: JSON.stringify({ theme: "lagoon" }) });
+    expect(themed.status).toBe(200);
+    const { binding, sent } = fakeBinding();
+    await withWorkspaceEnv({ EMAIL: binding }, async () => expect((await sendTest(administrator)).status).toBe(200));
+    expect(sent[0]!.html).toContain("background-color:#017BBC;");
   });
 
   it("sends with the binding as wrangler dev has it, which takes the email as Ember gives it", async () => {
@@ -304,8 +334,23 @@ describe("Sending email", () => {
       from: '"Acme, Inc." <chat@acme.example>',
       to: ["ada@example.com"],
       subject: "Test email from Ember",
-      text: "This is a test email from Ember, at https://ember.test.\n\nIt reached you, so Ember can send email.\n",
-      html: expect.stringContaining("It reached you, so Ember can send email.") as unknown,
+      text: [
+        "Ember — Email delivery test",
+        "",
+        "Email delivery is working",
+        "",
+        "This is a test email from Ember, at https://ember.test. Since it reached your inbox, your workspace is ready to send email.",
+        "",
+        "Workspace address: https://ember.test",
+        "",
+        "You requested this test from workspace settings at Ember. No action is needed.",
+        "",
+        "—",
+        "Sent to ada@example.com for Ember",
+        "ember.test",
+        "",
+      ].join("\n"),
+      html: expect.stringContaining("Email delivery is working") as unknown,
     });
   });
 
@@ -554,7 +599,23 @@ describe("Sending email", () => {
     await expectRefused(
       await sendTest(administrator),
       502,
-      "Resend doesn't take Ember's API key anymore. Make another under API Keys in Resend, and give it to Ember under Email in Membership.",
+      "Resend doesn't take Ember's API key anymore. Make another under API Keys in Resend, and give it to Ember under Email in Admin.",
     );
+  });
+
+  it("forwards custom headers through both Cloudflare Email Service and Resend", async () => {
+    const { sendEmail } = await import("../src/mail");
+    const headers = { "Auto-Submitted": "auto-generated", "X-Entity-Ref-ID": "ref-123" };
+    const from = { name: "Ember", address: "chat@example.com" };
+    const email = { to: "ada@example.com", subject: "Alert", text: "Hi", html: "<p>Hi</p>", headers };
+
+    const { binding, sent } = fakeBinding();
+    expect(await sendEmail({ provider: "cloudflare", binding }, from, email)).toBeNull();
+    expect(sent).toEqual([{ from: { name: "Ember", email: "chat@example.com" }, to: "ada@example.com", subject: "Alert", text: "Hi", html: "<p>Hi</p>", headers }]);
+
+    const requests = fakeResend();
+    expect(await sendEmail({ provider: "resend", apiKey: RESEND_KEY, secret: true, api: "https://api.resend.com" }, from, email)).toBeNull();
+    expect(requests).toHaveLength(1);
+    expect(requests[0]!.body).toEqual({ from: "Ember <chat@example.com>", to: ["ada@example.com"], subject: "Alert", text: "Hi", html: "<p>Hi</p>", headers });
   });
 });

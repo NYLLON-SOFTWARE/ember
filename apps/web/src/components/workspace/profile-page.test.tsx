@@ -22,7 +22,7 @@ import {
 } from "@ember/protocol";
 import { MODEL_NOT_LISTED, type YourAssistant, type YourAssistantChanged, type YourAssistantChanges } from "@ember/protocol/assistant";
 import { MEMBERFUL_WITH_SSO, SSO_CONNECTIONS_PATH, SSO_DISCONNECTED_NOTICE, SSO_WITH_MEMBERFUL, type SsoStatus } from "@ember/protocol/sso";
-import type { HuddleSounds, HuddleSoundsChanged } from "@ember/protocol/huddles";
+import type { HangSounds, HangSoundsChanged } from "@ember/protocol/hangs";
 import { FlashProvider } from "@/components/flash";
 import { Sheet } from "@/components/ui/sheet";
 import { AccountContext } from "@/hooks/use-account";
@@ -42,7 +42,7 @@ vi.mock("@/lib/previews", () => ({ avatarVariantOf: vi.fn(async () => new Blob([
 const ada = { id: "u1", name: "Ada Lovelace", administrator: false };
 /** Ada's avatar as the profile loads it: her initials, until she uploads one. */
 const INITIALS = "/users/t0k3n/avatar?v=1";
-const profile: Profile = { name: "Ada Lovelace", username: null, emailAddress: "ada@example.com", bio: "Wrote the first program", avatarUrl: INITIALS, avatar: false, password: true, membershipNeeded: true, memberful: null, sso: null, assistant: null, apps: [], outsideAi: null };
+const profile: Profile = { name: "Ada Lovelace", username: null, emailAddress: "ada@example.com", bio: "Wrote the first program", website: null, avatarUrl: INITIALS, avatar: false, password: true, membershipNeeded: true, memberful: null, sso: null, assistant: null, apps: [], outsideAi: null };
 /** Ada's levels of @ember's dials while Ember AI is on: where they start, up to Medium thinking, with the one model people can pick, which she leaves to administrators. */
 const LEVELS: YourAssistant = {
   levels: { thinking: "low", length: "medium" },
@@ -51,7 +51,7 @@ const LEVELS: YourAssistant = {
   defaultModel: "@cf/zai-org/glm-4.7-flash",
   models: [{ id: "@cf/zai-org/glm-4.7-flash", name: "GLM-4.7 Flash", format: "chat" }],
 };
-const account: Account = { name: "Analytical Engines", tagline: "", hideTranslationButtons: true, customStyles: "", restrictRoomCreation: false, restrictChannelMentions: false, restrictEveryoneMention: false, warnBeforeNotifying: true, logo: null, customDomain: null, joinLink: true, openSignUp: false, memberfulJoin: false, memberfulSignIn: false, ssoJoin: false, ssoSignIn: false, emailDomainSignUp: false, emailDomains: [], navigationIcons: {}, huddles: false, huddleCameras: true, huddleScreens: true, huddleVideo: "hd" };
+const account: Account = { name: "Analytical Engines", tagline: "", hideTranslationButtons: true, customStyles: "", restrictRoomCreation: false, restrictChannelMentions: false, restrictEveryoneMention: false, warnBeforeNotifying: true, joinMessages: true, logo: null, customDomain: null, joinLink: true, openSignUp: false, memberfulJoin: false, memberfulSignIn: false, ssoJoin: false, ssoSignIn: false, emailDomainSignUp: false, emailDomains: [], navigationIcons: {}, huddles: false, huddleCameras: true, huddleScreens: true, huddleVideo: "hd", theme: "ember" };
 /** The sign-in links loading and saving the profile give. */
 const [LOADED_LINK, SAVED_LINK] = ["u1.mgk3x2a9.loaded", "u1.mgk3x2b0.saved"];
 
@@ -129,10 +129,10 @@ function serve({
 
 /**
  * The profile, with Ada's rooms as the sidebar's list has them, or none while it loads, on `platform`,
- * and with the huddle sounds she hears as the list has them, or none while huddles are off.
+ * and with the hang sounds she hears as the list has them, or none while hangs are off.
  */
-function showPage(shown = account, rooms: SidebarRoom[] | null = null, platform: Platform = CHROME_MAC, huddleSounds: HuddleSounds | null = null) {
-  const [onSignOut, onFailed, answered, soundsAnswered, onPaused] = [vi.fn(), vi.fn(), vi.fn(), vi.fn(), vi.fn()];
+function showPage(shown = account, rooms: SidebarRoom[] | null = null, platform: Platform = CHROME_MAC, huddleSounds: HangSounds | null = null) {
+  const [onSignOut, onFailed, answered, soundsAnswered, onPaused, themeAnswered] = [vi.fn(), vi.fn(), vi.fn(), vi.fn(), vi.fn(), vi.fn()];
   const onDeleteAccount = vi.fn(async () => {});
   const setBlocked = vi.fn(async () => true);
   const page = (listed: SidebarRoom[] | null, people: People = new Map(), blocked: string[] = []) => (
@@ -147,8 +147,9 @@ function showPage(shown = account, rooms: SidebarRoom[] | null = null, platform:
                   rooms={listed}
                   askForRoom={() => answered}
                   huddleSounds={huddleSounds}
-                  askForHuddleSounds={() => soundsAnswered}
+                  askForHangSounds={() => soundsAnswered}
                   askForPause={() => onPaused}
+                  askForTheme={() => themeAnswered}
                   onSignOut={onSignOut}
                   onDeleteAccount={onDeleteAccount}
                   onFailed={onFailed}
@@ -222,7 +223,7 @@ describe("Edit your profile", () => {
     showPage();
     const panel = screen.getByRole("heading", { level: 1 }).closest("section")!;
     expect(panel).toHaveAttribute("aria-busy", "true");
-    for (const label of ["Name", "Email address", "New password", "Bio"]) expect(field(label)).toBeDisabled();
+    for (const label of ["Name", "Email address", "New password", "Bio", "Website"]) expect(field(label)).toBeDisabled();
     expect(saveButton()).toBeDisabled();
 
     await loaded();
@@ -231,6 +232,7 @@ describe("Edit your profile", () => {
     expect(field("Email address")).toHaveValue("ada@example.com");
     expect(field("New password")).toHaveValue("");
     expect(field("Bio")).toHaveValue("Wrote the first program");
+    expect(field("Website")).toHaveValue("");
     expect(saveButton()).toBeEnabled();
     expect(document.body).toHaveFocus();
   });
@@ -271,6 +273,17 @@ describe("Edit your profile", () => {
     expect(bio).toHaveAttribute("rows", "3");
     expect(bio).toHaveAttribute("placeholder", "A few words about yourself…");
     expect(bio).toHaveAttribute("maxlength", "200");
+
+    // Text a phone's keyboard types addresses into, which takes one typed without https://, as a URL field wouldn't.
+    const website = field("Website");
+    expect(website).not.toHaveAttribute("type", "url");
+    expect(website).toHaveAttribute("inputmode", "url");
+    expect(website).toHaveAttribute("autocomplete", "url");
+    expect(website).toHaveAttribute("autocapitalize", "none");
+    expect(website).toHaveAttribute("spellcheck", "false");
+    expect(website).toHaveAttribute("placeholder", "Enter your website’s address");
+    expect(website).toHaveAttribute("maxlength", "200");
+    expect(website).not.toBeRequired();
   });
 
   it("saves what you changed with the notice ✓, and empties the new password", async () => {
@@ -289,6 +302,18 @@ describe("Edit your profile", () => {
     expect(field("Bio")).toHaveValue("");
     expect(field("New password")).toHaveValue("");
     expect(onFailed).not.toHaveBeenCalled();
+  });
+
+  it("saves your website, then shows it as the server keeps it, with https:// before one typed without", async () => {
+    serve({ saved: () => Response.json({ profile: { ...profile, website: "https://ada.example" }, transferId: SAVED_LINK } satisfies ProfileAnswer) });
+    const { user } = showPage();
+    await loaded();
+    await user.type(field("Website"), "ada.example");
+    await user.click(saveButton());
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("Changes saved");
+    expect(saved()).toEqual([{ website: "ada.example" }]);
+    expect(field("Website")).toHaveValue("https://ada.example");
   });
 
   it("saves your username as Ember keeps one, in lowercase without spaces or an @, which you can leave blank", async () => {
@@ -383,6 +408,15 @@ describe("Edit your profile", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("Changes saved");
     expect(saved()).toEqual([{ emailAddress: "countess@example.com", currentPassword: "analytical engine" }]);
     expect(current).toHaveValue("");
+  });
+
+  it("links to resetting a forgotten password under Current password while Ember can email reset codes", async () => {
+    serve({
+      loaded: () => Response.json({ profile: { ...profile, passwordResetCodes: true }, transferId: LOADED_LINK } satisfies ProfileAnswer),
+    });
+    showPage();
+    await loaded();
+    expect(screen.getByRole("link", { name: "Forgot your password?" })).toHaveAttribute("href", "/passwords/new?email_address=ada%40example.com");
   });
 
   it("asks for no current password while you have none, until a save gives you one", async () => {
@@ -600,13 +634,13 @@ describe("Levels on your profile", () => {
   });
 });
 
-describe("Huddle sounds on your profile", () => {
+describe("Hang sounds on your profile", () => {
   const design: SidebarRoom = { id: "design", name: "Design", kind: "open", icon: null, unread: false, involvement: "mentions" };
-  const NO_CHIMES: HuddleSounds = { music: true, chimes: false, ring: true };
-  const section = () => screen.queryByRole("region", { name: "Huddle sounds" });
+  const NO_CHIMES: HangSounds = { music: true, chimes: false, ring: true };
+  const section = () => screen.queryByRole("region", { name: "Hang sounds" });
   const switched = () => within(section()!).getAllByRole("switch").map((each) => each.getAttribute("aria-checked") === "true");
 
-  it("has a switch for each of a huddle's sounds while huddles are on, between the form and your rooms' levels, each as the sidebar's list has it", async () => {
+  it("has a switch for each of a hang's sounds while hangs are on, between the form and your rooms' levels, each as the sidebar's list has it", async () => {
     showPage(account, [design], CHROME_MAC, NO_CHIMES);
     await loaded();
     expect(switched()).toEqual([true, false, true]);
@@ -614,7 +648,7 @@ describe("Huddle sounds on your profile", () => {
     expect(section()!.compareDocumentPosition(screen.getByRole("list", { name: "Conversation notifications" }))).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
   });
 
-  it("has none while huddles are off, or the list hasn't said which you hear", async () => {
+  it("has none while hangs are off, or the list hasn't said which you hear", async () => {
     showPage(account, [design]);
     await loaded();
     expect(section()).toBeNull();
@@ -624,7 +658,7 @@ describe("Huddle sounds on your profile", () => {
   it("hands the sounds a switch saves to the sidebar's list, and says why one couldn't save", async () => {
     vi.mocked(fetch).mockImplementation(async (input, init) => {
       if (String(input) !== "/api/users/me/huddle-sounds") return Response.json({ profile, transferId: LOADED_LINK } satisfies ProfileAnswer);
-      return init?.body === JSON.stringify({ chimes: true }) ? Response.json({ sounds: { ...NO_CHIMES, chimes: true } } satisfies HuddleSoundsChanged) : Response.json({ error: "Something went wrong" }, { status: 500 });
+      return init?.body === JSON.stringify({ chimes: true }) ? Response.json({ sounds: { ...NO_CHIMES, chimes: true } } satisfies HangSoundsChanged) : Response.json({ error: "Something went wrong" }, { status: 500 });
     });
     const { soundsAnswered, onFailed, user } = showPage(account, [design], CHROME_MAC, NO_CHIMES);
     await loaded();
@@ -632,7 +666,7 @@ describe("Huddle sounds on your profile", () => {
     expect(soundsAnswered).toHaveBeenCalledExactlyOnceWith({ music: true, chimes: true, ring: true });
     expect(onFailed).not.toHaveBeenCalled();
 
-    await user.click(within(section()!).getByRole("switch", { name: "Ring when someone invites you to a huddle" }));
+    await user.click(within(section()!).getByRole("switch", { name: "Ring when someone invites you to a hang" }));
     expect(onFailed).toHaveBeenCalledOnce();
     expect(soundsAnswered).toHaveBeenCalledOnce();
   });
@@ -657,11 +691,11 @@ describe("Pause notifications on your profile", () => {
     });
   });
 
-  it("offers the rail's choices before Huddle sounds, handing you as the directory lists you once one's saved", async () => {
+  it("offers the rail's choices before Hang sounds, handing you as the directory lists you once one's saved", async () => {
     const { user } = showPage(account, [], CHROME_MAC, { music: true, chimes: true, ring: true });
     await loaded();
     expect(within(section()).getAllByRole("button").map((button) => button.textContent)).toEqual(["30 minutes", "1 hour", "2 hours", "Until tomorrow"]);
-    expect(section().compareDocumentPosition(screen.getByRole("region", { name: "Huddle sounds" }))).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(section().compareDocumentPosition(screen.getByRole("region", { name: "Hang sounds" }))).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
 
     const asked = Date.now();
     await user.click(within(section()).getByRole("button", { name: "30 minutes" }));

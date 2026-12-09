@@ -26,7 +26,7 @@ import {
 } from "@ember/protocol";
 import { agentsName } from "@ember/protocol/agents";
 import { BLOCKED_WORDS_REFUSED } from "@ember/protocol/blocked-words";
-import { waitUntil } from "cloudflare:workers";
+import { waitUntil } from "./runtime";
 import { authenticate, clientOf, newSessionToken, sessionCookie, tokenDigest } from "./auth";
 import { userFormOf, userFormPhoto } from "./avatars";
 import { jsonBodyOf } from "./bodies";
@@ -146,7 +146,7 @@ export async function join(request: Request, env: Env, code: string): Promise<Re
   if (person instanceof Response) return person;
 
   const token = newSessionToken();
-  const user = await workspace(env).join(code, person, await tokenDigest(token, env.SESSION_SECRET), clientOf(request));
+  const user = await workspace(env).join(code, person, await tokenDigest(token, env.SESSION_SECRET), clientOf(request, env));
   if (user === "not found") return formAnswer({ error: "Not found" }, 404);
   if (user === "memberful" || user === "sso" || user === "either") return formAnswer(elsewhereInstead(user), 403);
   if (user === "off") return formAnswer(signInInsteadOf("link_off"), 403);
@@ -173,7 +173,7 @@ export async function signUp(request: Request, env: Env): Promise<Response> {
   if (typeof form === "string") return signUpRefusal(form);
   const refusal = passwordRefusal(form.password);
   if (refusal) return refusal;
-  const client = clientOf(request);
+  const client = clientOf(request, env);
   const turnstile = await turnstileKeysFor(env);
   if (turnstile && !(await passedTurnstile(env, turnstile.secretKey, form.turnstileToken, client.ip))) {
     return formAnswer({ error: TURNSTILE_FAILED, field: "turnstile" }, 422);
@@ -222,7 +222,7 @@ export async function joinWithEmailLink(request: Request, env: Env, kind: EmailL
   if (person instanceof Response) return person;
 
   const token = newSessionToken();
-  const user = await workspace(env).joinWithEmailLink(kind, linkDigest, person, await tokenDigest(token, env.SESSION_SECRET), clientOf(request));
+  const user = await workspace(env).joinWithEmailLink(kind, linkDigest, person, await tokenDigest(token, env.SESSION_SECRET), clientOf(request, env));
   if (user === "gone") return linkGone(kind);
   if (user === "agent's name" || user === "blocked words") return nameRefused(user, form.name);
   if (!user) return emailAddressTaken(link.emailAddress);
@@ -246,7 +246,7 @@ export async function askForEmailLink(request: Request, env: Env): Promise<Respo
   const asked = parseEmailLinkRequest(await jsonBodyOf(request));
   if (typeof asked === "string") return formAnswer({ error: asked, field: "emailAddress" }, 422);
   if (!account.emailDomains.includes(asked.domain)) return formAnswer({ error: onlyAddressesAt(account.emailDomains), field: "emailAddress" }, 422);
-  const client = clientOf(request);
+  const client = clientOf(request, env);
   const turnstile = await turnstileKeysFor(env);
   if (turnstile && !(await passedTurnstile(env, turnstile.secretKey, asked.turnstileToken, client.ip))) {
     return formAnswer({ error: TURNSTILE_FAILED, field: "turnstile" }, 422);

@@ -5,9 +5,9 @@ import { ADMINISTRATOR, administratorSession, cookieHeader, SAME_ORIGIN, signInA
 import { RESEND_KEY } from "../../projects/workspace-settings";
 import { forgetResendKey, giveResendKey, startFakeResend, type FakeResend } from "./fake-resend";
 
-// Membership's Email card and Set up email, on the second test server, which sends email with the
-// Resend API this spec fakes once it's given the key that API takes. Each test leaves the workspace as a
-// new one is: no Resend API key and no From address.
+// The Email tab in Admin, on the second test server, which sends email with the Resend API this spec
+// fakes once it's given the key that API takes. Each test leaves the workspace as a new one is: no
+// Resend API key and no From address.
 
 let resend: FakeResend;
 test.beforeAll(async () => void (resend = await startFakeResend()));
@@ -24,41 +24,39 @@ async function giveFrom(request: APIRequestContext, emailFrom: string | null): P
   expect(response.status(), await response.text()).toBe(200);
 }
 
-/** Opens Membership as the administrator, answering its Email card. */
+/** Opens the Email tab in Admin as the administrator, answering its panel. */
 async function openEmail(page: Page) {
   await useOwnAddress(page);
-  await page.goto("/account/edit#membership-settings");
+  await page.goto("/account/edit#email-settings");
   await signInAsAdministrator(page);
   return page.getByRole("region", { name: "Email", exact: true });
 }
 
 test.describe("Sending email", () => {
-  test("the administrator sets up Resend with an API key Ember checks, a From address and a test email", async ({ page, baseURL }) => {
+  test("the administrator sets up Resend with an API key Ember checks, edits From directly, sends a test email, and stops sending", async ({ page, baseURL }) => {
     const email = await openEmail(page);
-    await expect(email).toContainText("Ember can't send email yet, so it can't email invitations, the links people at your email domains join with, or codes to reset a forgotten password or sign in.");
-    await email.getByRole("button", { name: "Set up email" }).click();
-    const setup = page.getByRole("dialog");
-    await expect(setup).toHaveAccessibleName("Set up email");
-    await setup.getByRole("radio", { name: "Resend" }).check();
-    await setup.getByRole("button", { name: "Continue" }).click();
+    await expect(email).toContainText(
+      "Ember can't send email yet, so it can't email invitations, the links people at your email domains join with, or codes to reset a forgotten password or sign in.",
+    );
+    await email.getByRole("radio", { name: "Resend" }).check();
 
-    // A key Resend doesn't have is refused, as Resend says.
-    await expect(setup).toHaveAccessibleName("Send with Resend");
-    const key = setup.getByRole("textbox", { name: "API key" });
+    // A key Resend doesn't have is refused, as Resend says, without saving From.
+    const key = email.getByRole("textbox", { name: "API key" });
+    const from = email.getByRole("textbox", { name: "From" });
     await key.fill("re_not_one_resend_has");
-    await setup.getByRole("button", { name: "Continue" }).click();
-    await expect(setup.getByRole("alert")).toHaveText("Resend doesn't take this API key. Copy it again from API Keys in Resend, or make another.");
+    await from.fill("Acme, Inc. <chat@acme.example>");
+    await email.getByRole("button", { name: "Save changes" }).click();
+    await expect(email.getByRole("alert")).toHaveText("Resend doesn't take this API key. Copy it again from API Keys in Resend, or make another.");
+
     await key.fill(RESEND_KEY);
-    await setup.getByRole("button", { name: "Continue" }).click();
+    await email.getByRole("button", { name: "Save changes" }).click();
+    await expect(email).toContainText('Ember sends email from "Acme, Inc." <chat@acme.example> with Resend.');
 
-    await expect(setup).toHaveAccessibleName("Choose the From address");
-    await setup.getByRole("textbox", { name: "From" }).fill("Acme, Inc. <chat@acme.example>");
+    // Send me a test email sends from the saved From address.
     const sent = resend.sent.length;
-    await setup.getByRole("button", { name: "Continue" }).click();
-
-    // The last step sends a test email as it opens.
-    await expect(setup).toHaveAccessibleName("Send a test email");
-    await expect(setup.getByRole("status")).toHaveText(`Sent to ${ADMINISTRATOR.emailAddress}. If it isn't in your inbox, look in spam.`);
+    const testCard = email.getByRole("region", { name: "Test email" });
+    await testCard.getByRole("button", { name: "Send me a test email" }).click();
+    await expect(testCard.getByRole("status")).toHaveText(`Sent to ${ADMINISTRATOR.emailAddress}. If it isn't in your inbox, look in spam.`);
     expect(resend.sent.slice(sent)).toEqual([
       expect.objectContaining({
         from: '"Acme, Inc." <chat@acme.example>',
@@ -66,16 +64,19 @@ test.describe("Sending email", () => {
         subject: expect.stringMatching(/^Test email from /) as unknown,
       }),
     ]);
-    expect(resend.sent.at(-1)!.text).toContain(`, at ${baseURL}.\n\nIt reached you, so Ember can send email.`);
-    expect(resend.sent.at(-1)!.html).toContain(`<a href="${baseURL}">${baseURL}</a>`);
-    await setup.getByRole("button", { name: "Done" }).click();
-    await expect(setup).toBeHidden();
-    await expect(email).toContainText('Ember sends email from "Acme, Inc." <chat@acme.example> with Resend.');
+    expect(resend.sent.at(-1)!.text).toContain(`, at ${baseURL}. Since it reached your inbox, your workspace is ready to send email.`);
+    expect(resend.sent.at(-1)!.html).toContain(`href="${baseURL}"`);
+    expect(resend.sent.at(-1)!.html).toContain(`>${baseURL}</a>`);
 
-    // Membership shows what Ember kept.
+    // Changing From directly keeps the saved Resend API key without re-entering it.
+    await from.fill("Acme Support <support@acme.example>");
+    await email.getByRole("button", { name: "Save changes" }).click();
+    await expect(email).toContainText("Ember sends email from Acme Support <support@acme.example> with Resend.");
+
+    // Reloading shows what Ember kept.
     await page.reload();
     const kept = page.getByRole("region", { name: "Email", exact: true });
-    await expect(kept).toContainText('Ember sends email from "Acme, Inc." <chat@acme.example> with Resend.');
+    await expect(kept).toContainText("Ember sends email from Acme Support <support@acme.example> with Resend.");
 
     // Stop sending email takes the From address away, once it's confirmed.
     page.once("dialog", (dialog) => void dialog.accept());
@@ -85,22 +86,17 @@ test.describe("Sending email", () => {
     await expect(page.getByRole("region", { name: "Email", exact: true })).toContainText("Ember can't send email yet");
   });
 
-  test("Set up email refuses a From address that isn't one, and the card says why Resend refused a test email", async ({ page, request }) => {
+  test("the Email tab refuses a From address that isn't one, and says why Resend refused a test email", async ({ page, request }) => {
     await giveResendKey(request);
     const email = await openEmail(page);
-    await email.getByRole("button", { name: "Set up email" }).click();
-    const setup = page.getByRole("dialog");
-    // Ember has a key, so Resend is chosen already, and its step needs no other.
-    await expect(setup.getByRole("radio", { name: "Resend" })).toBeChecked();
-    await setup.getByRole("button", { name: "Continue" }).click();
-    await expect(setup.getByRole("textbox", { name: "API key" })).toHaveAccessibleDescription(
+    // Ember has a key, so Resend is chosen already and needs no other.
+    await expect(email.getByRole("radio", { name: "Resend" })).toBeChecked();
+    await expect(email.getByRole("textbox", { name: "API key" })).toHaveAccessibleDescription(
       "Ember has a Resend API key already. Paste another to send with it instead.",
     );
-    await setup.getByRole("button", { name: "Continue" }).click();
-    await setup.getByRole("textbox", { name: "From" }).fill("Acme");
-    await setup.getByRole("button", { name: "Continue" }).click();
-    await expect(setup.getByRole("alert")).toHaveText(EMAIL_FROM_REFUSED);
-    await setup.getByRole("button", { name: "Close" }).click();
+    await email.getByRole("textbox", { name: "From" }).fill("Acme");
+    await email.getByRole("button", { name: "Save changes" }).click();
+    await expect(email.getByRole("alert")).toHaveText(EMAIL_FROM_REFUSED);
     await expect(email).toContainText("Ember can't send email yet");
 
     await giveFrom(request, "chat@acme.example");
@@ -111,9 +107,9 @@ test.describe("Sending email", () => {
       message: "The acme.example domain is not verified. Please, add and verify your domain on https://resend.com/domains",
     });
     const sent = resend.sent.length;
-    const card = page.getByRole("region", { name: "Email", exact: true });
-    await card.getByRole("button", { name: "Send me a test email" }).click();
-    await expect(card.getByRole("status")).toHaveText(
+    const testCard = page.getByRole("region", { name: "Email", exact: true }).getByRole("region", { name: "Test email" });
+    await testCard.getByRole("button", { name: "Send me a test email" }).click();
+    await expect(testCard.getByRole("status")).toHaveText(
       "Resend refused it: The acme.example domain is not verified. Please, add and verify your domain on https://resend.com/domains",
     );
     expect(resend.sent).toHaveLength(sent);

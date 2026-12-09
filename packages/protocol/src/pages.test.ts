@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { huddlePath, HUDDLES_PATH, isAppPage, MAX_ID_LENGTH, pageAfterWelcome, signInReturnPathIn, threadPath, TRANSFER_PATH, transferLink, welcomePath, workspacePageOf, workspacePathIn } from "./index";
+import { hangPath, HANGS_PATH, isAppPage, MAX_ID_LENGTH, pageAfterWelcome, signInReturnPathIn, threadPath, THREADS_PATH, TRANSFER_PATH, transferLink, welcomePath, workspacePageOf, workspacePathIn } from "./index";
 
 // This package is typed without a platform's library.
 declare const URL: object;
@@ -88,17 +88,22 @@ describe("Threads", () => {
   });
 });
 
-describe("Huddles", () => {
-  it("opens a room at its huddle's link, which offers to join its huddle", () => {
-    expect(workspacePageOf("/rooms/caf%C3%A9/huddle")).toEqual({ page: "room", roomId: "café", huddle: true });
-    expect(huddlePath("café")).toBe("/rooms/caf%C3%A9/huddle");
-    expect(workspacePageOf(huddlePath("a/b"))).toEqual({ page: "room", roomId: "a/b", huddle: true });
-    for (const path of ["/rooms/general/huddle/", "/rooms/general/huddle/extra", "/rooms/new/huddle", "/rooms/%FF/huddle", "/rooms/huddle/huddle/huddle"]) {
+describe("Hangs", () => {
+  it("opens a room at its hang's link, which offers to join its hang", () => {
+    expect(workspacePageOf("/rooms/caf%C3%A9/hang")).toEqual({ page: "room", roomId: "café", hang: true });
+    expect(hangPath("café")).toBe("/rooms/caf%C3%A9/hang");
+    expect(workspacePageOf(hangPath("a/b"))).toEqual({ page: "room", roomId: "a/b", hang: true });
+    for (const path of ["/rooms/general/hang/", "/rooms/general/hang/extra", "/rooms/new/hang", "/rooms/%FF/hang", "/rooms/hang/hang/hang"]) {
       expect(isAppPage(path), path).toBe(false);
     }
-    // A room can be named huddle, as it can be named anything but new.
-    expect(workspacePageOf("/rooms/huddle")).toEqual({ page: "room", roomId: "huddle" });
-    expect(workspacePageOf("/rooms/huddle/huddle")).toEqual({ page: "room", roomId: "huddle", huddle: true });
+    // A room can be named hang, as it can be named anything but new.
+    expect(workspacePageOf("/rooms/hang")).toEqual({ page: "room", roomId: "hang" });
+    expect(workspacePageOf("/rooms/hang/hang")).toEqual({ page: "room", roomId: "hang", hang: true });
+  });
+
+  it("opens a hang's link from when hangs were called huddles", () => {
+    expect(workspacePageOf("/rooms/caf%C3%A9/huddle")).toEqual({ page: "room", roomId: "café", hang: true });
+    for (const path of ["/rooms/general/huddle/", "/rooms/new/huddle", "/rooms/%FF/huddle"]) expect(isAppPage(path), path).toBe(false);
   });
 });
 
@@ -228,11 +233,25 @@ describe("Private sign-in link", () => {
   });
 });
 
-describe("Huddles page", () => {
-  it("shows the huddles at `/huddles`, and nothing under it", () => {
-    expect(workspacePageOf(HUDDLES_PATH)).toEqual({ page: "huddles" });
-    expect(isAppPage("/huddles")).toBe(true);
-    for (const path of ["/huddles/", "/huddles/new", "/huddle"]) expect(workspacePageOf(path), path).toBeNull();
+describe("Hangs page", () => {
+  it("shows the hangs at `/hangs`, and nothing under it", () => {
+    expect(workspacePageOf(HANGS_PATH)).toEqual({ page: "hangs" });
+    expect(isAppPage("/hangs")).toBe(true);
+    for (const path of ["/hangs/", "/hangs/new", "/hang"]) expect(workspacePageOf(path), path).toBeNull();
+  });
+
+  it("shows them at `/huddles` too, their address from when they were called huddles", () => {
+    expect(workspacePageOf("/huddles")).toEqual({ page: "hangs" });
+    for (const path of ["/huddles/", "/huddle"]) expect(workspacePageOf(path), path).toBeNull();
+  });
+});
+
+describe("Threads page", () => {
+  it("shows the threads someone follows at `/threads`, and nothing under it", () => {
+    expect(workspacePageOf(THREADS_PATH)).toEqual({ page: "threads" });
+    expect(isAppPage("/threads")).toBe(true);
+    expect(workspacePathIn("/threads", "https://ember.example.com")).toBe("/threads");
+    for (const path of ["/threads/", "/threads/m-1", "/thread"]) expect(workspacePageOf(path), path).toBeNull();
   });
 });
 

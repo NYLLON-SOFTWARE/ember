@@ -75,47 +75,47 @@ test("an administrator's Set up Turnstile, with the widget's check, fits the pho
   await screenIsFine({ denseTargets: [SWITCHES] });
 });
 
-test("an administrator's Huddles tab and Set up huddles, with a key refused, fit the phone", async ({ page, screenIsFine }) => {
+test("an administrator's Hangs tab and Set up hangs, with a key refused, fit the phone", async ({ page, screenIsFine }) => {
   await useOwnAddress(page);
-  await page.goto("/account/edit#huddles-settings");
+  await page.goto("/account/edit#hangs-settings");
   await signInAsAdministrator(page);
   const card = page.getByRole("region", { name: "Audio and video chat", exact: true });
   await expect(card.getByRole("switch", { name: "Audio and video chat" })).toBeInViewport();
   await screenIsFine({ denseTargets: [SWITCHES] });
 
   await card.getByRole("switch", { name: "Audio and video chat" }).tap();
-  const setup = page.getByRole("dialog", { name: "Set up huddles" });
-  await expect(setup.getByRole("list", { name: "Steps to set up huddles" })).toBeVisible();
+  const setup = page.getByRole("dialog", { name: "Set up hangs" });
+  await expect(setup.getByRole("list", { name: "Steps to set up hangs" })).toBeVisible();
   await screenIsFine({ denseTargets: [SWITCHES] });
 
   // Keys that can't be an app's are refused on their field, before Cloudflare is asked anything.
-  await setup.getByRole("textbox", { name: "App ID" }).fill("my huddles app");
+  await setup.getByRole("textbox", { name: "App ID" }).fill("my hangs app");
   await setup.getByRole("textbox", { name: "App Secret" }).fill("f".repeat(64));
   await setup.getByRole("button", { name: "Save" }).tap();
   await expect(setup.getByRole("alert")).toBeVisible();
   await screenIsFine({ denseTargets: [SWITCHES] });
 });
 
-test("an administrator's Huddles tab, naming the app huddles run through, its card of Cameras and Screen sharing under that, and the relay's, with Set up the relay and a key refused, fit the phone", async ({ page, screenIsFine }) => {
+test("an administrator's Hangs tab, naming the app hangs run through, its card of Cameras and Screen sharing under that, and the relay's, with Set up the relay and a key refused, fit the phone", async ({ page, screenIsFine }) => {
   await useOwnAddress(page);
   // The settings as they are once an app's keys are given, and a TURN key's, without giving the test server any, which every other test shows.
   const relayKeyId = "7e1a".repeat(8);
   await page.route("**/api/account", (route) => answerChanged<WorkspaceSettings>(route, (settings) => ({ ...settings, huddles: { appId: "ca11".repeat(8), relayKeyId } })));
-  await page.goto("/account/edit#huddles-settings");
+  await page.goto("/account/edit#hangs-settings");
   await signInAsAdministrator(page);
   const card = page.getByRole("region", { name: "Audio and video chat", exact: true });
   await card.getByRole("button", { name: "Change keys" }).scrollIntoViewIfNeeded();
   await expect(card.getByRole("switch", { name: "Audio and video chat" })).toBeChecked();
   await screenIsFine({ denseTargets: [SWITCHES] });
 
-  // What people may do in a huddle comes with huddles: turn their camera on and share their screen, which are both on.
+  // What people may do in a hang comes with hangs: turn their camera on and share their screen, which are both on.
   const cameras = page.getByRole("region", { name: "Cameras", exact: true });
   const screens = page.getByRole("region", { name: "Screen sharing", exact: true });
   await screens.getByRole("switch", { name: "Screen sharing" }).scrollIntoViewIfNeeded();
   await expect(cameras.getByRole("switch", { name: "Cameras" })).toBeChecked();
-  await expect(cameras).toContainText("People can turn their camera on in a huddle.");
+  await expect(cameras).toContainText("People can turn their camera on in a hang.");
   await expect(screens.getByRole("switch", { name: "Screen sharing" })).toBeChecked();
-  await expect(screens).toContainText("People can share their screen in a huddle, from a computer.");
+  await expect(screens).toContainText("People can share their screen in a hang, from a computer.");
   await screenIsFine({ denseTargets: [SWITCHES] });
 
   // Under them, the relay's card names the TURN key it goes by.
@@ -227,13 +227,24 @@ test("the longest tagline fits the phone under a long name, in a member's settin
   if ((await conversations.evaluate((sidebar) => sidebar.getBoundingClientRect().width)) >= 280) expect(await linesOf(tagline)).toBe(1);
 });
 
-test("the Custom styles page fits the phone, its navigation icons first, then a CSS field too big for iOS to zoom in on", async ({ page, screenIsFine }) => {
+test("the Custom styles page fits the phone, its themes first, two to a row, then its navigation icons, then a CSS field too big for iOS to zoom in on", async ({ page, screenIsFine }) => {
   await useOwnAddress(page);
   await page.goto("/account/custom_styles/edit");
   await signInAsAdministrator(page);
   const css = page.getByRole("textbox", { name: "Custom CSS" });
   await expect(css).toBeEnabled();
-  await expect(page.getByRole("region", { name: "Navigation icons" }).getByRole("button", { name: "Choose Home icon" })).toBeInViewport();
+  const [theme, icons] = [page.getByRole("region", { name: "Theme" }), page.getByRole("region", { name: "Navigation icons" })];
+  await expect(theme.getByRole("heading", { name: "Theme" })).toBeInViewport();
+  expect((await theme.boundingBox())!.y).toBeLessThan((await icons.boundingBox())!.y);
+  const themes = theme.getByRole("radio");
+  await themes.first().scrollIntoViewIfNeeded();
+  const [basic, ember] = await Promise.all([themes.nth(0).boundingBox(), themes.nth(1).boundingBox()]);
+  expect(ember!.y).toBe(basic!.y);
+  await screenIsFine();
+
+  const homeIcon = icons.getByRole("button", { name: "Choose Home icon" });
+  await homeIcon.scrollIntoViewIfNeeded();
+  await expect(homeIcon).toBeInViewport();
   await screenIsFine();
 
   await css.scrollIntoViewIfNeeded();
@@ -271,7 +282,7 @@ test("the Chat bots page, with a bot's commands, fits the phone", async ({ page,
   await expect(bot).toBeVisible();
   await screenIsFine();
   await bot.click();
-  await expect(page.getByRole("textbox", { name: "curl command for posting messages" })).toHaveValue(/^curl -d 'Hello!' /);
+  await expect(page.getByRole("textbox", { name: "Post a message" })).toHaveValue(/^curl -d 'Hello!' /);
   await screenIsFine();
 });
 
@@ -301,6 +312,7 @@ const ASSISTANT: AssistantSettings = {
   webTools: [],
   instructions: "",
   promptTemplate: null,
+  welcomes: true,
   avatarUrl: "/assistant-avatar.svg",
   avatar: false,
 };
@@ -439,7 +451,7 @@ test("@ember's page fits the phone", async ({ page, screenIsFine }) => {
   await expect(ember.getByRole("textbox", { name: "Instructions" })).toBeVisible();
   await screenIsFine({ denseTargets: [SWITCHES] });
   await modifyingFits(ember, screenIsFine);
-  for (const heading of ["Instructions", "Models", "Search the web", "Limits"]) {
+  for (const heading of ["Instructions", "Models", "Search the web", "Welcome new members", "Limits"]) {
     await ember.getByRole("heading", { name: heading, exact: true }).scrollIntoViewIfNeeded();
     await screenIsFine({ denseTargets: [SWITCHES] });
   }

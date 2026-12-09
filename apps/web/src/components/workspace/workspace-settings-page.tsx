@@ -1,5 +1,6 @@
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import {
+  JOIN_LINE_ROOM_SIZE,
   LOGO_TOO_LARGE,
   MAX_ACCOUNT_NAME_LENGTH,
   MAX_LOGO_SIZE,
@@ -19,7 +20,7 @@ import {
   type SidebarSection,
   type WorkspaceSettings,
 } from "@ember/protocol";
-import type { HuddleVideoQuality } from "@ember/protocol/huddles";
+import type { HangVideoQuality } from "@ember/protocol/hangs";
 import type { MemberfulSaved } from "@ember/protocol/memberful";
 import { AccountLogo, STOCK_LOGO } from "@/components/account-logo";
 import { FIELD_INPUT, Field, SubmitButton } from "@/components/field";
@@ -35,7 +36,7 @@ import { useMounted } from "@/hooks/use-mounted";
 import { newRoomPath, useHash } from "@/hooks/use-route";
 import { useTitle } from "@/hooks/use-title";
 import { changeAccount, changeLogo, changeRole, fetchWorkspaceSettings, isSignedOut, regenerateJoinCode, removeLogo, removePerson } from "@/lib/api";
-import { HUDDLE_CHAT_TITLE } from "@/lib/huddle-chat";
+import { HANG_CHAT_TITLE } from "@/lib/hang-chat";
 import { logoVariantsOf } from "@/lib/previews";
 import { apart } from "@/lib/room-list";
 import { cn } from "@/lib/utils";
@@ -47,9 +48,8 @@ import { BlockedWordsSettings } from "./blocked-words-settings";
 import { CustomDomainSettings } from "./custom-domain-settings";
 import { EmberVersion } from "./ember-version";
 import { EmailSettings, sendsEmail } from "./email-settings";
-import { EmailSetup } from "./email-setup";
-import { HuddleRelay, HuddlesSettings, HuddleSwitches, HuddleVideo } from "./huddles-settings";
-import { HuddlesSetup } from "./huddles-setup";
+import { HangRelay, HangsSettings, HangSwitches, HangVideo } from "./hangs-settings";
+import { HangsSetup } from "./hangs-setup";
 import { InviteByEmail } from "./invite-by-email";
 import { InviteLink } from "./invite-link";
 import { MemberfulSetup } from "./memberful-setup";
@@ -79,6 +79,9 @@ const RESTRICTIONS: { setting: Restriction; label: string }[] = [
 
 /** What General's switch for the composer's question before a room-wide mention says, as Slack's warning. */
 const WARN_BEFORE_NOTIFYING = "Warn before notifying a room of six or more";
+
+/** What General's switch for join lines says, as Slack's Channel Join & Leave Messages does of channels. */
+const JOIN_MESSAGES = "Show a message when people join rooms";
 
 interface Props {
   me: Me;
@@ -116,7 +119,7 @@ interface Props {
 }
 
 /**
- * Workspace settings, in six sections, of which the address's fragment shows one, all of them staying
+ * Workspace settings, in seven sections, of which the address's fragment shows one, all of them staying
  * drawn so what's typed in one waits there while another shows:
  *
  * - General, where administrators first see which release of Ember this is, and when a newer one is out,
@@ -132,17 +135,19 @@ interface Props {
  *   everyone, in their sections, each room linking to its settings.
  * - Membership: for administrators, the Reports list first, then who can join, with switches for Open,
  *   the join link, which they can regenerate, Memberful and single sign-on, which Set up single sign-on
- *   sets up, how Ember sends email, and whether Cloudflare Turnstile checks who joins,
+ *   sets up, Invite by email, and whether Cloudflare Turnstile checks who joins,
  *   or for members, the links that let people in, then the administrators and members, whom
  *   administrators can make administrators or members and remove.
  * - Domain settings: for administrators, the custom domain Ember answers at.
+ * - Email: for administrators, how Ember sends email (Resend or Cloudflare Email Service), its From
+ *   address, sending a test email, and stopping email.
  * - AI assistant: for administrators, whether Ember's AI agents run on models through Cloudflare AI
  *   Gateway, which Set up Ember AI connects, and while they do, the agents, @ember first, each linking to
  *   its page, and New agent. Then whether AI apps, such as Claude, may connect to Ember as the people in
  *   it (Outside AI).
- * - Huddles: for administrators, whether huddles are on, through the Realtime SFU app whose keys Set up
- *   huddles takes, and while they are, whether people may turn their cameras on in them and share their
- *   screens, and whether huddles have a relay, by the TURN key Set up the relay takes.
+ * - Hangs: for administrators, whether hangs are on, through the Realtime SFU app whose keys Set up
+ *   hangs takes, and while they are, whether people may turn their cameras on in them and share their
+ *   screens, and whether hangs have a relay, by the TURN key Set up the relay takes.
  */
 export function WorkspaceSettingsPage({
   me,
@@ -175,19 +180,18 @@ export function WorkspaceSettingsPage({
   const [pickedLogo, setPickedLogo] = useState<string | null>(null);
   const [savingLogo, setSavingLogo] = useState(false);
   const [regenerating, setRegenerating] = useState(false);
-  // Where the Hide translation buttons and Warn before notifying switches were moved to, until Save
-  // changes saves them with the name.
+  // Where the Hide translation buttons, Warn before notifying and join messages switches were moved to,
+  // until Save changes saves them with the name.
   const [hidingTranslations, setHidingTranslations] = useState<boolean | null>(null);
   const [warning, setWarning] = useState<boolean | null>(null);
+  const [showingJoins, setShowingJoins] = useState<boolean | null>(null);
   // Where each of Room order and permissions' switches was moved to, while that's saved.
   const [restricting, setRestricting] = useState<Partial<Record<Restriction, boolean>>>({});
-  // Set up email, while it's open, with what to go on to once it closes with Ember able to send email.
-  const [emailSetup, setEmailSetup] = useState<{ then?: () => void } | null>(null);
   const [settingUpTurnstile, setSettingUpTurnstile] = useState(false);
   // Set up Memberful, while it's open, with what to go on to once it has kept the keys.
   const [memberfulSetup, setMemberfulSetup] = useState<{ then?: () => void } | null>(null);
   const [settingUpAssistant, setSettingUpAssistant] = useState(false);
-  const [settingUpHuddles, setSettingUpHuddles] = useState(false);
+  const [settingUpHangs, setSettingUpHangs] = useState(false);
   // Set up single sign-on, while it's open, with what to go on to once it closes with the provider saved.
   const [ssoSetup, setSsoSetup] = useState<{ then?: () => void } | null>(null);
   const [settingUpRelay, setSettingUpRelay] = useState(false);
@@ -282,7 +286,12 @@ export function WorkspaceSettingsPage({
     const sent = { name, tagline };
     const hideTranslationButtons = hidingTranslations;
     const warnBeforeNotifying = warning;
-    const moved = { ...(hideTranslationButtons !== null && { hideTranslationButtons }), ...(warnBeforeNotifying !== null && { warnBeforeNotifying }) };
+    const joinMessages = showingJoins;
+    const moved = {
+      ...(hideTranslationButtons !== null && { hideTranslationButtons }),
+      ...(warnBeforeNotifying !== null && { warnBeforeNotifying }),
+      ...(joinMessages !== null && { joinMessages }),
+    };
     changeAccount({ ...sent, ...(Object.keys(moved).length > 0 && { settings: moved }) }).then(
       (account) => {
         answered(account);
@@ -291,6 +300,7 @@ export function WorkspaceSettingsPage({
         // Unless they've been moved again since.
         setHidingTranslations((hiding) => (hiding === hideTranslationButtons ? null : hiding));
         setWarning((warn) => (warn === warnBeforeNotifying ? null : warn));
+        setShowingJoins((showing) => (showing === joinMessages ? null : showing));
         setSettings((settings) => settings && { ...settings, account });
         // Each shows as it's kept, the tagline with no space at its ends, unless it's been typed over since.
         setTypedName((typed) => (typed === sent.name ? null : typed));
@@ -337,9 +347,9 @@ export function WorkspaceSettingsPage({
     );
   }
 
-  // A switch saves at once, with no notice after, then `settled` is called, as does huddles' video quality.
+  // A switch saves at once, with no notice after, then `settled` is called, as does hangs' video quality.
   const saveSwitch = (settings: AccountSettings, settled: () => void) => saveAtOnce({ settings }, settled);
-  const saveHuddleVideo = (huddleVideo: HuddleVideoQuality, settled: () => void) => saveAtOnce({ huddleVideo }, settled);
+  const saveHangVideo = (huddleVideo: HangVideoQuality, settled: () => void) => saveAtOnce({ huddleVideo }, settled);
   const saveAtOnce = (changes: AccountChanges, settled: () => void) => {
     const answered = askForAccount();
     changeAccount(changes).then(
@@ -401,11 +411,10 @@ export function WorkspaceSettingsPage({
     [],
   );
 
-  /** Shows how Ember sends email as Set up email, or Stop sending email, changes it, which only workspace settings shows. */
+  /** Shows how Ember sends email as the Email tab changes it, which only workspace settings shows. */
   const showEmail = (change: (email: WorkspaceSettings["email"]) => WorkspaceSettings["email"]) => setSettings((settings) => settings && { ...settings, email: change(settings.email) });
   /** Shows the addresses Ember knows reach it as the Custom domain section changes them, which only workspace settings shows. */
   const showAddresses = (change: (addresses: EmberAddresses) => EmberAddresses) => setSettings((settings) => settings && { ...settings, addresses: change(settings.addresses) });
-  const setUpEmail = (then?: () => void) => setEmailSetup({ then });
   /** Shows where Ember's Turnstile keys come from as Set up Turnstile, or turning Turnstile off, changes it, which only workspace settings shows. */
   const showTurnstile = (turnstile: WorkspaceSettings["turnstile"]) => setSettings((settings) => settings && { ...settings, turnstile });
   /** Shows Memberful as Set up Memberful keeps its keys, which only workspace settings shows. */
@@ -414,8 +423,8 @@ export function WorkspaceSettingsPage({
   const showAssistant = (assistant: WorkspaceSettings["assistant"]) => setSettings((settings) => settings && { ...settings, assistant });
   /** Shows whether AI apps may connect, as the Outside AI card's switch changes it. */
   const showOutsideAi = (outsideAi: boolean) => setSettings((settings) => settings && { ...settings, outsideAi });
-  /** Shows huddles as Set up huddles, or turning them off, changes them, which only workspace settings shows. */
-  const showHuddles = (huddles: WorkspaceSettings["huddles"]) => setSettings((settings) => settings && { ...settings, huddles });
+  /** Shows hangs as Set up hangs, or turning them off, changes them, which only workspace settings shows. */
+  const showHangs = (hangs: WorkspaceSettings["huddles"]) => setSettings((settings) => settings && { ...settings, huddles: hangs });
   /** Shows the single sign-on provider as Set up single sign-on, or removing it, changes it, which only workspace settings shows. */
   const showSso = (sso: WorkspaceSettings["sso"]) => setSettings((settings) => settings && { ...settings, sso });
 
@@ -559,6 +568,20 @@ export function WorkspaceSettingsPage({
                       aria-describedby="mention-warning-description"
                     />
                   </div>
+                  <div id="join-message-settings" className="flex items-center gap-x-[1ch] gap-y-4 rounded-[10px] border bg-surface p-5">
+                    <div className="min-w-0 flex-1 text-start">
+                      <div>{JOIN_MESSAGES}</div>
+                      <p id="join-message-description" className="text-[0.8em] text-muted-foreground max-md:text-[12px]">
+                        Post a line in each room as someone joins it. When it's off, only private rooms and rooms of {JOIN_LINE_ROOM_SIZE} people or fewer do.
+                      </p>
+                    </div>
+                    <Switch
+                      checked={showingJoins ?? account.joinMessages}
+                      onCheckedChange={setShowingJoins}
+                      aria-label={JOIN_MESSAGES}
+                      aria-describedby="join-message-description"
+                    />
+                  </div>
                 </div>
                 {/* On a page of community settings, as wide as it needs, but at least 126px, at the form's end. */}
                 <SubmitButton disabled={saving} className="w-auto min-w-[126px] self-end">
@@ -641,7 +664,6 @@ export function WorkspaceSettingsPage({
                   settings={settings}
                   saveSwitch={saveSwitch}
                   saveEmailDomains={saveEmailDomains}
-                  onSetUpEmail={setUpEmail}
                   onSetUpTurnstile={() => setSettingUpTurnstile(true)}
                   onSetUpMemberful={(then) => setMemberfulSetup({ then })}
                   onSetUpSso={(then) => setSsoSetup({ then })}
@@ -674,30 +696,9 @@ export function WorkspaceSettingsPage({
                 <InviteByEmail
                   invitations={settings.invitations}
                   emails={sendsEmail(settings.email)}
-                  onSetUpEmail={() => setUpEmail()}
                   onInvitationsChanged={changeInvitations}
                   onFailed={onFailed}
                 />
-                <EmailSettings
-                  email={settings.email}
-                  askForAccount={askForAccount}
-                  onSetUp={() => setUpEmail()}
-                  onStopped={() => showEmail((email) => ({ ...email, from: null }))}
-                  onFailed={onFailed}
-                />
-                {emailSetup && (
-                  <EmailSetup
-                    email={settings.email}
-                    askForAccount={askForAccount}
-                    onEmailChanged={(email) => showEmail(() => email)}
-                    onFromSaved={(from) => showEmail((email) => ({ ...email, from }))}
-                    onClose={(sends) => {
-                      setEmailSetup(null);
-                      if (sends) emailSetup.then?.();
-                    }}
-                    onFailed={onFailed}
-                  />
-                )}
                 <TurnstileSettings
                   turnstile={settings.turnstile}
                   onSetUp={() => setSettingUpTurnstile(true)}
@@ -738,6 +739,25 @@ export function WorkspaceSettingsPage({
             <p className="text-muted-foreground">Community admins manage the community's domain.</p>
           ))}
       </Panel>
+      <Panel id="email-settings" hidden={section !== "email-settings"} aria-labelledby="email-settings-heading" className="flex flex-col gap-6">
+        <PageHeading id="email-settings-heading" title="Email" className={SECTION_HEADING}>
+          Choose how Ember sends invitations, join links, and sign-in codes.
+        </PageHeading>
+        {settings &&
+          (settings.canAdminister ? (
+            <EmailSettings
+              email={settings.email}
+              shown={section === "email-settings"}
+              askForAccount={askForAccount}
+              onEmailChanged={(email) => showEmail(() => email)}
+              onFromSaved={(from) => showEmail((email) => ({ ...email, from }))}
+              onSaved={() => flash("notice", CHANGES_SAVED)}
+              onFailed={onFailed}
+            />
+          ) : (
+            <p className="text-muted-foreground">Community admins manage email.</p>
+          ))}
+      </Panel>
       <Panel id="assistant-settings" hidden={section !== "assistant-settings"} aria-labelledby="assistant-settings-heading" className="flex flex-col gap-6">
         <PageHeading id="assistant-settings-heading" title="AI assistant" className={SECTION_HEADING}>
           Add AI agents people can ask in the chat.
@@ -768,38 +788,38 @@ export function WorkspaceSettingsPage({
             <p className="text-muted-foreground">Community admins manage the AI assistant.</p>
           ))}
       </Panel>
-      <Panel id="huddles-settings" hidden={section !== "huddles-settings"} aria-labelledby="huddles-settings-heading" className="flex flex-col gap-6">
-        <PageHeading id="huddles-settings-heading" title="Huddles" className={SECTION_HEADING}>
-          {HUDDLE_CHAT_TITLE} in your rooms.
+      <Panel id="hangs-settings" hidden={section !== "hangs-settings"} aria-labelledby="hangs-settings-heading" className="flex flex-col gap-6">
+        <PageHeading id="hangs-settings-heading" title="Hangs" className={SECTION_HEADING}>
+          {HANG_CHAT_TITLE} in your rooms.
         </PageHeading>
         {settings &&
           (settings.canAdminister ? (
             <>
-              <HuddlesSettings huddles={settings.huddles} onSetUp={() => setSettingUpHuddles(true)} onStopped={() => showHuddles(null)} onFailed={onFailed} />
-              {settings.huddles !== null && <HuddleSwitches saveSwitch={saveSwitch} />}
-              {settings.huddles !== null && <HuddleVideo save={saveHuddleVideo} />}
-              {settings.huddles !== null && <HuddleRelay relayKeyId={settings.huddles.relayKeyId} onSetUp={() => setSettingUpRelay(true)} onStopped={showHuddles} onFailed={onFailed} />}
+              <HangsSettings hangs={settings.huddles} onSetUp={() => setSettingUpHangs(true)} onStopped={() => showHangs(null)} onFailed={onFailed} />
+              {settings.huddles !== null && <HangSwitches saveSwitch={saveSwitch} />}
+              {settings.huddles !== null && <HangVideo save={saveHangVideo} />}
+              {settings.huddles !== null && <HangRelay relayKeyId={settings.huddles.relayKeyId} onSetUp={() => setSettingUpRelay(true)} onStopped={showHangs} onFailed={onFailed} />}
               {settingUpRelay && settings.huddles !== null && (
                 <RelaySetup
                   relayKeyId={settings.huddles.relayKeyId}
                   deployedAccountId={settings.cloudflareAccountId}
-                  onSaved={showHuddles}
+                  onSaved={showHangs}
                   onClose={() => setSettingUpRelay(false)}
                   onFailed={onFailed}
                 />
               )}
-              {settingUpHuddles && (
-                <HuddlesSetup
-                  huddles={settings.huddles}
+              {settingUpHangs && (
+                <HangsSetup
+                  hangs={settings.huddles}
                   deployedAccountId={settings.cloudflareAccountId}
-                  onSaved={showHuddles}
-                  onClose={() => setSettingUpHuddles(false)}
+                  onSaved={showHangs}
+                  onClose={() => setSettingUpHangs(false)}
                   onFailed={onFailed}
                 />
               )}
             </>
           ) : (
-            <p className="text-muted-foreground">Community admins manage huddles.</p>
+            <p className="text-muted-foreground">Community admins manage hangs.</p>
           ))}
       </Panel>
     </SettingsPage>

@@ -89,7 +89,7 @@ test.describe("Report a message or someone", () => {
     const main = linus.page.getByRole("main");
     await main.getByRole("button", { name: `Report ${grace.name}` }).click();
     const dialog = linus.page.getByRole("dialog", { name: `Report ${grace.name}` });
-    await expect(dialog).toHaveAccessibleDescription("For their name, picture or bio. Nobody is told who reported them.");
+    await expect(dialog).toHaveAccessibleDescription("For their name, picture, bio or website. Nobody is told who reported them.");
     await report(dialog, "Harassment");
     const reported = linus.page.getByRole("dialog", { name: "Reported" });
     await reported.getByRole("button", { name: `Block ${grace.name}` }).click();

@@ -6,13 +6,13 @@ import { PageLink } from "@/components/page-link";
 import { useAccount } from "@/hooks/use-account";
 import { PeopleContext, useNameOf } from "@/hooks/use-directory";
 import { roomSettingsPath, SEARCHES_PATH } from "@/hooks/use-route";
-import { hasHuddles } from "@/lib/huddle-people";
+import { hasHangs } from "@/lib/hang-people";
 import type { RoomAnswer } from "@/lib/room-list";
 import type { ConnectionStatus } from "@/lib/room-state";
 import { cn } from "@/lib/utils";
 import { AgentBadge, useIsWithAgent } from "./agent-badge";
 import { FavoriteButton } from "./favorite-button";
-import { HuddleButton, useJoinsNoHuddle } from "./huddle-button";
+import { HangButton, useJoinsNoHang } from "./hang-button";
 import { listensIn } from "./listener-field";
 import { NotificationBell } from "./notification-bell";
 import { HEADER_BUTTON, PageHeader } from "./page-header";
@@ -45,10 +45,10 @@ interface Props {
 }
 
 /**
- * The room header: the room's name, its star, who's here, the huddle button once huddles are on, Search,
+ * The room header: the room's name, its star, who's here, the hang button once hangs are on, Search,
  * which opens the search box in the room, Download transcript, the bell, which turns notifications on
  * until they're on and is then your notification level's, and its settings. A DM's has a chat bubble in
- * place of the room's icon, and no star, a huddle button only when it has someone in it to huddle with,
+ * place of the room's icon, and no star, a hang button only when it has someone in it to hang with,
  * which neither a bot nor anyone who can no longer sign in is, and a DM with an AI agent alone the agent
  * badge after its name. A room with an AI agent in its conversation says so after its star.
  */
@@ -56,9 +56,9 @@ export function RoomHeader({ room, name, meId, present, status, offline, favorit
   const nameOf = useNameOf();
   const isWithAgent = useIsWithAgent();
   const openSearch = useContext(OpenSearchContext);
-  const joinsNone = useJoinsNoHuddle();
+  const joinsNone = useJoinsNoHang();
   const direct = room.kind === "direct";
-  const huddles = useAccount().huddles && hasHuddles(room, meId, joinsNone);
+  const hangs = useAccount().huddles && hasHangs(room, meId, joinsNone);
   const listener = useListenerIn(room);
   return (
     <PageHeader>
@@ -68,7 +68,7 @@ export function RoomHeader({ room, name, meId, present, status, offline, favorit
         ) : (
           <RoomIcon icon={room.icon} size={22} className="shrink-0 text-[23px] text-muted-foreground" />
         )}
-        <h1 className="truncate text-[17px] leading-[1.4] font-[650] max-md:text-base">
+        <h1 className="truncate text-[18px] leading-[1.4] font-extrabold max-md:text-base">
           {direct ? (
             <>
               <span className="sr-only">Direct message with</span> {name}
@@ -102,14 +102,14 @@ export function RoomHeader({ room, name, meId, present, status, offline, favorit
 
       {/* The room's actions, 6px apart, and touching at 900px and below. */}
       <div className="flex shrink-0 items-center gap-1.5 max-md:gap-0">
-        {huddles && <HuddleButton roomId={room.id} />}
+        {hangs && <HangButton roomId={room.id} />}
         {/* A phone under 430px wide has no room for both, and Search is in the drawer's rail too. Download
             transcript never fits there, and the room's settings have it. */}
         <PageLink
           href={SEARCHES_PATH}
           title="Search messages"
           onClick={opensSearch(openSearch, { roomId: room.id })}
-          className={cn(HEADER_BUTTON, huddles && "max-[429px]:hidden")}
+          className={cn(HEADER_BUTTON, hangs && "max-[429px]:hidden")}
         >
           <Search className="size-5" />
           <span className="sr-only">Search messages</span>

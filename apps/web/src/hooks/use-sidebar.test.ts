@@ -13,7 +13,7 @@ const NOON = "2026-10-15T12:00:00.000Z";
 const general = { id: "r2", name: "general", kind: "open", icon: null, unread: false, involvement: "mentions" } satisfies SidebarRoom;
 /** Ada's sidebar with `rooms`, none of them starred. */
 const unstarred = (rooms: SidebarRoom[]): Sidebar => ({ rooms, favorites: { rooms: [], version: 0 }, sharedOrder: [], invitation: null, huddles: {}, blocks: { userIds: [], version: 0 } });
-const ember: Account = { name: "Ember", tagline: "", hideTranslationButtons: true, customStyles: "", restrictRoomCreation: false, restrictChannelMentions: false, restrictEveryoneMention: false, warnBeforeNotifying: true, logo: null, customDomain: null, joinLink: true, openSignUp: false, memberfulJoin: false, memberfulSignIn: false, ssoJoin: false, ssoSignIn: false, emailDomainSignUp: false, emailDomains: [], navigationIcons: {}, huddles: false, huddleCameras: true, huddleScreens: true, huddleVideo: "hd" };
+const ember: Account = { name: "Ember", tagline: "", hideTranslationButtons: true, customStyles: "", restrictRoomCreation: false, restrictChannelMentions: false, restrictEveryoneMention: false, warnBeforeNotifying: true, joinMessages: true, logo: null, customDomain: null, joinLink: true, openSignUp: false, memberfulJoin: false, memberfulSignIn: false, ssoJoin: false, ssoSignIn: false, emailDomainSignUp: false, emailDomains: [], navigationIcons: {}, huddles: false, huddleCameras: true, huddleScreens: true, huddleVideo: "hd", theme: "ember" };
 /** Someone as the directory lists them. */
 const listed = (me: Me, role: DirectoryUser["role"]): DirectoryUser => ({ id: me.id, name: me.name, bio: null, role, status: "active", avatarUrl: `/users/${me.id}/avatar` });
 
@@ -487,24 +487,24 @@ describe("Who's active", () => {
   });
 });
 
-describe("Huddles in your rooms", () => {
-  const huddle = { startedAt: "2026-10-15T12:00:00.000Z", userIds: [grace.id] };
+describe("Hangs in your rooms", () => {
+  const hang = { startedAt: "2026-10-15T12:00:00.000Z", userIds: [grace.id] };
 
-  it("keeps who's in a room's huddle as the workspace socket says people join and leave it", async () => {
-    server.sidebar = { ...unstarred([design, general]), huddles: { [design.id]: huddle } };
+  it("keeps who's in a room's hang as the workspace socket says people join and leave it", async () => {
+    server.sidebar = { ...unstarred([design, general]), huddles: { [design.id]: hang } };
     const { result } = await showSidebar();
     socket().connect();
     await settle();
-    expect(result.current.list?.huddles).toEqual({ [design.id]: huddle });
+    expect(result.current.list?.huddles).toEqual({ [design.id]: hang });
 
-    socket().receive({ type: "room.huddle", roomId: general.id, huddle: { ...huddle, userIds: [ada.id] } });
-    socket().receive({ type: "room.huddle", roomId: design.id, huddle: { ...huddle, userIds: [grace.id, ada.id] } });
-    expect(result.current.list?.huddles).toEqual({ [design.id]: { ...huddle, userIds: [grace.id, ada.id] }, [general.id]: { ...huddle, userIds: [ada.id] } });
+    socket().receive({ type: "room.huddle", roomId: general.id, huddle: { ...hang, userIds: [ada.id] } });
+    socket().receive({ type: "room.huddle", roomId: design.id, huddle: { ...hang, userIds: [grace.id, ada.id] } });
+    expect(result.current.list?.huddles).toEqual({ [design.id]: { ...hang, userIds: [grace.id, ada.id] }, [general.id]: { ...hang, userIds: [ada.id] } });
     socket().receive({ type: "room.huddle", roomId: design.id, huddle: null });
-    expect(result.current.list?.huddles).toEqual({ [general.id]: { ...huddle, userIds: [ada.id] } });
+    expect(result.current.list?.huddles).toEqual({ [general.id]: { ...hang, userIds: [ada.id] } });
   });
 
-  it("tells of each invitation into a huddle the workspace socket brings, when it came, and of each that's answered", async () => {
+  it("tells of each invitation into a hang the workspace socket brings, when it came, and of each that's answered", async () => {
     const onInvitation = vi.fn();
     const { result } = renderHook(() => useSidebar(ada, () => {}, undefined, undefined, undefined, onInvitation));
     await settle();
@@ -522,7 +522,7 @@ describe("Huddles in your rooms", () => {
     expect(result.current.list).toBe(shown);
   });
 
-  it("tells that an invitation into a room's huddle is over once the workspace socket says the room is gone, a room it never listed too", async () => {
+  it("tells that an invitation into a room's hang is over once the workspace socket says the room is gone, a room it never listed too", async () => {
     const onInvitation = vi.fn();
     server.change(unstarred([design]));
     renderHook(() => useSidebar(ada, () => {}, undefined, undefined, undefined, onInvitation));
@@ -606,12 +606,12 @@ describe("Huddles in your rooms", () => {
   });
 });
 
-describe("Huddle sounds, which each person turns on or off for themselves", () => {
+describe("Hang sounds, which each person turns on or off for themselves", () => {
   const EVERY_SOUND = { music: true, chimes: true, ring: true };
   const NO_MUSIC = { ...EVERY_SOUND, music: false };
   const NO_RING = { ...EVERY_SOUND, ring: false };
 
-  it("keeps which of a huddle's sounds Ada hears as the workspace socket says one of her tabs saved them, even over a list on its way", async () => {
+  it("keeps which of a hang's sounds Ada hears as the workspace socket says one of her tabs saved them, even over a list on its way", async () => {
     server.change({ ...unstarred([design]), huddleSounds: NO_MUSIC });
     const { result } = await showSidebar();
     expect(result.current.list?.huddleSounds).toEqual(NO_MUSIC);
@@ -635,44 +635,44 @@ describe("Huddle sounds, which each person turns on or off for themselves", () =
     await settle();
 
     // Ada turns the music off, and her answer comes before the socket's word of it.
-    const saved = result.current.askForHuddleSounds();
+    const saved = result.current.askForHangSounds();
     act(() => saved(NO_MUSIC));
     expect(result.current.list?.huddleSounds).toEqual(NO_MUSIC);
     socket().receive({ type: "huddle.sounds", sounds: NO_MUSIC });
     expect(result.current.list?.huddleSounds).toEqual(NO_MUSIC);
 
     // She turns the ring off, and the socket brings that, then the music turned back on in another tab just after, before her answer.
-    const answered = result.current.askForHuddleSounds();
+    const answered = result.current.askForHangSounds();
     socket().receive({ type: "huddle.sounds", sounds: { ...NO_MUSIC, ring: false } });
     socket().receive({ type: "huddle.sounds", sounds: NO_RING });
     act(() => answered({ ...NO_MUSIC, ring: false }));
     expect(result.current.list?.huddleSounds).toEqual(NO_RING);
 
     // What the socket says of anything else leaves an answer to take its place.
-    const later = result.current.askForHuddleSounds();
+    const later = result.current.askForHangSounds();
     socket().receive({ type: "room.unread", roomId: design.id, at: NOON });
     act(() => later(EVERY_SOUND));
     expect(result.current.list).not.toHaveProperty("huddleSounds");
   });
 });
 
-describe("The huddles that are over, which the Huddles page lists", () => {
+describe("The hangs that are over, which the Hangs page lists", () => {
   it("counts a change each time the workspace socket says they've changed, and at nothing else it says", async () => {
     const { result } = await showSidebar();
     socket().connect();
     await settle();
-    const before = result.current.huddleChanges;
+    const before = result.current.hangChanges;
     socket().receive({ type: "huddles.changed" });
-    expect(result.current.huddleChanges).toBe(before + 1);
+    expect(result.current.hangChanges).toBe(before + 1);
     socket().receive({ type: "huddles.changed" });
-    expect(result.current.huddleChanges).toBe(before + 2);
+    expect(result.current.hangChanges).toBe(before + 2);
 
     socket().receive({ type: "room.unread", roomId: design.id, at: NOON });
-    // Nor at a huddle starting or ending, which says so of its room's own.
+    // Nor at a hang starting or ending, which says so of its room's own.
     socket().receive({ type: "room.huddle", roomId: design.id, huddle: { startedAt: NOON, userIds: [grace.id] } });
     expect(result.current.list?.huddles).toEqual({ [design.id]: { startedAt: NOON, userIds: [grace.id] } });
     socket().receive({ type: "room.huddle", roomId: design.id, huddle: null });
-    expect(result.current.huddleChanges).toBe(before + 2);
+    expect(result.current.hangChanges).toBe(before + 2);
     // The page asks for them itself: the sidebar's list isn't loaded again for it, however long that's waited for.
     await wait(RELOAD_SPREAD_MS);
     await settle();
@@ -681,28 +681,28 @@ describe("The huddles that are over, which the Huddles page lists", () => {
 
   it("counts one each time it loads everything again, as they may have changed unheard: as its socket connects, the first time included, and once the tab is shown after more than a minute hidden", async () => {
     const { result } = await showSidebar();
-    const atFirst = result.current.huddleChanges;
+    const atFirst = result.current.hangChanges;
     socket().connect();
     await settle();
-    expect(result.current.huddleChanges).toBe(atFirst + 1);
+    expect(result.current.hangChanges).toBe(atFirst + 1);
 
     socket().drop();
     await wait(500);
     socket().connect();
     await settle();
-    expect(result.current.huddleChanges).toBe(atFirst + 2);
+    expect(result.current.hangChanges).toBe(atFirst + 2);
 
     await visibility("hidden");
     await wait(RELOAD_AFTER_HIDDEN_MS + 1);
     await visibility("visible");
     await settle();
-    expect(result.current.huddleChanges).toBe(atFirst + 3);
+    expect(result.current.hangChanges).toBe(atFirst + 3);
     // A shorter while hidden loads nothing again, so counts nothing.
     await visibility("hidden");
     await wait(RELOAD_AFTER_HIDDEN_MS);
     await visibility("visible");
     await settle();
-    expect(result.current.huddleChanges).toBe(atFirst + 3);
+    expect(result.current.hangChanges).toBe(atFirst + 3);
   });
 });
 
@@ -811,6 +811,88 @@ describe("Make or revoke administrators", () => {
     await showSidebar(onSessionChanged);
     socket().connect();
     expect(onSessionChanged).not.toHaveBeenCalled();
+  });
+});
+
+describe("Themes, which each person chooses for themselves", () => {
+  /** Ada's sidebar, connected, telling `onSessionChanged`. */
+  async function connected() {
+    const onSessionChanged = vi.fn();
+    const hook = renderHook(() => useSidebar(ada, onSessionChanged));
+    await settle();
+    socket().connect();
+    await settle();
+    return { onSessionChanged, result: hook.result };
+  }
+
+  it("says when the workspace socket says one of Ada's tabs chose a theme, or went back to the workspace's", async () => {
+    const { onSessionChanged } = await connected();
+    socket().receive({ type: "theme.changed", theme: "lagoon" });
+    expect(onSessionChanged).toHaveBeenLastCalledWith({ ...ada, theme: "lagoon" });
+    socket().receive({ type: "theme.changed", theme: null });
+    expect(onSessionChanged).toHaveBeenLastCalledWith(ada);
+    expect(onSessionChanged.mock.lastCall![0]).not.toHaveProperty("theme");
+
+    // Then nothing more for word of the theme she sees already.
+    socket().receive({ type: "theme.changed", theme: null });
+    expect(onSessionChanged).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps the theme she chose as she's made an administrator", async () => {
+    const { onSessionChanged } = await connected();
+    socket().receive({ type: "theme.changed", theme: "moss" });
+    socket().receive({ type: "user.updated", user: listed(ada, "administrator") });
+    expect(onSessionChanged).toHaveBeenLastCalledWith({ ...ada, administrator: true, theme: "moss" });
+  });
+
+  it("takes the welcome's theme, but not over one chosen since, which the welcome may have read before", async () => {
+    const onSessionChanged = vi.fn();
+    renderHook(() => useSidebar(ada, onSessionChanged));
+    await settle();
+    socket().open();
+    socket().receive({ type: "theme.changed", theme: "neon" });
+    socket().receive({ type: "welcome", you: { ...ada, administrator: true, theme: "sand" }, account: ember });
+    expect(onSessionChanged).toHaveBeenLastCalledWith({ ...ada, administrator: true, theme: "neon" });
+
+    // A change of role heard before the next welcome leaves it the theme.
+    socket().drop();
+    await wait(60_000);
+    socket().open();
+    socket().receive({ type: "user.updated", user: listed(ada, "member") });
+    socket().receive({ type: "welcome", you: { ...ada, administrator: true, theme: "dusk" }, account: ember });
+    expect(onSessionChanged).toHaveBeenLastCalledWith({ ...ada, theme: "dusk" });
+  });
+
+  it("has the page show the theme the server answers, unless the workspace socket has said which she chose since", async () => {
+    const { onSessionChanged, result } = await connected();
+    const chosen = result.current.askForTheme();
+    act(() => chosen("dusk"));
+    expect(onSessionChanged).toHaveBeenLastCalledWith({ ...ada, theme: "dusk" });
+
+    // She chooses Graphite, and the socket brings that, then Aurora chosen in another tab just after, before her answer.
+    const answered = result.current.askForTheme();
+    socket().receive({ type: "theme.changed", theme: "graphite" });
+    socket().receive({ type: "theme.changed", theme: "aurora" });
+    act(() => answered("graphite"));
+    expect(onSessionChanged).toHaveBeenLastCalledWith({ ...ada, theme: "aurora" });
+
+    // What the socket says of anything else leaves an answer to take its place.
+    const later = result.current.askForTheme();
+    socket().receive({ type: "room.unread", roomId: design.id, at: NOON });
+    act(() => later(null));
+    expect(onSessionChanged).toHaveBeenLastCalledWith(ada);
+    expect(onSessionChanged).toHaveBeenCalledTimes(4);
+  });
+
+  it("keeps the theme a welcome says over the answer to a choice made before it, which the welcome may have read after", async () => {
+    const { onSessionChanged, result } = await connected();
+    // She chooses Graphite as the socket drops, and Aurora's chosen in another tab before her answer comes.
+    const answered = result.current.askForTheme();
+    socket().drop();
+    await wait(60_000);
+    socket().connect({ ...ada, theme: "aurora" });
+    act(() => answered("graphite"));
+    expect(onSessionChanged).toHaveBeenLastCalledWith({ ...ada, theme: "aurora" });
   });
 });
 
@@ -1219,5 +1301,69 @@ describe("Pause notifications", () => {
     socket().receive({ type: "user.updated", user: listed(grace, "administrator") });
     act(() => later(listed(ada, "member")));
     expect(update).toHaveBeenLastCalledWith(listed(ada, "member"));
+  });
+});
+
+describe("Threads updates", () => {
+  it("tracks unreadThreads, threadMentions, and badgeUnreadThreads from threads.changed, and advances threadsHeard even on count-less pings", async () => {
+    const { result } = await showSidebar();
+    socket().connect();
+    await settle();
+    const initialHeard = result.current.threadsHeard;
+
+    socket().receive({ type: "threads.changed", unread: 2, mentions: 1, badgeUnread: 2 });
+    expect(result.current.list?.unreadThreads).toBe(2);
+    expect(result.current.list?.threadMentions).toBe(1);
+    expect(result.current.list?.badgeUnreadThreads).toBe(2);
+    expect(result.current.threadsHeard).toBe(initialHeard + 1);
+
+    // Count-less ping (e.g. another reply in an already-unread thread) still advances threadsHeard.
+    socket().receive({ type: "threads.changed" });
+    expect(result.current.list?.unreadThreads).toBe(2);
+    expect(result.current.threadsHeard).toBe(initialHeard + 2);
+
+    // Zero counts are omitted from the sidebar object, matching GET /api/sidebar.
+    socket().receive({ type: "threads.changed", unread: 0, mentions: 0, badgeUnread: 0 });
+    expect(result.current.list?.unreadThreads).toBeUndefined();
+    expect(result.current.list?.threadMentions).toBeUndefined();
+    expect(result.current.list?.badgeUnreadThreads).toBeUndefined();
+    expect(result.current.threadsHeard).toBe(initialHeard + 3);
+  });
+
+  it("advances threadsHeard inside refresh() on reconnect and >60s hidden-tab reload even when /api/sidebar answers 304 (Greptile P1 #3)", async () => {
+    const { result } = await showSidebar();
+    socket().connect();
+    await settle();
+    const afterConnect = result.current.threadsHeard;
+    expect(afterConnect).toBeGreaterThanOrEqual(2);
+
+    // Drop and reconnect with unchanged sidebar ETag (304 Not Modified).
+    socket().drop();
+    await wait(500);
+    socket().connect();
+    await settle();
+    expect(result.current.threadsHeard).toBe(afterConnect + 1);
+
+    // Hidden for > RELOAD_AFTER_HIDDEN_MS then shown again also advances threadsHeard.
+    await visibility("hidden");
+    await wait(RELOAD_AFTER_HIDDEN_MS + 1);
+    await visibility("visible");
+    await settle();
+    expect(result.current.threadsHeard).toBe(afterConnect + 2);
+  });
+
+  it("delivers thread.follow frames to threadFollows listeners", async () => {
+    const { result } = await showSidebar();
+    socket().connect();
+    await settle();
+
+    const listener = vi.fn();
+    const stop = result.current.threadFollows.listen(listener);
+    socket().receive({ type: "thread.follow", roomId: "r1", threadId: "m42", following: false });
+    expect(listener).toHaveBeenCalledExactlyOnceWith({ roomId: "r1", threadId: "m42", following: false });
+
+    stop();
+    socket().receive({ type: "thread.follow", roomId: "r1", threadId: "m42", following: true });
+    expect(listener).toHaveBeenCalledTimes(1);
   });
 });

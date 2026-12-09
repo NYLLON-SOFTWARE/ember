@@ -16,6 +16,7 @@ export interface SentEmail {
   subject: string;
   text: string;
   html: string;
+  headers?: Record<string, string>;
 }
 
 /** What Resend answers an email it refuses with. */
@@ -77,7 +78,7 @@ async function bodyOf(request: IncomingMessage): Promise<string> {
   return body;
 }
 
-/** Gives Ember the API key this API takes, as the administrator does in Set up email. */
+/** Gives Ember the API key this API takes, as the administrator does under Email in Admin. */
 export async function giveResendKey(request: APIRequestContext): Promise<void> {
   const response = await request.put("/api/account/resend_api_key", { data: { apiKey: RESEND_KEY }, headers: await asAdministrator(request) });
   expect(response.status(), await response.text()).toBe(200);

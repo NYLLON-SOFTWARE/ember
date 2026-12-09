@@ -1,7 +1,7 @@
 import { toBase64url, urlsafeDecode64 } from "./encoding";
 
 // Secrets an administrator gives Ember to keep, a Resend API key, a Turnstile widget's secret key, the
-// Cloudflare API token Ember AI asks AI Gateway with, the secret of the Realtime SFU app huddles run
+// Cloudflare API token Ember AI asks AI Gateway with, the secret of the Realtime SFU app hangs run
 // through, the API token of the TURN key their relay goes by, the token a connected app takes, the
 // secrets of a Memberful site's custom app and webhook, and the single sign-on provider's client secret
 // and the refresh tokens that provider gives, which the database holds sealed under SESSION_SECRET, so

@@ -3,6 +3,8 @@ import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { RoomFrames } from "@/hooks/use-room";
+import { ThreadFollowBusContext, threadFollowBus } from "@/hooks/use-thread-follows";
+import { PageGrid } from "./page-grid";
 import { ThreadPanel } from "./thread-panel";
 
 const ada: Me = { id: "u1", name: "Ada", administrator: false };
@@ -66,6 +68,17 @@ describe("Threads", () => {
     const panel = screen.getByRole("complementary", { name: "Thread" });
     expect(within(panel).getByRole("heading", { name: "Thread" })).toBeInTheDocument();
     for (const name of ["general", "Close thread", "Back to general"]) expect(within(panel).getByRole("link", { name })).toHaveAttribute("href", "/rooms/general");
+  });
+
+  it("has the page's grid make room for it while it's open", () => {
+    const room = roomFrames();
+    const { unmount } = render(
+      <PageGrid>
+        <ThreadPanel room={general} name="general" me={ada} parentId="m1" frames={room.frames} status="open" offline={false} deleted={false} roomNotice={null} onDismissRoomNotice={() => {}} />
+      </PageGrid>,
+    );
+    expect(document.querySelector("[data-page-grid]")).toHaveAttribute("data-with-thread");
+    unmount();
   });
 
   it("tells the room as it closes, so its replies are pushed again", () => {
@@ -173,5 +186,97 @@ describe("Threads", () => {
     receive({ type: "thread.opened", parentId: "m1", parent, messages: [], hasMore: false });
     expect(screen.getByRole("alert")).toHaveTextContent("This room was deleted.");
     expect(screen.queryByRole("textbox", { name: "Write a reply" })).not.toBeInTheDocument();
+  });
+
+  it("renders NewSeparator before unreadMessageId from thread.opened and keeps it as a bookmark across reconnects", () => {
+    const { receive } = showThread();
+    const r1 = message("Earlier", { id: "r1", creator: grace, parentId: "m1", alsoSent: false, createdAt: "2026-10-12T10:01:00.000Z" });
+    const r2 = message("Unread reply", { id: "r2", creator: grace, parentId: "m1", alsoSent: false, createdAt: "2026-10-12T10:05:00.000Z" });
+    receive({
+      type: "thread.opened",
+      parentId: "m1",
+      parent,
+      messages: [r1, r2],
+      hasMore: false,
+      following: true,
+      unreadAt: r2.createdAt,
+      unreadMessageId: r2.id,
+    });
+    const separator = screen.getByRole("separator", { name: "New messages" });
+    expect(separator.closest("[data-message-id]")).toHaveAttribute("data-message-id", "r2");
+
+    // Reconnect sends thread.opened without unread info (since opening marked it read); bookmark stays visible.
+    receive({
+      type: "thread.opened",
+      parentId: "m1",
+      parent,
+      messages: [r1, r2],
+      hasMore: false,
+      following: true,
+      unreadAt: null,
+      unreadMessageId: null,
+    });
+    expect(screen.getByRole("separator", { name: "New messages" }).closest("[data-message-id]")).toHaveAttribute("data-message-id", "r2");
+  });
+
+  it("toggles follow state from the header Thread options menu and re-follows when replying", async () => {
+    const calls: Array<{ url: string; method?: string; body: unknown }> = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+      calls.push({ url: String(input), method: init?.method, body });
+      return Response.json(body);
+    });
+
+    const { receive, user } = showThread();
+    receive({ type: "thread.opened", parentId: "m1", parent, messages: [reply("I do")], hasMore: false, following: true });
+
+    const options = screen.getByRole("button", { name: "Thread options" });
+    await user.click(options);
+    await user.click(await screen.findByRole("menuitem", { name: "Turn off notifications for replies" }));
+    expect(calls).toEqual([{ url: "/api/rooms/general/threads/m1/follow", method: "PUT", body: { following: false } }]);
+
+    await user.click(options);
+    expect(await screen.findByRole("menuitem", { name: "Get notified about new replies" })).toBeInTheDocument();
+    await user.keyboard("{Escape}");
+
+    // Unconfirmed reply does not prematurely flip follow state (e.g. if rejected); confirming via message.created re-follows.
+    const box = await screen.findByRole("textbox", { name: "Write a reply" });
+    await user.type(box, "Back in{Enter}");
+    await user.click(options);
+    expect(await screen.findByRole("menuitem", { name: "Get notified about new replies" })).toBeInTheDocument();
+    await user.keyboard("{Escape}");
+
+    receive({ type: "message.created", seq: 1, message: message("Back in", { id: "r-back", creator: ada, parentId: "m1", alsoSent: false }) });
+    await user.click(options);
+    expect(await screen.findByRole("menuitem", { name: "Turn off notifications for replies" })).toBeInTheDocument();
+    vi.restoreAllMocks();
+  });
+
+  it("keeps a follow change heard while its own toggle was saved, which is newer than the toggle's answer", async () => {
+    let answer!: (response: Response) => void;
+    vi.spyOn(globalThis, "fetch").mockImplementation(() => new Promise((resolve) => (answer = resolve)));
+    const bus = threadFollowBus();
+    const heard = vi.fn();
+    bus.listen(heard);
+    const room = roomFrames();
+    render(
+      <ThreadFollowBusContext value={bus}>
+        <ThreadPanel room={general} name="general" me={ada} parentId="m1" frames={room.frames} status="open" offline={false} deleted={false} roomNotice={null} onDismissRoomNotice={() => {}} />
+      </ThreadFollowBusContext>,
+    );
+    const user = userEvent.setup();
+    room.receive({ type: "thread.opened", parentId: "m1", parent, messages: [reply("I do")], hasMore: false, following: true });
+
+    const options = screen.getByRole("button", { name: "Thread options" });
+    await user.click(options);
+    await user.click(await screen.findByRole("menuitem", { name: "Turn off notifications for replies" }));
+    // Another tab follows it again, which the workspace's socket tells of before this answer comes.
+    act(() => bus.hear({ roomId: "general", threadId: "m1", following: true }));
+    await act(async () => answer(Response.json({ following: false })));
+
+    await user.click(options);
+    expect(await screen.findByRole("menuitem", { name: "Turn off notifications for replies" })).toBeInTheDocument();
+    expect(heard).toHaveBeenCalledExactlyOnceWith({ roomId: "general", threadId: "m1", following: true });
+    vi.restoreAllMocks();
   });
 });

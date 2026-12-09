@@ -8,9 +8,9 @@ import { AccountContext, useAccount } from "@/hooks/use-account";
 import { leave, navigate, useRoute } from "@/hooks/use-route";
 import { ApiError, CONFIRM_LEAVE } from "@/lib/api";
 import type { RoomAnswer } from "@/lib/room-list";
-import { HuddlesContext, type Huddles } from "./huddle-button";
+import { HangsContext, type Hangs } from "./hang-button";
 import { cantListenIn, listensIn, NOBODY_LISTENS, NOBODY_TO_PICK } from "./listener-field";
-import { CHANNEL_MENTIONS_ALLOWED, CHANNEL_MENTIONS_NOT_ALLOWED, HUDDLE_ENDS, HUDDLES_ALLOWED, HUDDLES_NOT_ALLOWED } from "./room-form";
+import { CHANNEL_MENTIONS_ALLOWED, CHANNEL_MENTIONS_NOT_ALLOWED, HANG_ENDS, HANGS_ALLOWED, HANGS_NOT_ALLOWED } from "./room-form";
 import { CONFIRM_DELETE, RoomSettingsPage } from "./room-settings-page";
 
 const ada = { id: "u1", name: "Ada Lovelace", administrator: false };
@@ -568,56 +568,56 @@ describe("Who can change a room", () => {
   });
 });
 
-describe("Allow huddles in a room", () => {
-  /** Gives what's inside it a workspace where huddles are on, with the huddles going on in it. */
-  const huddlesOn = (live: Huddles["live"] = {}) =>
-    function HuddlesOn({ children }: { children: ReactNode }) {
+describe("Allow hangs in a room", () => {
+  /** Gives what's inside it a workspace where hangs are on, with the hangs going on in it. */
+  const hangsOn = (live: Hangs["live"] = {}) =>
+    function HangsOn({ children }: { children: ReactNode }) {
       return (
         <AccountContext value={{ ...useAccount(), huddles: true }}>
-          <HuddlesContext value={{ live, preview: vi.fn() }}>{children}</HuddlesContext>
+          <HangsContext value={{ live, preview: vi.fn() }}>{children}</HangsContext>
         </AccountContext>
       );
     };
-  /** The page where huddles are on. */
-  const showWithHuddles = (room: Room, live?: Huddles["live"]) => showPage(room, undefined, huddlesOn(live));
-  const withoutHuddles = (settings: RoomSettings): RoomSettings => ({ ...settings, room: { ...settings.room, huddles: false } });
-  /** The settings of whoever made the room and isn't an administrator: theirs to change, but for its huddles and room-wide mentions. */
+  /** The page where hangs are on. */
+  const showWithHangs = (room: Room, live?: Hangs["live"]) => showPage(room, undefined, hangsOn(live));
+  const withoutHangs = (settings: RoomSettings): RoomSettings => ({ ...settings, room: { ...settings.room, huddles: false } });
+  /** The settings of whoever made the room and isn't an administrator: theirs to change, but for its hangs and room-wide mentions. */
   const asCreator = (settings: RoomSettings): RoomSettings => ({ ...settings, canChangeHuddles: false, canChangeChannelMentions: false });
-  const huddlesSwitch = () => screen.findByRole("switch", { name: "Allow huddles in this room" });
-  const huddle = { startedAt: "2026-11-17T09:00:00.000Z", userIds: [grace.id] };
+  const hangsSwitch = () => screen.findByRole("switch", { name: "Allow hangs in this room" });
+  const hang = { startedAt: "2026-11-17T09:00:00.000Z", userIds: [grace.id] };
 
-  it("has no Huddles row until huddles are on, and saves a room without a word of them", async () => {
-    serve(withoutHuddles(openSettings()), { saved: { ...design, name: "Design team", huddles: false } });
+  it("has no Hangs row until hangs are on, and saves a room without a word of them", async () => {
+    serve(withoutHangs(openSettings()), { saved: { ...design, name: "Design team", huddles: false } });
     const { onSaved, user } = showPage(design);
     await user.type(await roomName(), " team");
     expect(names()).toEqual(["Everyone", "Ada Lovelace", "Grace Hopper", "Linus Torvalds", "Room-wide mentions"]);
-    expect(screen.queryByRole("switch", { name: "Allow huddles in this room" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("switch", { name: "Allow hangs in this room" })).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(onSaved).toHaveBeenCalledOnce());
     expect(sent()).toEqual({ name: "Design team", icon: "", kind: "open" });
   });
 
-  it("has the Huddles switch under the people once they are, on for a room that allows them and off for one that doesn't", async () => {
+  it("has the Hangs switch under the people once they are, on for a room that allows them and off for one that doesn't", async () => {
     serve(openSettings());
-    const allowed = showWithHuddles(design);
-    expect(await huddlesSwitch()).toBeChecked();
-    expect(await huddlesSwitch()).toHaveAccessibleDescription(HUDDLES_ALLOWED);
-    expect(names()).toEqual(["Everyone", "Ada Lovelace", "Grace Hopper", "Linus Torvalds", "Huddles", "Room-wide mentions"]);
+    const allowed = showWithHangs(design);
+    expect(await hangsSwitch()).toBeChecked();
+    expect(await hangsSwitch()).toHaveAccessibleDescription(HANGS_ALLOWED);
+    expect(names()).toEqual(["Everyone", "Ada Lovelace", "Grace Hopper", "Linus Torvalds", "Hangs", "Room-wide mentions"]);
     allowed.unmount();
 
     vi.restoreAllMocks();
-    serve(withoutHuddles(closedSettings));
-    showWithHuddles(leads);
-    expect(await huddlesSwitch()).not.toBeChecked();
-    expect(await huddlesSwitch()).toHaveAccessibleDescription(HUDDLES_NOT_ALLOWED);
+    serve(withoutHangs(closedSettings));
+    showWithHangs(leads);
+    expect(await hangsSwitch()).not.toBeChecked();
+    expect(await hangsSwitch()).toHaveAccessibleDescription(HANGS_NOT_ALLOWED);
   });
 
-  it("turns huddles off in a room, and on again, with Save", async () => {
+  it("turns hangs off in a room, and on again, with Save", async () => {
     const saved: Room = { ...design, huddles: false };
     serve(openSettings(), { saved });
-    const off = showWithHuddles(design);
-    await off.user.click(await huddlesSwitch());
-    expect(await huddlesSwitch()).not.toBeChecked();
+    const off = showWithHangs(design);
+    await off.user.click(await hangsSwitch());
+    expect(await hangsSwitch()).not.toBeChecked();
     await off.user.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(off.onSaved).toHaveBeenCalledWith(saved));
     expect(sent()).toEqual({ name: "Design", icon: "", huddles: false, kind: "open" });
@@ -625,89 +625,89 @@ describe("Allow huddles in a room", () => {
     off.unmount();
 
     vi.restoreAllMocks();
-    serve(withoutHuddles(closedSettings), { saved: leads });
-    const on = showWithHuddles(leads);
-    await on.user.click(await huddlesSwitch());
+    serve(withoutHangs(closedSettings), { saved: leads });
+    const on = showWithHangs(leads);
+    await on.user.click(await hangsSwitch());
     await on.user.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(on.onSaved).toHaveBeenCalledWith(leads));
     expect(sent()).toEqual({ name: "Leads", icon: "lock", huddles: true, kind: "closed", memberIds: [ada.id, linus.id] });
   });
 
   it("saves the switch as it stands with any other change", async () => {
-    serve(withoutHuddles(openSettings()), { saved: { ...design, name: "Design team", huddles: false } });
-    const { onSaved, user } = showWithHuddles(design);
+    serve(withoutHangs(openSettings()), { saved: { ...design, name: "Design team", huddles: false } });
+    const { onSaved, user } = showWithHangs(design);
     await user.type(await roomName(), " team{Enter}");
     await waitFor(() => expect(onSaved).toHaveBeenCalledOnce());
     expect(sent()).toEqual({ name: "Design team", icon: "", huddles: false, kind: "open" });
   });
 
-  it("says that saving ends the huddle going on in the room, once its switch is off", async () => {
+  it("says that saving ends the hang going on in the room, once its switch is off", async () => {
     serve(openSettings());
-    const here = showWithHuddles(design, { design: huddle });
-    expect(await huddlesSwitch()).toHaveAccessibleDescription(HUDDLES_ALLOWED);
-    await here.user.click(await huddlesSwitch());
-    expect(await huddlesSwitch()).toHaveAccessibleDescription(`${HUDDLES_NOT_ALLOWED} ${HUDDLE_ENDS}`);
+    const here = showWithHangs(design, { design: hang });
+    expect(await hangsSwitch()).toHaveAccessibleDescription(HANGS_ALLOWED);
+    await here.user.click(await hangsSwitch());
+    expect(await hangsSwitch()).toHaveAccessibleDescription(`${HANGS_NOT_ALLOWED} ${HANG_ENDS}`);
     here.unmount();
 
-    // A huddle in another room isn't this one's to end.
-    const elsewhere = showWithHuddles(design, { leads: huddle });
-    await elsewhere.user.click(await huddlesSwitch());
-    expect(await huddlesSwitch()).toHaveAccessibleDescription(HUDDLES_NOT_ALLOWED);
+    // A hang in another room isn't this one's to end.
+    const elsewhere = showWithHangs(design, { leads: hang });
+    await elsewhere.user.click(await hangsSwitch());
+    expect(await hangsSwitch()).toHaveAccessibleDescription(HANGS_NOT_ALLOWED);
   });
 
   it("counts the switch as a change to ask about before leaving, and not once it's flipped back", async () => {
     serve(openSettings());
-    const { user } = showWithHuddles(design);
-    await user.click(await huddlesSwitch());
+    const { user } = showWithHangs(design);
+    await user.click(await hangsSwitch());
     act(() => navigate("/rooms/general"));
     expect(await screen.findByRole("dialog", { name: "Unsaved Changes" })).toBeInTheDocument();
     expect(location.pathname).toBe("/rooms/opens/design/edit");
 
     await user.click(screen.getByRole("button", { name: "Keep editing" }));
     await waitFor(() => expect(asking()).not.toBeInTheDocument());
-    await user.click(await huddlesSwitch());
+    await user.click(await hangsSwitch());
     act(() => navigate("/rooms/general"));
     expect(location.pathname).toBe("/rooms/general");
     expect(asking()).not.toBeInTheDocument();
   });
 
-  it("has no Huddles switch for the room's creator, who isn't an administrator, and saves their changes without a word of huddles", async () => {
+  it("has no Hangs switch for the room's creator, who isn't an administrator, and saves their changes without a word of hangs", async () => {
     serve(asCreator(openSettings()), { saved: { ...design, name: "Design team" } });
-    const { onSaved, user } = showWithHuddles(design);
+    const { onSaved, user } = showWithHangs(design);
     await user.type(await roomName(), " team");
     expect(names()).toEqual(["Everyone", "Ada Lovelace", "Grace Hopper", "Linus Torvalds"]);
-    expect(screen.queryByRole("switch", { name: "Allow huddles in this room" })).not.toBeInTheDocument();
-    expect(screen.queryByText(HUDDLES_ALLOWED)).not.toBeInTheDocument();
+    expect(screen.queryByRole("switch", { name: "Allow hangs in this room" })).not.toBeInTheDocument();
+    expect(screen.queryByText(HANGS_ALLOWED)).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(onSaved).toHaveBeenCalledOnce());
     expect(sent()).toEqual({ name: "Design team", icon: "", kind: "open" });
   });
 
-  it("tells the room's creator that it has no huddles, as it tells everyone else, and leaves that as it is when they save", async () => {
-    serve(asCreator(withoutHuddles(openSettings())), { saved: { ...design, name: "Design team", huddles: false } });
-    const { onSaved, user } = showWithHuddles(design, { design: huddle });
-    expect(await screen.findByText(HUDDLES_NOT_ALLOWED)).toBeInTheDocument();
-    expect(names()).toEqual(["Everyone", "Ada Lovelace", "Grace Hopper", "Linus Torvalds", "Huddles"]);
-    expect(screen.queryByRole("switch", { name: "Allow huddles in this room" })).not.toBeInTheDocument();
+  it("tells the room's creator that it has no hangs, as it tells everyone else, and leaves that as it is when they save", async () => {
+    serve(asCreator(withoutHangs(openSettings())), { saved: { ...design, name: "Design team", huddles: false } });
+    const { onSaved, user } = showWithHangs(design, { design: hang });
+    expect(await screen.findByText(HANGS_NOT_ALLOWED)).toBeInTheDocument();
+    expect(names()).toEqual(["Everyone", "Ada Lovelace", "Grace Hopper", "Linus Torvalds", "Hangs"]);
+    expect(screen.queryByRole("switch", { name: "Allow hangs in this room" })).not.toBeInTheDocument();
     await user.type(await roomName(), " team{Enter}");
     await waitFor(() => expect(onSaved).toHaveBeenCalledOnce());
     expect(sent()).toEqual({ name: "Design team", icon: "", kind: "open" });
   });
 
-  it("only tells people who can't change the room that it has no huddles, and nothing of a room that has them", async () => {
-    serve(withoutHuddles(openSettings(false)));
-    const none = showWithHuddles(design);
-    expect(await screen.findByText(HUDDLES_NOT_ALLOWED)).toBeInTheDocument();
-    expect(names()).toEqual(["Everyone", "Ada Lovelace", "Grace Hopper", "Linus Torvalds", "Huddles"]);
+  it("only tells people who can't change the room that it has no hangs, and nothing of a room that has them", async () => {
+    serve(withoutHangs(openSettings(false)));
+    const none = showWithHangs(design);
+    expect(await screen.findByText(HANGS_NOT_ALLOWED)).toBeInTheDocument();
+    expect(names()).toEqual(["Everyone", "Ada Lovelace", "Grace Hopper", "Linus Torvalds", "Hangs"]);
     expect(screen.queryByRole("switch")).not.toBeInTheDocument();
     none.unmount();
 
     vi.restoreAllMocks();
     serve(openSettings(false));
-    showWithHuddles(design);
+    showWithHangs(design);
     expect(await screen.findByRole("heading", { level: 2, name: "Design" })).toBeInTheDocument();
     expect(names()).toEqual(["Everyone", "Ada Lovelace", "Grace Hopper", "Linus Torvalds"]);
-    expect(screen.queryByText(HUDDLES_ALLOWED)).not.toBeInTheDocument();
+    expect(screen.queryByText(HANGS_ALLOWED)).not.toBeInTheDocument();
   });
 });
 

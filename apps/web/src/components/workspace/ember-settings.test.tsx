@@ -49,6 +49,7 @@ import {
   UPLOADED_AVATAR_EXPLAINED,
   WEB_SEARCH_OFF,
   webSearchOn,
+  WELCOMES_EXPLAINED,
 } from "./ember-settings";
 import { aroundExplained, cautionFor } from "./prompt-preview";
 import { CHANGES_SAVED } from "./settings-page";
@@ -96,6 +97,7 @@ const on = (model: string, most: AnswerLevels = TOP_LEVELS, others: string[] = [
   webTools,
   instructions: "",
   promptTemplate: null,
+  welcomes: true,
   avatarUrl: FLAME,
   avatar: false,
 });
@@ -252,7 +254,7 @@ describe("@ember's page", () => {
     expect(screen.getByRole("link", { name: "Go Back" })).toHaveAttribute("href", AGENTS_PATH);
     expect(await screen.findByRole("region", { name: "@ember" })).toBeInTheDocument();
     // Modify with caution is in What Ember adds around them, under Instructions.
-    expect(within(card()).getAllByRole("heading").map((heading) => heading.textContent)).toEqual(["Avatar", "Instructions", "Modify with caution", "Models", "Search the web", "Limits"]);
+    expect(within(card()).getAllByRole("heading").map((heading) => heading.textContent)).toEqual(["Avatar", "Instructions", "Modify with caution", "Models", "Search the web", "Welcome new members", "Limits"]);
   });
 
   it("sends anyone but an administrator to workspace settings at once, reading nothing, saying why", async () => {
@@ -940,6 +942,54 @@ describe("Limits", () => {
     await waitFor(() => expect(onFailed).toHaveBeenCalledWith(new ApiError(409, ASSISTANT_OFF)));
     expect(onChanged.mock.calls).toEqual([[{ ...shown, most: { thinking: "high", length: "short" } }], [shown]]);
     expect(level("Short")).toBeEnabled();
+  });
+});
+
+describe("Welcome new members", () => {
+  const welcomesSwitch = () => within(card()).getByRole("switch", { name: "Welcome new members" });
+
+  it("is on until an administrator turns it off, saying what @ember does", () => {
+    serve();
+    showCard(on("anthropic/claude-haiku-5.5"));
+    expect(welcomesSwitch()).toBeChecked();
+    expect(welcomesSwitch()).toBeEnabled();
+    expect(welcomesSwitch()).toHaveAccessibleDescription(WELCOMES_EXPLAINED);
+  });
+
+  it("saves a change at once, showing it meanwhile, with everything else held", async () => {
+    const shown = on("anthropic/claude-haiku-5.5");
+    const answer = held(() => Response.json({ assistant: { ...shown, welcomes: false } }));
+    const fetch = serve({ changed: answer.answered });
+    const { user, onChanged } = showCard(shown);
+    await user.click(welcomesSwitch());
+    expect(fetch).toHaveBeenCalledWith("/api/account/assistant", expect.objectContaining({ method: "PATCH", body: JSON.stringify({ welcomes: false }) }));
+    expect(onChanged).toHaveBeenCalledWith({ ...shown, welcomes: false });
+    for (const control of [welcomesSwitch(), webSwitch(), addModel(), picker()]) expect(control).toBeDisabled();
+    await answer.answer();
+    expect(onChanged).toHaveBeenCalledTimes(2);
+    expect(welcomesSwitch()).toBeEnabled();
+  });
+
+  it("is turned back on as it was turned off", async () => {
+    const shown = { ...on("anthropic/claude-haiku-5.5"), welcomes: false };
+    const fetch = serve({ changed: () => Response.json({ assistant: { ...shown, welcomes: true } }) });
+    const { user } = showLiveCard(shown);
+    expect(welcomesSwitch()).not.toBeChecked();
+    await user.click(welcomesSwitch());
+    expect(fetch).toHaveBeenCalledWith("/api/account/assistant", expect.objectContaining({ method: "PATCH", body: JSON.stringify({ welcomes: true }) }));
+    expect(welcomesSwitch()).toBeChecked();
+    await waitFor(() => expect(welcomesSwitch()).toBeEnabled());
+    expect(welcomesSwitch()).toBeChecked();
+  });
+
+  it("shows it as it was again when the change isn't saved, leaving why to the page's alerts", async () => {
+    serve({ changed: () => Response.json({ error: ASSISTANT_OFF }, { status: 409 }) });
+    const shown = on("anthropic/claude-haiku-5.5");
+    const { user, onChanged, onFailed } = showCard(shown);
+    await user.click(welcomesSwitch());
+    await waitFor(() => expect(onFailed).toHaveBeenCalledWith(new ApiError(409, ASSISTANT_OFF)));
+    expect(onChanged.mock.calls).toEqual([[{ ...shown, welcomes: false }], [shown]]);
+    expect(welcomesSwitch()).toBeEnabled();
   });
 });
 

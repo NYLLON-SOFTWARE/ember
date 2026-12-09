@@ -2,6 +2,7 @@ import { isPasswordTooLong, isPasswordTooShort, parsePasswordReset } from "@embe
 import { jsonBodyOf } from "./bodies";
 import type { Env } from "./env";
 import { passwordHasher } from "./passwords";
+import { urlOf } from "./request-url";
 import { bearerTokenOf, isSecretToken, isToken, secretOf } from "./secrets";
 import { workspace } from "./workspace";
 
@@ -45,7 +46,7 @@ export async function resetPassword(request: Request, env: Env): Promise<Respons
   if (isPasswordTooShort(reset.password)) return problem(422, "password must contain at least 8 characters");
   if (isPasswordTooLong(reset.password)) return problem(422, "password must contain at most 72 characters");
 
-  const outcome = await workspace(env).resetPassword(reset.emailAddress, await passwordHasher(env).hash(reset.password));
+  const outcome = await workspace(env).resetPassword(reset.emailAddress, await passwordHasher(env).hash(reset.password), urlOf(request).origin);
   if (outcome === "not found") return problem(404, "no user has that email address");
   if (outcome === "bot") return problem(422, "bots cannot sign in with a password");
   return Response.json({ message: PASSWORD_RESET });

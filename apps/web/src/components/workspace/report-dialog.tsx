@@ -163,7 +163,7 @@ export function ReportDialog({ target, meId, opener, returnFocus, onClose, onFai
             <DialogDescription className="leading-[1.65]">
               {target.kind === "message"
                 ? `The administrators will see ${name}’s message as it is now. Nobody is told who reported it.`
-                : "For their name, picture or bio. Nobody is told who reported them."}
+                : "For their name, picture, bio or website. Nobody is told who reported them."}
             </DialogDescription>
             <fieldset disabled={sending} className="mt-4 flex flex-col">
               <legend className="mb-1 font-semibold">Why are you reporting {target.kind === "message" ? "it" : "them"}?</legend>

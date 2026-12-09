@@ -172,9 +172,25 @@ describe("Invite people by email", () => {
       from: { name: "Ember", email: "ember@example.com" },
       to: "grace@example.com",
       subject: "Ada Lovelace invited you to Ember",
-      text: `Ada Lovelace invited you to join Ember.\n\nJoin here: ${linkIn(toGrace!)}\n\nThe link works once, for 7 days, and joins with grace@example.com. If you weren't expecting this, you can ignore it.\n`,
-      html: expect.stringContaining(`<a href="${linkIn(toGrace!)}">Join Ember</a>`) as unknown,
+      text: [
+        "Ember — Invitation",
+        "",
+        "You're invited to Ember",
+        "",
+        "Ada Lovelace invited you to join Ember. Use the link below to create your account and jump right in:",
+        "",
+        `Join here: ${linkIn(toGrace!)}`,
+        "",
+        "This link works once, for 7 days, and joins with grace@example.com. Weren't expecting an invitation? You can safely ignore this email.",
+        "",
+        "—",
+        "Sent to grace@example.com for Ember",
+        "ember.test",
+        "",
+      ].join("\n"),
+      html: expect.stringContaining(`href="${linkIn(toGrace!)}"`) as unknown,
     });
+    expect(toGrace!.html).toContain(">Join Ember</a>");
     expect(linkIn(toGrace!)).toMatch(new RegExp(`^${origin}/join/invitation#token=[\\w-]{43}$`));
     expect(toHal).toMatchObject({ to: "Hal@Example.com", subject: "Ada Lovelace invited you to Ember" });
     expect(linkIn(toHal!)).not.toBe(linkIn(toGrace!));
@@ -227,7 +243,9 @@ describe("Invite people by email", () => {
     await withWorkspaceEnv({ EMAIL: binding }, async () => void (await inviteOne(administrator, "grace@example.com")));
     expect(sent[0]!.subject).toBe("Ada Lovelace invited you to Grace's <b>lab</b>");
     expect(linkIn(sent[0]!)).toMatch(/^https:\/\/chat\.example\.com\/join\/invitation#token=/);
-    expect(sent[0]!.html).toContain("Ada Lovelace invited you to join Grace&#39;s &lt;b&gt;lab&lt;/b&gt;.");
+    expect(sent[0]!.html).toContain("Ada Lovelace</strong> invited you to join <strong");
+    expect(sent[0]!.html).toContain("Grace&#39;s &lt;b&gt;lab&lt;/b&gt;");
+    expect(sent[0]!.html).not.toContain("<b>lab</b>");
   });
 
   it("invites no address someone has an account with, whatever its case, and each address once", async () => {

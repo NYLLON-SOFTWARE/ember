@@ -17,7 +17,7 @@ import {
   type OfferedModels,
   type ThinkingLevel,
 } from "@ember/protocol/assistant";
-import { waitUntil } from "cloudflare:workers";
+import { waitUntil } from "../runtime";
 import { bodyUpTo } from "../bodies";
 import type { Env } from "../env";
 import { isLoopback } from "../loopback";
@@ -36,7 +36,7 @@ import { cloudflareApiOf, isObject, refusalOf, type GatewayRefusal } from "./gat
 // offers the one its release shipped with.
 
 /** Where every copy of Ember reads the models file: Ember's main branch, which keeps it at this address for good. */
-export const MODELS_FILE_URL = "https://raw.githubusercontent.com/NYLLON-SOFTWARE/ember-cloudflare/main/models.json";
+export const MODELS_FILE_URL = "https://raw.githubusercontent.com/NYLLON-SOFTWARE/ember/main/models.json";
 
 /** How old a copy the Workspace keeps gets before a listing reads it again, for the next. */
 export const OFFERED_FRESH_MS = 24 * 60 * 60 * 1000;

@@ -1,6 +1,7 @@
 import { ASSISTANT_ID, type UserId } from "@ember/protocol";
 import { toBase64url } from "./encoding";
 import { hmacKey } from "./hmac";
+import { timingSafeEqual } from "./runtime";
 import { VERSION } from "./version";
 import type { DirectoryEntry } from "./workspace-store";
 
@@ -33,7 +34,7 @@ export async function avatarTokenUser(token: string, secret: string): Promise<Us
   const userId = token.slice(0, Math.max(token.lastIndexOf("."), 0));
   if (!userId) return null;
   const [given, expected] = [encoder.encode(token), encoder.encode(await (await avatarTokens(secret))(userId))];
-  return given.length === expected.length && crypto.subtle.timingSafeEqual(given, expected) ? userId : null;
+  return timingSafeEqual(given, expected) ? userId : null;
 }
 
 /** `updated_at.to_fs(:number)`: when someone or something last changed, to the second, as 14 digits. */
@@ -53,7 +54,7 @@ let listed = { secret: "", tokens: new Map<UserId, string>() };
 
 /**
  * The people directory's entries, each with its avatar's address: `user_avatar_path(user.avatar_token, v: ...)`,
- * their username only if they have one, `agent` only for an AI agent's, `adminsOnly` only for one
+ * their username and website only if they have one, `agent` only for an AI agent's, `adminsOnly` only for one
  * kept for administrators, and `pausedUntil` only while they're active and the pause of their notifications
  * hasn't ended.
  */
@@ -61,19 +62,29 @@ export async function directoryOf<Entry extends DirectoryEntry>(
   entries: Entry[],
   secret: string,
 ): Promise<
-  Array<Omit<Entry, "updatedAt" | "agent" | "keptFor" | "username" | "pausedUntil"> & { username?: string; avatarUrl: string; agent?: true; adminsOnly?: true; pausedUntil?: string }>
+  Array<
+    Omit<Entry, "updatedAt" | "agent" | "keptFor" | "username" | "website" | "pausedUntil"> & {
+      username?: string;
+      website?: string;
+      avatarUrl: string;
+      agent?: true;
+      adminsOnly?: true;
+      pausedUntil?: string;
+    }
+  >
 > {
   if (listed.secret !== secret) listed = { secret, tokens: new Map() };
   const { tokens } = listed;
   const tokenOf = await avatarTokens(secret);
   const now = Date.now();
   return Promise.all(
-    entries.map(async ({ updatedAt, agent, keptFor, username, pausedUntil, ...user }) => {
+    entries.map(async ({ updatedAt, agent, keptFor, username, website, pausedUntil, ...user }) => {
       let token = tokens.get(user.id);
       if (token === undefined) tokens.set(user.id, (token = await tokenOf(user.id)));
       return {
         ...user,
         ...(username !== null && { username }),
+        ...(website !== null && { website }),
         avatarUrl: avatarPath(user.id, token, updatedAt),
         ...(agent && { agent }),
         ...(keptFor !== null && { adminsOnly: true as const }),
