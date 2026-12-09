@@ -10,7 +10,8 @@ import {
   type SetupPlaceholders,
 } from "@ember/protocol";
 import avatarPlaceholder from "@/components/avatar-placeholder.svg";
-import { ArrowRight, Camera, Eye, Lock, Mail, User as UserIcon, type IconoirIconProps } from "@/components/icons/iconoir";
+import { PasswordToggle } from "@/components/field";
+import { ArrowRight, Camera, Lock, Mail, User as UserIcon, type IconoirIconProps } from "@/components/icons/iconoir";
 import { SETUP_TITLE, SetupCard, STEP_BUTTON } from "@/components/setup-card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -36,7 +37,7 @@ import { loadPage } from "@/lib/page";
 // from /api/bootstrap), the page says what to do in the form's place, rather than showing a form that
 // would be refused.
 //
-// Once the form has made the workspace, the page asks whether to turn huddles on (setup-huddles.tsx),
+// Once the form has made the workspace, the page asks whether to turn hangs on (setup-hangs.tsx),
 // unless the deployment host opts out (`host.huddlesOnboarding === false`), and opens Ember from there.
 
 /** What the setup password step says where the setup link it was opened with is refused. */
@@ -51,9 +52,9 @@ const WHERE_SECRETS_ARE = "in the Cloudflare dashboard, in this Worker's Setting
 const INPUT = "h-10 touch:h-11 rounded-[0.7rem] bg-card pr-3 pl-9 text-base shadow-none md:text-base dark:bg-card focus-visible:border-input focus-visible:ring-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-solid focus-visible:outline-ring";
 const FIELD_ICON = "pointer-events-none absolute top-1/2 left-3 z-[1] size-[1.125rem] -translate-y-1/2 text-muted-foreground";
 
-/** The question about huddles, which loads with the pages few visits need, apart from the rest of the app. */
-const loadSetupHuddles = () => import("@/components/workspace/pages").then((pages) => pages.SetupHuddles);
-type SetupHuddles = Awaited<ReturnType<typeof loadSetupHuddles>>;
+/** The question about hangs, which loads with the pages few visits need, apart from the rest of the app. */
+const loadSetupHangs = () => import("@/components/workspace/pages").then((pages) => pages.SetupHangs);
+type SetupHangs = Awaited<ReturnType<typeof loadSetupHangs>>;
 
 interface Props {
   placeholders: SetupPlaceholders;
@@ -63,17 +64,17 @@ interface Props {
 
 /**
  * Creates the workspace and its first administrator, with the photo they choose, given the setup
- * password or link where the deployment takes one (`access`), asks whether to turn huddles on (unless
- * the host omits huddles onboarding), and then opens general, its first room.
+ * password or link where the deployment takes one (`access`), asks whether to turn hangs on (unless
+ * the host omits hangs onboarding), and then opens general, its first room.
  */
 export function SetupPage({ placeholders, access, onSetUp }: Props) {
   const host = useHost();
-  const offersHuddles = host?.huddlesOnboarding !== false;
+  const offersHangs = host?.huddlesOnboarding !== false;
   // Pasting the setup link over this page's address only changes the fragment, which loads no new
   // page, so each link opened starts afresh here, as the sign-in link page's does.
   const [opened, setOpened] = useState(0);
-  /** The workspace, once the form has made it, and what asks about huddles before it opens. */
-  const [made, setMade] = useState<{ workspace: NewWorkspace; SetupHuddles: SetupHuddles } | null>(null);
+  /** The workspace, once the form has made it, and what asks about hangs before it opens. */
+  const [made, setMade] = useState<{ workspace: NewWorkspace; SetupHangs: SetupHangs } | null>(null);
   useEffect(() => {
     const open = () => setOpened((count) => count + 1);
     addEventListener("hashchange", open);
@@ -89,16 +90,16 @@ export function SetupPage({ placeholders, access, onSetUp }: Props) {
     navigate(`/rooms/${workspace.room.id}`, { replace: true });
     onSetUp(workspace);
   };
-  // Where the question can't load, or the host skips huddles onboarding, Ember opens without it, and huddles wait in community settings.
+  // Where the question can't load, or the host skips hangs onboarding, Ember opens without it, and hangs wait in community settings.
   const afterSetup = (workspace: NewWorkspace) => {
-    if (!offersHuddles) return open(workspace);
-    void loadSetupHuddles().then(
-      (SetupHuddles) => setMade({ workspace, SetupHuddles }),
+    if (!offersHangs) return open(workspace);
+    void loadSetupHangs().then(
+      (SetupHangs) => setMade({ workspace, SetupHangs }),
       () => open(workspace),
     );
   };
 
-  if (made) return <made.SetupHuddles onOpen={() => open(made.workspace)} />;
+  if (made) return <made.SetupHangs onOpen={() => open(made.workspace)} />;
   return <Setup key={opened} placeholders={placeholders} access={access} onSetUp={afterSetup} />;
 }
 
@@ -124,7 +125,7 @@ function Setup({ placeholders, access, onSetUp }: Props) {
     <SetupForm
       placeholders={placeholders}
       setupSecret={access === "password" ? accepted : setupToken}
-      preloadHuddles={host?.huddlesOnboarding !== false}
+      preloadHangs={host?.huddlesOnboarding !== false}
       onSetUp={onSetUp}
     />
   );
@@ -209,12 +210,12 @@ function SetupPasswordStep({
 function SetupForm({
   placeholders,
   setupSecret,
-  preloadHuddles,
+  preloadHangs,
   onSetUp,
 }: {
   placeholders: SetupPlaceholders;
   setupSecret: string | null;
-  preloadHuddles: boolean;
+  preloadHangs: boolean;
   onSetUp: (workspace: NewWorkspace) => void;
 }) {
   const [name, setName] = useState("");
@@ -224,8 +225,8 @@ function SetupForm({
   const [busy, setBusy] = useState(false);
   const passwordInput = useRef<HTMLInputElement>(null);
   const photo = useChosenPhoto();
-  // What asks about huddles next loads while the form is filled in, so that it's there once it's sent.
-  useEffect(() => (preloadHuddles ? whenIdle(() => void loadSetupHuddles().catch(() => {})) : undefined), [preloadHuddles]);
+  // What asks about hangs next loads while the form is filled in, so that it's there once it's sent.
+  useEffect(() => (preloadHangs ? whenIdle(() => void loadSetupHangs().catch(() => {})) : undefined), [preloadHangs]);
 
   async function submit() {
     setBusy(true);
@@ -482,21 +483,5 @@ function PasswordField({ ref, tooShort }: { ref: Ref<HTMLInputElement>; tooShort
         </p>
       )}
     </div>
-  );
-}
-
-/** A password field's show and hide toggle, over the field's right end. */
-function PasswordToggle({ controls, visible, onToggle }: { controls: string; visible: boolean; onToggle: () => void }) {
-  return (
-    <button
-      type="button"
-      aria-controls={controls}
-      aria-label={visible ? "Hide password" : "Show password"}
-      aria-pressed={visible}
-      onClick={onToggle}
-      className="absolute top-1/2 right-[0.2rem] grid size-9 -translate-y-1/2 touch:size-11 cursor-pointer place-items-center rounded-lg text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring aria-pressed:text-foreground"
-    >
-      <Eye className="size-[1.125rem]" />
-    </button>
   );
 }

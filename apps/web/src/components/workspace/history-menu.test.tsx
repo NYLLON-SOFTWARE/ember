@@ -53,27 +53,27 @@ describe("History", () => {
     visited("/rooms/design", 26 * 60 * MINUTE);
     visited("/rooms/direct-1", 2 * 60 * MINUTE);
     visited("/rooms/general", 5 * MINUTE);
-    visited("/huddles", 30_000);
+    visited("/hangs", 30_000);
     const { menu, listed } = await opened(showClock());
     expect(listed).toEqual([
-      ["Huddles", "Just now"],
+      ["Hangs", "Just now"],
       ["Grace Hopper", "2 hr"],
       ["Design", "Yesterday"],
     ]);
     expect(menu).toHaveClass("w-[320px]", "bg-background");
     expect(within(menu).getByText("History")).toHaveClass("text-xs", "text-muted-foreground");
-    const [huddles] = within(menu).getAllByRole("menuitem");
-    expect(huddles!.querySelector("time")).toHaveAttribute("dateTime", new Date(NOW.getTime() - 30_000).toISOString());
+    const [hangs] = within(menu).getAllByRole("menuitem");
+    expect(hangs!.querySelector("time")).toHaveAttribute("dateTime", new Date(NOW.getTime() - 30_000).toISOString());
   });
 
   it("says how long ago each was as it opens, however long the page has shown", async () => {
-    visited("/huddles", 30_000);
+    visited("/hangs", 30_000);
     const shown = showClock();
-    expect((await opened(shown)).listed).toEqual([["Huddles", "Just now"]]);
+    expect((await opened(shown)).listed).toEqual([["Hangs", "Just now"]]);
     await shown.user.keyboard("{Escape}");
     expect(screen.queryByRole("menu")).not.toBeInTheDocument();
     vi.setSystemTime(NOW.getTime() + 2 * 60 * MINUTE);
-    expect((await opened(shown)).listed).toEqual([["Huddles", "2 hr"]]);
+    expect((await opened(shown)).listed).toEqual([["Hangs", "2 hr"]]);
   });
 
   it("keeps its tooltip shut while it's open, so a press quicker than the tooltip leaves Escape to the menu", async () => {
@@ -94,7 +94,7 @@ describe("History", () => {
     visited(searchPath({ q: "release notes", in: "general", hasLink: true }), 3 * MINUTE);
     visited("/rooms/general/threads/m1", 2 * MINUTE);
     visited("/rooms/direct-1/threads/m2", MINUTE);
-    const { menu, listed } = await opened(showClock("/huddles"));
+    const { menu, listed } = await opened(showClock("/hangs"));
     expect(listed.map(([label]) => label)).toEqual(["Thread with Grace Hopper", "Thread in general", "“in:general Has a link release notes”", "Threads", "Grace Hopper"]);
     // Each marked as the sidebar marks it: a DM by the face of the other person in it, a room by its icon.
     const marks = within(menu).getAllByRole("menuitem").map((item) => item.firstElementChild!);
@@ -139,10 +139,10 @@ describe("History", () => {
     visited("/rooms/design", 2 * MINUTE);
     const shown = showClock();
     act(() => {
-      localStorage.setItem("ember:history:u1", JSON.stringify([{ address: "/huddles", at: NOW.getTime() - MINUTE }, { address: "/rooms/design", at: NOW.getTime() - 2 * MINUTE }]));
+      localStorage.setItem("ember:history:u1", JSON.stringify([{ address: "/hangs", at: NOW.getTime() - MINUTE }, { address: "/rooms/design", at: NOW.getTime() - 2 * MINUTE }]));
       window.dispatchEvent(new StorageEvent("storage", { key: "ember:history:u1", newValue: localStorage.getItem("ember:history:u1") }));
     });
     const { listed } = await opened(shown);
-    expect(listed.map(([label]) => label)).toEqual(["Huddles", "Design"]);
+    expect(listed.map(([label]) => label)).toEqual(["Hangs", "Design"]);
   });
 });

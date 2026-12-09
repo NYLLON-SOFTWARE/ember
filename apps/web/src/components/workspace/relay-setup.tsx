@@ -1,30 +1,30 @@
 import { useEffect, useRef, useState, type FormEvent, type RefObject } from "react";
-import type { HuddlesSettings } from "@ember/protocol";
-import { RELAY_API_TOKEN_REFUSED, RELAY_KEY_ID_REFUSED, relayApiTokenOf, relayKeyIdOf, type HuddleRelayField } from "@ember/protocol/huddles";
+import type { HangsSettings } from "@ember/protocol";
+import { RELAY_API_TOKEN_REFUSED, RELAY_KEY_ID_REFUSED, relayApiTokenOf, relayKeyIdOf, type HangRelayField } from "@ember/protocol/hangs";
 import { FIELD_INPUT, Field } from "@/components/field";
 import { Xmark } from "@/components/icons/iconoir";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { useMounted } from "@/hooks/use-mounted";
-import { ApiError, isSignedOut, saveHuddleRelay } from "@/lib/api";
+import { ApiError, isSignedOut, saveHangRelay } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { Actions } from "./assistant-setup";
 import { BUTTON } from "./email-settings";
-import { HIDDEN, Step } from "./huddles-steps";
+import { HIDDEN, Step } from "./hangs-steps";
 import { dashboard, NOTE } from "./model-picker";
 import { DIALOG, DIALOG_BACKDROP, DIALOG_CLOSE, DIALOG_TITLE } from "./unsaved-changes";
 
-// Set up the relay, for administrators: the dialog that the relay's switch opens on the Huddles tab,
-// around two steps like Set up huddles' own. Make a TURN key in Cloudflare's dashboard, which a button
+// Set up the relay, for administrators: the dialog that the relay's switch opens on the Hangs tab,
+// around two steps like Set up hangs' own. Make a TURN key in Cloudflare's dashboard, which a button
 // opens, in the account Ember is deployed to when the deploy gave it, then copy the key's ID and its
 // API token here. The Worker has Cloudflare make the relay's servers with the key before it keeps it,
 // and why it didn't, if it didn't, is said on the field it's about. Then it says that the relay is on.
 
 /** What the dialog says first, of what the relay is and what it costs. */
-export const RELAY_SETUP_EXPLAINED = "The relay is Cloudflare's TURN service. Cloudflare doesn't charge for it when it's used with the Realtime SFU, as huddles use it.";
+export const RELAY_SETUP_EXPLAINED = "The relay is Cloudflare's TURN service. Cloudflare doesn't charge for it when it's used with the Realtime SFU, as hangs use it.";
 
 /** And once the key is kept. */
-export const RELAY_ON = "Cloudflare made the relay's servers with the key. Whoever joins a huddle from now on connects through the relay where their network blocks the way.";
+export const RELAY_ON = "Cloudflare made the relay's servers with the key. Whoever joins a hang from now on connects through the relay where their network blocks the way.";
 
 /**
  * Where TURN keys are made, in the Cloudflare dashboard, as Cloudflare's documentation of them links
@@ -41,7 +41,7 @@ const CHECKING = "Asking Cloudflare for the relay's servers with the key…";
 
 /** Why the key wasn't kept, said on the field it's about, or else, with no field, under them. */
 interface Refusal {
-  field: HuddleRelayField | null;
+  field: HangRelayField | null;
   error: string;
 }
 
@@ -50,7 +50,7 @@ interface RelayKey {
   keyId: string;
   /** The API token's field, which alone holds what's typed in it. */
   apiToken: RefObject<HTMLInputElement | null>;
-  type: (field: HuddleRelayField, text: string) => void;
+  type: (field: HangRelayField, text: string) => void;
   /** Whether both are typed, so that they can be saved. */
   typed: boolean;
   refusal: Refusal | null;
@@ -61,10 +61,10 @@ interface RelayKey {
 }
 
 interface KeyOptions {
-  /** The TURN key the relay goes by, whose ID the steps start from, or null while huddles have no relay. */
+  /** The TURN key the relay goes by, whose ID the steps start from, or null while hangs have no relay. */
   relayKeyId: string | null;
-  /** Called with huddles as they're saved. */
-  onSaved: (huddles: HuddlesSettings) => void;
+  /** Called with hangs as they're saved. */
+  onSaved: (hangs: HangsSettings) => void;
   /** Called with why saving failed, when it isn't the key's or Cloudflare's doing. */
   onFailed: (error: unknown) => void;
 }
@@ -79,7 +79,7 @@ function useRelayKey({ relayKeyId, onSaved, onFailed }: KeyOptions): RelayKey {
   const [saving, setSaving] = useState(false);
   const mounted = useMounted();
 
-  const type = (field: HuddleRelayField, text: string) => {
+  const type = (field: HangRelayField, text: string) => {
     if (field === "keyId") setKeyId(text);
     else setTokenTyped(text.trim() !== "");
     if (refusal?.field === field || refusal?.field === null) setRefusal(null);
@@ -92,7 +92,7 @@ function useRelayKey({ relayKeyId, onSaved, onFailed }: KeyOptions): RelayKey {
     if (token === null) return setRefusal({ field: "apiToken", error: RELAY_API_TOKEN_REFUSED });
     setRefusal(null);
     setSaving(true);
-    saveHuddleRelay({ keyId: id, apiToken: token }).then(
+    saveHangRelay({ keyId: id, apiToken: token }).then(
       (saved) => {
         if (mounted.current) setSaving(false);
         onSaved(saved);
@@ -111,7 +111,7 @@ function useRelayKey({ relayKeyId, onSaved, onFailed }: KeyOptions): RelayKey {
 }
 
 /** The field of the steps a refusal names, if it names one. */
-const fieldOf = (field: string | undefined): HuddleRelayField | null => (field === "keyId" || field === "apiToken" ? field : null);
+const fieldOf = (field: string | undefined): HangRelayField | null => (field === "keyId" || field === "apiToken" ? field : null);
 
 interface StepsProps {
   relay: RelayKey;
@@ -197,12 +197,12 @@ function RelaySteps({ relay, deployedAccountId, changing }: StepsProps) {
 }
 
 interface Props {
-  /** The TURN key the relay goes by, or null while huddles have no relay. */
+  /** The TURN key the relay goes by, or null while hangs have no relay. */
   relayKeyId: string | null;
   /** The Cloudflare account Ember is deployed to, which the dashboard opens at, if the deploy gave it. */
   deployedAccountId: string | null;
-  /** Shows huddles as they're saved. */
-  onSaved: (huddles: HuddlesSettings) => void;
+  /** Shows hangs as they're saved. */
+  onSaved: (hangs: HangsSettings) => void;
   onClose: () => void;
   /** Says why saving failed, when it isn't the key's or Cloudflare's doing, as the workspace's alerts do. */
   onFailed: (error: unknown) => void;

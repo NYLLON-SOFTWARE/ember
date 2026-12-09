@@ -26,7 +26,7 @@ function ConversationMark({ room, me }: { room: Room; me: Me }) {
 
 /**
  * What History lists for a visit: the room or DM by its name now, a thread by its room's or the people
- * in its DM, a search by its filters and words, someone by their name, Huddles, and Threads. Null for a
+ * in its DM, a search by its filters and words, someone by their name, Hangs, and Threads. Null for a
  * room or DM no longer listed, such as one left, someone the directory doesn't know, and an address that
  * names nothing it lists.
  */
@@ -47,8 +47,8 @@ function placeOf(visit: Visit, me: Me, rooms: readonly Room[], people: People, n
     }
     case "search":
       return { ...visit, label: `“${searchLabel(searchOfQuery(new URLSearchParams(query)).search, names)}”`, mark: <SearchIcon className="size-[18px]" /> };
-    case "huddles":
-      return { ...visit, label: "Huddles", mark: <Headset className="size-[18px]" /> };
+    case "hangs":
+      return { ...visit, label: "Hangs", mark: <Headset className="size-[18px]" /> };
     case "threads":
       return { ...visit, label: "Threads", mark: <MessageText className="size-[18px]" /> };
     default:

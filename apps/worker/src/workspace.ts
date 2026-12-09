@@ -48,8 +48,8 @@ import {
   type EmailLinkKind,
   type EmailSettings,
   type Favorites,
-  type HuddlesSettings,
-  type LiveHuddle,
+  type HangsSettings,
+  type LiveHang,
   type Mailbox,
   type Invited,
   type Involvement,
@@ -132,7 +132,7 @@ import {
   type YourAppSignedOut,
 } from "@ember/protocol/apps";
 import { blockedWordsCheck, type BlockedWordsCheck } from "@ember/protocol/blocked-words";
-import { hearsAllHuddleSounds, type HuddleSoundChanges, type HuddleSounds, type PastHuddle } from "@ember/protocol/huddles";
+import { hearsAllHangSounds, type HangSoundChanges, type HangSounds, type PastHang } from "@ember/protocol/hangs";
 import type { MemberfulKeysChange, MemberfulSaved } from "@ember/protocol/memberful";
 import type { HandledReports, NewReport, ReportOutcome, Reports, ReportSubject } from "@ember/protocol/reports";
 import { PRIVATE_ROOM_NAME, type MentionRoom } from "@ember/richtext";
@@ -144,7 +144,7 @@ import { eachAtMost, ROOMS_AT_ONCE } from "./at-once";
 import { directoryOf, TooSoon, tooSoonAfter, versionOf } from "./avatar-tokens";
 import { banProblem, type BanProblem } from "./bans";
 import { blockedWordsVersion, type BlockedWords } from "./blocked-words";
-import { botKeyOf, isBotToken, newBotToken, webhookTokenOf } from "./bots/keys";
+import { botKeyOf, directBotToken, isBotToken, newBotToken, webhookTokenOf } from "./bots/keys";
 import { openDb, type Db } from "./db";
 import {
   alreadyAMemberEmail,
@@ -152,14 +152,16 @@ import {
   invitationEmail,
   memberfulCodeEmail,
   memberfulConnectionCodeEmail,
+  noPasswordSignInEmail,
+  passwordChangedEmail,
   passwordResetCodeEmail,
   testEmail,
   type EmailBranding,
 } from "./emails";
 import { guestSignIn, type Env } from "./env";
 import { pictureObjects, type StoredPicture } from "./files/pictures";
-import type { RelayKey } from "./huddles/relay";
-import type { HuddleApp, RoomHuddles, SfuApp } from "./huddles/sfu";
+import type { RelayKey } from "./hangs/relay";
+import type { HangApp, RoomHangs, SfuApp } from "./hangs/sfu";
 import { alphanumeric, sortableId } from "./ids";
 import { sendEmail, sendEmails, senderOf, type Email, type Sender } from "./mail";
 import {
@@ -184,7 +186,7 @@ import { reportPayload } from "./push/payload";
 import { AddressLimit, FixedWindowLimit } from "./rate-limit";
 import { urlOf } from "./request-url";
 import { OPEN_ROOMS_ONLY, sessionTag } from "./revocations";
-import type { HuddleChange, RoomEvent } from "./room-log";
+import type { HangChange, RoomEvent } from "./room-log";
 import { searchIndex } from "./search-index";
 import type { RoomReaders } from "./search-words";
 import { appConnector } from "./apps/connector";
@@ -204,7 +206,7 @@ import type { Transfer } from "./transfers";
 import type { TurnstileKeys } from "./turnstile";
 import {
   allowingChannelMentions,
-  allowingHuddles,
+  allowingHangs,
   listenedBy,
   NEW_ACCOUNT_LOOKS,
   NOTHING_KEPT,
@@ -232,6 +234,7 @@ import {
   type NewPerson,
   type OwnAppSignIn,
   type OwnProfileEntry,
+  type PasswordResetTarget,
   type PendingRevocation,
   type ProfileEntry,
   type PushDelivery,
@@ -533,7 +536,7 @@ const onlyWayOf = ({ memberfulSignIn, ssoSignIn }: Pick<Account, "memberfulSignI
 
 /**
  * The account as every page shows it, without its join code, which only the people in it see, nor its
- * email domains while Email domain is off, and with whether huddles are on, `huddles`, in place of the
+ * email domains while Email domain is off, and with whether hangs are on, `huddles`, in place of the
  * app they run through.
  */
 const accountOf = (
@@ -564,7 +567,7 @@ const accountOf = (
     updatedAt,
     storedLogo,
   }: JoinableAccount,
-  huddles: boolean,
+  hangs: boolean,
 ): Account => ({
   name,
   tagline,
@@ -586,7 +589,7 @@ const accountOf = (
   emailDomainSignUp,
   emailDomains: emailDomainSignUp ? emailDomains : [],
   navigationIcons,
-  huddles,
+  huddles: hangs,
   huddleCameras,
   huddleScreens,
   huddleVideo,
@@ -1029,7 +1032,7 @@ const NO_EMAIL_FROM = "Give Ember a From address first.";
 /** Why there's no test email to an administrator without an email address. */
 const NO_EMAIL_ADDRESS = "Your profile has no email address to send it to.";
 
-/** The workspace as pages show it before first run: named "Ember" and looking as a new one does, with huddles off. */
+/** The workspace as pages show it before first run: named "Ember" and looking as a new one does, with hangs off. */
 export const ACCOUNT_BEFORE_SETUP: Account = { name: ACCOUNT_NAME, ...NEW_ACCOUNT_LOOKS, logo: null, huddles: false };
 
 /** A join link's code: 12 random letters and digits in fours, like aB3d-Ef5h-iJ7k. */
@@ -1302,18 +1305,15 @@ export class Workspace extends DurableObject<Env> {
   /** The last delivery of revocations, which the next one waits for (see `deliverRevocations`). */
   private lastDelivery: Promise<unknown> = Promise.resolve();
   /**
-   * The last code to reset a password emailed, which the next one waits for, so that codes are emailed,
-   * and kept, in the order they were asked for (see `askForPasswordReset`).
-   */
-  private lastResetCode: Promise<unknown> = Promise.resolve();
-  /**
-   * The emails on their way to each address, links to join with and codes to sign in with Memberful, by
-   * the address as storage compares it (`asStored`): how many, and the last of them, which the next one
-   * for that address waits for, so that an address's emails are sent, and what they hold kept, in the
-   * order the Workspace was asked for them, while another address's never wait for them (see
-   * `emailInTurn`). An address is forgotten once its last email has gone.
+   * The emails on their way to each address (links to join with, password reset codes and notices,
+   * Memberful codes, and password-changed security alerts), by the address as storage compares it
+   * (`asStored`): how many, and the last of them, which the next one for that address waits for, so
+   * that an address's emails are sent, and what they hold kept, in order, while another address's never
+   * wait for them (see `emailInTurn`). An address is forgotten once its last email has gone.
    */
   private readonly emailsOnTheirWay = new Map<string, { asked: number; last: Promise<unknown> }>();
+  /** Queued or in-flight password reset emails by user id, cancelled when their password, email, or status changes. */
+  private readonly pendingPasswordResets = new Map<UserId, Set<{ cancelled: boolean }>>();
   /** The query that finds a member by email address at the Memberful site, with the site and API key it was found with (`memberfulMemberWith`). */
   private memberByEmail: (MemberfulApi & { query: string }) | null = null;
   /** The last report being handled, which the next one waits for (see `handleReport`). */
@@ -1459,11 +1459,11 @@ export class Workspace extends DurableObject<Env> {
   }
 
   /**
-   * `account` as every page shows it, with huddles on while the app they run through opens, as rooms
-   * and the Huddles card have it (`openedHuddleApp`).
+   * `account` as every page shows it, with hangs on while the app they run through opens, as rooms
+   * and the Hangs card have it (`openedHangApp`).
    */
   private async shownAccount(account: JoinableAccount): Promise<Account> {
-    return accountOf(account, (await this.openedHuddleApp(account)) !== null);
+    return accountOf(account, (await this.openedHangApp(account)) !== null);
   }
 
   private async joinableAccount(): Promise<JoinableAccount | null> {
@@ -1663,7 +1663,7 @@ export class Workspace extends DurableObject<Env> {
       blockedWords: canAdminister ? account.blockedWords : [],
       addresses: canAdminister ? { deployed: account.deployedAddress, others: account.otherAddresses } : { deployed: null, others: [] },
       assistant: canAdminister ? await this.assistantSettings(account) : null,
-      huddles: canAdminister ? await this.huddlesSettings(account) : null,
+      huddles: canAdminister ? await this.hangsSettings(account) : null,
       sso: sso && ssoSettingsOf(sso),
       outsideAi: canAdminister && account.outsideAi,
     };
@@ -2164,20 +2164,20 @@ export class Workspace extends DurableObject<Env> {
   }
 
   /**
-   * Turns huddles on as the person `credentials` signs in, through the Realtime SFU app whose keys `app`
+   * Turns hangs on as the person `credentials` signs in, through the Realtime SFU app whose keys `app`
    * are, which the Worker has had Cloudflare start a session with, its secret sealed under SESSION_SECRET
    * (`seal`), or changes the app while they're on, or turns them off with null, which forgets the app's
-   * keys, answering huddles as the Huddles card then shows them: "forbidden" unless they're an
-   * administrator, or null without a valid session. Every page hears whether huddles are on, which is
-   * what gives a room's header its huddle button, so every workspace socket hears the account.
+   * keys, answering hangs as the Hangs card then shows them: "forbidden" unless they're an
+   * administrator, or null without a valid session. Every page hears whether hangs are on, which is
+   * what gives a room's header its hang button, so every workspace socket hears the account.
    */
-  async changeHuddles(credentials: Credentials, app: SfuApp | null): Promise<{ huddles: HuddlesSettings | null } | "forbidden" | null> {
+  async changeHuddles(credentials: Credentials, app: SfuApp | null): Promise<{ huddles: HangsSettings | null } | "forbidden" | null> {
     return this.administerAccount(credentials, async (account) => {
       if (app === null && account.huddles === null) return { huddles: null };
-      // The relay is the account's, by a key of its own, so huddles keep it through a change of app.
-      const huddles = app && { appId: app.appId, sealedAppSecret: await seal(this.env.SESSION_SECRET, "sfu-app-secret", app.appSecret), relay: account.huddles?.relay ?? null };
-      await this.publishAccount({ ...account, huddles }, (now) => this.store.changeAccount({ huddles }, now));
-      return { huddles: await this.huddlesSettings({ huddles }) };
+      // The relay is the account's, by a key of its own, so hangs keep it through a change of app.
+      const hangs = app && { appId: app.appId, sealedAppSecret: await seal(this.env.SESSION_SECRET, "sfu-app-secret", app.appSecret), relay: account.huddles?.relay ?? null };
+      await this.publishAccount({ ...account, huddles: hangs }, (now) => this.store.changeAccount({ huddles: hangs }, now));
+      return { huddles: await this.hangsSettings({ huddles: hangs }) };
     });
   }
 
@@ -2199,106 +2199,106 @@ export class Workspace extends DurableObject<Env> {
   }
 
   /**
-   * Gives huddles a relay as the person `credentials` signs in, by the TURN key `key`, which the Worker
+   * Gives hangs a relay as the person `credentials` signs in, by the TURN key `key`, which the Worker
    * has had Cloudflare make a relay's servers with, its API token sealed under SESSION_SECRET (`seal`),
    * or changes the key they have one by, or takes it away with null, which forgets the key, answering
-   * huddles as the Huddles tab then shows them: "off" for a key given while huddles are off, which is
+   * hangs as the Hangs tab then shows them: "off" for a key given while hangs are off, which is
    * kept with the app they run through, "forbidden" unless they're an administrator, or null without a
-   * valid session. A room asks what huddles run through afresh as a tab joins, so whoever joins one from
+   * valid session. A room asks what hangs run through afresh as a tab joins, so whoever joins one from
    * then on goes by the relay, or without it. Pages show nothing of it, so no socket hears of it.
    */
-  async changeHuddleRelay(credentials: Credentials, key: RelayKey | null): Promise<{ huddles: HuddlesSettings | null } | "off" | "forbidden" | null> {
+  async changeHuddleRelay(credentials: Credentials, key: RelayKey | null): Promise<{ huddles: HangsSettings | null } | "off" | "forbidden" | null> {
     return this.administerAccount(credentials, async (account) => {
       const { huddles: saved } = account;
-      if (saved === null || (await this.openedHuddleApp(account)) === null) return key === null ? { huddles: null } : "off";
-      if (key === null && saved.relay === null) return { huddles: await this.huddlesSettings(account) };
+      if (saved === null || (await this.openedHangApp(account)) === null) return key === null ? { huddles: null } : "off";
+      if (key === null && saved.relay === null) return { huddles: await this.hangsSettings(account) };
       const relay = key && { keyId: key.keyId, sealedApiToken: await seal(this.env.SESSION_SECRET, "turn-key-api-token", key.apiToken) };
-      const huddles = { ...saved, relay };
-      return { huddles: await this.huddlesSettings(await this.saveAccount({ ...account, huddles }, (now) => this.store.changeAccount({ huddles }, now))) };
+      const hangs = { ...saved, relay };
+      return { huddles: await this.hangsSettings(await this.saveAccount({ ...account, huddles: hangs }, (now) => this.store.changeAccount({ huddles: hangs }, now))) };
     });
   }
 
   /**
-   * Huddles as the Huddles tab shows them: the SFU app they run through, by its ID, while `account` keeps
+   * Hangs as the Hangs tab shows them: the SFU app they run through, by its ID, while `account` keeps
    * its keys, or null while it keeps none, or while the app's secret doesn't open under SESSION_SECRET,
-   * as once that's changed, when it's as if huddles were off until an administrator sets them up again.
+   * as once that's changed, when it's as if hangs were off until an administrator sets them up again.
    * With it, the TURN key their relay goes by, by its ID, while its API token opens.
    */
-  private async huddlesSettings(account: Pick<JoinableAccount, "huddles">): Promise<HuddlesSettings | null> {
-    const app = await this.openedHuddleApp(account);
+  private async hangsSettings(account: Pick<JoinableAccount, "huddles">): Promise<HangsSettings | null> {
+    const app = await this.openedHangApp(account);
     return app && { appId: app.appId, relayKeyId: (await this.openedRelay(account))?.keyId ?? null };
   }
 
   /**
-   * The Realtime SFU app huddles run through, with its secret opened, for a room to ask the SFU as,
+   * The Realtime SFU app hangs run through, with its secret opened, for a room to ask the SFU as,
    * whether cameras may go on in them and screens be shared, and the TURN key their relay goes by, with
    * its API token opened, for the room to ask Cloudflare for the relay's servers as, or null while
-   * huddles are off. Rooms ask as a huddle goes on, so turning huddles off, or changing the app, ends
+   * hangs are off. Rooms ask as a hang goes on, so turning hangs off, or changing the app, ends
    * the ones under way, and turning cameras or screen sharing off takes down the ones that are on. The
    * secret and the token go no further than the room's memory.
    */
-  async huddleApp(): Promise<HuddleApp | null> {
+  async huddleApp(): Promise<HangApp | null> {
     const account = await this.joinableAccount();
-    const app = account && (await this.openedHuddleApp(account));
+    const app = account && (await this.openedHangApp(account));
     return account && app && { ...app, cameras: account.huddleCameras, screens: account.huddleScreens, relay: await this.openedRelay(account) };
   }
 
   /**
-   * The same for room `roomId`, with whether the room's settings allow huddles in it. The room asks as
-   * someone joins its huddle and each time it checks one, so turning huddles off in a room's settings
+   * The same for room `roomId`, with whether the room's settings allow hangs in it. The room asks as
+   * someone joins its hang and each time it checks one, so turning hangs off in a room's settings
    * ends the one under way there.
    */
-  async huddlesIn(roomId: RoomId): Promise<RoomHuddles> {
-    const [app, allowed] = await Promise.all([this.huddleApp(), this.store.roomAllowsHuddles(roomId)]);
+  async huddlesIn(roomId: RoomId): Promise<RoomHangs> {
+    const [app, allowed] = await Promise.all([this.huddleApp(), this.store.roomAllowsHangs(roomId)]);
     return { app, allowed };
   }
 
   /** The SFU app `account` keeps the keys of, with its secret opened, or null while it keeps none or the secret doesn't open. */
-  private async openedHuddleApp({ huddles: saved }: Pick<JoinableAccount, "huddles">): Promise<SfuApp | null> {
+  private async openedHangApp({ huddles: saved }: Pick<JoinableAccount, "huddles">): Promise<SfuApp | null> {
     if (!saved) return null;
     const appSecret = await unseal(this.env.SESSION_SECRET, "sfu-app-secret", saved.sealedAppSecret);
-    if (appSecret === null) console.error("The SFU app secret Ember was given doesn't open under SESSION_SECRET, so huddles are off.");
+    if (appSecret === null) console.error("The SFU app secret Ember was given doesn't open under SESSION_SECRET, so hangs are off.");
     return appSecret === null ? null : { appId: saved.appId, appSecret };
   }
 
-  /** The TURN key `account`'s huddles have their relay by, with its API token opened, or null while they have none or the token doesn't open. */
+  /** The TURN key `account`'s hangs have their relay by, with its API token opened, or null while they have none or the token doesn't open. */
   private async openedRelay({ huddles: saved }: Pick<JoinableAccount, "huddles">): Promise<RelayKey | null> {
     if (!saved?.relay) return null;
     const apiToken = await unseal(this.env.SESSION_SECRET, "turn-key-api-token", saved.relay.sealedApiToken);
-    if (apiToken === null) console.error("The TURN key's API token Ember was given doesn't open under SESSION_SECRET, so huddles have no relay.");
+    if (apiToken === null) console.error("The TURN key's API token Ember was given doesn't open under SESSION_SECRET, so hangs have no relay.");
     return apiToken === null ? null : { keyId: saved.relay.keyId, apiToken };
   }
 
   /**
-   * Takes room `roomId`'s word for who's in its huddle, as the room reported it at `at` by its own clock:
-   * `huddle`, or null once nobody is. Everyone in the room hears of a report that changes what the
-   * Workspace keeps, in the huddle or not. A room's reports can arrive out of order, and one made no
+   * Takes room `roomId`'s word for who's in its hang, as the room reported it at `at` by its own clock:
+   * `hang`, or null once nobody is. Everyone in the room hears of a report that changes what the
+   * Workspace keeps, in the hang or not. A room's reports can arrive out of order, and one made no
    * later than the latest the Workspace has heard counts for nothing, whatever that one said: this
    * answers when that one was made, for the room to report again after it, and null otherwise.
    */
-  async reportHuddle(roomId: RoomId, at: number, huddle: LiveHuddle | null): Promise<number | null> {
-    const { memberIds, outdatedBy } = await this.store.reportHuddle(roomId, at, huddle);
-    if (memberIds) this.tell(memberIds, { type: "room.huddle", roomId, huddle });
+  async reportHuddle(roomId: RoomId, at: number, hang: LiveHang | null): Promise<number | null> {
+    const { memberIds, outdatedBy } = await this.store.reportHuddle(roomId, at, hang);
+    if (memberIds) this.tell(memberIds, { type: "room.huddle", roomId, huddle: hang });
     return outdatedBy;
   }
 
   /**
-   * Takes room `roomId`'s word for what its huddles' messages say now, each as the room read it, for the
-   * list of the huddles that are over: one that's over is listed, with how many replies its thread has,
+   * Takes room `roomId`'s word for what its hangs' messages say now, each as the room read it, for the
+   * list of the hangs that are over: one that's over is listed, with how many replies its thread has,
    * unless nobody else joined it and its thread has none, and one that goes on after all, or whose
    * message is deleted, goes from the list. Everyone in the room hears that the list changed, when it
    * did, to load it again: the room says the same again after a call whose answer it never had.
    */
-  async applyHuddleChanges(roomId: RoomId, changes: HuddleChange[]): Promise<void> {
+  async applyHuddleChanges(roomId: RoomId, changes: HangChange[]): Promise<void> {
     const memberIds = await this.store.applyHuddleChanges(roomId, changes);
     if (memberIds) this.tell(memberIds, { type: "huddles.changed" });
   }
 
   /**
-   * The huddles that are over in the rooms the person `credentials` signs in is in and hasn't hidden, the
-   * latest to have started first, as many as the Huddles page lists, or null without a valid session.
+   * The hangs that are over in the rooms the person `credentials` signs in is in and hasn't hidden, the
+   * latest to have started first, as many as the Hangs page lists, or null without a valid session.
    */
-  async pastHuddles(credentials: Credentials): Promise<PastHuddle[] | null> {
+  async pastHuddles(credentials: Credentials): Promise<PastHang[] | null> {
     const user = await this.authenticate(credentials);
     return user && this.store.pastHuddles(user.id);
   }
@@ -2359,7 +2359,7 @@ export class Workspace extends DurableObject<Env> {
   }
 
   /**
-   * Invites into room `roomId`'s huddle the people `userIds` names, as the room says `by`, who's in it,
+   * Invites into room `roomId`'s hang the people `userIds` names, as the room says `by`, who's in it,
    * does: each of them who's in the room, hears its @mentions of them or more and hasn't blocked `by` is
    * told on every tab they have open, where it rings. Nobody else is told, so nobody hears of a room they
    * aren't in, and nothing is kept of an invitation. Whoever of them has Ember in view nowhere, with no tab open or
@@ -2369,7 +2369,7 @@ export class Workspace extends DurableObject<Env> {
    * not Web Push is on.
    */
   async inviteToHuddle(roomId: RoomId, by: UserId, userIds: UserId[]): Promise<InvitationPush[]> {
-    const invited = await this.store.huddleInvitees(roomId, by, userIds);
+    const invited = await this.store.hangInvitees(roomId, by, userIds);
     this.tell(invited, { type: "huddle.invited", roomId, by });
     const away = invited.filter((userId) => !this.presence.inView(userId));
     if (away.length === 0) return [];
@@ -2381,7 +2381,7 @@ export class Workspace extends DurableObject<Env> {
   }
 
   /**
-   * The person `credentials` signs in has answered an invitation into room `roomId`'s huddle, joining
+   * The person `credentials` signs in has answered an invitation into room `roomId`'s hang, joining
    * from it or declining it: every tab of theirs hears so, and rings no longer. Nothing is kept of an
    * invitation, so there's none to check this against, and they alone hear of it. Answers whether they
    * did, which they can't without a valid session.
@@ -2992,14 +2992,15 @@ export class Workspace extends DurableObject<Env> {
   /**
    * Has `send` email `emailAddress`, in turn with the other emails on their way to the address, and
    * without waiting for another address's, as none did when each ask waited for its own, logging
-   * `failure` with whatever goes wrong. No more are on their way to an address at once than it's emailed
-   * in an hour, since no more of them could be sent: one past that is dropped, so that asks for an
-   * address the provider is slow with, or refuses, can't pile up.
+   * `failure` with whatever goes wrong. When `bounded` (default), no more are on their way to an
+   * address at once than it's emailed in an hour, since no more of them could be sent: one past that
+   * is dropped, so that asks for an address the provider is slow with, or refuses, can't pile up.
+   * Security alerts pass `bounded = false` so they are never dropped behind pending code requests.
    */
-  private emailInTurn(emailAddress: string, send: () => Promise<void>, failure: string): void {
+  private emailInTurn(emailAddress: string, send: () => Promise<void>, failure: string, bounded = true): boolean {
     const address = asStored(emailAddress);
     const line = this.emailsOnTheirWay.get(address) ?? { asked: 0, last: Promise.resolve() };
-    if (line.asked >= EMAILS_PER_ADDRESS) return;
+    if (bounded && line.asked >= EMAILS_PER_ADDRESS) return false;
     line.asked++;
     line.last = line.last
       .then(send)
@@ -3009,6 +3010,7 @@ export class Workspace extends DurableObject<Env> {
       });
     this.emailsOnTheirWay.set(address, line);
     this.ctx.waitUntil(line.last);
+    return true;
   }
 
   /**
@@ -3655,6 +3657,7 @@ export class Workspace extends DurableObject<Env> {
         (session) => session.user.id === userId,
         () => this.store.suspendPerson(userId, issuer, subject, readAt, CloseCode.Revoked, now, new Date(now).toISOString()),
       );
+      this.cancelPasswordResets(userId);
     } finally {
       // Whether or not it saved: the app connects them again if they're still signed in.
       this.closeSockets(userId, CloseCode.Revoked);
@@ -3762,14 +3765,17 @@ export class Workspace extends DurableObject<Env> {
    * outbox. Their push subscriptions are forgotten too, so that a browser no longer signed in as them
    * gets none of their pushes.
    */
-  async resetPassword(emailAddress: string, passwordDigest: string): Promise<"reset" | "not found" | "bot"> {
-    return this.closingSockets(async () => {
-      const person = await this.store.personWithEmailAddress(emailAddress);
-      if (!person) return "not found";
-      if (person.bot) return "bot";
-      await this.replacePassword(person.id, passwordDigest);
-      return "reset";
+  async resetPassword(emailAddress: string, passwordDigest: string, origin?: string): Promise<"reset" | "not found" | "bot"> {
+    const person = await this.closingSockets(async () => {
+      const found = await this.store.personWithEmailAddress(emailAddress);
+      if (!found || found.bot) return found;
+      await this.replacePassword(found.id, passwordDigest);
+      return found;
     });
+    if (!person) return "not found";
+    if (person.bot) return "bot";
+    if (person.active) await this.notifyPasswordChanged([emailAddress], origin);
+    return "reset";
   }
 
   /**
@@ -3786,6 +3792,7 @@ export class Workspace extends DurableObject<Env> {
         (session) => session.user.id === userId,
         () => this.store.resetPassword(userId, passwordDigest, CloseCode.Reconnect, now, new Date(now).toISOString()),
       );
+      this.cancelPasswordResets(userId);
     } finally {
       // Whether or not it saved: sockets whose sessions didn't end are let in again, and the sites nobody
       // is linked at anymore are forgotten.
@@ -3796,64 +3803,168 @@ export class Workspace extends DurableObject<Env> {
   }
 
   /**
-   * Emails a code to reset their password, the one `code` holds, to whoever has exactly the email address
-   * `emailAddress`, as sign-in matches it, while they're active and have a password, from the workspace's
-   * From address. Asks from `ip` count against the network's limit while they're `limited`, as they are
-   * while Ember lacks Turnstile's keys. It answers "asked" before anything is emailed, and whether or not
-   * anyone has the address, so that neither the answer nor how soon it comes says who has an account:
-   * looking for them changes what's stored either way (`passwordToReset`), and the code is emailed
-   * afterwards, one at a time with the others asked for (`emailResetCode`).
+   * Emails a link-free security confirmation to each distinct non-empty address in `emailAddresses` once
+   * a password has changed, when Ember can send email. Queues per address without the code-request cap
+   * or hourly quota so security alerts are never dropped.
    */
-  async askForPasswordReset(ip: string, emailAddress: string, code: NewResetCode, limited: boolean, origin?: string): Promise<PasswordResetAsk> {
+  private async notifyPasswordChanged(emailAddresses: ReadonlyArray<string | null>, origin?: string): Promise<void> {
+    const seen = new Set<string>();
+    const recipients: string[] = [];
+    for (const raw of emailAddresses) {
+      const address = raw?.trim();
+      if (!address) continue;
+      const key = asStored(address);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      recipients.push(address);
+    }
+    if (recipients.length === 0) return;
+    const account = await this.joinableAccount();
+    const sending = account && (await this.emailSender(account));
+    if (!account || !sending) return;
+    const branding = emailBrandingOf(account, origin);
+    for (const address of recipients) {
+      this.emailInTurn(
+        address,
+        async () => {
+          await sendEmail(sending.sender, sending.from, passwordChangedEmail(address, account.name, branding));
+        },
+        "Could not email a password change alert",
+        false,
+      );
+    }
+  }
+
+  /**
+   * Emails a code to reset their password, the one `code` holds, to whoever unambiguously has
+   * `emailAddress` (exact match first, or case-insensitive when only one user has it) while they're
+   * active and have a password, or a link-free notice naming their external sign-in provider(s) if
+   * they sign in with Memberful or SSO without a password. Asks from `ip` count against the network's
+   * limit while they're `limited`, as they are while Ember lacks Turnstile's keys. It answers "asked"
+   * before anything is emailed, and whether or not anyone has the address, so that neither the answer
+   * nor how soon it comes says who has an account: looking for them changes what's stored either way
+   * (`passwordResetTarget`), and each address's emails go in turn (`emailInTurn`).
+   */
+  async askForPasswordReset(
+    ip: string,
+    emailAddress: string,
+    code: NewResetCode,
+    limited: boolean,
+    origin?: string,
+    memberfulSite: string | null = null,
+  ): Promise<PasswordResetAsk> {
     const account = await this.joinableAccount();
     const sending = account && (await this.emailSender(account));
     if (!account || !sending) return "unsendable";
     if (limited && !this.passwordResetAsks.attempt(ip)) return "limited";
-    const person = await this.store.passwordToReset(emailAddress);
-    if (person) {
+    const target = await this.store.passwordResetTarget(emailAddress);
+    if (target) {
       const branding = emailBrandingOf(account, origin);
-      const emailing = this.lastResetCode
-        .then(() => this.emailResetCode(person, emailAddress, code, account.name, branding, sending))
-        .catch((error: unknown) => console.error("Could not email a code to reset a password", error));
-      this.lastResetCode = emailing;
-      this.ctx.waitUntil(emailing);
+      const pending = { cancelled: false };
+      const queued = this.emailInTurn(
+        target.emailAddress,
+        async () => {
+          try {
+            await this.emailPasswordReset(target, pending, code, account, branding, sending, memberfulSite);
+          } finally {
+            const forUser = this.pendingPasswordResets.get(target.userId);
+            forUser?.delete(pending);
+            if (forUser && forUser.size === 0) this.pendingPasswordResets.delete(target.userId);
+          }
+        },
+        "Could not email a code to reset a password",
+      );
+      if (queued) {
+        let forUser = this.pendingPasswordResets.get(target.userId);
+        if (!forUser) {
+          forUser = new Set();
+          this.pendingPasswordResets.set(target.userId, forUser);
+        }
+        forUser.add(pending);
+      }
     }
     return "asked";
   }
 
+  /** Marks any queued or in-flight password reset emails for `userId` as cancelled so they neither send nor save a stale code. */
+  private cancelPasswordResets(userId: UserId): void {
+    const forUser = this.pendingPasswordResets.get(userId);
+    if (!forUser) return;
+    for (const pending of forUser) pending.cancelled = true;
+  }
+
   /**
-   * Emails `person` the code `code` holds at `emailAddress`, from the workspace named `workspace`, with
-   * `sending`, unless the address has been emailed as often as it is in an hour, whoever asked, and keeps
-   * the code once the provider has taken the email, in place of any sent before, for the address and the
-   * password the person has now, so that changing either ends it. An email the provider refuses reaches
-   * nobody, so it isn't counted, and changes no code.
+   * The external sign-in providers (Memberful and/or SSO) linked to `userId` that are currently usable
+   * on the sign-in page, so a passwordless user asking for a reset hears which way they sign in.
    */
-  private async emailResetCode(
-    person: { userId: UserId; passwordDigest: string },
-    emailAddress: string,
+  private async passwordlessProvidersFor(userId: UserId, account: JoinableAccount, memberfulSite: string | null): Promise<string[]> {
+    const [issuers, sso] = await Promise.all([this.store.identityIssuersOf(userId), this.ssoProvider()]);
+    if (issuers.length === 0) return [];
+    const providers: string[] = [];
+    if (memberfulSite !== null && !rulesOf(account, "memberful").closed && issuers.includes(memberfulSite)) providers.push("Memberful");
+    if (sso !== null && !rulesOf(account, "sso").closed && issuers.includes(sso.issuer)) providers.push(sso.name);
+    return providers;
+  }
+
+  /**
+   * Emails `target` either the reset code (re-verifying their active password matches `target.passwordDigest`
+   * right before sending and stamping expiry once the provider accepts the email, aborting if their password,
+   * email, or status changed meanwhile) or, for a passwordless user with a linked external provider, a link-free
+   * notice naming that provider. Counts against `email_link_requests` (uncounted on abort before send or provider
+   * refusal), leaving any previous code intact on failure.
+   */
+  private async emailPasswordReset(
+    target: PasswordResetTarget,
+    pending: { cancelled: boolean },
     code: NewResetCode,
-    workspace: string,
+    account: JoinableAccount,
     branding: EmailBranding,
     sending: { sender: Sender; from: Mailbox },
+    memberfulSite: string | null,
   ): Promise<void> {
-    const now = Date.now();
-    const { count, countedSince } = await this.store.countEmailRequest(emailAddress, new Date(now).toISOString(), new Date(now - EMAIL_ASK_WINDOW_MS).toISOString());
-    // The count is of the emails sent, or being sent, so that one the provider refuses frees a place.
-    if (count > EMAILS_PER_ADDRESS) return this.store.uncountEmailRequest(emailAddress, countedSince);
-    if ((await sendEmail(sending.sender, sending.from, passwordResetCodeEmail(emailAddress, workspace, code.code, branding))) !== null) {
-      return this.store.uncountEmailRequest(emailAddress, countedSince);
+    if (pending.cancelled) return;
+    if (target.kind === "passwordless") {
+      const providers = await this.passwordlessProvidersFor(target.userId, account, memberfulSite);
+      if (pending.cancelled || providers.length === 0) return;
+      const now = Date.now();
+      const { count, countedSince } = await this.store.countEmailRequest(target.emailAddress, new Date(now).toISOString(), new Date(now - EMAIL_ASK_WINDOW_MS).toISOString());
+      if (pending.cancelled || count > EMAILS_PER_ADDRESS) return this.store.uncountEmailRequest(target.emailAddress, countedSince);
+      if ((await sendEmail(sending.sender, sending.from, noPasswordSignInEmail(target.emailAddress, account.name, providers, branding))) !== null) {
+        return this.store.uncountEmailRequest(target.emailAddress, countedSince);
+      }
+      return;
     }
-    const { userId, passwordDigest } = person;
-    const [createdAt, expiresAt] = [new Date(now).toISOString(), new Date(now + PASSWORD_RESET_CODE_MS).toISOString()];
-    await this.store.savePasswordReset({ userId, codeDigest: code.digest, emailAddress, passwordDigest, createdAt, expiresAt });
+
+    const now = Date.now();
+    const { count, countedSince } = await this.store.countEmailRequest(target.emailAddress, new Date(now).toISOString(), new Date(now - EMAIL_ASK_WINDOW_MS).toISOString());
+    // The count is of the emails sent, or being sent, so that one the provider refuses frees a place.
+    if (pending.cancelled || count > EMAILS_PER_ADDRESS) return this.store.uncountEmailRequest(target.emailAddress, countedSince);
+    const current = await this.store.passwordFor(target.emailAddress);
+    if (pending.cancelled || !current || current.userId !== target.userId || current.passwordDigest !== target.passwordDigest) {
+      return this.store.uncountEmailRequest(target.emailAddress, countedSince);
+    }
+    if ((await sendEmail(sending.sender, sending.from, passwordResetCodeEmail(target.emailAddress, account.name, code.code, branding))) !== null) {
+      return this.store.uncountEmailRequest(target.emailAddress, countedSince);
+    }
+    if (pending.cancelled) return;
+    const savedAt = Date.now();
+    const [createdAt, expiresAt] = [new Date(savedAt).toISOString(), new Date(savedAt + PASSWORD_RESET_CODE_MS).toISOString()];
+    await this.store.savePasswordReset({
+      userId: target.userId,
+      codeDigest: code.digest,
+      emailAddress: target.emailAddress,
+      passwordDigest: target.passwordDigest,
+      createdAt,
+      expiresAt,
+    });
   }
 
   /**
    * Counts a try of a code to reset a password from `ip` against sign-in's limit, then against the code
-   * that works for exactly `emailAddress`, if one does, all before the Worker hashes the new password:
-   * "limited" past sign-in's limit, "right" if `codeDigest` is the code's digest, and else "wrong", the
-   * same whether nobody has the address, no code works for them, or it's been tried as often as it can
-   * be.
+   * that works for `emailAddress` (exact or unambiguous case-insensitive match), if one does, all before
+   * the Worker hashes the new password: "limited" past sign-in's limit, "right" if `codeDigest` is the
+   * code's digest, and else "wrong", the same whether nobody has the address, no code works for them, or
+   * it's been tried as often as it can be.
    */
   async beginPasswordReset(ip: string, emailAddress: string, codeDigest: string): Promise<"limited" | "right" | "wrong"> {
     if (!this.signInAttempts.attempt(ip)) return "limited";
@@ -3862,25 +3973,33 @@ export class Workspace extends DurableObject<Env> {
   }
 
   /**
-   * Gives the person whose email address is exactly `emailAddress` the password `passwordDigest` is the
-   * digest of, with the code whose digest is `codeDigest`, spending it, as `beginPasswordReset` found it,
-   * and ends all their sessions, as `resetPassword` does. Then it signs this browser in as them, with the
-   * session `tokenDigest` names, answering who they are, or null when they sign in themselves, as someone
-   * does who signs in elsewhere while that's the only way in. Answers "wrong" if the code stopped working
-   * once it was checked.
+   * Gives the person unambiguously matching `emailAddress` the password `passwordDigest` is the digest
+   * of, with the code whose digest is `codeDigest`, spending it, as `beginPasswordReset` found it, ends
+   * all their sessions as `resetPassword` does, and emails a security alert to their stored address.
+   * Then it signs this browser in as them, with the session `tokenDigest` names, answering who they are
+   * (or null with their canonical `emailAddress` when they sign in themselves, as someone does who signs
+   * in elsewhere while that's the only way in). Answers "wrong" if the code stopped working once checked.
    */
-  async resetPasswordWithCode(emailAddress: string, codeDigest: string, passwordDigest: string, tokenDigest: string, client: Client): Promise<Me | "wrong" | null> {
-    const userId = await this.closingSockets(async () => {
+  async resetPasswordWithCode(
+    emailAddress: string,
+    codeDigest: string,
+    passwordDigest: string,
+    tokenDigest: string,
+    client: Client,
+    origin?: string,
+  ): Promise<{ user: Me | null; emailAddress: string } | "wrong"> {
+    const holder = await this.closingSockets(async () => {
       // One at a time with the other changes, so nothing else resets the password between reading the
       // code and replacing it, which spends the code in the same transaction (`resetPassword`): a new
       // password that can't be saved leaves the code working, to try again.
-      const holder = await this.store.passwordResetHolder(emailAddress, codeDigest, new Date().toISOString());
-      if (holder !== null) await this.replacePassword(holder, passwordDigest);
-      return holder;
+      const found = await this.store.passwordResetHolder(emailAddress, codeDigest, new Date().toISOString());
+      if (found !== null) await this.replacePassword(found.userId, passwordDigest);
+      return found;
     });
-    if (userId === null) return "wrong";
-    const session = await this.startSession(userId, passwordDigest, null, tokenDigest, client);
-    return typeof session === "string" ? null : session;
+    if (holder === null) return "wrong";
+    await this.notifyPasswordChanged([holder.emailAddress], origin);
+    const session = await this.startSession(holder.userId, passwordDigest, null, tokenDigest, client);
+    return { user: typeof session === "string" ? null : session, emailAddress: holder.emailAddress };
   }
 
   /**
@@ -4038,15 +4157,15 @@ export class Workspace extends DurableObject<Env> {
   /**
    * The sidebar of the person `credentials` signs in: the rooms they're in, the ones they've starred and
    * the shared order of the rest, with the welcome card's invitation if they're an administrator in the
-   * workspace's first room who hasn't dismissed the card, the huddles going on in their rooms, which of
-   * a huddle's sounds they hear, once they've turned one off, for an administrator, how many open
+   * workspace's first room who hasn't dismissed the card, the hangs going on in their rooms, which of
+   * a hang's sounds they hear, once they've turned one off, for an administrator, how many open
    * reports they see, and the sections: every one for an administrator, or else the ones with a room of
    * theirs. Null without a valid session.
    */
   async sidebar(credentials: Credentials): Promise<Sidebar | null> {
     const user = await this.authenticate(credentials);
     if (!user) return null;
-    const [{ rooms, favorites, sharedOrder, sections, huddles, blocks, huddleSounds, invitationRoomId, openReports, unreadThreads, threadMentions, badgeUnreadThreads }, account] =
+    const [{ rooms, favorites, sharedOrder, sections, hangs, blocks, huddleSounds, invitationRoomId, openReports, unreadThreads, threadMentions, badgeUnreadThreads }, account] =
       await Promise.all([this.store.roomsFor(user.id), this.joinableAccount()]);
     const invited = invitationRoomId !== null && rooms.some((room) => room.id === invitationRoomId);
     const invitation = account && invited ? { roomId: invitationRoomId, joinCode: account.joinCode } : null;
@@ -4056,9 +4175,9 @@ export class Workspace extends DurableObject<Env> {
       sharedOrder,
       ...(sections.length > 0 && { sections }),
       invitation,
-      huddles,
+      huddles: hangs,
       blocks,
-      ...(!hearsAllHuddleSounds(huddleSounds) && { huddleSounds }),
+      ...(!hearsAllHangSounds(huddleSounds) && { huddleSounds }),
       ...(openReports !== null && { openReports }),
       ...(unreadThreads > 0 && { unreadThreads }),
       ...(threadMentions > 0 && { threadMentions }),
@@ -4086,12 +4205,12 @@ export class Workspace extends DurableObject<Env> {
   }
 
   /**
-   * Turns each of a huddle's sounds that `changes` names on or off for the person `credentials` signs
+   * Turns each of a hang's sounds that `changes` names on or off for the person `credentials` signs
    * in, the rest staying as they are, answering which they hear then, or null without a valid session.
    * Every tab of theirs hears which, wherever they're signed in. It's one change at a time, so that the
    * last a tab hears of is the last kept: on D1 a later change could otherwise be answered first.
    */
-  async setHuddleSounds(credentials: Credentials, changes: HuddleSoundChanges): Promise<HuddleSounds | null> {
+  async setHuddleSounds(credentials: Credentials, changes: HangSoundChanges): Promise<HangSounds | null> {
     const user = await this.authenticate(credentials);
     if (!user) return null;
     return this.oneAtATime(async () => {
@@ -4104,7 +4223,7 @@ export class Workspace extends DurableObject<Env> {
   /**
    * Pauses the notifications of the person `credentials` signs in until `until`, an ISO time, or resumes
    * them with null, as Slack's Do Not Disturb does: nothing is pushed to them, nor does an invitation into
-   * a huddle ring for them, until then. Everyone's tabs hear of it as the people directory lists them, as
+   * a hang ring for them, until then. Everyone's tabs hear of it as the people directory lists them, as
    * theirs do. Answers them as it lists them then, or null without a valid session. It's one change at a
    * time, so that the last a tab hears of is the last kept.
    */
@@ -4755,6 +4874,7 @@ export class Workspace extends DurableObject<Env> {
         (session) => session.user.id === id,
         () => this.store.removePerson(id, crypto.randomUUID(), CloseCode.Revoked, now, removedAt),
       );
+      this.cancelPasswordResets(id);
     } finally {
       // Whether or not it saved: the app connects them again if they're still signed in.
       this.closeSockets(id, CloseCode.Revoked);
@@ -4821,6 +4941,7 @@ export class Workspace extends DurableObject<Env> {
             (session) => session.user.id === person.id,
             () => this.store.deleteAccount(person.id, person.avatar?.key ?? null, CloseCode.Revoked, now, deletedAt),
           );
+          this.cancelPasswordResets(person.id);
         } finally {
           this.closeSockets(person.id, CloseCode.Revoked);
           if (deletion.queued) await this.revocationsQueued(now);
@@ -4992,7 +5113,9 @@ export class Workspace extends DurableObject<Env> {
 
   /** Bots as administrators see them: with their avatars' addresses, and their keys in place of their tokens. */
   private async shownBots(bots: StoredBot[]): Promise<Bot[]> {
-    return (await directoryOf(bots, this.env.SESSION_SECRET)).map(({ token, ...bot }) => ({ ...bot, key: botKeyOf(bot.id, token) }));
+    const secret = this.env.SESSION_SECRET;
+    const directory = await directoryOf(bots, secret);
+    return Promise.all(directory.map(async ({ token, ...bot }) => ({ ...bot, key: botKeyOf(bot.id, await directBotToken(secret, bot.id, token)) })));
   }
 
   /** A bot as its edit page shows it to administrators. */
@@ -5890,6 +6013,7 @@ export class Workspace extends DurableObject<Env> {
           (session) => session.user.id === userId,
           () => this.store.banPerson(userId, ipAddresses, CloseCode.Revoked, CloseCode.Reconnect, now, bannedAt),
         );
+        this.cancelPasswordResets(userId);
       } finally {
         this.banChanges++;
         this.knownBannedAddresses = null;
@@ -5964,13 +6088,28 @@ export class Workspace extends DurableObject<Env> {
     const { name, username, emailAddress, bio, website, avatar, password, membershipNeeded } = person;
     const [{ avatarUrl }, account] = await Promise.all([this.directoryUser(person), this.joinableAccount()]);
     const membersOnly = account?.memberfulSignIn ?? false;
+    const sendsEmail = account !== null && this.sendsEmail(account);
     // As the sign-in page's code is offered (`Bootstrap.memberfulCodes`): while Ember can send email, and the Worker has the API key.
-    const memberfulCodes = account !== null && membersOnly && this.sendsEmail(account);
+    const memberfulCodes = membersOnly && sendsEmail;
     const elsewhere = session.guest ? null : { membersOnly, ssoOnly: account?.ssoSignIn ?? false, accounts: person.accounts, memberfulCodes };
     const [apps, outsideAi] = await Promise.all([this.yourApps(person.id, session.guest, account), this.yourOutsideAi(person.id, session.guest, account)]);
     return {
       transfer: { userId: person.id, sessionId: session.id, shownAt: Date.now() },
-      profile: { name, username, emailAddress, bio, website, avatarUrl, avatar: avatar !== null, password, membershipNeeded, assistant: yourAssistantOf(account, person.picks), apps, outsideAi },
+      profile: {
+        name,
+        username,
+        emailAddress,
+        bio,
+        website,
+        avatarUrl,
+        avatar: avatar !== null,
+        password,
+        ...(sendsEmail && { passwordResetCodes: true as const }),
+        membershipNeeded,
+        assistant: yourAssistantOf(account, person.picks),
+        apps,
+        outsideAi,
+      },
       elsewhere,
     };
   }
@@ -6014,7 +6153,8 @@ export class Workspace extends DurableObject<Env> {
    * sockets close and are told to reconnect, here at once and in every room they're in through the
    * outbox, and their push subscriptions are forgotten but this browser's, at `pushEndpoint`, and a
    * password that replaces one they had unlinks the accounts elsewhere they connected with it. Any new
-   * password ends the sign-in links this session showed until now, too. Everyone's workspace sockets
+   * password ends the sign-in links this session showed until now, too, and emails a security alert to
+   * their email address (and their previous address if changed together). Everyone's workspace sockets
    * hear of a new name, username, bio or website, which the people directory lists. A new name can't be
    * @ember's ("name reserved"), or an agent's ("agent's name"), unless it was theirs before, and a blank
    * username is saved as none, while one that's someone else's, whatever their status, or @ember's or an
@@ -6028,8 +6168,10 @@ export class Workspace extends DurableObject<Env> {
     checked: string | null,
     pushEndpoint: string | null,
     memberfulSite: string | null,
+    origin?: string,
   ): Promise<YourProfile | "email address taken" | "password needed" | SignInElsewhere | "name reserved" | NameRefusal | "username taken" | null> {
-    return this.closingSockets(async () => {
+    let notifyAddresses: Array<string | null> | null = null;
+    const result = await this.closingSockets(async () => {
       // Checked in line, unlike most changes: a password reset ahead of it ends their sessions, and a
       // save whose session was still valid before then mustn't put back a password of its own.
       const session = await this.session(credentials);
@@ -6079,6 +6221,7 @@ export class Workspace extends DurableObject<Env> {
           (session) => session.user.id === user.id,
           () => this.store.changeProfile(user.id, { ...profile, passwordDigest }, at, ended),
         );
+        if (passwordDigest !== null || profile.emailAddress !== person.emailAddress) this.cancelPasswordResets(user.id);
       } finally {
         // Whether or not it saved: the sockets of sessions that didn't end are let in again, and the sites
         // nobody is linked at anymore are forgotten.
@@ -6086,10 +6229,13 @@ export class Workspace extends DurableObject<Env> {
         if (queued) await this.revocationsQueued(now);
         if (unlinked) await this.forgetUnlinked();
       }
+      if (passwordDigest !== null) notifyAddresses = [person.emailAddress, profile.emailAddress];
       const changed = { ...person, ...profile, password: person.password || passwordDigest !== null, accounts: unlinked ? [] : person.accounts, updatedAt: at };
       if (listed) this.broadcast({ type: "user.updated", user: await this.directoryUser(changed) });
       return this.yourProfile(changed, session);
     });
+    if (notifyAddresses) await this.notifyPasswordChanged(notifyAddresses, origin);
+    return result;
   }
 
   /**
@@ -6146,14 +6292,14 @@ export class Workspace extends DurableObject<Env> {
   /**
    * Makes `changes` to room `roomId` as the person `credentials` signs in, answering the room as it
    * is then: "not found" as for its settings, "forbidden" unless they can change it, "administrators
-   * only" for turning huddles on or off in it unless they're one, "mentions administrators only" for
+   * only" for turning hangs on or off in it unless they're one, "mentions administrators only" for
    * @channel, @here and @everyone likewise, "listener administrators only" for picking the AI agent in
    * its conversation likewise, "not a listener" for one that can't be (`canListen`), "blocked words" for
    * a new name with a word Blocked words keeps out, though the name it has stays, why the section it
    * chooses is refused (`chosenSection`), or null without a valid session. Anyone it takes out of the
    * room is told to reconnect, and finds it gone, and it leaves their sidebars. Everyone in it sees it as
    * it is now in theirs, under its section, or, when only who's in it changed, the people it puts in do.
-   * A huddle going on in a room it turns huddles off in is left by each tab that hears so, and ends for
+   * A hang going on in a room it turns hangs off in is left by each tab that hears so, and ends for
    * whoever is in it still as the room next checks it (`huddlesIn`).
    */
   async changeRoom(
@@ -6193,7 +6339,7 @@ export class Workspace extends DurableObject<Env> {
         ...(changes.name && { name: changes.name }),
         ...(changes.kind && { kind: changes.kind }),
         ...(changes.icon !== undefined && { icon: changes.icon || null }),
-        ...allowingHuddles(changes.huddles ?? allowed),
+        ...allowingHangs(changes.huddles ?? allowed),
         ...allowingChannelMentions(changes.channelMentions ?? mentionsAllowed),
       };
       const switched = changes.huddles !== undefined || changes.channelMentions !== undefined || picked !== undefined;
@@ -6258,7 +6404,7 @@ export class Workspace extends DurableObject<Env> {
   /**
    * Tells whoever a change to room `roomId` took out that it's gone, and everyone in it, or only those it
    * put in where only who's in it changed, and not the AI agent in its conversation with it, that it's
-   * `room` now, as it was `before`, in `section`: with any huddle going on there, which the people it put
+   * `room` now, as it was `before`, in `section`: with any hang going on there, which the people it put
    * in have heard nothing of, and the shared order, which their sidebars have left it out of.
    */
   private async tellOfChange(roomId: RoomId, room: SharedRoom, before: SharedRoom, saved: SavedRoomChange, section: Section | null): Promise<void> {
@@ -6269,9 +6415,9 @@ export class Workspace extends DurableObject<Env> {
       room,
       ...((section || saved.sectionChanged) && { section }),
     });
-    // Whoever it puts in has heard nothing of a huddle going on there.
-    const huddle = saved.addedIds.length > 0 ? await this.store.liveHuddle(roomId) : null;
-    if (huddle) this.tell(saved.addedIds, { type: "room.huddle", roomId, huddle });
+    // Whoever it puts in has heard nothing of a hang going on there.
+    const hang = saved.addedIds.length > 0 ? await this.store.liveHang(roomId) : null;
+    if (hang) this.tell(saved.addedIds, { type: "room.huddle", roomId, huddle: hang });
     // The shared order their sidebars have leaves out the rooms they weren't in, so they load it again.
     if (saved.ranked) this.tell(saved.addedIds, { type: "rooms.reordered" });
     // Threads they followed there before count again, or stop counting.
@@ -6523,7 +6669,9 @@ export class Workspace extends DurableObject<Env> {
     // Before anything is read, as `roomAccess` takes it.
     const authorizedAt = Date.now();
     const [found, account] = await Promise.all([this.store.activeBotKey(botId, roomId), this.joinableAccount()]);
-    if (!found || !(isBotToken(token, found.token) || (await this.isWebhookToken(token, roomId, found)))) return null;
+    if (!found) return null;
+    const direct = await directBotToken(this.env.SESSION_SECRET, botId, found.token);
+    if (!isBotToken(token, direct) && !(await this.isWebhookToken(token, roomId, found))) return null;
     return found.member ? { bot: found.bot, authorizedAt, customDomain: account?.customDomain ?? null, takesClicks: found.webhook !== null } : "not found";
   }
 

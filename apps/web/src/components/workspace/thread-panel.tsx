@@ -198,16 +198,16 @@ interface RepliesProps {
   /** What the room has to say that shows nowhere else while the thread does. */
   roomNotice: string | null;
   onDismissRoomNotice: () => void;
-  /** What stands over the replies in the thread's message's place, where a thread shows without it, as a huddle's does. */
+  /** What stands over the replies in the thread's message's place, where a thread shows without it, as a hang's does. */
   intro?: ReactNode;
-  /** Whether the composer takes the focus as it shows, as it does unless something else is to keep it, as a huddle is that opens with its thread. */
+  /** Whether the composer takes the focus as it shows, as it does unless something else is to keep it, as a hang is that opens with its thread. */
   autoFocus?: boolean;
   /** Whether the people the composer's @ lists show above the text with a mouse too, as where the panel ends over something that would cut the list off. */
   mentionsAbove?: boolean;
-  /** The commands / lists, which run as the room's composer runs them. Without them, as in a huddle's thread, a / is just a /. */
+  /** The commands / lists, which run as the room's composer runs them. Without them, as in a hang's thread, a / is just a /. */
   commands?: readonly SlashCommand[];
   onCommand?: CommandRunner;
-  /** Schedule for later, as the room's composer has it. Without it, as in a huddle's thread, replies go as they're sent. */
+  /** Schedule for later, as the room's composer has it. Without it, as in a hang's thread, replies go as they're sent. */
   scheduling?: ComposerScheduling;
 }
 

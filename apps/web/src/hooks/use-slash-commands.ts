@@ -2,19 +2,19 @@ import { useContext, useEffect, useRef } from "react";
 import { MESSAGE_TOO_LONG, searchPath, startingInvolvement, type Involvement, type Me, type Room, type RoomId, type SharedRoom, type SidebarRoom, type User } from "@ember/protocol";
 import { roomIdsIn, writtenBody } from "@ember/richtext/dom";
 import { useFlash } from "@/components/flash";
-import { useJoinsNoHuddle } from "@/components/workspace/huddle-button";
+import { useJoinsNoHang } from "@/components/workspace/hang-button";
 import { OpenSearchContext } from "@/components/workspace/search-box";
 import { changeMembers, changeRoom, CONFIRM_LEAVE, fetchRoomSettings, leaveRoom, setInvolvement, startDirect } from "@/lib/api";
 import { chooseAppearance } from "@/lib/appearance";
 import { roomName, toSentence } from "@/lib/directs";
-import { hasHuddles } from "@/lib/huddle-people";
+import { hasHangs } from "@/lib/hang-people";
 import { sendAway } from "@/lib/outbox";
 import type { RoomAnswer } from "@/lib/room-list";
 import { bodyAfter, commandsIn, isBlankBody, mentionAfter, personNamedIn, roomMentionAfter, roomNamedIn, type CommandName, type CommandRunner, type SlashCommand, type Taken } from "@/lib/slash-commands";
 import { useAccount } from "./use-account";
 import { PeopleContext, useNameOf } from "./use-directory";
 import { isTooLong, pendingMessage } from "./use-room";
-import { huddlePath, navigate, roomPath, roomSettingsPath } from "./use-route";
+import { hangPath, navigate, roomPath, roomSettingsPath } from "./use-route";
 
 interface Options {
   room: Room;
@@ -57,9 +57,9 @@ export function useSlashCommands({ room, me, involvement, rooms, askForRoom, onF
   const people = useContext(PeopleContext);
   const openSearch = useContext(OpenSearchContext);
   const nameOf = useNameOf();
-  const joinsNone = useJoinsNoHuddle();
-  const huddlesOn = useAccount().huddles;
-  const huddles = huddlesOn && hasHuddles(room, me.id, joinsNone);
+  const joinsNone = useJoinsNoHang();
+  const hangsOn = useAccount().huddles;
+  const hangs = hangsOn && hasHangs(room, me.id, joinsNone);
   const shared = rooms.filter((r): r is SidebarRoom & SharedRoom => r.kind !== "direct");
   // How a room is named after a command: by its name after a #, or a DM by whom it's with.
   const named = (r: Room) => (r.kind === "direct" ? roomName(r, me.id, nameOf) : `#${r.name}`);
@@ -113,10 +113,10 @@ export function useSlashCommands({ room, me, involvement, rooms, askForRoom, onF
       onOpenDirects(focused());
       return true;
     },
-    huddle: async () => {
-      if (huddlesOn && !huddles) return refuse("There's nobody here to huddle with.");
-      // As the huddle's link does: it offers the huddle, or opens it, once the tab is in it.
-      navigate(huddlePath(room.id));
+    hang: async () => {
+      if (hangsOn && !hangs) return refuse("There's nobody here to hang with.");
+      // As the hang's link does: it offers the hang, or opens it, once the tab is in it.
+      navigate(hangPath(room.id));
       return true;
     },
     invite: async ({ typed, markup, mentions }) => {
@@ -277,7 +277,7 @@ export function useSlashCommands({ room, me, involvement, rooms, askForRoom, onF
   }
 
   return {
-    commands: commandsIn(room, huddles),
+    commands: commandsIn(room, hangs),
     run: async (written, askToNotify) => {
       const runner = runners[written.command.name as keyof typeof runners];
       try {

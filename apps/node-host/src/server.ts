@@ -3,7 +3,7 @@ import http, {
   type IncomingMessage,
   type ServerResponse,
 } from "node:http";
-import type { AddressInfo } from "node:net";
+import { isIP, type AddressInfo } from "node:net";
 import type { Duplex } from "node:stream";
 import { WebSocket as WsWebSocket, WebSocketServer, type RawData } from "ws";
 import { createAssetFetcher } from "./asset-fetcher.ts";
@@ -16,6 +16,7 @@ import type {
   NodeServer,
   NodeServerOptions,
   NodeWebSocketLike,
+  TrustProxySetting,
   WebSocketBridge,
 } from "./types.ts";
 import {
@@ -132,6 +133,648 @@ function formatHostForUrl(hostname: string): string {
   return hostname;
 }
 
+// ---------------------------------------------------------------------------
+// Public Origin & Trusted Proxy / Client IP Helpers
+// ---------------------------------------------------------------------------
+
+interface ParsedIpv4 {
+  readonly version: 4;
+  readonly bits: bigint;
+  readonly text: string;
+}
+
+interface ParsedIpv6 {
+  readonly version: 6;
+  readonly bits: bigint;
+  readonly text: string;
+}
+
+type ParsedIp = ParsedIpv4 | ParsedIpv6;
+
+interface CidrRule {
+  readonly version: 4 | 6;
+  readonly network: bigint;
+  readonly shift: bigint;
+}
+
+export interface TrustedProxyMatcher {
+  readonly mode: "none" | "all" | "rules";
+  matches(rawIp: string | undefined): boolean;
+}
+
+interface RequestUrlContext {
+  readonly publicOrigin: string | undefined;
+  readonly trustedProxy: boolean;
+  readonly proxyMatcher: TrustedProxyMatcher;
+}
+
+function formatIpv4(bits: bigint): string {
+  const b0 = Number((bits >> 24n) & 0xffn);
+  const b1 = Number((bits >> 16n) & 0xffn);
+  const b2 = Number((bits >> 8n) & 0xffn);
+  const b3 = Number(bits & 0xffn);
+  return `${b0}.${b1}.${b2}.${b3}`;
+}
+
+function formatIpv6(bits: bigint): string {
+  const groups: number[] = [];
+  for (let i = 0; i < 8; i += 1) {
+    groups.push(Number((bits >> BigInt((7 - i) * 16)) & 0xffffn));
+  }
+  let bestStart = -1;
+  let bestLen = 0;
+  let curStart = -1;
+  let curLen = 0;
+  for (let i = 0; i < 8; i += 1) {
+    if (groups[i] === 0) {
+      if (curStart === -1) {
+        curStart = i;
+        curLen = 1;
+      } else {
+        curLen += 1;
+      }
+      if (curLen > bestLen) {
+        bestStart = curStart;
+        bestLen = curLen;
+      }
+    } else {
+      curStart = -1;
+      curLen = 0;
+    }
+  }
+  if (bestLen >= 2) {
+    const left = groups
+      .slice(0, bestStart)
+      .map((g) => g.toString(16))
+      .join(":");
+    const right = groups
+      .slice(bestStart + bestLen)
+      .map((g) => g.toString(16))
+      .join(":");
+    return `${left}::${right}`;
+  }
+  return groups.map((g) => g.toString(16)).join(":");
+}
+
+function parseIpv4Bits(ip: string): bigint | null {
+  if (isIP(ip) !== 4) {
+    return null;
+  }
+  const parts = ip.split(".");
+  if (parts.length !== 4) {
+    return null;
+  }
+  let bits = 0n;
+  for (const part of parts) {
+    const octet = Number.parseInt(part, 10);
+    bits = (bits << 8n) | BigInt(octet);
+  }
+  return bits;
+}
+
+function parseIpv6Bits(ip: string): bigint | null {
+  if (isIP(ip) !== 6) {
+    return null;
+  }
+  let expanded = ip;
+  const lastColon = expanded.lastIndexOf(":");
+  if (lastColon !== -1 && expanded.slice(lastColon + 1).includes(".")) {
+    const v4Bits = parseIpv4Bits(expanded.slice(lastColon + 1));
+    if (v4Bits === null) {
+      return null;
+    }
+    const hi = Number((v4Bits >> 16n) & 0xffffn).toString(16);
+    const lo = Number(v4Bits & 0xffffn).toString(16);
+    expanded = `${expanded.slice(0, lastColon)}:${hi}:${lo}`;
+  }
+
+  const halves = expanded.split("::");
+  if (halves.length > 2) {
+    return null;
+  }
+  const left = halves[0] === "" ? [] : halves[0]!.split(":");
+  const right = halves.length === 2 && halves[1] !== "" ? halves[1]!.split(":") : [];
+  const missing = 8 - (left.length + right.length);
+  if (halves.length === 1 ? missing !== 0 : missing < 1) {
+    return null;
+  }
+
+  const groups = [...left, ...new Array<string>(missing).fill("0"), ...right];
+  let bits = 0n;
+  for (const group of groups) {
+    bits = (bits << 16n) | BigInt(Number.parseInt(group, 16));
+  }
+  return bits;
+}
+
+function stripIpv6Zone(raw: string): string | null {
+  const pct = raw.indexOf("%");
+  if (pct === -1) {
+    return raw;
+  }
+  const zone = raw.slice(pct + 1);
+  if (zone.length === 0) {
+    return null;
+  }
+  return raw.slice(0, pct);
+}
+
+function parseNormalizedIp(raw: string | undefined): ParsedIp | null {
+  if (typeof raw !== "string") {
+    return null;
+  }
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) {
+    return null;
+  }
+  const v4 = parseIpv4Bits(trimmed);
+  if (v4 !== null) {
+    return { version: 4, bits: v4, text: formatIpv4(v4) };
+  }
+  const withoutZone = stripIpv6Zone(trimmed);
+  if (withoutZone === null) {
+    return null;
+  }
+  const v6 = parseIpv6Bits(withoutZone);
+  if (v6 === null) {
+    return null;
+  }
+  // Unwrap IPv4-mapped IPv6 addresses (`::ffff:a.b.c.d`) to canonical IPv4 so
+  // dual-stack sockets match IPv4 proxy rules and rate-limit buckets consistently.
+  if ((v6 >> 32n) === 0xffffn) {
+    const mappedV4 = v6 & 0xffffffffn;
+    return { version: 4, bits: mappedV4, text: formatIpv4(mappedV4) };
+  }
+  return { version: 6, bits: v6, text: formatIpv6(v6) };
+}
+
+function makeCidrRule(version: 4 | 6, bits: bigint, prefix: number): CidrRule {
+  const width = version === 4 ? 32n : 128n;
+  const shift = width - BigInt(prefix);
+  const network = prefix === 0 ? 0n : bits >> shift;
+  return { version, network, shift };
+}
+
+function parseTrustedProxyRule(entry: string): readonly CidrRule[] {
+  if (typeof entry !== "string") {
+    throw new TypeError("Invalid trustProxy entry: expected an IP address, CIDR, or 'loopback'.");
+  }
+  const trimmed = entry.trim();
+  if (trimmed.length === 0) {
+    throw new TypeError("Invalid trustProxy entry: expected an IP address, CIDR, or 'loopback'.");
+  }
+  if (trimmed.toLowerCase() === "loopback") {
+    return [
+      makeCidrRule(4, parseIpv4Bits("127.0.0.0")!, 8),
+      makeCidrRule(6, 1n, 128),
+    ];
+  }
+
+  const slash = trimmed.indexOf("/");
+  if (slash === -1) {
+    const parsed = parseNormalizedIp(trimmed);
+    if (parsed === null) {
+      throw new TypeError(`Invalid trustProxy IP address ${JSON.stringify(entry)}.`);
+    }
+    return [makeCidrRule(parsed.version, parsed.bits, parsed.version === 4 ? 32 : 128)];
+  }
+
+  const addrPart = trimmed.slice(0, slash);
+  const prefixPart = trimmed.slice(slash + 1);
+  if (!/^\d+$/.test(prefixPart)) {
+    throw new TypeError(`Invalid trustProxy CIDR ${JSON.stringify(entry)}.`);
+  }
+  const prefix = Number.parseInt(prefixPart, 10);
+
+  const v4 = parseIpv4Bits(addrPart);
+  if (v4 !== null) {
+    if (prefix < 0 || prefix > 32) {
+      throw new TypeError(`Invalid trustProxy IPv4 CIDR prefix in ${JSON.stringify(entry)}.`);
+    }
+    return [makeCidrRule(4, v4, prefix)];
+  }
+
+  const v6 = parseIpv6Bits(addrPart);
+  if (v6 !== null) {
+    if (prefix < 0 || prefix > 128) {
+      throw new TypeError(`Invalid trustProxy IPv6 CIDR prefix in ${JSON.stringify(entry)}.`);
+    }
+    if (prefix >= 96 && (v6 >> 32n) === 0xffffn) {
+      return [makeCidrRule(4, v6 & 0xffffffffn, prefix - 96)];
+    }
+    return [makeCidrRule(6, v6, prefix)];
+  }
+
+  throw new TypeError(`Invalid trustProxy CIDR ${JSON.stringify(entry)}.`);
+}
+
+export function createTrustedProxyMatcher(setting?: TrustProxySetting): TrustedProxyMatcher {
+  if (setting === undefined || setting === false) {
+    return {
+      mode: "none",
+      matches: () => false,
+    };
+  }
+  if (setting === true) {
+    return {
+      mode: "all",
+      matches: () => true,
+    };
+  }
+
+  const rawEntries: readonly string[] =
+    setting === "loopback"
+      ? ["loopback"]
+      : Array.isArray(setting)
+        ? setting
+        : (() => {
+            throw new TypeError(
+              `Invalid trustProxy setting ${JSON.stringify(setting)}: expected boolean, "loopback", or an array of IPs/CIDRs.`,
+            );
+          })();
+
+  if (rawEntries.length === 0) {
+    return {
+      mode: "none",
+      matches: () => false,
+    };
+  }
+
+  const rules: CidrRule[] = [];
+  for (const entry of rawEntries) {
+    rules.push(...parseTrustedProxyRule(entry));
+  }
+
+  return {
+    mode: "rules",
+    matches(rawIp: string | undefined): boolean {
+      const parsed = parseNormalizedIp(rawIp);
+      if (parsed === null) {
+        return false;
+      }
+      for (const rule of rules) {
+        if (rule.version !== parsed.version) {
+          continue;
+        }
+        const masked = rule.shift === (rule.version === 4 ? 32n : 128n) ? 0n : parsed.bits >> rule.shift;
+        if (masked === rule.network) {
+          return true;
+        }
+      }
+      return false;
+    },
+  };
+}
+
+export function parsePublicOrigin(raw: string): string {
+  if (typeof raw !== "string") {
+    throw new TypeError("Invalid publicOrigin: expected an http:// or https:// origin URL.");
+  }
+  const trimmed = raw.trim();
+  if (trimmed.length === 0 || /[\s\x00-\x1f\x7f]/.test(trimmed)) {
+    throw new TypeError(`Invalid publicOrigin ${JSON.stringify(raw)}: expected an http:// or https:// origin URL.`);
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new TypeError(`Invalid publicOrigin ${JSON.stringify(raw)}: expected an http:// or https:// origin URL.`);
+  }
+  if (
+    (parsed.protocol !== "http:" && parsed.protocol !== "https:") ||
+    parsed.username !== "" ||
+    parsed.password !== "" ||
+    parsed.hostname === "" ||
+    parsed.pathname !== "/" ||
+    parsed.search !== "" ||
+    parsed.hash !== ""
+  ) {
+    throw new TypeError(
+      `Invalid publicOrigin ${JSON.stringify(raw)}: expected an http:// or https:// origin without credentials, path, query, or hash.`,
+    );
+  }
+  return parsed.origin;
+}
+
+/**
+ * localhost, its subdomains and the loopback addresses, as a URL gives its hostname: where the Worker
+ * counts itself on this computer (apps/worker/src/loopback.ts), which nobody else can reach.
+ */
+const LOOPBACK_HOSTNAME_RE = /^(?:(?:.+\.)?localhost|127(?:\.\d{1,3}){3}|\[::1\])$/;
+
+/** Whether `url` is at localhost or a loopback address; null, for an address that doesn't parse, isn't. */
+function isLoopbackUrl(url: URL | null): boolean {
+  return url !== null && LOOPBACK_HOSTNAME_RE.test(url.hostname);
+}
+
+/**
+ * Whether Ember answers a request for `url`. Without a public origin, its address is the host each
+ * request names: where the links in its emails point and, at localhost, what it counts as this computer.
+ * So it answers then only at localhost, as `wrangler dev` does, and no request can name it another host.
+ */
+function isAnsweredAt(url: URL, urlContext: RequestUrlContext): boolean {
+  return urlContext.publicOrigin !== undefined || isLoopbackUrl(url);
+}
+
+/** What a request for any other host is told, with 421 Misdirected Request. */
+const MISDIRECTED = "Ember answers only at localhost until PUBLIC_ORIGIN gives the address it's reached at.\n";
+
+function joinedHeaderValue(value: string | string[] | undefined): string | null {
+  if (value === undefined) {
+    return null;
+  }
+  if (Array.isArray(value)) {
+    return value.length === 0 ? null : value.join(", ");
+  }
+  return typeof value === "string" ? value : null;
+}
+
+function splitQuotedHeaderList(raw: string, separator: "," | ";"): string[] | null {
+  const parts: string[] = [];
+  let start = 0;
+  let inQuotes = false;
+  let escaped = false;
+  for (let i = 0; i < raw.length; i += 1) {
+    const ch = raw[i];
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+    if (inQuotes) {
+      if (ch === "\\") {
+        escaped = true;
+      } else if (ch === '"') {
+        inQuotes = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === separator) {
+      parts.push(raw.slice(start, i));
+      start = i + 1;
+    }
+  }
+  if (inQuotes || escaped) {
+    return null;
+  }
+  parts.push(raw.slice(start));
+  return parts;
+}
+
+function unquoteForwardedValue(raw: string): string {
+  const trimmed = raw.trim();
+  if (trimmed.length >= 2 && trimmed.startsWith('"') && trimmed.endsWith('"')) {
+    return trimmed.slice(1, -1).replace(/\\(.)/g, "$1");
+  }
+  return trimmed;
+}
+
+function parseForwardedElements(raw: string): Array<Map<string, string>> | null {
+  const rawElements = splitQuotedHeaderList(raw, ",");
+  if (rawElements === null) {
+    return null;
+  }
+  const elements: Array<Map<string, string>> = [];
+  for (const rawElem of rawElements) {
+    const rawPairs = splitQuotedHeaderList(rawElem, ";");
+    if (rawPairs === null) {
+      return null;
+    }
+    const params = new Map<string, string>();
+    for (const pair of rawPairs) {
+      const eq = pair.indexOf("=");
+      if (eq === -1) {
+        continue;
+      }
+      const key = pair.slice(0, eq).trim().toLowerCase();
+      if (key.length === 0 || params.has(key)) {
+        continue;
+      }
+      params.set(key, unquoteForwardedValue(pair.slice(eq + 1)));
+    }
+    if (params.size > 0) {
+      elements.push(params);
+    }
+  }
+  return elements;
+}
+
+function parseForwardedForNode(rawNode: string): string | null {
+  const trimmed = rawNode.trim();
+  if (trimmed.length === 0 || trimmed.toLowerCase() === "unknown" || trimmed.startsWith("_")) {
+    return null;
+  }
+  if (trimmed.startsWith("[")) {
+    const closeBracket = trimmed.indexOf("]");
+    if (closeBracket === -1) {
+      return null;
+    }
+    const inner = trimmed.slice(1, closeBracket);
+    return parseNormalizedIp(inner)?.text ?? null;
+  }
+  const direct = parseNormalizedIp(trimmed);
+  if (direct !== null) {
+    return direct.text;
+  }
+  // Handle IPv4:port in RFC 7239 `for=192.0.2.60:4711`.
+  const lastColon = trimmed.lastIndexOf(":");
+  if (lastColon > 0 && trimmed.indexOf(":") === lastColon) {
+    return parseNormalizedIp(trimmed.slice(0, lastColon))?.text ?? null;
+  }
+  return null;
+}
+
+function selectTrustedForwardedElements(
+  elements: ReadonlyArray<Map<string, string>>,
+  proxyMatcher: TrustedProxyMatcher,
+): Array<Map<string, string>> {
+  if (elements.length === 0) {
+    return [];
+  }
+  if (proxyMatcher.mode === "all") {
+    return [...elements];
+  }
+  // Walk right-to-left from the element appended by the verified direct peer.
+  // An earlier element is trusted only if the current element's `for` node
+  // identifies a verified trusted proxy; stop immediately on untrusted/unknown/missing `for`.
+  let earliestTrusted = elements.length - 1;
+  while (earliestTrusted > 0) {
+    const rawFor = elements[earliestTrusted]!.get("for");
+    const forIp = rawFor !== undefined ? parseForwardedForNode(rawFor) : null;
+    if (forIp === null || !proxyMatcher.matches(forIp)) {
+      break;
+    }
+    earliestTrusted -= 1;
+  }
+  return elements.slice(earliestTrusted);
+}
+
+function selectNearestHeaderEntry(
+  raw: string,
+  proxyMatcher: TrustedProxyMatcher,
+): string | null {
+  const entries = raw
+    .split(",")
+    .map((entry) => entry.trim())
+    .filter((entry) => entry.length > 0);
+  if (entries.length === 0) {
+    return null;
+  }
+  // X-Forwarded-Proto and X-Forwarded-Host do not carry per-hop peer provenance;
+  // in rules mode, only the rightmost entry from the verified direct peer is trusted.
+  return proxyMatcher.mode === "all" ? entries[0]! : entries[entries.length - 1]!;
+}
+
+function resolveForwardedOrigin(
+  req: IncomingMessage,
+  proxyMatcher: TrustedProxyMatcher,
+):
+  | { readonly ok: true; readonly proto: "http:" | "https:" | null; readonly host: string | null }
+  | { readonly ok: false } {
+  const rawXfp = joinedHeaderValue(req.headers["x-forwarded-proto"]);
+  const rawXfh = joinedHeaderValue(req.headers["x-forwarded-host"]);
+  const rawFwd = joinedHeaderValue(req.headers["forwarded"]);
+
+  let xfpProto: "http:" | "https:" | null = null;
+  if (rawXfp !== null) {
+    const candidate = selectNearestHeaderEntry(rawXfp, proxyMatcher)?.toLowerCase() ?? null;
+    if (candidate !== null) {
+      if (candidate !== "http" && candidate !== "https") {
+        return { ok: false };
+      }
+      xfpProto = `${candidate}:`;
+    }
+  }
+
+  let xfhHost: string | null = null;
+  if (rawXfh !== null) {
+    const candidate = selectNearestHeaderEntry(rawXfh, proxyMatcher);
+    if (candidate !== null) {
+      if (INVALID_HOST_HEADER_RE.test(candidate)) {
+        return { ok: false };
+      }
+      xfhHost = candidate;
+    }
+  }
+
+  let fwdProto: "http:" | "https:" | null = null;
+  let fwdHost: string | null = null;
+  if (rawFwd !== null) {
+    const parsedElements = parseForwardedElements(rawFwd);
+    if (parsedElements === null) {
+      return { ok: false };
+    }
+    const trustedElements = selectTrustedForwardedElements(parsedElements, proxyMatcher);
+    for (const elem of trustedElements) {
+      if (fwdProto === null) {
+        const proto = elem.get("proto")?.trim().toLowerCase();
+        if (proto !== undefined && proto.length > 0) {
+          if (proto !== "http" && proto !== "https") {
+            return { ok: false };
+          }
+          fwdProto = `${proto}:`;
+        }
+      }
+      if (fwdHost === null) {
+        const host = elem.get("host")?.trim();
+        if (host !== undefined && host.length > 0) {
+          if (INVALID_HOST_HEADER_RE.test(host)) {
+            return { ok: false };
+          }
+          fwdHost = host;
+        }
+      }
+    }
+  }
+
+  // If both RFC 7239 Forwarded and X-Forwarded-Proto/Host are present, require
+  // them to agree so an untouched client header from the unused family cannot
+  // override or inject origin metadata alongside the proxy's header family.
+  if (rawFwd !== null && (rawXfp !== null || rawXfh !== null)) {
+    if (
+      fwdProto !== xfpProto ||
+      (fwdHost?.toLowerCase() ?? null) !== (xfhHost?.toLowerCase() ?? null)
+    ) {
+      return { ok: false };
+    }
+  }
+
+  return {
+    ok: true,
+    proto: fwdProto ?? xfpProto,
+    host: fwdHost ?? xfhHost,
+  };
+}
+
+function selectTrustedForwardedIp(
+  candidates: readonly string[],
+  proxyMatcher: TrustedProxyMatcher,
+): string | null {
+  if (candidates.length === 0) {
+    return null;
+  }
+  if (proxyMatcher.mode === "all") {
+    let firstIp: string | null = null;
+    for (const item of candidates) {
+      const ip = parseForwardedForNode(item);
+      if (ip === null) {
+        return null;
+      }
+      if (firstIp === null) {
+        firstIp = ip;
+      }
+    }
+    return firstIp;
+  }
+  // Walk right-to-left skipping verified trusted proxy hops. Fail closed if any
+  // hop before reaching an untrusted client IP cannot be parsed (e.g. `unknown`),
+  // so an omitted hop can never expose a client-prepended address.
+  let leftmostTrusted: string | null = null;
+  for (let i = candidates.length - 1; i >= 0; i -= 1) {
+    const ip = parseForwardedForNode(candidates[i]!);
+    if (ip === null) {
+      return null;
+    }
+    if (!proxyMatcher.matches(ip)) {
+      return ip;
+    }
+    leftmostTrusted = ip;
+  }
+  return leftmostTrusted;
+}
+
+/**
+ * The hops listed in the header CLIENT_IP_HEADER names, nearest the client first: a list such as
+ * X-Forwarded-For's, or Forwarded's `for` nodes. Null for Forwarded that doesn't parse.
+ */
+function configuredClientIpHops(headers: Headers, clientIpHeaderName: string): string[] | null {
+  let raw: string | null;
+  try {
+    raw = headers.get(clientIpHeaderName);
+  } catch {
+    return [];
+  }
+  if (raw === null || raw.trim().length === 0) {
+    return [];
+  }
+  if (clientIpHeaderName.toLowerCase() !== "forwarded") {
+    return raw.split(",");
+  }
+  return parseForwardedElements(raw)?.map((elem) => elem.get("for") ?? "") ?? null;
+}
+
+function resolveClientIpHeaderName(env: Record<string, unknown>): string {
+  const raw = env["CLIENT_IP_HEADER"];
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (trimmed.length > 0) {
+      return trimmed;
+    }
+  }
+  return "CF-Connecting-IP";
+}
+
 type ParsedRequestUrl =
   | { readonly ok: true; readonly url: URL; readonly rawPathname: string }
   | { readonly ok: false };
@@ -161,6 +804,7 @@ function extractRawPathnameFromAbsoluteUrl(rawTarget: string): string {
 function parseIncomingRequestUrl(
   req: IncomingMessage,
   defaultAuthority: string,
+  urlContext: RequestUrlContext,
 ): ParsedRequestUrl {
   const rawTarget = req.url ?? "/";
   if (rawTarget === "" || rawTarget === "*") {
@@ -190,20 +834,42 @@ function parseIncomingRequestUrl(
     }
 
     try {
-      const url = new URL(rawTarget);
+      const parsedAbs = new URL(rawTarget);
       if (
-        url.protocol !== "http:" ||
-        url.username !== "" ||
-        url.password !== "" ||
-        url.hostname === ""
+        parsedAbs.protocol !== "http:" ||
+        parsedAbs.username !== "" ||
+        parsedAbs.password !== "" ||
+        parsedAbs.hostname === ""
       ) {
         return { ok: false };
       }
-      return {
-        ok: true,
-        url,
-        rawPathname: extractRawPathnameFromAbsoluteUrl(rawTarget),
-      };
+      const rawPathname = extractRawPathnameFromAbsoluteUrl(rawTarget);
+      const pathAndSearch = `${parsedAbs.pathname}${parsedAbs.search}`;
+      if (urlContext.publicOrigin !== undefined) {
+        const rewritten = new URL(`${urlContext.publicOrigin}${pathAndSearch}`);
+        return { ok: true, url: rewritten, rawPathname };
+      }
+      if (urlContext.trustedProxy) {
+        const fwdOrigin = resolveForwardedOrigin(req, urlContext.proxyMatcher);
+        if (!fwdOrigin.ok) {
+          return { ok: false };
+        }
+        if (fwdOrigin.proto !== null || fwdOrigin.host !== null) {
+          const scheme = fwdOrigin.proto ?? "http:";
+          const authority = fwdOrigin.host ?? parsedAbs.host;
+          const rewritten = new URL(`${scheme}//${authority}${pathAndSearch}`);
+          if (
+            (rewritten.protocol !== "http:" && rewritten.protocol !== "https:") ||
+            rewritten.username !== "" ||
+            rewritten.password !== "" ||
+            rewritten.hostname === ""
+          ) {
+            return { ok: false };
+          }
+          return { ok: true, url: rewritten, rawPathname };
+        }
+      }
+      return { ok: true, url: parsedAbs, rawPathname };
     } catch {
       return { ok: false };
     }
@@ -216,13 +882,13 @@ function parseIncomingRequestUrl(
   }
 
   const rawHost = req.headers.host;
-  let authority = defaultAuthority;
+  let hostAuthority: string | undefined;
   if (typeof rawHost === "string" && rawHost.length > 0) {
     const trimmedHost = rawHost.trim();
     if (trimmedHost.length === 0 || INVALID_HOST_HEADER_RE.test(trimmedHost)) {
       return { ok: false };
     }
-    authority = trimmedHost;
+    hostAuthority = trimmedHost;
   }
 
   // Concatenate with explicit origin rather than `new URL(rawTarget, origin)` so
@@ -230,10 +896,43 @@ function parseIncomingRequestUrl(
   const queryCut = rawTarget.search(/[?#]/);
   const rawPathname = queryCut === -1 ? rawTarget : rawTarget.slice(0, queryCut);
 
+  if (urlContext.publicOrigin !== undefined) {
+    try {
+      const url = new URL(`${urlContext.publicOrigin}${rawTarget}`);
+      if (
+        url.origin !== urlContext.publicOrigin ||
+        url.username !== "" ||
+        url.password !== "" ||
+        url.hostname === ""
+      ) {
+        return { ok: false };
+      }
+      return { ok: true, url, rawPathname };
+    } catch {
+      return { ok: false };
+    }
+  }
+
+  let scheme: "http:" | "https:" = "http:";
+  let authority = hostAuthority ?? defaultAuthority;
+
+  if (urlContext.trustedProxy) {
+    const fwdOrigin = resolveForwardedOrigin(req, urlContext.proxyMatcher);
+    if (!fwdOrigin.ok) {
+      return { ok: false };
+    }
+    if (fwdOrigin.proto !== null) {
+      scheme = fwdOrigin.proto;
+    }
+    if (fwdOrigin.host !== null) {
+      authority = fwdOrigin.host;
+    }
+  }
+
   try {
-    const url = new URL(`http://${authority}${rawTarget}`);
+    const url = new URL(`${scheme}//${authority}${rawTarget}`);
     if (
-      url.protocol !== "http:" ||
+      url.protocol !== scheme ||
       url.username !== "" ||
       url.password !== "" ||
       url.hostname === ""
@@ -246,7 +945,18 @@ function parseIncomingRequestUrl(
   }
 }
 
-function buildHeadersFromIncoming(req: IncomingMessage): Headers {
+type BuiltIncomingHeaders =
+  | { readonly ok: true; readonly headers: Headers }
+  | { readonly ok: false };
+
+function buildHeadersFromIncoming(
+  req: IncomingMessage,
+  clientIpHeaderName: string,
+  hasExplicitClientIpHeader: boolean,
+  proxyMatcher: TrustedProxyMatcher,
+  isTrustedPeer: boolean,
+  peerIp: string | null,
+): BuiltIncomingHeaders {
   const headers = new Headers();
   for (const [name, value] of Object.entries(req.headers)) {
     if (value === undefined || name.startsWith(":")) {
@@ -260,7 +970,110 @@ function buildHeadersFromIncoming(req: IncomingMessage): Headers {
       headers.set(name, value);
     }
   }
-  return headers;
+
+  if (!isTrustedPeer) {
+    // Untrusted direct clients cannot forge forwarded IP or proxy headers.
+    headers.delete("cf-connecting-ip");
+    headers.delete("x-forwarded-for");
+    headers.delete("x-forwarded-proto");
+    headers.delete("x-forwarded-host");
+    headers.delete("forwarded");
+    try {
+      headers.delete(clientIpHeaderName);
+    } catch {
+      // Ignore malformed custom header name.
+    }
+    if (peerIp !== null) {
+      try {
+        headers.set(clientIpHeaderName, peerIp);
+      } catch {
+        headers.set("CF-Connecting-IP", peerIp);
+      }
+    }
+    return { ok: true, headers };
+  }
+
+  if (hasExplicitClientIpHeader) {
+    // The Worker reads the header's first address, which in a list a proxy appends to, such as
+    // X-Forwarded-For, is the client's own: pass on only the one found right-to-left past trusted
+    // hops. Malformed Forwarded is refused, as below, rather than read as the proxy's address.
+    const hops = configuredClientIpHops(headers, clientIpHeaderName);
+    if (hops === null) {
+      return { ok: false };
+    }
+    const clientIp = selectTrustedForwardedIp(hops, proxyMatcher) ?? peerIp;
+    try {
+      headers.delete(clientIpHeaderName);
+    } catch {
+      // Ignore malformed custom header name.
+    }
+    if (clientIp !== null) {
+      try {
+        headers.set(clientIpHeaderName, clientIp);
+      } catch {
+        headers.set("CF-Connecting-IP", clientIp);
+      }
+    }
+    return { ok: true, headers };
+  }
+
+  // Trusted proxy without explicit CLIENT_IP_HEADER: derive client IP from
+  // X-Forwarded-For / Forwarded (right-to-left skipping trusted hops) first so
+  // proxies that forward client-supplied CF-Connecting-IP cannot be spoofed.
+  // Reject malformed Forwarded syntax or conflicting X-Forwarded-For/Forwarded
+  // client IPs with 400 so a banned client cannot force fallback to the proxy's peer IP.
+  const rawXff = headers.get("x-forwarded-for");
+  const hasXff = rawXff !== null && rawXff.trim().length > 0;
+  const xffIp = hasXff ? selectTrustedForwardedIp(rawXff.split(","), proxyMatcher) : null;
+
+  const rawForwarded = headers.get("forwarded");
+  let hasFwdFor = false;
+  let fwdIp: string | null = null;
+  if (rawForwarded !== null && rawForwarded.trim().length > 0) {
+    const elements = parseForwardedElements(rawForwarded);
+    if (elements === null) {
+      return { ok: false };
+    }
+    if (elements.some((elem) => elem.has("for"))) {
+      hasFwdFor = true;
+      // Preserve one slot per element so a trailing element missing `for`
+      // stops the right-to-left walk instead of crossing into earlier hops.
+      const forValues = elements.map((elem) => elem.get("for") ?? "");
+      fwdIp = selectTrustedForwardedIp(forValues, proxyMatcher);
+    }
+  }
+
+  const sawForwardedIpHeader = hasXff || hasFwdFor;
+  if (hasXff && hasFwdFor) {
+    if (xffIp === null || fwdIp === null || xffIp !== fwdIp) {
+      return { ok: false };
+    }
+    headers.set("CF-Connecting-IP", xffIp);
+    return { ok: true, headers };
+  }
+  if (hasXff) {
+    if (xffIp !== null) {
+      headers.set("CF-Connecting-IP", xffIp);
+      return { ok: true, headers };
+    }
+  } else if (hasFwdFor) {
+    if (fwdIp !== null) {
+      headers.set("CF-Connecting-IP", fwdIp);
+      return { ok: true, headers };
+    }
+  } else {
+    const existingCf = headers.get("cf-connecting-ip")?.trim() ?? "";
+    if (existingCf.length > 0) {
+      return { ok: true, headers };
+    }
+  }
+
+  if (peerIp !== null) {
+    headers.set("CF-Connecting-IP", peerIp);
+  } else if (sawForwardedIpHeader) {
+    headers.delete("cf-connecting-ip");
+  }
+  return { ok: true, headers };
 }
 
 function requestHasBody(method: string, req: IncomingMessage): boolean {
@@ -894,6 +1707,16 @@ export async function createNodeServer(options?: NodeServerOptions): Promise<Nod
   const hostname = options?.hostname ?? "127.0.0.1";
   const requestedPort = options?.port ?? 8787;
   const ownsHost = options?.host === undefined;
+  const publicOrigin =
+    options?.publicOrigin !== undefined ? parsePublicOrigin(options.publicOrigin) : undefined;
+  // Without one, Ember answers only requests naming localhost (`isAnsweredAt`), and counts them as
+  // from this computer: listening where other computers reach it, it would count theirs so too.
+  if (publicOrigin === undefined && !isLoopbackUrl(URL.parse(`http://${formatHostForUrl(hostname)}`))) {
+    throw new TypeError(
+      `Ember needs a publicOrigin (PUBLIC_ORIGIN), the address it's reached at, to listen on ${hostname}: without one it answers only at localhost.`,
+    );
+  }
+  const proxyMatcher = createTrustedProxyMatcher(options?.trustProxy);
 
   const assetsDir = options?.assetsDir;
   const overrideAssets =
@@ -914,12 +1737,41 @@ export async function createNodeServer(options?: NodeServerOptions): Promise<Nod
   let boundPort = requestedPort;
   let defaultAuthority = `${formatHostForUrl(hostname)}:${requestedPort}`;
 
+  function buildIncomingContext(req: IncomingMessage): {
+    readonly peerIp: string | null;
+    readonly isTrustedPeer: boolean;
+    readonly urlContext: RequestUrlContext;
+    readonly clientIpHeaderName: string;
+    readonly hasExplicitClientIpHeader: boolean;
+  } {
+    const peerIp = parseNormalizedIp(req.socket?.remoteAddress)?.text ?? null;
+    const isTrustedPeer = proxyMatcher.matches(peerIp ?? undefined);
+    const rawHeader = host.env["CLIENT_IP_HEADER"];
+    const hasExplicitClientIpHeader =
+      typeof rawHeader === "string" && rawHeader.trim().length > 0;
+    const clientIpHeaderName = resolveClientIpHeaderName(host.env);
+    return {
+      peerIp,
+      isTrustedPeer,
+      urlContext: { publicOrigin, trustedProxy: isTrustedPeer, proxyMatcher },
+      clientIpHeaderName,
+      hasExplicitClientIpHeader,
+    };
+  }
+
   const pendingUpgradeSockets = new Set<Duplex>();
   const upgradeExtraHeaders = new WeakMap<IncomingMessage, string[]>();
+  // The subprotocol each upgrade's Worker answered with. Left to itself, ws would pick the first the
+  // client offered, which the Worker never agreed to speak.
+  const upgradeProtocols = new WeakMap<IncomingMessage, string>();
   const wss = new WebSocketServer({
     noServer: true,
     maxPayload: WS_MAX_PAYLOAD_BYTES,
     perMessageDeflate: false,
+    handleProtocols: (offered: Set<string>, upgradeReq: IncomingMessage) => {
+      const picked = upgradeProtocols.get(upgradeReq);
+      return picked !== undefined && offered.has(picked) ? picked : false;
+    },
   });
 
   wss.on("headers", (headers: string[], upgradeReq: IncomingMessage) => {
@@ -996,7 +1848,8 @@ export async function createNodeServer(options?: NodeServerOptions): Promise<Nod
           return;
         }
 
-        const parsed = parseIncomingRequestUrl(req, defaultAuthority);
+        const incoming = buildIncomingContext(req);
+        const parsed = parseIncomingRequestUrl(req, defaultAuthority, incoming.urlContext);
         if (!parsed.ok) {
           res.statusCode = 400;
           res.setHeader("content-type", "text/plain; charset=utf-8");
@@ -1005,8 +1858,32 @@ export async function createNodeServer(options?: NodeServerOptions): Promise<Nod
           res.end(method === "HEAD" ? undefined : "Bad Request");
           return;
         }
+        if (!isAnsweredAt(parsed.url, incoming.urlContext)) {
+          res.statusCode = 421;
+          res.setHeader("content-type", "text/plain; charset=utf-8");
+          res.setHeader("content-length", String(Buffer.byteLength(MISDIRECTED)));
+          res.setHeader("connection", "close");
+          res.end(method === "HEAD" ? undefined : MISDIRECTED);
+          return;
+        }
 
-        const headers = buildHeadersFromIncoming(req);
+        const builtHeaders = buildHeadersFromIncoming(
+          req,
+          incoming.clientIpHeaderName,
+          incoming.hasExplicitClientIpHeader,
+          proxyMatcher,
+          incoming.isTrustedPeer,
+          incoming.peerIp,
+        );
+        if (!builtHeaders.ok) {
+          res.statusCode = 400;
+          res.setHeader("content-type", "text/plain; charset=utf-8");
+          res.setHeader("content-length", "11");
+          res.setHeader("connection", "close");
+          res.end(method === "HEAD" ? undefined : "Bad Request");
+          return;
+        }
+        const headers = builtHeaders.headers;
         const abortController = new AbortController();
         onResClose = (): void => {
           if (!res.writableEnded) {
@@ -1087,13 +1964,30 @@ export async function createNodeServer(options?: NodeServerOptions): Promise<Nod
           return;
         }
 
-        const parsed = parseIncomingRequestUrl(req, defaultAuthority);
+        const incoming = buildIncomingContext(req);
+        const parsed = parseIncomingRequestUrl(req, defaultAuthority, incoming.urlContext);
         if (!parsed.ok) {
           writeRawStatusToSocket(socket, 400, "Bad Request");
           return;
         }
+        if (!isAnsweredAt(parsed.url, incoming.urlContext)) {
+          writeRawStatusToSocket(socket, 421, MISDIRECTED);
+          return;
+        }
 
-        const headers = buildHeadersFromIncoming(req);
+        const builtHeaders = buildHeadersFromIncoming(
+          req,
+          incoming.clientIpHeaderName,
+          incoming.hasExplicitClientIpHeader,
+          proxyMatcher,
+          incoming.isTrustedPeer,
+          incoming.peerIp,
+        );
+        if (!builtHeaders.ok) {
+          writeRawStatusToSocket(socket, 400, "Bad Request");
+          return;
+        }
+        const headers = builtHeaders.headers;
         // Normalize Upgrade header casing because Ember checks `Upgrade === "websocket"`.
         headers.set("upgrade", "websocket");
 
@@ -1155,8 +2049,10 @@ export async function createNodeServer(options?: NodeServerOptions): Promise<Nod
         }
 
         let extraLines: string[];
+        let pickedProtocol: string | undefined;
         try {
           extraLines = extractExtraUpgradeHeaders(response);
+          pickedProtocol = response.headers.get("sec-websocket-protocol")?.trim();
         } catch {
           if (getNodeWebSocketAcceptMode(clientWs) !== "bridge") {
             abortOrphanedNodeWebSocket(clientWs);
@@ -1184,6 +2080,9 @@ export async function createNodeServer(options?: NodeServerOptions): Promise<Nod
 
         if (extraLines.length > 0) {
           upgradeExtraHeaders.set(req, extraLines);
+        }
+        if (pickedProtocol) {
+          upgradeProtocols.set(req, pickedProtocol);
         }
 
         pendingUpgradeSockets.delete(socket);

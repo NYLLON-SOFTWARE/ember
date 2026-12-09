@@ -46,7 +46,7 @@ describe("hostDashboardUrl", () => {
 });
 
 describe("Host-aware copy on non-Cloudflare deployments", () => {
-  it("uses custom secretsLocation and skips Huddles onboarding in SetupPage", async () => {
+  it("uses custom secretsLocation and skips Hangs onboarding in SetupPage", async () => {
     const user = userEvent.setup();
     render(
       <HostContext value={CUSTOM_HOST}>
@@ -75,7 +75,7 @@ describe("Host-aware copy on non-Cloudflare deployments", () => {
     await user.click(screen.getByRole("button", { name: /Continue/i }));
 
     await waitFor(() => expect(onSetUp).toHaveBeenCalledWith(created));
-    expect(screen.queryByText(/Set up huddles/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Set up hangs/i)).not.toBeInTheDocument();
   });
 
   it("hides the Cloudflare Email Service chooser in EmailSettings when nativeEmail is false", () => {
@@ -103,7 +103,7 @@ describe("Host-aware copy on non-Cloudflare deployments", () => {
         release: "0.8.0",
         version: "0.8.0",
         newer: true,
-        notes: "https://github.com/NYLLON-SOFTWARE/ember-cloudflare/releases/tag/v0.8.0",
+        notes: "https://github.com/NYLLON-SOFTWARE/ember/releases/tag/v0.8.0",
       },
       newestBeta: null,
       copy: null,

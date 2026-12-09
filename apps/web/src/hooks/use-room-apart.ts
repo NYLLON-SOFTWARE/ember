@@ -17,7 +17,7 @@ const isRoomsToSay = (frame: ServerFrame): frame is RoomError =>
   frame.type === "error" && frame.failed !== "thread.open" && frame.failed !== "thread.before" && frame.clientMessageId === undefined && frame.clientMessageIds === undefined;
 
 /**
- * A socket of room `roomId`'s that shows a part of the room apart from its timeline, as a huddle shows
+ * A socket of room `roomId`'s that shows a part of the room apart from its timeline, as a hang shows
  * its thread beside the people in it, for the person `meId` names: what a thread takes of a room's
  * socket, with the room's `status`, whether the page is `offline`, and what the room has to say of what
  * it refused, its `notice`. Its person isn't in the room for it: the room neither counts them among

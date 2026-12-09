@@ -22,7 +22,7 @@ import {
 } from "@ember/protocol";
 import { MODEL_NOT_LISTED, type YourAssistant, type YourAssistantChanged, type YourAssistantChanges } from "@ember/protocol/assistant";
 import { MEMBERFUL_WITH_SSO, SSO_CONNECTIONS_PATH, SSO_DISCONNECTED_NOTICE, SSO_WITH_MEMBERFUL, type SsoStatus } from "@ember/protocol/sso";
-import type { HuddleSounds, HuddleSoundsChanged } from "@ember/protocol/huddles";
+import type { HangSounds, HangSoundsChanged } from "@ember/protocol/hangs";
 import { FlashProvider } from "@/components/flash";
 import { Sheet } from "@/components/ui/sheet";
 import { AccountContext } from "@/hooks/use-account";
@@ -129,9 +129,9 @@ function serve({
 
 /**
  * The profile, with Ada's rooms as the sidebar's list has them, or none while it loads, on `platform`,
- * and with the huddle sounds she hears as the list has them, or none while huddles are off.
+ * and with the hang sounds she hears as the list has them, or none while hangs are off.
  */
-function showPage(shown = account, rooms: SidebarRoom[] | null = null, platform: Platform = CHROME_MAC, huddleSounds: HuddleSounds | null = null) {
+function showPage(shown = account, rooms: SidebarRoom[] | null = null, platform: Platform = CHROME_MAC, huddleSounds: HangSounds | null = null) {
   const [onSignOut, onFailed, answered, soundsAnswered, onPaused, themeAnswered] = [vi.fn(), vi.fn(), vi.fn(), vi.fn(), vi.fn(), vi.fn()];
   const onDeleteAccount = vi.fn(async () => {});
   const setBlocked = vi.fn(async () => true);
@@ -147,7 +147,7 @@ function showPage(shown = account, rooms: SidebarRoom[] | null = null, platform:
                   rooms={listed}
                   askForRoom={() => answered}
                   huddleSounds={huddleSounds}
-                  askForHuddleSounds={() => soundsAnswered}
+                  askForHangSounds={() => soundsAnswered}
                   askForPause={() => onPaused}
                   askForTheme={() => themeAnswered}
                   onSignOut={onSignOut}
@@ -402,6 +402,15 @@ describe("Edit your profile", () => {
     expect(current).toHaveValue("");
   });
 
+  it("links to resetting a forgotten password under Current password while Ember can email reset codes", async () => {
+    serve({
+      loaded: () => Response.json({ profile: { ...profile, passwordResetCodes: true }, transferId: LOADED_LINK } satisfies ProfileAnswer),
+    });
+    showPage();
+    await loaded();
+    expect(screen.getByRole("link", { name: "Forgot your password?" })).toHaveAttribute("href", "/passwords/new?email_address=ada%40example.com");
+  });
+
   it("asks for no current password while you have none, until a save gives you one", async () => {
     const without = { ...profile, emailAddress: null, password: false };
     serve({
@@ -617,13 +626,13 @@ describe("Levels on your profile", () => {
   });
 });
 
-describe("Huddle sounds on your profile", () => {
+describe("Hang sounds on your profile", () => {
   const design: SidebarRoom = { id: "design", name: "Design", kind: "open", icon: null, unread: false, involvement: "mentions" };
-  const NO_CHIMES: HuddleSounds = { music: true, chimes: false, ring: true };
-  const section = () => screen.queryByRole("region", { name: "Huddle sounds" });
+  const NO_CHIMES: HangSounds = { music: true, chimes: false, ring: true };
+  const section = () => screen.queryByRole("region", { name: "Hang sounds" });
   const switched = () => within(section()!).getAllByRole("switch").map((each) => each.getAttribute("aria-checked") === "true");
 
-  it("has a switch for each of a huddle's sounds while huddles are on, between the form and your rooms' levels, each as the sidebar's list has it", async () => {
+  it("has a switch for each of a hang's sounds while hangs are on, between the form and your rooms' levels, each as the sidebar's list has it", async () => {
     showPage(account, [design], CHROME_MAC, NO_CHIMES);
     await loaded();
     expect(switched()).toEqual([true, false, true]);
@@ -631,7 +640,7 @@ describe("Huddle sounds on your profile", () => {
     expect(section()!.compareDocumentPosition(screen.getByRole("list", { name: "Conversation notifications" }))).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
   });
 
-  it("has none while huddles are off, or the list hasn't said which you hear", async () => {
+  it("has none while hangs are off, or the list hasn't said which you hear", async () => {
     showPage(account, [design]);
     await loaded();
     expect(section()).toBeNull();
@@ -641,7 +650,7 @@ describe("Huddle sounds on your profile", () => {
   it("hands the sounds a switch saves to the sidebar's list, and says why one couldn't save", async () => {
     vi.mocked(fetch).mockImplementation(async (input, init) => {
       if (String(input) !== "/api/users/me/huddle-sounds") return Response.json({ profile, transferId: LOADED_LINK } satisfies ProfileAnswer);
-      return init?.body === JSON.stringify({ chimes: true }) ? Response.json({ sounds: { ...NO_CHIMES, chimes: true } } satisfies HuddleSoundsChanged) : Response.json({ error: "Something went wrong" }, { status: 500 });
+      return init?.body === JSON.stringify({ chimes: true }) ? Response.json({ sounds: { ...NO_CHIMES, chimes: true } } satisfies HangSoundsChanged) : Response.json({ error: "Something went wrong" }, { status: 500 });
     });
     const { soundsAnswered, onFailed, user } = showPage(account, [design], CHROME_MAC, NO_CHIMES);
     await loaded();
@@ -649,7 +658,7 @@ describe("Huddle sounds on your profile", () => {
     expect(soundsAnswered).toHaveBeenCalledExactlyOnceWith({ music: true, chimes: true, ring: true });
     expect(onFailed).not.toHaveBeenCalled();
 
-    await user.click(within(section()!).getByRole("switch", { name: "Ring when someone invites you to a huddle" }));
+    await user.click(within(section()!).getByRole("switch", { name: "Ring when someone invites you to a hang" }));
     expect(onFailed).toHaveBeenCalledOnce();
     expect(soundsAnswered).toHaveBeenCalledOnce();
   });
@@ -674,11 +683,11 @@ describe("Pause notifications on your profile", () => {
     });
   });
 
-  it("offers the rail's choices before Huddle sounds, handing you as the directory lists you once one's saved", async () => {
+  it("offers the rail's choices before Hang sounds, handing you as the directory lists you once one's saved", async () => {
     const { user } = showPage(account, [], CHROME_MAC, { music: true, chimes: true, ring: true });
     await loaded();
     expect(within(section()).getAllByRole("button").map((button) => button.textContent)).toEqual(["30 minutes", "1 hour", "2 hours", "Until tomorrow"]);
-    expect(section().compareDocumentPosition(screen.getByRole("region", { name: "Huddle sounds" }))).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(section().compareDocumentPosition(screen.getByRole("region", { name: "Hang sounds" }))).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
 
     const asked = Date.now();
     await user.click(within(section()).getByRole("button", { name: "30 minutes" }));

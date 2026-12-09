@@ -602,4 +602,20 @@ describe("Sending email", () => {
       "Resend doesn't take Ember's API key anymore. Make another under API Keys in Resend, and give it to Ember under Email in Admin.",
     );
   });
+
+  it("forwards custom headers through both Cloudflare Email Service and Resend", async () => {
+    const { sendEmail } = await import("../src/mail");
+    const headers = { "Auto-Submitted": "auto-generated", "X-Entity-Ref-ID": "ref-123" };
+    const from = { name: "Ember", address: "chat@example.com" };
+    const email = { to: "ada@example.com", subject: "Alert", text: "Hi", html: "<p>Hi</p>", headers };
+
+    const { binding, sent } = fakeBinding();
+    expect(await sendEmail({ provider: "cloudflare", binding }, from, email)).toBeNull();
+    expect(sent).toEqual([{ from: { name: "Ember", email: "chat@example.com" }, to: "ada@example.com", subject: "Alert", text: "Hi", html: "<p>Hi</p>", headers }]);
+
+    const requests = fakeResend();
+    expect(await sendEmail({ provider: "resend", apiKey: RESEND_KEY, secret: true, api: "https://api.resend.com" }, from, email)).toBeNull();
+    expect(requests).toHaveLength(1);
+    expect(requests[0]!.body).toEqual({ from: "Ember <chat@example.com>", to: ["ada@example.com"], subject: "Alert", text: "Hi", html: "<p>Hi</p>", headers });
+  });
 });

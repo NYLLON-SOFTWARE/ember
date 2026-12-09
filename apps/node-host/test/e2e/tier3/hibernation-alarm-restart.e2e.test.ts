@@ -522,4 +522,129 @@ describe("Tier 3 Pairwise 1: WS Hibernation + DO Eviction + Alarms + file: libSQ
     expect(bodies.some((b) => b.includes("Persisted before alarm"))).toBe(true);
     expect(bodies.some((b) => b.includes("Alarm fired!"))).toBe(true);
   });
+
+  it("T3-1.3: scheduled message restarted BEFORE sendAt restores ChatRoom KV & alarm and delivers automatically (future and overdue)", async () => {
+    const handle = await tracker.startHost({ persistent: true, fileStore: "memory" });
+    const ada = await setupWorkspace(handle);
+    const bob = await joinWorkspace(handle, ada.joinCode, {
+      name: "Bob PreRestart",
+      emailAddress: "bob-prerestart@example.com",
+      password: "scheduled prerestart pass",
+    });
+    const room = await createRoom(ada.client, { name: "alarm-before-fire", kind: "open" });
+
+    // 1. Schedule a message 1600ms ahead, then perform a cold restart BEFORE sendAt arrives.
+    const adaWs1 = await openInProcessWs(handle.host, ada.client, roomSocketPath(room.id));
+    openSockets.push(adaWs1);
+    await adaWs1.nextType("welcome");
+
+    const futureSendAt = Date.now() + 2_000;
+    adaWs1.sendJson({
+      type: "message.schedule",
+      clientMessageId: "sched-pre-restart-future",
+      body: htmlParagraph("Delivered after cold restart!"),
+      sendAt: new Date(futureSendAt).toISOString(),
+    });
+    await adaWs1.nextJson(
+      (m) =>
+        m["type"] === "scheduled" &&
+        Array.isArray(m["messages"]) &&
+        m["messages"].length === 1,
+    );
+
+    const roomStub1 = handle.host.env.CHAT_ROOM.getByName(room.id);
+    const beforeRestart = await handle.host.runInDurableObject(roomStub1, async (_inst, state) => ({
+      alarm: await state.storage.getAlarm(),
+      undeliveredRoom: await state.storage.get<string>("undeliveredRoom"),
+    }));
+    expect(beforeRestart.alarm).not.toBeNull();
+    expect(beforeRestart.undeliveredRoom).toBe(room.id);
+
+    // Close sockets and cold-restart BEFORE sendAt.
+    adaWs1.close();
+    openSockets.length = 0;
+    await handle.restart();
+
+    // Confirm restored KV & pending alarm survived restart before delivery.
+    const roomStub2 = handle.host.env.CHAT_ROOM.getByName(room.id);
+    const afterRestart = await handle.host.runInDurableObject(roomStub2, async (_inst, state) => ({
+      alarm: await state.storage.getAlarm(),
+      undeliveredRoom: await state.storage.get<string>("undeliveredRoom"),
+    }));
+    expect(afterRestart.undeliveredRoom).toBe(room.id);
+
+    // Reconnect Ada & Bob and wait for the restored alarm to fire AUTOMATICALLY (no manual runDurableObjectAlarm).
+    const adaWs2 = await openInProcessWs(handle.host, ada.client, roomSocketPath(room.id));
+    openSockets.push(adaWs2);
+    const adaWelcome2 = await adaWs2.nextType<{ type: "welcome"; messages: E2eMessage[] }>("welcome");
+
+    const bobWs2 = await openInProcessWs(handle.host, bob.client, roomSocketPath(room.id));
+    openSockets.push(bobWs2);
+    const bobWelcome2 = await bobWs2.nextType<{ type: "welcome"; messages: E2eMessage[] }>("welcome");
+
+    const waitForFutureMessage = async (
+      ws: typeof adaWs2,
+      welcome: { messages: E2eMessage[] },
+    ): Promise<E2eMessage> => {
+      const existing = welcome.messages.find((m) =>
+        m.body.includes("Delivered after cold restart!"),
+      );
+      if (existing) {
+        return existing;
+      }
+      const live = await ws.nextJson<{ type: "message.created"; message: E2eMessage }>(
+        (m) =>
+          m["type"] === "message.created" &&
+          (m["message"] as Record<string, unknown> | undefined)?.["clientMessageId"] ===
+            "sched-pre-restart-future",
+        5_000,
+      );
+      return live.message;
+    };
+
+    const [adaDelivered, bobDelivered] = await Promise.all([
+      waitForFutureMessage(adaWs2, adaWelcome2),
+      waitForFutureMessage(bobWs2, bobWelcome2),
+    ]);
+    expect(adaDelivered.body).toContain("Delivered after cold restart!");
+    expect(bobDelivered.id).toBe(adaDelivered.id);
+
+    // 2. Schedule a second message that becomes OVERDUE while the host is stopped, then boot a fresh host.
+    adaWs2.sendJson({
+      type: "message.schedule",
+      clientMessageId: "sched-pre-restart-overdue",
+      body: htmlParagraph("Delivered after downtime!"),
+      sendAt: new Date(Date.now() + 250).toISOString(),
+    });
+    await adaWs2.nextJson(
+      (m) =>
+        m["type"] === "scheduled" &&
+        Array.isArray(m["messages"]) &&
+        m["messages"].length === 1,
+    );
+
+    adaWs2.close();
+    bobWs2.close();
+    openSockets.length = 0;
+
+    // Wait until after sendAt before completing restart by disposing, sleeping, and restarting cleanly.
+    await handle.host.dispose();
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    await handle.restart();
+
+    // Poll until the startup-restored overdue alarm automatically delivers the message into SQL.
+    const deadline = Date.now() + 5_000;
+    let deliveredAfterDowntime = false;
+    while (Date.now() < deadline) {
+      const ws = await openInProcessWs(handle.host, ada.client, roomSocketPath(room.id));
+      const welcome = await ws.nextType<{ type: "welcome"; messages: E2eMessage[] }>("welcome");
+      ws.close();
+      if (welcome.messages.some((m) => m.body.includes("Delivered after downtime!"))) {
+        deliveredAfterDowntime = true;
+        break;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    expect(deliveredAfterDowntime).toBe(true);
+  });
 });

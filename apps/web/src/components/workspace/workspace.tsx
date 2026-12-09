@@ -1,18 +1,18 @@
 import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useReducer, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import { ASSISTANT_ID, searchOfQuery, startingInvolvement, type Account, type AccountDeletion, type Blocks, type DirectRoom, type Favorites, type Me, type Room, type RoomId, type SavedRoomLayout, type SidebarRoom, type SidebarSection, type User, type UserId } from "@ember/protocol";
-import { ALL_HUDDLE_SOUNDS, CAMERAS_OFF, SCREENS_OFF } from "@ember/protocol/huddles";
+import { ALL_HANG_SOUNDS, CAMERAS_OFF, SCREENS_OFF } from "@ember/protocol/hangs";
 import { useFlash } from "@/components/flash";
 import { Xmark } from "@/components/icons/iconoir";
 import { MainContent, SkipLink } from "@/components/main-content";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetClose, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/sheet";
-import { useAccount, useCamerasAllowed, useHuddleVideo, useScreensAllowed } from "@/hooks/use-account";
+import { useAccount, useCamerasAllowed, useHangVideo, useScreensAllowed } from "@/hooks/use-account";
 import { useAppBadge } from "@/hooks/use-app-badge";
 import { BlockingContext, type Blocking } from "@/hooks/use-blocking";
 import { ActivePeople, DirectoryLoaded, PeopleContext, useDirectory, usePauseEnd } from "@/hooks/use-directory";
 import { useFoldedSections } from "@/hooks/use-folded-sections";
 import { RoomsContext, useRoomCards } from "@/hooks/use-rooms";
-import { useHuddle } from "@/hooks/use-huddle";
+import { useHang } from "@/hooks/use-hang";
 import { useMounted } from "@/hooks/use-mounted";
 import { useReleaseCheck } from "@/hooks/use-release-check";
 import { ReportingContext, type OpenReport, type ReportTarget } from "@/hooks/use-reporting";
@@ -21,11 +21,11 @@ import { ThreadFollowBusContext } from "@/hooks/use-thread-follows";
 import { agentsToAsk, canAsk } from "@/lib/agents";
 import { answerHuddleInvitation, ApiError, changeBlock, dismissInvitation, isSignedOut, startDirect } from "@/lib/api";
 import { desktopApp } from "@/lib/desktop-app";
-import { invitationsReducer, NO_INVITATIONS } from "@/lib/huddle-invitations";
-import { hasHuddles } from "@/lib/huddle-people";
-import { hearHuddle, hearSounds, leaveHuddle, muteHuddle, OPEN_HUDDLE, openHuddle, sendVideoAt, shareHuddleScreen, showHuddleCamera } from "@/lib/huddle-store";
+import { invitationsReducer, NO_INVITATIONS } from "@/lib/hang-invitations";
+import { hasHangs } from "@/lib/hang-people";
+import { hearHang, hearSounds, leaveHang, muteHang, OPEN_HANG, openHang, sendVideoAt, shareHangScreen, showHangCamera } from "@/lib/hang-store";
 import { whenIdle } from "@/lib/idle";
-import { movesRoom, movesUnreadRoom, opensFind, opensShortcuts, opensThreads, togglesHuddle, togglesMute } from "@/lib/keyboard";
+import { movesRoom, movesUnreadRoom, opensFind, opensShortcuts, opensThreads, togglesHang, togglesMute } from "@/lib/keyboard";
 import { lastRoomVisited } from "@/lib/last-room";
 import { takeMemberfulFlash } from "@/lib/memberful";
 import { takeSsoFlash } from "@/lib/sso";
@@ -34,7 +34,7 @@ import { updateOf } from "@/lib/release-check";
 import { isQuietWelcome, markedUnread, neighborRoom, sidebarOrder } from "@/lib/room-list";
 import { cn } from "@/lib/utils";
 import { afterNavigating, leave, messagePath, navigate, pageMark, roomPath, routeOf, THREADS_PATH, useHash, useRoute, useVisit, type Route } from "@/hooks/use-route";
-import { HuddlesContext, joinsNoHuddle, NO_HUDDLES, type Huddles } from "./huddle-button";
+import { HangsContext, joinsNoHang, NO_HANGS, type Hangs } from "./hang-button";
 import { MovedNotice } from "./moved-notice";
 import { KeyboardShortcutsDialog } from "./keyboard-shortcuts-dialog";
 import { NewDirectDialog, startedWithout } from "./new-direct-dialog";
@@ -88,7 +88,7 @@ const RARE_PAGES = new Set<Route["page"]>([
   "push-subscriptions",
   "person",
   "search",
-  "huddles",
+  "hangs",
   "threads",
 ]);
 
@@ -102,7 +102,7 @@ export function loadPageAhead(pathname: string): Promise<unknown> {
 
 /**
  * What the rail marks on each page: the logo and Home at home, Home on a room's page, the pages that
- * go on to one and the Huddles and Threads pages, Search on search, Admin or Workspace on every page of
+ * go on to one and the Hangs and Threads pages, Search on search, Admin or Workspace on every page of
  * community settings (a room's forms, the bot and agent pages and the Custom CSS page among them), your
  * avatar on your profile, and nothing on a DM's settings or your push subscriptions, whose addresses none
  * of its links have, nor on New direct message's, which goes on to the last room visited at once.
@@ -131,7 +131,7 @@ const RAIL_PAGES = {
   "push-subscriptions": null,
   person: null,
   search: "search",
-  huddles: "room",
+  hangs: "room",
   threads: "room",
 } as const satisfies Record<Route["page"], RailPage>;
 
@@ -297,7 +297,7 @@ export function Workspace({ me, workspaceName, onAccountChanged, onSignOut, onDe
   // The people directory loads again whenever the sidebar does by itself, and follows whoever the
   // workspace socket says has changed.
   const directory = useDirectory();
-  // The invitations into huddles that ring in this tab, as the workspace socket brings them and says they're answered.
+  // The invitations into hangs that ring in this tab, as the workspace socket brings them and says they're answered.
   const [invitations, changeInvitations] = useReducer(invitationsReducer, NO_INVITATIONS);
   const {
     list,
@@ -305,11 +305,11 @@ export function Workspace({ me, workspaceName, onAccountChanged, onSignOut, onDe
     change: changeRooms,
     refresh,
     askForRoom,
-    askForHuddleSounds,
+    askForHangSounds,
     askForYou,
     askForTheme,
     active,
-    huddleChanges,
+    hangChanges,
     reportsHeard: heard,
     threadsHeard,
     threadFollows,
@@ -406,94 +406,94 @@ export function Workspace({ me, workspaceName, onAccountChanged, onSignOut, onDe
     setSearchBox(options);
   }, []);
 
-  // The huddle this tab is in, and the preview one is started or joined from, while it's open, by its room.
-  const huddle = useHuddle();
-  const huddleRoom = (huddle && rooms?.find((r) => r.id === huddle.roomId)) ?? null;
-  const huddlesOn = useAccount().huddles;
+  // The hang this tab is in, and the preview one is started or joined from, while it's open, by its room.
+  const hang = useHang();
+  const hangRoom = (hang && rooms?.find((r) => r.id === hang.roomId)) ?? null;
+  const hangsOn = useAccount().huddles;
   const camerasAllowed = useCamerasAllowed();
   const screensAllowed = useScreensAllowed();
-  const [huddlePreview, setHuddlePreview] = useState<RoomId | null>(null);
-  // Counting the huddles asked for, however each was, lets the last one win over a slower answer to one
-  // before it, as Huddle on someone's card waits for.
-  const huddlesAskedFor = useRef(0);
-  const previewHuddle = useCallback((roomId: RoomId) => {
-    huddlesAskedFor.current++;
-    setHuddlePreview(roomId);
+  const [hangPreview, setHangPreview] = useState<RoomId | null>(null);
+  // Counting the hangs asked for, however each was, lets the last one win over a slower answer to one
+  // before it, as Hang on someone's card waits for.
+  const hangsAskedFor = useRef(0);
+  const previewHang = useCallback((roomId: RoomId) => {
+    hangsAskedFor.current++;
+    setHangPreview(roomId);
   }, []);
   // Whether the keyboard shortcuts dialog is open.
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const openShortcuts = useCallback(() => setShortcutsOpen(true), []);
-  const closeHuddlePreview = useCallback(() => setHuddlePreview(null), []);
-  const liveHuddles = list?.huddles ?? NO_HUDDLES;
-  const huddles = useMemo<Huddles>(() => ({ live: liveHuddles, preview: previewHuddle }), [liveHuddles, previewHuddle]);
-  // Whether a room has huddles, once they're on: a shared room whose settings allow them, and a direct message with someone to huddle with.
-  const offersHuddle = (r: Room) => huddlesOn && hasHuddles(r, me.id, (user) => joinsNoHuddle(user, directory.people.get(user.id)));
-  // Only a room that's still this person's, and only while it has huddles, has a preview to show.
-  const previewedRoom = huddlePreview !== null ? rooms?.find((r) => r.id === huddlePreview) : undefined;
-  const previewed = previewedRoom && offersHuddle(previewedRoom) ? previewedRoom : undefined;
+  const closeHangPreview = useCallback(() => setHangPreview(null), []);
+  const liveHangs = list?.huddles ?? NO_HANGS;
+  const hangs = useMemo<Hangs>(() => ({ live: liveHangs, preview: previewHang }), [liveHangs, previewHang]);
+  // Whether a room has hangs, once they're on: a shared room whose settings allow them, and a direct message with someone to hang with.
+  const offersHang = (r: Room) => hangsOn && hasHangs(r, me.id, (user) => joinsNoHang(user, directory.people.get(user.id)));
+  // Only a room that's still this person's, and only while it has hangs, has a preview to show.
+  const previewedRoom = hangPreview !== null ? rooms?.find((r) => r.id === hangPreview) : undefined;
+  const previewed = previewedRoom && offersHang(previewedRoom) ? previewedRoom : undefined;
   useEffect(() => {
-    if (huddlePreview !== null && rooms !== null && !previewed) setHuddlePreview(null);
-  }, [huddlePreview, rooms, previewed]);
-  // An invitation rings until this tab sees it has no more reason to: huddles are off, its room is no
-  // longer this person's, they're in its huddle, here or elsewhere, or the huddle is over.
+    if (hangPreview !== null && rooms !== null && !previewed) setHangPreview(null);
+  }, [hangPreview, rooms, previewed]);
+  // An invitation rings until this tab sees it has no more reason to: hangs are off, its room is no
+  // longer this person's, they're in its hang, here or elsewhere, or the hang is over.
   const roomIds = useMemo(() => (rooms ? new Set(rooms.map(({ id }) => id)) : null), [rooms]);
-  const joinedRoomId = huddle?.roomId ?? null;
+  const joinedRoomId = hang?.roomId ?? null;
   useEffect(() => {
-    changeInvitations({ type: "seen", on: huddlesOn, meId: me.id, roomIds, live: liveHuddles, joinedRoomId });
-  }, [invitations, huddlesOn, me.id, roomIds, liveHuddles, joinedRoomId]);
-  // Someone in a huddle already, in this tab or anywhere else, is shown an invitation without its ring.
-  const inAHuddle = huddle !== null || Object.values(liveHuddles).some(({ userIds }) => userIds.includes(me.id));
-  // Which of a huddle's own sounds this person hears, as the switches on their profile leave them, in
-  // any of their tabs: the huddle this tab is in, and the next it joins, plays only those.
-  const soundsHeard = list?.huddleSounds ?? ALL_HUDDLE_SOUNDS;
+    changeInvitations({ type: "seen", on: hangsOn, meId: me.id, roomIds, live: liveHangs, joinedRoomId });
+  }, [invitations, hangsOn, me.id, roomIds, liveHangs, joinedRoomId]);
+  // Someone in a hang already, in this tab or anywhere else, is shown an invitation without its ring.
+  const inAHang = hang !== null || Object.values(liveHangs).some(({ userIds }) => userIds.includes(me.id));
+  // Which of a hang's own sounds this person hears, as the switches on their profile leave them, in
+  // any of their tabs: the hang this tab is in, and the next it joins, plays only those.
+  const soundsHeard = list?.huddleSounds ?? ALL_HANG_SOUNDS;
   useEffect(() => hearSounds(soundsHeard), [soundsHeard]);
   // An invitation's ring is one of them, which waits for the server's list to say they hear it, and for
   // the people directory to say whether they've paused their notifications, staying quiet while they
   // have, and ringing as the pause ends. A directory that couldn't load leaves the ring to ring.
   const paused = usePauseEnd(directory.people.get(me.id)) !== null;
-  const ringless = inAHuddle || !answered || !soundsHeard.ring || !directory.settled || paused;
-  // The cameras turned on and the screens shared in this tab's huddles go out at the workspace's video
+  const ringless = inAHang || !answered || !soundsHeard.ring || !directory.settled || paused;
+  // The cameras turned on and the screens shared in this tab's hangs go out at the workspace's video
   // quality as it is then, which an administrator changes for everyone.
-  const huddleVideo = useHuddleVideo();
+  const huddleVideo = useHangVideo();
   useEffect(() => sendVideoAt(huddleVideo), [huddleVideo]);
 
   const flash = useFlash();
   const mounted = useMounted();
-  // What this tab's huddle has to say: why the room ended it, or why its camera stays off or its screen
+  // What this tab's hang has to say: why the room ended it, or why its camera stays off or its screen
   // isn't shared. Whoever's signed in next starts in none.
-  useEffect(() => hearHuddle((what) => flash("alert", what)), [flash]);
-  useEffect(() => leaveHuddle, []);
+  useEffect(() => hearHang((what) => flash("alert", what)), [flash]);
+  useEffect(() => leaveHang, []);
   // An administrator who turns cameras off takes down the one this tab shows, and its person is told
   // why, and so with the screen it shares once screen sharing is off. The room takes down whichever
   // are on still at its next check.
-  const showsCameraUnallowed = !camerasAllowed && huddle?.camera != null;
+  const showsCameraUnallowed = !camerasAllowed && hang?.camera != null;
   useEffect(() => {
     if (!showsCameraUnallowed) return;
-    showHuddleCamera(false);
+    showHangCamera(false);
     flash("alert", CAMERAS_OFF);
   }, [showsCameraUnallowed, flash]);
-  const sharesScreenUnallowed = !screensAllowed && huddle?.screen != null;
+  const sharesScreenUnallowed = !screensAllowed && hang?.screen != null;
   useEffect(() => {
     if (!sharesScreenUnallowed) return;
-    shareHuddleScreen(false);
+    shareHangScreen(false);
     flash("alert", SCREENS_OFF);
   }, [sharesScreenUnallowed, flash]);
-  // The huddle opened covers the page, so going to a page, the one shown included, minimizes it to its
+  // The hang opened covers the page, so going to a page, the one shown included, minimizes it to its
   // bar: all but the visit its own link ends in, which opens it.
   const visit = useVisit();
-  const opensHuddle = useRef(-1);
+  const opensHang = useRef(-1);
   useEffect(() => {
-    openHuddle(opensHuddle.current === visit);
+    openHang(opensHang.current === visit);
   }, [visit]);
-  // A room whose settings stop allowing huddles has this tab leave the one it's in there, and its person
-  // is told why, so the huddle is over once everyone's tab has heard. The room ends it at its next check
+  // A room whose settings stop allowing hangs has this tab leave the one it's in there, and its person
+  // is told why, so the hang is over once everyone's tab has heard. The room ends it at its next check
   // for whoever is in it still.
-  const inHuddleUnallowed = huddleRoom !== null && huddleRoom.kind !== "direct" && huddleRoom.huddles === false;
+  const inHangUnallowed = hangRoom !== null && hangRoom.kind !== "direct" && hangRoom.huddles === false;
   useEffect(() => {
-    if (!inHuddleUnallowed) return;
-    leaveHuddle();
-    flash("alert", "Huddles have been turned off in this room.");
-  }, [inHuddleUnallowed, flash]);
+    if (!inHangUnallowed) return;
+    leaveHang();
+    flash("alert", "Hangs have been turned off in this room.");
+  }, [inHangUnallowed, flash]);
   // What connecting a Memberful account, or one at the single sign-on provider, came to, as the address
   // the browser was sent back to says.
   useEffect(() => {
@@ -518,9 +518,9 @@ export function Workspace({ me, workspaceName, onAccountChanged, onSignOut, onDe
     [flash],
   );
   const missing = useCallback(() => redirect(ROOM_NOT_FOUND), [redirect]);
-  const huddlePreviewFailed = useCallback(
+  const hangPreviewFailed = useCallback(
     (error: unknown) => {
-      setHuddlePreview(null);
+      setHangPreview(null);
       failed(error);
     },
     [failed],
@@ -535,17 +535,17 @@ export function Workspace({ me, workspaceName, onAccountChanged, onSignOut, onDe
     },
     [invitationOver, failed],
   );
-  // Joining goes by the huddle's preview, as it does from the room, so a click on an invitation that
+  // Joining goes by the hang's preview, as it does from the room, so a click on an invitation that
   // has just come opens no microphone. A room the list doesn't have, as one made while this tab wasn't
   // connected, has its preview once the list asked for again has come, unless another was asked for since.
   const joinInvited = useCallback(
     (roomId: RoomId) => {
       answerInvitation(roomId);
-      if (roomIds?.has(roomId) ?? true) return previewHuddle(roomId);
-      const asked = ++huddlesAskedFor.current;
-      refresh().then(() => mounted.current && huddlesAskedFor.current === asked && setHuddlePreview(roomId), failed);
+      if (roomIds?.has(roomId) ?? true) return previewHang(roomId);
+      const asked = ++hangsAskedFor.current;
+      refresh().then(() => mounted.current && hangsAskedFor.current === asked && setHangPreview(roomId), failed);
     },
-    [answerInvitation, roomIds, previewHuddle, refresh, failed, mounted],
+    [answerInvitation, roomIds, previewHang, refresh, failed, mounted],
   );
   const agentsListFailed = useCallback(
     (error: unknown) => {
@@ -716,17 +716,17 @@ export function Workspace({ me, workspaceName, onAccountChanged, onSignOut, onDe
       return false;
     }
   };
-  // Huddle on someone's card opens the preview of the huddle in the DM with them, which starts it or
+  // Hang on someone's card opens the preview of the hang in the DM with them, which starts it or
   // joins the one going on, starting the DM where they have none, as Slack's does, and listing it.
-  const huddleWith = async (person: User) => {
+  const hangWith = async (person: User) => {
     const answered = askForRoom();
     const mark = pageMark();
-    const asked = ++huddlesAskedFor.current;
+    const asked = ++hangsAskedFor.current;
     try {
       const room = await startDirect([person.id]);
       answered({ type: "saved", room });
-      // A page the person has gone to meanwhile stays, as does the preview of a huddle asked for since.
-      if (mounted.current && pageMark() === mark && huddlesAskedFor.current === asked) setHuddlePreview(room.id);
+      // A page the person has gone to meanwhile stays, as does the preview of a hang asked for since.
+      if (mounted.current && pageMark() === mark && hangsAskedFor.current === asked) setHangPreview(room.id);
     } catch (error) {
       failed(error);
     }
@@ -777,22 +777,22 @@ export function Workspace({ me, workspaceName, onAccountChanged, onSignOut, onDe
     const { search, sort } = searchOfQuery(new URLSearchParams(location.search));
     openSearch({ opener: null, search, sort });
   });
-  // Slack's huddle keys: one mutes or unmutes the huddle the tab is in, wherever it's pressed, and the
-  // other leaves it, or else starts or joins the huddle of the room shown, as the header's button does,
+  // Slack's huddle keys: one mutes or unmutes the hang the tab is in, wherever it's pressed, and the
+  // other leaves it, or else starts or joins the hang of the room shown, as the header's button does,
   // unless it's pressed in a dialog.
-  const huddleKeyPressed = useEffectEvent((event: KeyboardEvent) => {
+  const hangKeyPressed = useEffectEvent((event: KeyboardEvent) => {
     if (event.defaultPrevented) return;
     // Held down, the keys repeat, which counts as the one press: they'd mute and unmute by turns
-    // otherwise, and leaving would go on to offer the room's huddle.
+    // otherwise, and leaving would go on to offer the room's hang.
     const pressed = (act: () => void) => {
       event.preventDefault();
       if (!event.repeat) act();
     };
-    if (togglesMute(event) && huddle) return pressed(() => muteHuddle(!huddle.muted));
-    if (!togglesHuddle(event) || (event.target instanceof Element && event.target.closest("[role=dialog]"))) return;
-    if (huddle) return pressed(leaveHuddle);
-    if (!room || !offersHuddle(room) || goneRoom) return;
-    pressed(() => previewHuddle(room.id));
+    if (togglesMute(event) && hang) return pressed(() => muteHang(!hang.muted));
+    if (!togglesHang(event) || (event.target instanceof Element && event.target.closest("[role=dialog]"))) return;
+    if (hang) return pressed(leaveHang);
+    if (!room || !offersHang(room) || goneRoom) return;
+    pressed(() => previewHang(room.id));
   });
   // Alt and an arrow open the room or DM above or below the one shown, in the order the sidebar draws them,
   // only the unread ones while Activity is on, and with Shift too, the nearest one marked unread. They work
@@ -806,7 +806,7 @@ export function Workspace({ me, workspaceName, onAccountChanged, onSignOut, onDe
     event.preventDefault();
     const unread = (roomId: RoomId) => rooms.some((r) => r.id === roomId && markedUnread(r, currentRoomId));
     const drawn = unreadOnly ? rooms.filter((r) => r.id === currentRoomId || markedUnread(r, currentRoomId)) : rooms;
-    const next = neighborRoom(sidebarOrder(drawn, favorites.rooms, sharedOrder, { sections, folded, currentRoomId, meId: me.id, huddles: huddlesOn ? liveHuddles : NO_HUDDLES }), currentRoomId, step, toUnread === null ? undefined : unread);
+    const next = neighborRoom(sidebarOrder(drawn, favorites.rooms, sharedOrder, { sections, folded, currentRoomId, meId: me.id, hangs: hangsOn ? liveHangs : NO_HANGS }), currentRoomId, step, toUnread === null ? undefined : unread);
     if (next) select(next);
   });
   // Cmd+/ or Ctrl+/ opens the keyboard shortcuts: from the composer too, which has no
@@ -827,7 +827,7 @@ export function Workspace({ me, workspaceName, onAccountChanged, onSignOut, onDe
   useEffect(() => {
     const listener = (event: KeyboardEvent) => {
       findPressed(event);
-      huddleKeyPressed(event);
+      hangKeyPressed(event);
       roomKeyPressed(event);
       shortcutsPressed(event);
       threadsPressed(event);
@@ -835,19 +835,19 @@ export function Workspace({ me, workspaceName, onAccountChanged, onSignOut, onDe
     window.addEventListener("keydown", listener);
     return () => window.removeEventListener("keydown", listener);
   }, []);
-  // A huddle's link shows its room and offers the huddle, or opens it once the tab is in it. The address
+  // A hang's link shows its room and offers the hang, or opens it once the tab is in it. The address
   // becomes the room's, so that loading the page again, or coming back to it, doesn't offer it again.
-  const followHuddleLink = useEffectEvent((room: Room) => {
-    if (!huddlesOn) flash("alert", "Huddles are turned off.");
-    else if (room.kind !== "direct" && room.huddles === false) flash("alert", "Huddles are turned off in this room.");
-    else if (offersHuddle(room) && huddle?.roomId !== room.id) previewHuddle(room.id);
+  const followHangLink = useEffectEvent((room: Room) => {
+    if (!hangsOn) flash("alert", "Hangs are turned off.");
+    else if (room.kind !== "direct" && room.huddles === false) flash("alert", "Hangs are turned off in this room.");
+    else if (offersHang(room) && hang?.roomId !== room.id) previewHang(room.id);
     navigate(roomPath(room.id), { replace: true });
-    if (huddle?.roomId === room.id) opensHuddle.current = pageMark();
+    if (hang?.roomId === room.id) opensHang.current = pageMark();
   });
-  const huddleLinked = route.page === "room" && route.huddle === true && !goneRoom ? room : null;
+  const hangLinked = route.page === "room" && route.hang === true && !goneRoom ? room : null;
   useLayoutEffect(() => {
-    if (huddleLinked) followHuddleLink(huddleLinked);
-  }, [huddleLinked]);
+    if (hangLinked) followHangLink(hangLinked);
+  }, [hangLinked]);
 
   // The app's badge counts what Activity does, as badge_dot_controller.js counts the sidebar's unread rows,
   // once the server's list has come: the empty one a failed first load leaves knows nothing of what's unread.
@@ -877,8 +877,8 @@ export function Workspace({ me, workspaceName, onAccountChanged, onSignOut, onDe
       favorites={favorites}
       sharedOrder={sharedOrder}
       sections={sections}
-      huddles={huddlesOn ? liveHuddles : NO_HUDDLES}
-      onHuddles={route.page === "huddles"}
+      hangs={hangsOn ? liveHangs : NO_HANGS}
+      onHangs={route.page === "hangs"}
       unreadThreads={unreadThreads}
       threadMentions={threadMentions}
       onThreads={route.page === "threads"}
@@ -941,7 +941,7 @@ export function Workspace({ me, workspaceName, onAccountChanged, onSignOut, onDe
       case "custom-styles":
         return rarePage(({ CustomStylesPage }) => <CustomStylesPage me={me} askForAccount={askForAccount} onFailed={failed} />);
       case "bots":
-        return rarePage(({ BotsPage }) => <BotsPage onFailed={failed} />);
+        return rarePage(({ BotsPage }) => <BotsPage rooms={rooms} onFailed={failed} />);
       case "new-bot":
         return rarePage(({ NewBotPage }) => <NewBotPage me={me} rooms={rooms} onFailed={failed} />);
       case "bot-settings":
@@ -968,8 +968,8 @@ export function Workspace({ me, workspaceName, onAccountChanged, onSignOut, onDe
             me={me}
             rooms={rooms}
             askForRoom={askForRoom}
-            huddleSounds={huddlesOn && answered ? soundsHeard : null}
-            askForHuddleSounds={askForHuddleSounds}
+            huddleSounds={hangsOn && answered ? soundsHeard : null}
+            askForHangSounds={askForHangSounds}
             askForPause={askForYou}
             askForTheme={askForTheme}
             onSignOut={onSignOut}
@@ -981,8 +981,8 @@ export function Workspace({ me, workspaceName, onAccountChanged, onSignOut, onDe
         return rarePage(({ PushSubscriptionsPage }) => <PushSubscriptionsPage back={back} onFailed={failed} />);
       case "search":
         return rarePage(({ SearchPage }) => <SearchPage me={me} rooms={rooms ?? NO_ROOMS} back={back} onFailed={failed} />);
-      case "huddles":
-        return rarePage(({ HuddlesPage }) => <HuddlesPage me={me} rooms={rooms} changes={huddleChanges} onFailed={failed} />);
+      case "hangs":
+        return rarePage(({ HangsPage }) => <HangsPage me={me} rooms={rooms} changes={hangChanges} onFailed={failed} />);
       case "threads":
         return rarePage(({ ThreadsPage }) => <ThreadsPage me={me} rooms={rooms} unreadThreads={unreadThreads} changes={threadsHeard} onFailed={failed} />);
       case "person":
@@ -1071,7 +1071,7 @@ export function Workspace({ me, workspaceName, onAccountChanged, onSignOut, onDe
         {/* The frame a theme colors, under the top bar, the rail and the conversations, with the page set on it (themes.css). */}
         <div data-frame className={cn("relative flex h-dvh flex-col overflow-clip bg-surface", settings && "[--spacing-sidebar:244px]")}>
           {/* Shown under the page's header, which the top bar is over where it shows. */}
-          <SkipLink to={huddle?.open ? OPEN_HUDDLE : undefined} className="md:focus:top-[calc(var(--spacing-top-bar)+var(--spacing-header)+4px)]" />
+          <SkipLink to={hang?.open ? OPEN_HANG : undefined} className="md:focus:top-[calc(var(--spacing-top-bar)+var(--spacing-header)+4px)]" />
           <TopBar
             me={me}
             workspaceName={workspaceName}
@@ -1144,21 +1144,21 @@ export function Workspace({ me, workspaceName, onAccountChanged, onSignOut, onDe
               )}
             </SheetContent>
 
-            {/* The page, placed in the grid as if it were its own, with nothing of it to reach while the huddle opened covers it. */}
-            <div className="contents" inert={huddle?.open === true}>
+            {/* The page, placed in the grid as if it were its own, with nothing of it to reach while the hang opened covers it. */}
+            <div className="contents" inert={hang?.open === true}>
               {page()}
             </div>
-            {huddle?.open && (
-              <RarePage show={({ HuddleView }) => <HuddleView huddle={huddle} room={huddleRoom} me={me} onFailed={failed} />} loading={null} onFailed={failed} />
+            {hang?.open && (
+              <RarePage show={({ HangView }) => <HangView hang={hang} room={hangRoom} me={me} onFailed={failed} />} loading={null} onFailed={failed} />
             )}
             <Notices>
               <MovedNotice />
               <UpdatedNotice />
             </Notices>
-            {huddlesOn && invitations.length > 0 && (
+            {hangsOn && invitations.length > 0 && (
               <RarePage
-                show={({ HuddleInvitations }) => (
-                  <HuddleInvitations
+                show={({ HangInvitations }) => (
+                  <HangInvitations
                     invitations={invitations}
                     rooms={rooms ?? NO_ROOMS}
                     quiet={ringless}
@@ -1219,13 +1219,13 @@ export function Workspace({ me, workspaceName, onAccountChanged, onSignOut, onDe
             {searchBox && <SearchBox {...searchBox} anchor={searchField} me={me} rooms={rooms ?? NO_ROOMS} onClose={() => setSearchBox(null)} onFailed={failed} />}
             {previewed && (
               <RarePage
-                show={({ HuddlePreview }) => <HuddlePreview key={previewed.id} room={previewed} me={me} live={liveHuddles[previewed.id]} onClose={closeHuddlePreview} />}
+                show={({ HangPreview }) => <HangPreview key={previewed.id} room={previewed} me={me} live={liveHangs[previewed.id]} onClose={closeHangPreview} />}
                 loading={null}
-                onFailed={huddlePreviewFailed}
+                onFailed={hangPreviewFailed}
               />
             )}
-            {huddle && !huddle.open && (
-              <RarePage show={({ HuddleBar }) => <HuddleBar huddle={huddle} room={huddleRoom} meId={me.id} />} loading={null} onFailed={failed} />
+            {hang && !hang.open && (
+              <RarePage show={({ HangBar }) => <HangBar hang={hang} room={hangRoom} meId={me.id} />} loading={null} onFailed={failed} />
             )}
           </PageGrid>
         </div>
@@ -1239,17 +1239,17 @@ export function Workspace({ me, workspaceName, onAccountChanged, onSignOut, onDe
           <RoomsContext value={roomCards}>
             <SettingsLayout value={settings}>
               <OpenSearchContext value={openSearch}>
-                <HuddlesContext value={huddles}>
+                <HangsContext value={hangs}>
                   <ThreadFollowBusContext value={threadFollows}>
                     <BlockingContext value={blocking}>
                       <ReportingContext value={openReport}>
-                        <PersonCardProvider me={me} rooms={rooms} onMessage={startDirectWith} onHuddle={huddleWith}>
+                        <PersonCardProvider me={me} rooms={rooms} onMessage={startDirectWith} onHang={hangWith}>
                           {layout}
                         </PersonCardProvider>
                       </ReportingContext>
                     </BlockingContext>
                   </ThreadFollowBusContext>
-                </HuddlesContext>
+                </HangsContext>
               </OpenSearchContext>
             </SettingsLayout>
           </RoomsContext>

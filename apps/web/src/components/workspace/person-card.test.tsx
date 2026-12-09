@@ -1,5 +1,5 @@
 import type { DirectoryUser, DirectRoom, Me, Message, Room, User } from "@ember/protocol";
-import type { LiveHuddle } from "@ember/protocol/huddles";
+import type { LiveHang } from "@ember/protocol/hangs";
 import { bodyFromPlainText } from "@ember/richtext/dom";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import type { ReactNode } from "react";
@@ -9,9 +9,9 @@ import { BlockingContext } from "@/hooks/use-blocking";
 import { ActivePeople, PeopleContext } from "@/hooks/use-directory";
 import { navigate } from "@/hooks/use-route";
 import { adminsOnlyAsk } from "@/lib/agents";
-import { showHuddle, type JoinedHuddle } from "@/lib/huddle-store";
+import { showHang, type JoinedHang } from "@/lib/hang-store";
 import { activeStore } from "@/lib/presence";
-import { HuddlesContext } from "./huddle-button";
+import { HangsContext } from "./hang-button";
 import { MessageItem } from "./message-item";
 import { CLOSE_AFTER_MS, OPEN_AFTER_MS, PersonCardProvider } from "./person-card";
 
@@ -39,8 +39,8 @@ const message = (creator: User, overrides: Partial<Message> = {}): Message => ({
   ...overrides,
 });
 
-/** The workspace with huddles on or off, as Admin's Huddles tab leaves them. */
-function Huddles({ on, children }: { on: boolean; children: ReactNode }) {
+/** The workspace with hangs on or off, as Admin's Hangs tab leaves them. */
+function Hangs({ on, children }: { on: boolean; children: ReactNode }) {
   return <AccountContext value={{ ...useAccount(), huddles: on }}>{children}</AccountContext>;
 }
 
@@ -50,17 +50,17 @@ interface Setup {
   /** Who wrote the messages shown, one each. */
   authors?: User[];
   messages?: Message[];
-  huddlesOn?: boolean;
-  live?: Record<string, LiveHuddle>;
+  hangsOn?: boolean;
+  live?: Record<string, LiveHang>;
   rooms?: Room[];
   blocked?: string[];
   active?: string[];
 }
 
-/** Messages in the workspace's cards, read by Ada unless `me` says who, with Grace active and huddles on unless said. */
-function cards({ me = asAda, people = [ada, grace, recap], authors = [grace], messages, huddlesOn = true, live = {}, rooms = [], blocked = [], active = [grace.id] }: Setup = {}) {
+/** Messages in the workspace's cards, read by Ada unless `me` says who, with Grace active and hangs on unless said. */
+function cards({ me = asAda, people = [ada, grace, recap], authors = [grace], messages, hangsOn = true, live = {}, rooms = [], blocked = [], active = [grace.id] }: Setup = {}) {
   const onMessage = vi.fn(async () => true);
-  const onHuddle = vi.fn();
+  const onHang = vi.fn();
   const heard = activeStore();
   heard.hear({ type: "presence", active, away: [] }, true);
   const actions = { boost: vi.fn(), unboost: vi.fn(), edit: vi.fn(), remove: vi.fn(), click: vi.fn() };
@@ -68,21 +68,21 @@ function cards({ me = asAda, people = [ada, grace, recap], authors = [grace], me
   render(
     <PeopleContext value={new Map(people.map((person) => [person.id, person]))}>
       <ActivePeople value={heard}>
-        <Huddles on={huddlesOn}>
-          <HuddlesContext value={{ live, preview: vi.fn() }}>
+        <Hangs on={hangsOn}>
+          <HangsContext value={{ live, preview: vi.fn() }}>
             <BlockingContext value={{ blocked: new Set(blocked), setBlocked: vi.fn() }}>
-              <PersonCardProvider me={me} rooms={rooms} onMessage={onMessage} onHuddle={onHuddle}>
+              <PersonCardProvider me={me} rooms={rooms} onMessage={onMessage} onHang={onHang}>
                 {(messages ?? authors.map((author) => message(author))).map((shown) => (
                   <MessageItem key={shown.id} message={shown} me={me} threaded={false} editing={false} actions={actions} editors={editors} />
                 ))}
               </PersonCardProvider>
             </BlockingContext>
-          </HuddlesContext>
-        </Huddles>
+          </HangsContext>
+        </Hangs>
       </ActivePeople>
     </PeopleContext>,
   );
-  return { onMessage, onHuddle };
+  return { onMessage, onHang };
 }
 
 const card = () => screen.queryByRole("dialog");
@@ -111,8 +111,8 @@ async function openFromAvatar() {
   return openCard();
 }
 
-/** The huddle this tab is in, in room `roomId`. */
-const inHuddle = (roomId: string): JoinedHuddle => ({
+/** The hang this tab is in, in room `roomId`. */
+const inHang = (roomId: string): JoinedHang => ({
   roomId,
   connected: true,
   you: { id: ada.id, name: ada.name },
@@ -130,7 +130,7 @@ const inHuddle = (roomId: string): JoinedHuddle => ({
   open: false,
   thread: true,
 });
-/** What the tab's huddle is asked to do, `leave` among it. */
+/** What the tab's hang is asked to do, `leave` among it. */
 const controlsWith = (leave = vi.fn()) => ({ leave, setMuted: vi.fn(), setCamera: vi.fn(), setScreen: vi.fn(), setOpen: vi.fn(), setThread: vi.fn(), setDevice: vi.fn(), setCameraSize: vi.fn(), switchCamera: vi.fn(), invite: vi.fn(), setSticker: vi.fn(), react: vi.fn() });
 
 beforeEach(() => {
@@ -138,7 +138,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  act(() => showHuddle(null));
+  act(() => showHang(null));
   vi.useRealTimers();
   vi.unstubAllGlobals();
   history.replaceState(null, "", "/");
@@ -335,7 +335,7 @@ describe("Taps and clicks", () => {
     expect(card()).toBeNull();
   });
 
-  it("stays once pressed in, as its Huddle menu is opened, until Escape or a press outside closes it", async () => {
+  it("stays once pressed in, as its Hang menu is opened, until Escape or a press outside closes it", async () => {
     cards();
     const shown = await openFromAvatar();
     fireEvent.pointerDown(shown, { ...mouse, button: 0 });
@@ -392,7 +392,7 @@ describe("Taps and clicks", () => {
 });
 
 describe("What a card shows", () => {
-  it("shows the person's avatar and name linking to their page, their presence, role and bio, and Message and Huddle, with no VIP, nor the workspace's name", async () => {
+  it("shows the person's avatar and name linking to their page, their presence, role and bio, and Message and Hang, with no VIP, nor the workspace's name", async () => {
     cards();
     const shown = await openFromAvatar();
     expect(within(shown).queryByText("Ember")).toBeNull();
@@ -404,8 +404,8 @@ describe("What a card shows", () => {
     expect(within(shown).getByRole("img", { name: "Active" })).toBeVisible();
     expect(within(shown).getByText("Administrator")).toBeVisible();
     expect(within(shown).getByText("Wrote the first compiler")).toBeVisible();
-    expect(within(shown).getAllByRole("button").map((button) => button.textContent)).toEqual(["Message", "Huddle"]);
-    expect(within(shown).getByRole("button", { name: "Huddle with Grace Hopper" })).toHaveAttribute("aria-haspopup", "menu");
+    expect(within(shown).getAllByRole("button").map((button) => button.textContent)).toEqual(["Message", "Hang"]);
+    expect(within(shown).getByRole("button", { name: "Hang with Grace Hopper" })).toHaveAttribute("aria-haspopup", "menu");
   });
 
   it("shows their website under their bio, without its scheme, opening it in a new tab", async () => {
@@ -431,7 +431,7 @@ describe("What a card shows", () => {
     expect(within(openCard()).queryByRole("img")).toBeNull();
   });
 
-  it("says (you) on your own card, which offers Edit profile in place of Message and Huddle", async () => {
+  it("says (you) on your own card, which offers Edit profile in place of Message and Hang", async () => {
     cards({ me: { ...asAda, id: grace.id, name: grace.name } });
     const shown = await openFromAvatar();
     expect(within(shown).getByText("(you)")).toBeVisible();
@@ -439,13 +439,13 @@ describe("What a card shows", () => {
     expect(within(shown).getByRole("link", { name: "Edit profile" })).toHaveAttribute("href", "/users/me/profile");
   });
 
-  it("leaves Huddle out while huddles are off", async () => {
-    cards({ huddlesOn: false });
+  it("leaves Hang out while hangs are off", async () => {
+    cards({ hangsOn: false });
     const shown = await openFromAvatar();
     expect(within(shown).getAllByRole("button").map((button) => button.textContent)).toEqual(["Message"]);
   });
 
-  it("leaves Huddle out for a bot, which Message writes to", async () => {
+  it("leaves Hang out for a bot, which Message writes to", async () => {
     cards({ authors: [recap] });
     hover(avatarOf("Recap"));
     await wait(OPEN_AFTER_MS);
@@ -457,14 +457,14 @@ describe("What a card shows", () => {
     ["someone suspended, to anyone but administrators", { people: [ada, { ...grace, status: "suspended" }, recap] }, "No longer on this account"],
     ["someone suspended, to administrators", { me: { ...asAda, administrator: true }, people: [ada, { ...grace, status: "suspended" }, recap] }, "Their Memberful membership has lapsed, so they can’t sign in"],
     ["someone banned", { people: [ada, { ...grace, status: "banned" }, recap] }, "Banned"],
-  ])("offers no Message or Huddle for %s, saying why", async (_, setup, why) => {
+  ])("offers no Message or Hang for %s, saying why", async (_, setup, why) => {
     cards(setup);
     const shown = await openFromAvatar();
     expect(within(shown).getByText(why)).toBeVisible();
     expect(within(shown).queryByRole("button")).toBeNull();
   });
 
-  it("offers no Message or Huddle for someone you've blocked, saying why, from a mention of them, as their own messages are folded away", async () => {
+  it("offers no Message or Hang for someone you've blocked, saying why, from a mention of them, as their own messages are folded away", async () => {
     cards({ authors: [ada], messages: [message(ada, { body: `<p>Thanks ${MENTION}!</p>`, plainText: "Thanks @Grace Hopper!", mentions: [grace] })], blocked: [grace.id] });
     hover(avatarOf(GRACE_AVATAR));
     await wait(OPEN_AFTER_MS);
@@ -481,7 +481,7 @@ describe("What a card shows", () => {
   });
 });
 
-describe("Message and Huddle", () => {
+describe("Message and Hang", () => {
   it("starts the DM with Message, closing the card", async () => {
     const { onMessage } = cards();
     const shown = await openFromAvatar();
@@ -492,37 +492,37 @@ describe("Message and Huddle", () => {
   });
 
   const direct: DirectRoom = { id: "dm", kind: "direct", members: [ada, grace], activeAt: "2026-12-05T09:00:00.000Z" };
-  const openHuddleMenu = (shown: HTMLElement) => fireEvent.pointerDown(within(shown).getByRole("button", { name: "Huddle with Grace Hopper" }), { ...mouse, button: 0 });
+  const openHangMenu = (shown: HTMLElement) => fireEvent.pointerDown(within(shown).getByRole("button", { name: "Hang with Grace Hopper" }), { ...mouse, button: 0 });
 
-  it("starts the huddle in the DM with them from Huddle's menu, closing the card", async () => {
-    const { onHuddle } = cards({ rooms: [direct] });
-    openHuddleMenu(await openFromAvatar());
-    fireEvent.click(screen.getByRole("menuitem", { name: "Start huddle" }));
-    expect(onHuddle).toHaveBeenCalledWith(grace);
+  it("starts the hang in the DM with them from Hang's menu, closing the card", async () => {
+    const { onHang } = cards({ rooms: [direct] });
+    openHangMenu(await openFromAvatar());
+    fireEvent.click(screen.getByRole("menuitem", { name: "Start hang" }));
+    expect(onHang).toHaveBeenCalledWith(grace);
     expect(card()).toBeNull();
   });
 
-  it("joins the huddle going on in the DM with them", async () => {
+  it("joins the hang going on in the DM with them", async () => {
     cards({ rooms: [direct], live: { dm: { startedAt: "2026-12-05T09:30:00.000Z", userIds: [grace.id] } } });
-    openHuddleMenu(await openFromAvatar());
-    expect(screen.getByRole("menuitem", { name: "Join huddle" })).toBeVisible();
+    openHangMenu(await openFromAvatar());
+    expect(screen.getByRole("menuitem", { name: "Join hang" })).toBeVisible();
   });
 
-  it("leaves the huddle in the DM with them once this tab is in it, as the DM's headphones do, closing the card", async () => {
-    const { onHuddle } = cards({ rooms: [direct], live: { dm: { startedAt: "2026-12-05T09:30:00.000Z", userIds: [ada.id, grace.id] } } });
+  it("leaves the hang in the DM with them once this tab is in it, as the DM's headphones do, closing the card", async () => {
+    const { onHang } = cards({ rooms: [direct], live: { dm: { startedAt: "2026-12-05T09:30:00.000Z", userIds: [ada.id, grace.id] } } });
     const leave = vi.fn();
-    act(() => showHuddle(inHuddle(direct.id), controlsWith(leave)));
-    openHuddleMenu(await openFromAvatar());
-    fireEvent.click(screen.getByRole("menuitem", { name: "Leave huddle" }));
+    act(() => showHang(inHang(direct.id), controlsWith(leave)));
+    openHangMenu(await openFromAvatar());
+    fireEvent.click(screen.getByRole("menuitem", { name: "Leave hang" }));
     expect(leave).toHaveBeenCalledTimes(1);
-    expect(onHuddle).not.toHaveBeenCalled();
+    expect(onHang).not.toHaveBeenCalled();
     expect(card()).toBeNull();
   });
 
   it("starts or joins the one in the DM with them while this tab is in another room's", async () => {
     cards({ rooms: [direct] });
-    act(() => showHuddle(inHuddle("general"), controlsWith()));
-    openHuddleMenu(await openFromAvatar());
-    expect(screen.getByRole("menuitem", { name: "Start huddle" })).toBeVisible();
+    act(() => showHang(inHang("general"), controlsWith()));
+    openHangMenu(await openFromAvatar());
+    expect(screen.getByRole("menuitem", { name: "Start hang" })).toBeVisible();
   });
 });

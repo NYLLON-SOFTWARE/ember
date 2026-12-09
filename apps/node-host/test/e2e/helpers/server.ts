@@ -14,6 +14,7 @@ import {
   type NodeHostOptions,
   type NodeServer,
   type StorageBackend,
+  type TrustProxySetting,
 } from "./node-host-api.ts";
 import { createTempTracker, type TempDirHandle } from "./temp.ts";
 import {
@@ -47,6 +48,10 @@ export interface E2eServerOptions {
   host?: string;
   /** Bind port. Defaults to `0` (ephemeral OS-assigned port). */
   port?: number;
+  /** Optional public origin passed to `createNodeServer`. */
+  publicOrigin?: string;
+  /** Optional trusted proxy setting passed to `createNodeServer`. */
+  trustProxy?: TrustProxySetting;
 }
 
 export interface E2eHostHandle {
@@ -298,6 +303,8 @@ export function createServerTracker(): ServerTracker {
     const cfg = await resolveHostConfig(options, allocateTempDir);
     const hostname = options?.host ?? "127.0.0.1";
     const port = options?.port ?? 0;
+    const publicOrigin = options?.publicOrigin;
+    const trustProxy = options?.trustProxy;
 
     const serverWsTracker = createWsTracker();
     let currentHost = await hostApi.createNodeHost(await cfg.buildHostOptions());
@@ -308,6 +315,8 @@ export function createServerTracker(): ServerTracker {
         hostname,
         port,
         ...(cfg.assetsDir ? { assetsDir: cfg.assetsDir } : {}),
+        ...(publicOrigin !== undefined ? { publicOrigin } : {}),
+        ...(trustProxy !== undefined ? { trustProxy } : {}),
         handleSignals: false,
       });
     } catch (err) {
@@ -371,6 +380,8 @@ export function createServerTracker(): ServerTracker {
             hostname,
             port,
             ...(cfg.assetsDir ? { assetsDir: cfg.assetsDir } : {}),
+            ...(publicOrigin !== undefined ? { publicOrigin } : {}),
+            ...(trustProxy !== undefined ? { trustProxy } : {}),
             handleSignals: false,
           });
         } catch (err) {
