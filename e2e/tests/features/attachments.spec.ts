@@ -441,6 +441,7 @@ test.describe("Download and share files", () => {
     await grace.message("Q3 report.txt").getByRole("button", { name: "Message options" }).click();
     await expect(grace.message("Q3 report.txt").getByRole("group", { name: "More actions" }).getByRole("button")).toHaveText([
       "Copy link",
+      "Mark unread",
       "Get notified about new replies",
       `Block ${ada.name}`,
       "Report message",

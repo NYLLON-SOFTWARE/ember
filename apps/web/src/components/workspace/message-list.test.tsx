@@ -472,6 +472,46 @@ describe("New line", () => {
     rerender(list({ messages: timeline.slice(2), hasMore: false }, vi.fn(), null, { newSince: "2026-10-12T09:45:00.000Z" }));
     expect(newLineOver()).toBe("First new");
   });
+
+  it("draws New over the message Mark unread named, including the reader's own, though older messages may not be loaded", () => {
+    const { rerender } = render(list({ messages: timeline, unreadFrom: "Mine" }, vi.fn(), null, { newSince: "2026-10-12T09:00:00.000Z" }));
+    expect(newLineOver()).toBe("Mine");
+    rerender(list({ messages: timeline.slice(2), hasMore: true, unreadFrom: "Mine" }, vi.fn(), null, { newSince: "2026-10-12T09:00:00.000Z" }));
+    expect(newLineOver()).toBe("Mine");
+    rerender(list({ messages: timeline.slice(3), hasMore: true, unreadFrom: "Mine" }, vi.fn(), null, { newSince: "2026-10-12T10:00:00.000Z" }));
+    expect(newLine()).not.toBeInTheDocument();
+  });
+
+  it("keeps New after the message Mark unread named is deleted, over the first message someone else wrote since it", () => {
+    // Marked from Grace's "Before" in a room opened read, then "Before" is deleted.
+    const marked = { unreadFrom: "Before", unreadSince: "2026-10-12T09:30:00.000Z" };
+    const { rerender } = render(list({ messages: timeline, ...marked }));
+    expect(newLineOver()).toBe("Before");
+    rerender(list({ messages: timeline.filter(({ id }) => id !== "Before"), ...marked }));
+    expect(newLineOver()).toBe("First new");
+    // In a room opened unread, it falls back to the time of the message, not to the mark the room opened with.
+    const opened = { newSince: "2026-10-12T08:00:00.000Z" };
+    rerender(list({ messages: timeline.filter(({ id }) => id !== "Before"), ...marked }, vi.fn(), null, opened));
+    expect(newLineOver()).toBe("First new");
+    // A page that doesn't reach back to that time may have new messages before it that aren't loaded yet.
+    rerender(list({ messages: timeline.slice(3), hasMore: true, ...marked }, vi.fn(), null, opened));
+    expect(newLine()).not.toBeInTheDocument();
+  });
+
+  it("draws New over the message the reader marked the room unread from, their own too, when they open it again", () => {
+    // Opened again, the room has forgotten the mark it made, and the sidebar's says which message it was.
+    const { rerender } = render(list({ messages: timeline }, vi.fn(), null, { newSince: "2026-10-12T10:00:00.000Z", newFrom: "Mine" }));
+    expect(newLineOver()).toBe("Mine");
+    // A page that doesn't reach it yet waits for it, as a line at a time does.
+    rerender(list({ messages: timeline.slice(3), hasMore: true }, vi.fn(), null, { newSince: "2026-10-12T10:00:00.000Z", newFrom: "Mine" }));
+    expect(newLine()).not.toBeInTheDocument();
+    // One deleted since falls back to the first message someone else wrote since the mark.
+    rerender(list({ messages: timeline.filter(({ id }) => id !== "Mine") }, vi.fn(), null, { newSince: "2026-10-12T10:00:00.000Z", newFrom: "Mine" }));
+    expect(newLineOver()).toBe("First new");
+    // Mark unread here again names another.
+    rerender(list({ messages: timeline, unreadFrom: "Before" }, vi.fn(), null, { newSince: "2026-10-12T10:00:00.000Z", newFrom: "Mine" }));
+    expect(newLineOver()).toBe("Before");
+  });
 });
 
 describe("Scroll back through history", () => {

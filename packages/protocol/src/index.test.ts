@@ -451,6 +451,26 @@ describe("Clicks on a card's buttons", () => {
   });
 });
 
+describe("Mark a room unread from a message", () => {
+  it("accepts the message to mark from", () => {
+    expect(parse({ type: "room.unread", messageId: "m1" })).toEqual({ type: "room.unread", messageId: "m1" });
+  });
+
+  it("rejects a message id that isn't one", () => {
+    expect(parse({ type: "room.unread" })).toBeNull();
+    expect(parse({ type: "room.unread", messageId: "" })).toBeNull();
+    expect(parse({ type: "room.unread", messageId: 7 })).toBeNull();
+    expect(parse({ type: "room.unread", messageId: "m".repeat(65) })).toBeNull();
+  });
+
+  it("says on a room socket's address that a shown tab returned from being hidden, which nothing but a 1 says", () => {
+    expect(roomSocketQuery({ visible: true, since: 4, returned: true })).toBe(`?visible=1&protocol=${ROOM_PROTOCOL}&since=4&returned=1`);
+    expect(read({ visible: "1", since: "4", returned: "1" })).toMatchObject({ visible: true, since: 4, returned: true });
+    for (const returned of ["0", "", "true", "yes"]) expect(read({ returned }).returned, returned).toBeUndefined();
+    expect(read({}).returned).toBeUndefined();
+  });
+});
+
 describe("Presence", () => {
   it("takes whether a tab is shown, as a boolean", () => {
     expect(parse({ type: "presence.visible", visible: false })).toEqual({ type: "presence.visible", visible: false });

@@ -157,6 +157,26 @@ describe("Unread rooms", () => {
     expect(markedUnread(room("r1", "Design"), null)).toBe(false);
   });
 
+  it("marks the room the tab shows unread once its person marks it from a message, as Slack's Mark unread shows at once, until it's read", () => {
+    const fromHere: SidebarRoom = { ...room("r1", "Design", true), unreadFrom: "m1" };
+    expect(markedUnread(fromHere, "r1")).toBe(true);
+    expect(markedUnread({ ...fromHere, involvement: "invisible" }, "r1")).toBe(false);
+
+    const marked = roomListReducer(loaded, { type: "marked", roomId: "r1", at: NOON, mentions: 1, from: "m1" });
+    expect(marked.list!.rooms[0]).toEqual({ ...since(room("r1", "Design")), unreadFrom: "m1", mentionCount: 1 });
+    expect(markedUnread(marked.list!.rooms[0]!, "r1")).toBe(true);
+    // Saving the room keeps where it was marked from, and a mention after it does too.
+    expect(withRoom(marked.list!.rooms, { id: "r1", kind: "open", name: "Design", icon: null })[0]).toHaveProperty("unreadFrom", "m1");
+    const mentioned = roomListReducer(marked, { type: "marked", roomId: "r1", at: NOON, mentions: 2, from: "m1" });
+    expect(mentioned.list!.rooms[0]).toMatchObject({ unreadFrom: "m1", mentionCount: 2 });
+    // Reading it clears it, and a later message marks it as any other, not shown while the tab shows it.
+    const read = roomListReducer(mentioned, { type: "marked", roomId: "r1", at: null });
+    expect(read.list!.rooms[0]).toEqual(room("r1", "Design"));
+    const again = roomListReducer(read, { type: "marked", roomId: "r1", at: NOON });
+    expect(again.list!.rooms[0]).not.toHaveProperty("unreadFrom");
+    expect(markedUnread(again.list!.rooms[0]!, "r1")).toBe(false);
+  });
+
   it("keeps a mark made while a list is on its way over the one the list has", () => {
     const asked = roomListReducer(loaded, { type: "asked" });
     const read = roomListReducer(asked, { type: "marked", roomId: "r2", at: null });

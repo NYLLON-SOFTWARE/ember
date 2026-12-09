@@ -196,6 +196,13 @@ describe("Unread rooms", () => {
     expect(general.querySelector(".rounded-full")).toBeNull();
   });
 
+  it("marks the room the tab shows, with its mentions, once its person marks it unread from a message", () => {
+    renderSidebar({ rooms: [{ ...rooms[0]!, unread: true, unreadFrom: "m1", mentionCount: 2 }, rooms[1]!], currentRoomId: "general" });
+    const general = screen.getByRole("link", { current: "page" });
+    expect(general).toHaveClass("font-[650]");
+    expect(general).toHaveAccessibleDescription(`Unread 2 mentions ${HELP}`);
+  });
+
   it("counts the mentions in an unread room on a pill in the mention color in place of its dot, past 99 as 99+, saying how many to screen readers", () => {
     const design = { id: "design", name: "design", kind: "open" as const, icon: null, unread: true, mentionCount: 1, involvement: "mentions" as const };
     renderSidebar({ rooms: [{ ...rooms[0]!, unread: true, mentionCount: 2 }, { ...rooms[1]!, unread: true, mentionCount: 120 }, design] });

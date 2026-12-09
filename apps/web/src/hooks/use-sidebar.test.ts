@@ -337,6 +337,11 @@ describe("Unread rooms", () => {
     expect(result.current.list?.rooms).toEqual([{ ...design, unread: true, unreadSince: NOON }]);
     socket().receive({ type: "room.read", roomId: design.id });
     expect(result.current.list?.rooms).toEqual([design]);
+    // Marked unread from a message by its person, the room keeps which one until it's read.
+    socket().receive({ type: "room.unread", roomId: design.id, at: NOON, mentions: 1, from: "m1" });
+    expect(result.current.list?.rooms).toEqual([{ ...design, unread: true, unreadSince: NOON, unreadFrom: "m1", mentionCount: 1 }]);
+    socket().receive({ type: "room.read", roomId: design.id });
+    expect(result.current.list?.rooms).toEqual([design]);
   });
 
   it("keeps a mark that comes while a list is on its way that may not show it", async () => {

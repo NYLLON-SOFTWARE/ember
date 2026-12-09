@@ -1878,6 +1878,33 @@ describe("New line over the messages that came while a room was unread", () => {
     expect(await screen.findByText("Morning")).toBeVisible();
     expect(newLine()).not.toBeInTheDocument();
   });
+
+  it("draws New over the message the reader marked the room unread from, though it's their own, as they open it again", async () => {
+    const before = "2026-10-15T11:59:00.000Z";
+    const mine: Message = { ...said, id: "m0", clientMessageId: "m0", creator: ada, body: "Notes", plainText: "Notes", createdAt: before, updatedAt: before };
+    /** As `RandomSocket`, with Ada's own message before Grace's. */
+    class MarkedSocket extends WorkspaceSocket {
+      constructor(url: string) {
+        super(url);
+        if (!url.includes("/api/rooms/")) return;
+        setTimeout(() => {
+          this.readyState = QuietSocket.OPEN;
+          this.onopen?.();
+          const messages = url.includes("/api/rooms/random/") ? [mine, said] : [];
+          this.onmessage?.({ data: JSON.stringify({ type: "welcome", you: ada, messages, present: [ada], hasMore: false }) });
+        });
+      }
+    }
+    vi.stubGlobal("WebSocket", MarkedSocket);
+    const list = roomList(rooms);
+    serve({ "GET /api/sidebar": () => Response.json({ ...list, rooms: list.rooms.map((room) => (room.id === "random" ? { ...room, unread: true, unreadSince: before, unreadFrom: mine.id } : room)) }) });
+    showWorkspace("/rooms/general");
+    await roomHeading();
+
+    act(() => navigate("/rooms/random"));
+    const line = await screen.findByRole("separator", { name: "New messages" });
+    expect(line.closest("[data-message-id]")).toHaveAttribute("data-message-id", mine.id);
+  });
 });
 
 describe("Keyboard shortcuts", () => {
@@ -2557,6 +2584,21 @@ describe("App icon badge", () => {
     await workspaceSends({ type: "room.read", roomId: "random" });
     await workspaceSends({ type: "room.read", roomId: withGrace.id });
     expect(badges).toEqual(["cleared", 1, 2, 1, "cleared"]);
+  });
+
+  it("counts the room shown once its person marks it unread from a message, until it's read", async () => {
+    const badges = badgeTheApp();
+    vi.stubGlobal("WebSocket", WorkspaceSocket);
+    serve({ "GET /api/sidebar": () => Response.json(roomList(rooms)) });
+    showWorkspace("/rooms/general");
+    await roomHeading();
+    await waitFor(() => expect(badges).toEqual(["cleared"]));
+
+    await workspaceSends({ type: "room.unread", roomId: "general", at: NOON, from: "m1" });
+    expect(screen.getByRole("link", { name: "general", current: "page" })).toHaveClass("font-[650]");
+    await workspaceSends({ type: "room.read", roomId: "general" });
+    expect(screen.getByRole("link", { name: "general", current: "page" })).not.toHaveClass("font-[650]");
+    expect(badges).toEqual(["cleared", 1, "cleared"]);
   });
 
   it("hands the count to the desktop app, which shows notifications itself, and opens the page of one clicked there", async () => {

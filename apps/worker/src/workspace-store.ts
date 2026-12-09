@@ -847,6 +847,14 @@ export interface SavedRoomChange {
   listener: UserId | null;
 }
 
+/** What marking a room unread from a message needs of the person marking it (`WorkspaceStore.markingUnread`). */
+export interface MarkingUnread {
+  /** When they joined the room, as an ISO time. */
+  joinedAt: string;
+  /** Whom they've blocked. */
+  blockedIds: UserId[];
+}
+
 /** What applying events from a room's log changed. */
 export interface AppliedEvents {
   /** Whose unread marks changed, and how each is marked now, or null for one now read. */
@@ -873,6 +881,8 @@ export interface Mark {
   at: string;
   count?: number;
   mentions?: number;
+  /** The message they marked the room unread from, when they did, which the New line sits above. */
+  from?: string;
 }
 
 /**
@@ -2055,6 +2065,7 @@ interface SidebarRow extends HangRow, HangsAllowedRow, ChannelMentionsAllowedRow
   active_at: string;
   unread: number;
   unread_since: string | null;
+  unread_from: string | null;
   unread_count: number;
   mention_count: number;
   involvement: Involvement;
@@ -2153,6 +2164,7 @@ const sidebarRoom = (row: SidebarRow, members?: DirectMemberRow[]): SidebarRoom 
   ...roomOf(row, members),
   unread: row.unread === 1,
   ...(row.unread_since !== null && { unreadSince: row.unread_since }),
+  ...(row.unread === 1 && row.unread_from !== null && { unreadFrom: row.unread_from }),
   ...(row.unread === 1 && row.kind === "direct" && { unreadCount: Math.max(row.unread_count, 1) }),
   ...(row.unread === 1 && row.kind !== "direct" && row.mention_count > 0 && { mentionCount: row.mention_count }),
   involvement: row.involvement,
@@ -2273,7 +2285,7 @@ function welcomedBy({ id, name }: User, welcomes: Welcome[], started: Array<{ id
  * kept a list (`LEGACY_ROOMS`), whose ids don't sort by time, by when they were listed.
  */
 export const ROOMS_FOR_USER = `SELECT rooms.id, rooms.kind, rooms.name, rooms.icon, ${ACTIVE_AT}, ${START}, memberships.unread_at IS NOT NULL AS unread,
-    memberships.unread_at AS unread_since, memberships.unread_count, memberships.mention_count, memberships.involvement, rooms.shared_position, rooms.huddle_started_at,
+    memberships.unread_at AS unread_since, memberships.unread_from, memberships.unread_count, memberships.mention_count, memberships.involvement, rooms.shared_position, rooms.huddle_started_at,
     rooms.huddle_user_ids, rooms.huddles_allowed, rooms.channel_mentions_allowed, ${LISTENER}, rooms.section_id
   FROM memberships JOIN rooms ON rooms.id = memberships.room_id
   WHERE memberships.user_id = ? ORDER BY memberships.created_at, rooms.created_at, rooms.id`;
@@ -2751,7 +2763,7 @@ export const MARK_UNREAD = `UPDATE memberships SET unread_at = coalesce(unread_a
   WHERE room_id = ?2 AND created_at <= ?1 AND involvement <> 'invisible' AND user_id <> ?3
     AND (unread_at IS NULL OR EXISTS (SELECT 1 FROM rooms WHERE id = ?2 AND kind = 'direct'))
     AND user_id NOT IN (SELECT value FROM json_each(?4)) AND ?5 > (SELECT applied_seq FROM rooms WHERE id = ?2) AND NOT ${blockedBy("?3")}
-  RETURNING user_id, unread_at, unread_count, mention_count`;
+  RETURNING user_id, unread_at, unread_count, mention_count, unread_from`;
 
 /**
  * Counts a mention for each of room ?1's members a message by ?2, numbered ?4 and written at ?5, notifies
@@ -2762,7 +2774,7 @@ export const MARK_UNREAD = `UPDATE memberships SET unread_at = coalesce(unread_a
 export const COUNT_ROOM_MENTION = `UPDATE memberships SET mention_count = mention_count + 1
   WHERE room_id = ?1 AND created_at <= ?5 AND involvement <> 'invisible' AND user_id <> ?2 AND user_id NOT IN (SELECT value FROM json_each(?3))
     AND ?4 > (SELECT applied_seq FROM rooms WHERE id = ?1) AND NOT ${blockedBy("?2")}
-  RETURNING user_id, unread_at, unread_count, mention_count`;
+  RETURNING user_id, unread_at, unread_count, mention_count, unread_from`;
 
 /**
  * Counts a mention, as `COUNT_ROOM_MENTION` does of a message written at ?6, for each of them the JSON
@@ -2773,27 +2785,44 @@ export const COUNT_MENTIONS = `UPDATE memberships SET mention_count = mention_co
   WHERE room_id = ?1 AND created_at <= ?6 AND involvement <> 'invisible' AND user_id <> ?2 AND user_id NOT IN (SELECT value FROM json_each(?3))
     AND user_id IN (SELECT value FROM json_each(?5)) AND NOT EXISTS (SELECT 1 FROM rooms WHERE id = ?1 AND kind = 'direct')
     AND ?4 > (SELECT applied_seq FROM rooms WHERE id = ?1) AND NOT ${blockedBy("?2")}
-  RETURNING user_id, unread_at, unread_count, mention_count`;
+  RETURNING user_id, unread_at, unread_count, mention_count, unread_from`;
 
-/** A membership whose mark `MARK_UNREAD`, `MARK_READ` or a mention's count changed, as it is now. */
+/**
+ * Marks a room unread from a message for one member, as of that message, with the counts the room
+ * snapshotted then: how many messages its timeline held from the message on, and how many of the others
+ * mention them, and the message ?7, for the New line to sit above when they open the room again, though
+ * it may be their own, as a new message never is. Nothing changes once the Workspace has applied the event, so one delivered again is
+ * applied once, nor for a message from before they joined. A DM's answer carries the count, as a new
+ * message's does, though this event isn't one.
+ */
+export const MARK_UNREAD_FROM = `UPDATE memberships SET unread_at = ?1, unread_count = ?2, mention_count = ?3, unread_from = ?7
+  WHERE room_id = ?4 AND user_id = ?5 AND created_at <= ?1 AND ?6 > (SELECT applied_seq FROM rooms WHERE id = ?4)
+  RETURNING user_id, unread_at, unread_count, mention_count, unread_from,
+    EXISTS (SELECT 1 FROM rooms WHERE id = ?4 AND kind = 'direct') AS direct`;
+
+/** A membership whose mark `MARK_UNREAD`, `MARK_READ`, `MARK_UNREAD_FROM` or a mention's count changed, as it is now. */
 interface MarkRow {
   user_id: UserId;
   unread_at: string | null;
   unread_count: number;
   mention_count: number;
+  unread_from: string | null;
+  /** 1 when the room is a DM, which `MARK_UNREAD_FROM` returns so its count is told. Other statements leave it unset. */
+  direct?: number;
 }
 
-/** The mark `row` leaves, with its count where messages are `counted`, or else its mentions' count if it has any, or null for none. */
+/** The mark `row` leaves, with its count where messages are `counted`, or in a DM, or else its mentions' count if it has any, or null for none. */
 const markOf = (row: MarkRow, counted: boolean): Mark | null => {
   if (row.unread_at === null) return null;
-  if (counted) return { at: row.unread_at, count: Math.max(row.unread_count, 1) };
-  return { at: row.unread_at, ...(row.mention_count > 0 && { mentions: row.mention_count }) };
+  const from = row.unread_from === null ? {} : { from: row.unread_from };
+  if (counted || row.direct === 1) return { at: row.unread_at, count: Math.max(row.unread_count, 1), ...from };
+  return { at: row.unread_at, ...(row.mention_count > 0 && { mentions: row.mention_count }), ...from };
 };
 
 /** Clears someone's unread mark on a room, and its counts, answering a row if there was one, once for each event. */
-export const MARK_READ = `UPDATE memberships SET unread_at = NULL, unread_count = 0, mention_count = 0
+export const MARK_READ = `UPDATE memberships SET unread_at = NULL, unread_count = 0, mention_count = 0, unread_from = NULL
   WHERE room_id = ?1 AND user_id = ?2 AND unread_at IS NOT NULL AND ?3 > (SELECT applied_seq FROM rooms WHERE id = ?1)
-  RETURNING user_id, unread_at, unread_count, mention_count`;
+  RETURNING user_id, unread_at, unread_count, mention_count, unread_from`;
 
 /**
  * Updates `thread_follows` for a reply ?10 (written at ?3 by ?4, numbered ?11) in thread ?2 of room ?1:
@@ -3406,7 +3435,7 @@ const ROOM_MEMBER = `SELECT users.name, users.role = ${ADMINISTRATOR} AS adminis
   WHERE users.id = ?2 AND users.status = ${ACTIVE}
     AND EXISTS (SELECT 1 FROM memberships WHERE memberships.room_id = ?1 AND memberships.user_id = users.id)`;
 
-/** Whether a room's event is a new message: anyone's, or a bot's reply to a webhook delivery. */
+/** Whether a room's event is a new message: anyone's, or a bot's reply to a webhook delivery. Marking unread from a message is neither. */
 const isNewMessage = ({ kind }: RoomEvent) => kind === "message" || kind === "reply";
 
 /** Whether it's a new message in the room's timeline, as all but a reply sent only to its thread are. */
@@ -6395,13 +6424,16 @@ export class WorkspaceStore {
     const applied = events.map((event) => {
       const { seq, kind, userId, at } = event;
       const seeing = event.viewerIds === undefined ? viewers : JSON.stringify(event.viewerIds);
-      const mark = isNewMessage(event)
-        ? event.threadOnly
-          ? null
-          : statement(MARK_UNREAD, at, roomId, userId, seeing, seq)
-        : kind === "read"
-          ? statement(MARK_READ, roomId, userId, seq)
-          : null;
+      const mark =
+        kind === "unread"
+          ? statement(MARK_UNREAD_FROM, at, event.unreadCount ?? 0, event.mentionCount ?? 0, roomId, userId, seq, event.unreadFrom ?? null)
+          : isNewMessage(event)
+            ? event.threadOnly
+              ? null
+              : statement(MARK_UNREAD, at, roomId, userId, seeing, seq)
+            : kind === "read"
+              ? statement(MARK_READ, roomId, userId, seq)
+              : null;
       const marks = mark && statements.push(mark) - 1;
       const threadSeeing = event.threadViewerIds !== undefined ? JSON.stringify(event.threadViewerIds) : event.threadOnly ? seeing : "[]";
       const threadMark = threadMarkOf(roomId, event, threadSeeing, seeing);
@@ -6594,6 +6626,19 @@ export class WorkspaceStore {
 
   async isMember(roomId: RoomId, userId: UserId): Promise<boolean> {
     return (await this.db.all(MEMBERSHIP, roomId, userId)).length > 0;
+  }
+
+  /**
+   * What room `roomId` needs to mark itself unread for `userId` from a message: when they joined, since a
+   * message from before then can't, and whom they've blocked, whose messages mark and mention nothing for
+   * them. Null when they aren't in the room.
+   */
+  async markingUnread(roomId: RoomId, userId: UserId): Promise<MarkingUnread | null> {
+    const [[member], blocked] = (await this.db.batch([
+      statement(`SELECT created_at FROM memberships WHERE room_id = ? AND user_id = ?`, roomId, userId),
+      statement(BLOCKED_BY_USER, userId),
+    ])) as [Array<{ created_at: string }>, BlockedRow[]];
+    return member ? { joinedAt: member.created_at, blockedIds: blocked.map((row) => row.blocked_id) } : null;
   }
 
   /**

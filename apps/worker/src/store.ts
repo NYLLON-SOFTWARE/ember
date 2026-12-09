@@ -695,6 +695,20 @@ export class MessageStore {
   }
 
   /**
+   * The message `messageId` as a place to mark the room unread from, or null when the room has no such
+   * message. A reply sent only to its thread isn't in the room's timeline, and one the room keeps deleted
+   * for its thread's replies isn't a message to mark from.
+   */
+  async unreadTarget(messageId: string): Promise<{ createdAt: string; threadOnly: boolean; deleted: boolean } | null> {
+    const [row] = await this.db.all<{ created_at: string; in_room: number; deleted: number }>(
+      `SELECT created_at, in_room, deleted FROM messages WHERE room_id = ? AND id = ?`,
+      this.roomId,
+      messageId,
+    );
+    return row ? { createdAt: row.created_at, threadOnly: row.in_room === 0, deleted: row.deleted === 1 } : null;
+  }
+
+  /**
    * The number of the change that deleted the message `id` names, or null when the room keeps no
    * deletion of it: a later deletion drops those that have fallen out of its latest `CHANGES_KEPT`
    * changes.

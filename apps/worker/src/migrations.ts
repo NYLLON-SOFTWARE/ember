@@ -97,6 +97,8 @@ import userWebsites from "../migrations/0096_user_websites.sql";
 import threadFollows from "../migrations/0097_thread_follows.sql";
 import roomEventThreads from "../migrations/0098_room_event_threads.sql";
 import replyTimes from "../migrations/0099_reply_times.sql";
+import unreadFromMessage from "../migrations/0100_unread_from_message.sql";
+import unreadFromMarks from "../migrations/0101_unread_from_marks.sql";
 import searchIndex from "../search-migrations/0001_search_index.sql";
 import searchResults from "../search-migrations/0002_search_results.sql";
 import searchFilters from "../search-migrations/0003_search_filters.sql";
@@ -224,6 +226,8 @@ export const MIGRATIONS: Migration[] = [
   { name: "0097_thread_follows.sql", scope: "workspace", sql: threadFollows },
   { name: "0098_room_event_threads.sql", scope: "room", sql: roomEventThreads },
   { name: "0099_reply_times.sql", scope: "room", sql: replyTimes },
+  { name: "0100_unread_from_message.sql", scope: "room", sql: unreadFromMessage },
+  { name: "0101_unread_from_marks.sql", scope: "workspace", sql: unreadFromMarks },
 ];
 
 /**

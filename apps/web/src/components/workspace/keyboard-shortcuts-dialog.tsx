@@ -11,8 +11,8 @@ interface Props {
 
 /**
  * The keyboard shortcuts, a group at a time, each with its keys as this keyboard names them: Cmd and
- * Option on a Mac, iPad or iPhone, Ctrl and Alt elsewhere. Cmd+/ or Ctrl+/ opens it,
- * and Escape or its × closes it, handing focus back to where it was.
+ * Option on a Mac, iPad or iPhone, Ctrl and Alt elsewhere. Mark unread from a message is Option-click,
+ * or Alt-click. Cmd+/ or Ctrl+/ opens it, and Escape or its × closes it, handing focus back to where it was.
  */
 export function KeyboardShortcutsDialog({ open, onOpenChange }: Props) {
   const apple = appleKeyboard();

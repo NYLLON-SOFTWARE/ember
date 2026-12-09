@@ -54,7 +54,7 @@ export const NOT_CONNECTED = "Not connected. Try again once you're reconnected."
  * so `warn` says when one couldn't go. An edit longer than the room takes isn't sent either, so its editor
  * keeps it.
  */
-export function messageActionsOf({ send, listen }: RoomFrames, warn: (message: string) => void): MessageActions {
+export function messageActionsOf({ send, listen }: RoomFrames, warn: (message: string) => void, onMarkedUnread?: (messageId: string) => void): MessageActions {
   const sendOrWarn = (frame: ClientFrame) => {
     const sent = send(frame);
     if (!sent) warn(NOT_CONNECTED);
@@ -69,6 +69,13 @@ export function messageActionsOf({ send, listen }: RoomFrames, warn: (message: s
     remove: (messageId) => sendOrWarn({ type: "message.delete", messageId }),
     boost: (messageId, content) => sendOrWarn({ type: "boost.create", messageId, content }),
     unboost: (boostId) => sendOrWarn({ type: "boost.delete", boostId }),
+    ...(onMarkedUnread && {
+      markUnread: (messageId: string) => {
+        const sent = sendOrWarn({ type: "room.unread", messageId });
+        if (sent) onMarkedUnread(messageId);
+        return sent;
+      },
+    }),
     click: (messageId, { id: actionId, blockId, value }) => {
       const clickId = crypto.randomUUID();
       const button = { actionId, ...(blockId !== undefined && { blockId }), ...(value !== undefined && { value }) };
@@ -283,10 +290,20 @@ export function useRoom(roomId: string, me: User, onSessionChanged: (me: Me | nu
     // Tells the room when the tab has been shown or hidden for a while, unless its socket's address or an
     // earlier frame said so already. Until the room lets the socket in, the welcome tells it.
     let told: boolean;
+    // Whether the tab has been hidden since the room last heard it was shown. A reconnect while shown again
+    // carries `returned`, so the room clears any mark made before the tab was hidden.
+    let wasHidden = false;
+    // Whether the socket now opening already tells the room the tab is shown without keeping an earlier mark.
+    let clearedOnOpen = false;
     const tellVisibility = (visible: boolean) => {
-      if (visible !== told && room.send({ type: "presence.visible", visible })) told = visible;
+      if (!visible) wasHidden = true;
+      if (visible !== told && room.send({ type: "presence.visible", visible })) {
+        told = visible;
+        if (visible) wasHidden = false;
+      }
     };
     const visibility = settledVisibility(tellVisibility);
+    wasHidden = !visibility.visible;
 
     // Asks who this browser is signed in as now and hands over to them, or to sign in, unless it's still
     // this person or it can't tell, when it does `then`. A session check that answers once this room
@@ -319,6 +336,7 @@ export function useRoom(roomId: string, me: User, onSessionChanged: (me: Me | nu
       if (frame.type !== "message.created" || isInRoom(frame.message)) dispatch({ type: "frame", frame, now: Date.now() });
       if (opening) {
         room.connected();
+        if (clearedOnOpen) wasHidden = false;
         tellVisibility(visibility.visible);
         checkUnconfirmed(room, frame.messages);
         sendQueued(room, frame);
@@ -361,9 +379,14 @@ export function useRoom(roomId: string, me: User, onSessionChanged: (me: Me | nu
         const ahead = aheadUrl(roomId, openingAround);
         if (seen === undefined && waitingAhead(ahead)) {
           told = false;
+          clearedOnOpen = false;
           return ahead;
         }
-        return roomSocketUrl(roomId, { visible: (told = visibility.visible), since: seen, around: openingAround });
+        const visible = visibility.visible;
+        const returned = seen !== undefined && visible && wasHidden;
+        told = visible;
+        clearedOnOpen = visible && (seen === undefined || returned);
+        return roomSocketUrl(roomId, { visible, since: seen, around: openingAround, ...(returned && { returned }) });
       },
       onMessage,
       onConnecting: (status) => dispatch({ type: "status", status }),
@@ -500,7 +523,7 @@ export function useRoom(roomId: string, me: User, onSessionChanged: (me: Me | nu
     [send, state.messages, state.hasNewer, state.loadingPage],
   );
 
-  const messageActions = useMemo(() => messageActionsOf(frames, warn), [frames, warn]);
+  const messageActions = useMemo(() => messageActionsOf(frames, warn, (messageId) => dispatch({ type: "unread-from", messageId })), [frames, warn, dispatch]);
   const scheduling = useMemo(() => schedulingOf({ send, listen: (listener) => listenForAnswers(answers, listener) }), [send, answers]);
 
   const dismissNotice = useCallback(() => dispatch({ type: "dismiss-notice" }), []);

@@ -58,6 +58,8 @@ interface Props {
   involvement: Involvement;
   /** When the room was marked unread as of when it was opened, which the timeline draws a New line at, or null. */
   newSince?: string | null;
+  /** The message this person marked the room unread from, as it was when opened, which the New line sits above, or null. */
+  newFrom?: string | null;
   /** Called as its bell saves this person's level in the room, or a command changes a room, with what gives the room what the server answers. */
   askForRoom: () => (answer: RoomAnswer) => void;
   /** This person's rooms, as their sidebar has them, which commands can name. */
@@ -92,6 +94,7 @@ export function RoomView({
   onStarred,
   involvement,
   newSince = null,
+  newFrom = null,
   askForRoom,
   rooms,
   onOpenDirects,
@@ -192,6 +195,7 @@ export function RoomView({
             onDropFiles={(files) => composer.current?.addFiles(files)}
             openThread={threadId}
             newSince={newSince}
+            newFrom={newFrom}
             joined={joinedIn(room)}
           />
           {deleted ? (

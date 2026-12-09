@@ -515,8 +515,8 @@ export async function connect(room: string, as: string | Session, params?: RoomS
  * Opens a room socket in `session`, as a tab that has seen the room's change `since` connects again,
  * and waits for what the room opens it with: `resumed`, or a welcome.
  */
-export async function reconnect(room: string, session: Session, since: number) {
-  const socket = await openSocket(room, session, { visible: true, since });
+export async function reconnect(room: string, session: Session, since: number, params?: Omit<RoomSocketParams, "visible" | "since"> & { visible?: boolean }) {
+  const socket = await openSocket(room, session, { visible: true, ...params, since });
   return { ...socket, opening: await socket.next("welcome", "resumed") };
 }
 
