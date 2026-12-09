@@ -149,13 +149,14 @@ class WorkspaceSocket extends QuietSocket {
 }
 
 /** The workspace at `path`, for `me`, in a workspace that's as one is before first run unless `account` says how it is. */
-function showWorkspace(path = "/", me = ada, account?: Account) {
+function showWorkspace(path = "/", me = ada, account?: Account, { emailConfigured = true }: { emailConfigured?: boolean } = {}) {
   const [onAccountChanged, onSignOut, onSessionChanged] = [vi.fn(), vi.fn(), vi.fn()];
   history.replaceState(null, "", path);
   const workspace = (
     <Workspace
       me={me}
       workspaceName="Analytical Engines"
+      emailConfigured={emailConfigured}
       onAccountChanged={onAccountChanged}
       onSignOut={onSignOut}
       onDeleteAccount={vi.fn()}
@@ -2639,6 +2640,31 @@ describe("Community settings page", () => {
     expect(sectionMarked()).toHaveTextContent("Rooms and permissions");
     expect(screen.queryByRole("complementary", { name: "Conversations" })).not.toBeInTheDocument();
     expect(railCurrent()).toEqual(["Workspace"]);
+  });
+
+  it("shows settings notifications across Admin tabs when email isn't set up, and hides them for members", async () => {
+    const admin = { ...ada, administrator: true };
+    serve({
+      "GET /api/account": () => Response.json({ ...workspaceSettings, canAdminister: true }),
+      "GET /api/bots": () => Response.json({ bots: [] }),
+    });
+    const { user, unmount } = showWorkspace("/account/edit", admin, undefined, { emailConfigured: false });
+    const notifications = await screen.findByRole("region", { name: "Settings notifications" });
+    expect(notifications).toHaveTextContent("Email isn't set up");
+    expect(within(notifications).getByRole("link", { name: "Set up email" })).toHaveAttribute("href", "/account/edit#email-settings");
+
+    await user.click(within(settingsNavigation()).getByRole("link", { name: "Chat bots" }));
+    const onBots = await screen.findByRole("region", { name: "Settings notifications" });
+    expect(onBots).toHaveTextContent("Email isn't set up");
+    await user.click(within(onBots).getByRole("link", { name: "Set up email" }));
+    expect(location.pathname + location.hash).toBe("/account/edit#email-settings");
+    expect(within(screen.getByRole("region", { name: "Settings notifications" })).queryByRole("link", { name: "Set up email" })).not.toBeInTheDocument();
+    unmount();
+
+    // Non-admin members never see the administrator settings notifications strip.
+    showWorkspace("/account/edit", ada, undefined, { emailConfigured: false });
+    await communitySettings();
+    expect(screen.queryByRole("region", { name: "Settings notifications" })).not.toBeInTheDocument();
   });
 });
 

@@ -116,6 +116,8 @@ interface Props {
   release: ReleaseCheck | null;
   /** Asks the Worker that afresh, as General's Check for updates does, settling once it's answered, which `release` then says. */
   onCheckForUpdates: () => Promise<void>;
+  /** Called whenever email settings are loaded or updated so settings notifications stay in sync. */
+  onEmailConfiguredChanged?: (configured: boolean) => void;
 }
 
 /**
@@ -165,8 +167,11 @@ export function WorkspaceSettingsPage({
   onSessionChanged,
   release,
   onCheckForUpdates,
+  onEmailConfiguredChanged,
 }: Props) {
   const [settings, setSettings] = useState<WorkspaceSettings | null>(null);
+  // Latest email settings, kept in a ref so even mid-save unmounts compute sendsEmail accurately.
+  const emailNow = useRef<WorkspaceSettings["email"] | null>(null);
   // How many reports are open, as the sidebar last heard, and how many times it has heard, which the Reports list loads again on.
   const openReports = useContext(SettingsLayout)?.openReports ?? 0;
   const reportsHeard = useContext(SettingsLayout)?.reportsHeard ?? 0;
@@ -230,10 +235,12 @@ export function WorkspaceSettingsPage({
     fetchWorkspaceSettings().then(
       (settings) => {
         if (stopped) return;
+        emailNow.current = settings.email;
         setSettings(settings);
         setTypedName(null);
         setTypedTagline(null);
         answered(settings.account);
+        if (settings.canAdminister) onEmailConfiguredChanged?.(sendsEmail(settings.email));
         // Only administrators have the welcome card, and they're always given the code.
         if (settings.joinCode !== null) onJoinCodeChanged(settings.joinCode);
       },
@@ -243,7 +250,7 @@ export function WorkspaceSettingsPage({
       },
     );
     return () => void (stopped = true);
-  }, [administrator, askForAccount, onJoinCodeChanged, onFailed]);
+  }, [administrator, askForAccount, onEmailConfiguredChanged, onJoinCodeChanged, onFailed]);
 
   // Memberful turned on elsewhere, by an administrator who gave Set up Memberful the keys there, which
   // this page hasn't heard of: Memberful's settings are loaded again, rather than the card saying Ember
@@ -411,8 +418,16 @@ export function WorkspaceSettingsPage({
     [],
   );
 
-  /** Shows how Ember sends email as the Email tab changes it, which only workspace settings shows. */
-  const showEmail = (change: (email: WorkspaceSettings["email"]) => WorkspaceSettings["email"]) => setSettings((settings) => settings && { ...settings, email: change(settings.email) });
+  /** Shows how Ember sends email as the Email tab changes it, and keeps settings notifications in sync. */
+  const showEmail = (change: (email: WorkspaceSettings["email"]) => WorkspaceSettings["email"]) => {
+    const current = emailNow.current;
+    if (current !== null) {
+      const next = change(current);
+      emailNow.current = next;
+      onEmailConfiguredChanged?.(sendsEmail(next));
+    }
+    setSettings((settings) => settings && { ...settings, email: change(settings.email) });
+  };
   /** Shows the addresses Ember knows reach it as the Custom domain section changes them, which only workspace settings shows. */
   const showAddresses = (change: (addresses: EmberAddresses) => EmberAddresses) => setSettings((settings) => settings && { ...settings, addresses: change(settings.addresses) });
   /** Shows where Ember's Turnstile keys come from as Set up Turnstile, or turning Turnstile off, changes it, which only workspace settings shows. */

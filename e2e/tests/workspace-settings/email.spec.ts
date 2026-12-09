@@ -34,7 +34,21 @@ async function openEmail(page: Page) {
 
 test.describe("Sending email", () => {
   test("the administrator sets up Resend with an API key Ember checks, edits From directly, sends a test email, and stops sending", async ({ page, baseURL }) => {
-    const email = await openEmail(page);
+    await useOwnAddress(page);
+    await page.goto("/account/edit");
+    await signInAsAdministrator(page);
+
+    // Before email is configured, the settings notifications strip appears across Admin tabs with a deep-link to Email.
+    const notifications = page.getByRole("region", { name: "Settings notifications" });
+    await expect(notifications).toContainText("Email isn't set up");
+    await expect(notifications.getByRole("link", { name: "Set up email" })).toHaveAttribute("href", "/account/edit#email-settings");
+    await page.getByRole("navigation", { name: "Community settings" }).getByRole("link", { name: "Chat bots" }).click();
+    await expect(notifications).toContainText("Email isn't set up");
+    await notifications.getByRole("link", { name: "Set up email" }).click();
+
+    const email = page.getByRole("region", { name: "Email", exact: true });
+    await expect(notifications).toContainText("Email isn't set up");
+    await expect(notifications.getByRole("link", { name: "Set up email" })).toHaveCount(0);
     await expect(email).toContainText(
       "Ember can't send email yet, so it can't email invitations, the links people at your email domains join with, or codes to reset a forgotten password or sign in.",
     );
@@ -51,6 +65,7 @@ test.describe("Sending email", () => {
     await key.fill(RESEND_KEY);
     await email.getByRole("button", { name: "Save changes" }).click();
     await expect(email).toContainText('Ember sends email from "Acme, Inc." <chat@acme.example> with Resend.');
+    await expect(notifications).toHaveCount(0);
 
     // Send me a test email sends from the saved From address.
     const sent = resend.sent.length;
@@ -73,17 +88,20 @@ test.describe("Sending email", () => {
     await email.getByRole("button", { name: "Save changes" }).click();
     await expect(email).toContainText("Ember sends email from Acme Support <support@acme.example> with Resend.");
 
-    // Reloading shows what Ember kept.
+    // Reloading shows what Ember kept, and keeps settings notifications clear.
     await page.reload();
     const kept = page.getByRole("region", { name: "Email", exact: true });
     await expect(kept).toContainText("Ember sends email from Acme Support <support@acme.example> with Resend.");
+    await expect(notifications).toHaveCount(0);
 
-    // Stop sending email takes the From address away, once it's confirmed.
+    // Stop sending email takes the From address away, once it's confirmed, and brings the notification back.
     page.once("dialog", (dialog) => void dialog.accept());
     await kept.getByRole("button", { name: "Stop sending email" }).click();
     await expect(kept).toContainText("Ember can't send email yet");
+    await expect(notifications).toContainText("Email isn't set up");
     await page.reload();
     await expect(page.getByRole("region", { name: "Email", exact: true })).toContainText("Ember can't send email yet");
+    await expect(notifications).toContainText("Email isn't set up");
   });
 
   test("the Email tab refuses a From address that isn't one, and says why Resend refused a test email", async ({ page, request }) => {

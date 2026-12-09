@@ -11,6 +11,7 @@ import { useAppBadge } from "@/hooks/use-app-badge";
 import { BlockingContext, type Blocking } from "@/hooks/use-blocking";
 import { ActivePeople, DirectoryLoaded, PeopleContext, useDirectory, usePauseEnd } from "@/hooks/use-directory";
 import { RoomsContext, useRoomCards } from "@/hooks/use-rooms";
+import { useHost } from "@/hooks/use-host";
 import { useHang } from "@/hooks/use-hang";
 import { useMounted } from "@/hooks/use-mounted";
 import { useReleaseCheck } from "@/hooks/use-release-check";
@@ -45,6 +46,7 @@ import { Rail, type RailPage } from "./rail";
 import { RoomView, type RoomViewHandle } from "./room-view";
 import { OpenSearchContext, SearchBox, type SearchBoxOptions } from "./search-box";
 import { SettingsLayout, settingsSectionOf, type SettingsPlace } from "./settings-navigation";
+import { settingsNotifications } from "./settings-notifications";
 import { Sidebar } from "./sidebar";
 import { TopBar } from "./top-bar";
 import { UpdatedNotice } from "./updated-notice";
@@ -260,6 +262,10 @@ interface Props {
   me: Me;
   /** The workspace's name, which titles the rail's logo and heads the sidebar. */
   workspaceName: string;
+  /** Whether Ember is configured to send email (provider + From address), which settings notifications watch. */
+  emailConfigured?: boolean;
+  /** Called whenever email settings are loaded or changed in Community settings. */
+  onEmailConfiguredChanged?: (configured: boolean) => void;
   /**
    * Called with the workspace as the workspace socket last said it is, or as its settings last loaded or
    * saved it, when the socket has said nothing since they were asked for.
@@ -276,7 +282,7 @@ interface Props {
   onSessionChanged: (me: Me | null) => void;
 }
 
-export function Workspace({ me, workspaceName, onAccountChanged, onSignOut, onDeleteAccount, onSessionChanged }: Props) {
+export function Workspace({ me, workspaceName, emailConfigured = true, onEmailConfiguredChanged, onAccountChanged, onSignOut, onDeleteAccount, onSessionChanged }: Props) {
   // How many times the workspace socket has said what the account is. A page's answer from the server
   // shows only if no more has been said since it was asked for, since it may have been read before.
   const accountsHeard = useRef(0);
@@ -325,13 +331,21 @@ export function Workspace({ me, workspaceName, onAccountChanged, onSignOut, onDe
   const roomView = useRef<RoomViewHandle>(null);
   const route = useRoute();
   const hash = useHash();
+  const host = useHost();
   // On a page of community settings, the links to their sections take the conversations' place.
   const section = settingsSectionOf(route, hash);
   const administrator = me.administrator;
   // How many reports are open, which only an administrator's sidebar says, and how many times it has said.
   const openReports = administrator ? (list?.openReports ?? 0) : 0;
   const reportsHeard = administrator ? heard : 0;
-  const settings = useMemo<SettingsPlace | null>(() => section && { section, administrator, openReports, reportsHeard }, [section, administrator, openReports, reportsHeard]);
+  const notifications = useMemo(
+    () => (administrator ? settingsNotifications({ emailConfigured, nativeEmail: host?.nativeEmail !== false }) : undefined),
+    [administrator, emailConfigured, host?.nativeEmail],
+  );
+  const settings = useMemo<SettingsPlace | null>(
+    () => section && { section, administrator, openReports, reportsHeard, notifications },
+    [section, administrator, openReports, reportsHeard, notifications],
+  );
 
   const rooms = list?.rooms ?? null;
   const roomCards = useRoomCards(rooms);
@@ -918,6 +932,7 @@ export function Workspace({ me, workspaceName, onAccountChanged, onSignOut, onDe
             onSessionChanged={onSessionChanged}
             release={release}
             onCheckForUpdates={checkForUpdates}
+            onEmailConfiguredChanged={onEmailConfiguredChanged}
           />
         ));
       case "custom-styles":

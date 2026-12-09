@@ -4,7 +4,8 @@ import type { Page } from "@playwright/test";
 import { expect, test } from "../../fixtures";
 import { ADMINISTRATOR, createSession, drawnPicture, SAME_ORIGIN, shownPicture, variantType } from "../../fixtures";
 import { SETUP_TOKEN } from "../../projects/first-run";
-import { AI_GATEWAY_ACCOUNT, SETTINGS_FIRST_RUN, SFU_APP } from "../../projects/workspace-settings";
+import { AI_GATEWAY_ACCOUNT, RESEND_KEY, SETTINGS_FIRST_RUN, SFU_APP } from "../../projects/workspace-settings";
+import { startFakeResend } from "../workspace-settings/fake-resend";
 import { startFakeSfu } from "../workspace-settings/fake-sfu";
 
 // Each test server starts empty, so this sets it up through the Set up Ember page before any other suite
@@ -12,10 +13,11 @@ import { startFakeSfu } from "../workspace-settings/fake-sfu";
 // server has a setup token, as a deployed Worker has, so the page takes the setup link that carries it,
 // which `wrangler dev` on localhost without one wouldn't ask for.
 //
-// Setup asks whether to turn hangs on before it opens Ember. The main test server has no SFU of the
-// tests' to ask, so there the answer is Not now. The second asks the Realtime SFU the hangs spec fakes,
-// so there setup turns hangs on, and the test turns them off again once it has seen them on, which
-// leaves the workspace as the other suites expect a new one: hangs off.
+// Setup asks whether to set up email and whether to turn hangs on before it opens Ember. The main test
+// server has no Resend API or SFU of the tests' to ask, so there both answers are Not now. The second asks
+// the Resend API and Realtime SFU the workspace-settings specs fake, so there setup configures both, and
+// the test turns them off again once it has seen them on, which leaves the workspace as the other suites
+// expect a new one: email and hangs off.
 //
 // A new workspace has Ember's theme. The other suites measure the layout and colors Ember has without
 // one, so once the test has seen it, it gives the workspace Basic, as an administrator can in Custom
@@ -28,6 +30,45 @@ import { startFakeSfu } from "../workspace-settings/fake-sfu";
 // On the main server, where the other suites run side by side, it signs that many people in with just
 // a name too, as their tests do, so no open room there is ever that small. The join lines' spec on the
 // second server turns them on again while it looks at them.
+
+/** Answers setup's email question by configuring Resend against the faked Resend API, sending a test email, and continuing. */
+async function setUpEmail(page: Page) {
+  const resend = await startFakeResend();
+  try {
+    await page.getByRole("button", { name: "Set up email" }).click();
+    await expect(page.getByRole("heading", { level: 1, name: "Set up email" })).toBeFocused();
+    await page.getByRole("radio", { name: "Resend" }).check();
+    const [key, from] = [page.getByRole("textbox", { name: "API key" }), page.getByRole("textbox", { name: "From" })];
+    const save = page.getByRole("button", { name: "Save and continue" });
+    await expect(save).toBeDisabled();
+
+    // A key Resend doesn't have comes back to its field without saving From.
+    await key.fill("re_not_one_resend_has");
+    await from.fill("Ember <chat@acme.example>");
+    await save.click();
+    await expect(page.getByRole("alert")).toHaveText("Resend doesn't take this API key. Copy it again from API Keys in Resend, or make another.");
+
+    await key.fill(RESEND_KEY);
+    await save.click();
+    await expect(page.getByRole("heading", { level: 1, name: "Email is on" })).toBeFocused();
+    await expect(page.getByRole("region", { name: "Email is on" })).toContainText("Ember sends email from Ember <chat@acme.example> with Resend.");
+
+    await page.getByRole("button", { name: "Send me a test email" }).click();
+    await expect(page.getByRole("status")).toHaveText(`Sent to ${ADMINISTRATOR.emailAddress}. If it isn't in your inbox, look in spam.`);
+    expect(resend.sent).toEqual([
+      expect.objectContaining({
+        from: "Ember <chat@acme.example>",
+        to: [ADMINISTRATOR.emailAddress],
+        subject: expect.stringMatching(/^Test email from /) as unknown,
+      }),
+    ]);
+
+    await expect(page).toHaveURL(/\/first_run$/);
+    await page.getByRole("button", { name: "Continue" }).click();
+  } finally {
+    await resend.close();
+  }
+}
 
 /** Answers setup's question by setting hangs up: the two steps, with the app's keys the faked SFU knows, and on to Ember. */
 async function setUpHangs(page: Page) {
@@ -119,23 +160,35 @@ test.describe("Set up the workspace", () => {
     const length = await page.evaluate(() => history.length);
     await page.getByRole("button", { name: "Continue" }).click();
 
-    // The workspace is made, and before it opens, setup asks about hangs, still at its own address.
+    // The workspace is made, and before it opens, setup asks about email and then hangs, still at its own address.
+    await expect(page.getByRole("heading", { level: 1, name: "Would you like to set up email?" })).toBeFocused();
+    await expect(page).toHaveURL(/\/first_run$/);
+    await expect(page).toHaveTitle("Set up Ember");
+    const withExtras = test.info().project.name === SETTINGS_FIRST_RUN;
+    if (withExtras) await setUpEmail(page);
+    else await page.getByRole("button", { name: "Not now" }).click();
+
     await expect(page.getByRole("heading", { level: 1, name: "Would you like to enable audio and video chat?" })).toBeFocused();
     await expect(page).toHaveURL(/\/first_run$/);
     await expect(page).toHaveTitle("Set up Ember");
-    const withHangs = test.info().project.name === SETTINGS_FIRST_RUN;
-    if (withHangs) await setUpHangs(page);
+    if (withExtras) await setUpHangs(page);
     else await page.getByRole("button", { name: "Not now" }).click();
 
     await expect(page.getByRole("heading", { level: 1 })).toHaveText("general");
     await expect(page).toHaveURL(/\/rooms\/[^/]+$/);
     await expect(page.getByRole("link", { name: "Your profile" })).toHaveAttribute("title", ADMINISTRATOR.name);
-    // general's header has the hang button only where setup turned hangs on.
+    // general's header has the hang button only where setup turned hangs on, and bootstrap reflects email setup.
     const startHang = page.getByRole("button", { name: "Start hang", exact: true });
-    if (withHangs) {
+    if (withExtras) {
       await expect(startHang).toBeVisible();
+      const afterBootstrap = (await (await page.request.get("/api/bootstrap")).json()) as Bootstrap;
+      expect(afterBootstrap.passwordResetCodes).toBe(true);
       const forgotten = await page.request.delete("/api/account/huddles", { headers: SAME_ORIGIN });
       expect(forgotten.status(), await forgotten.text()).toBe(200);
+      const forgottenKey = await page.request.delete("/api/account/resend_api_key", { headers: SAME_ORIGIN });
+      expect(forgottenKey.status(), await forgottenKey.text()).toBe(200);
+      const clearedFrom = await page.request.patch("/api/account", { headers: SAME_ORIGIN, data: { emailFrom: null } });
+      expect(clearedFrom.status(), await clearedFrom.text()).toBe(200);
     }
     await expect(startHang).toHaveCount(0);
     const html = page.locator("html");
@@ -147,7 +200,7 @@ test.describe("Set up the workspace", () => {
     const quiet = await page.request.patch("/api/account", { headers: SAME_ORIGIN, data: { settings: { joinMessages: false } } });
     expect(quiet.status(), await quiet.text()).toBe(200);
     expect(((await quiet.json()) as { account: Account }).account.joinMessages).toBe(false);
-    if (!withHangs) for (let signedIn = 0; signedIn < JOIN_LINE_ROOM_SIZE; signedIn++) await createSession(request, "Test Person");
+    if (!withExtras) for (let signedIn = 0; signedIn < JOIN_LINE_ROOM_SIZE; signedIn++) await createSession(request, "Test Person");
     // Their avatar is the variant their browser made of the photo, within 512×512.
     expect(await shownPicture(page.getByRole("link", { name: "Your profile" }).locator("img"))).toEqual({ type: await variantType(page), width: 341, height: 512 });
     // Setup made the rooms general and random, and nothing else.

@@ -1,8 +1,9 @@
 // The pages few visits need, Available Agents, Report, a hang's preview, bar and view, the invitations into one, the
-// Hangs page, the composer's clip recorders, and first run's question about hangs, which load together apart from
-// the rest of the app (`rarePage` in workspace.tsx, `loadSetupHangs` in setup-page.tsx, and the composer's clips).
+// Hangs page, the composer's clip recorders, and first run's questions about email and hangs, which load together apart from
+// the rest of the app (`rarePage` in workspace.tsx, `loadAfterSetup` in setup-page.tsx, and the composer's clips).
 // Loading them apart would split what they share, the hangs' cameras among it, into a chunk of its own, and the
 // app's script with it (see oneAppScript in vite.config.ts).
+export { SetupEmail } from "../setup-email";
 export { SetupHangs } from "../setup-hangs";
 export { AgentSettingsPage, NewAgentPage } from "./agent-page";
 export { AppSettingsPage, NewAppPage } from "./app-page";

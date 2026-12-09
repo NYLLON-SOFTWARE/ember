@@ -2,7 +2,7 @@ import { useEffect, useRef, type ReactNode } from "react";
 import { MainContent, SkipLink } from "@/components/main-content";
 
 // First run's card, which the steps of setting Ember up share: the form that makes its administrator and
-// what stands in for it (setup-page.tsx), and then the question about hangs (setup-hangs.tsx).
+// what stands in for it (setup-page.tsx), then the questions about email (setup-email.tsx) and hangs (setup-hangs.tsx).
 
 /** The page's title, which is the card's too unless a step has its own. */
 export const SETUP_TITLE = "Set up Ember";

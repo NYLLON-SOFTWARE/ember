@@ -8,9 +8,22 @@ import { SetupPage } from "./setup-page";
 
 vi.mock("@/lib/page", () => ({ loadPage: vi.fn() }));
 vi.mock("@/lib/previews", () => ({ avatarVariantOf: vi.fn(async () => new Blob(["variant"], { type: "image/webp" })) }));
-// The question about hangs has tests of its own (setup-hangs.test.tsx). Here, what opens Ember from it
-// stands in for it, among the pages it loads with. Where those can't load is setup-page-unloaded.test.tsx's.
+// The questions about email and hangs have tests of their own (setup-email.test.tsx, setup-hangs.test.tsx).
+// Here, minimal stand-ins among the pages they load with stand in for them. Where those can't load is setup-page-unloaded.test.tsx's.
 vi.mock("@/components/workspace/pages", () => ({
+  SetupEmail: ({ onSaved, onContinue, onSignedOut }: { onSaved?: () => void; onContinue: () => void; onSignedOut: () => void }) => (
+    <section aria-label="The question about email">
+      <button type="button" onClick={onSaved}>
+        Save email
+      </button>
+      <button type="button" onClick={onContinue}>
+        Continue past email
+      </button>
+      <button type="button" onClick={onSignedOut}>
+        Signed out during email
+      </button>
+    </section>
+  ),
   SetupHangs: ({ onOpen }: { onOpen: () => void }) => (
     <section aria-label="The question about hangs">
       <button type="button" onClick={onOpen}>
@@ -47,10 +60,15 @@ afterEach(() => {
   history.replaceState(null, "", "/");
 });
 
-/** The question about hangs, which the form goes on to once it has made the workspace. */
+/** The question about email, which the form goes on to once it has made the workspace. */
+const emailQuestion = () => screen.findByRole("region", { name: "The question about email" });
+/** The question about hangs, which follows the email step. */
 const hangsQuestion = () => screen.findByRole("region", { name: "The question about hangs" });
-/** Opens Ember from it. */
-const openEmber = async () => userEvent.click(within(await hangsQuestion()).getByRole("button", { name: "Open Ember" }));
+/** Walks past email and hangs to open Ember. */
+const openEmber = async () => {
+  await userEvent.click(within(await emailQuestion()).getByRole("button", { name: "Continue past email" }));
+  await userEvent.click(within(await hangsQuestion()).getByRole("button", { name: "Open Ember" }));
+};
 
 const preview = () => screen.getByRole("img", { name: "Avatar preview" });
 const photoField = () => screen.getByLabelText("Upload profile image (optional)", { exact: false });
@@ -99,16 +117,18 @@ describe("Set up the workspace", () => {
     expect(toggle).toHaveAccessibleName("Show password");
   });
 
-  it("sets up the workspace, asks about hangs in the form's place, and opens general in this page's from there", async () => {
+  it("sets up the workspace, asks about email and then hangs in the form's place, and opens general in this page's from there", async () => {
     history.replaceState(null, "", "/first_run");
     const length = history.length;
     const fetch = answer(201, workspace);
     const onSetUp = vi.fn();
-    render(<SetupPage placeholders={DEFAULTS} access="open" onSetUp={onSetUp} />);
+    const onEmailConfigured = vi.fn();
+    render(<SetupPage placeholders={DEFAULTS} access="open" onSetUp={onSetUp} onEmailConfigured={onEmailConfigured} />);
     await fillIn("correct horse");
 
-    // Still setting Ember up, at its address, until the question is answered.
-    expect(await hangsQuestion()).toBeInTheDocument();
+    // Still setting Ember up, at its address, until the questions are answered.
+    const emailStep = await emailQuestion();
+    expect(emailStep).toBeInTheDocument();
     expect(screen.queryByLabelText("Name")).not.toBeInTheDocument();
     expect(onSetUp).not.toHaveBeenCalled();
     expect(location.pathname).toBe("/first_run");
@@ -118,18 +138,34 @@ describe("Set up the workspace", () => {
     expect(init).toMatchObject({ method: "POST" });
     expect(JSON.parse(String(init!.body))).toEqual({ name: "Ada Lovelace", emailAddress: "ada@example.com", password: "correct horse" });
 
-    await openEmber();
+    await userEvent.click(within(emailStep).getByRole("button", { name: "Save email" }));
+    expect(onEmailConfigured).toHaveBeenCalledOnce();
+    await userEvent.click(within(emailStep).getByRole("button", { name: "Continue past email" }));
+    expect(await hangsQuestion()).toBeInTheDocument();
+
+    await userEvent.click(within(await hangsQuestion()).getByRole("button", { name: "Open Ember" }));
     expect(onSetUp).toHaveBeenCalledExactlyOnceWith(workspace);
     expect(location.pathname).toBe("/rooms/r1");
     expect(history.length).toBe(length);
   });
 
-  it("goes on asking about hangs when the address's fragment changes, the workspace being made", async () => {
+  it("opens Ember immediately if the session ends during the email step", async () => {
+    history.replaceState(null, "", "/first_run");
+    answer(201, workspace);
+    const onSetUp = vi.fn();
+    render(<SetupPage placeholders={DEFAULTS} access="open" onSetUp={onSetUp} />);
+    await fillIn("correct horse");
+    await userEvent.click(within(await emailQuestion()).getByRole("button", { name: "Signed out during email" }));
+    expect(onSetUp).toHaveBeenCalledExactlyOnceWith(workspace);
+    expect(location.pathname).toBe("/rooms/r1");
+  });
+
+  it("goes on asking about email when the address's fragment changes, the workspace being made", async () => {
     history.replaceState(null, "", "/first_run");
     answer(201, workspace);
     render(<SetupPage placeholders={DEFAULTS} access="open" onSetUp={() => {}} />);
     await fillIn("correct horse");
-    const question = await hangsQuestion();
+    const question = await emailQuestion();
 
     history.replaceState(null, "", "/first_run#token=again");
     act(() => void dispatchEvent(new HashChangeEvent("hashchange")));
