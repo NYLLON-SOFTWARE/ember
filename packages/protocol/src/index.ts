@@ -3480,27 +3480,12 @@ const PROFILE_FIELDS = {
 } as const satisfies Record<keyof ProfileChanges, string>;
 
 /**
- * Normalizes a non-empty, trimmed email address (converting international domains to ASCII while
- * preserving the typed casing of ASCII addresses) and checks it against `isEmailAddress`.
- */
-function parseAccountEmailAddress(trimmed: string): { address: string } | { error: typeof EMAIL_ADDRESS_TOO_LONG | typeof EMAIL_ADDRESS_NEEDED } {
-  if (trimmed.length > MAX_EMAIL_ADDRESS_LENGTH) return { error: EMAIL_ADDRESS_TOO_LONG };
-  if (isEmailAddress(trimmed)) return { address: trimmed };
-  const domain = domainOfEmailAddress(trimmed);
-  if (domain === null) return { error: EMAIL_ADDRESS_NEEDED };
-  const ascii = `${trimmed.slice(0, trimmed.lastIndexOf("@"))}@${domain}`;
-  if (ascii.length > MAX_EMAIL_ADDRESS_LENGTH) return { error: EMAIL_ADDRESS_TOO_LONG };
-  return isEmailAddress(ascii) ? { address: ascii } : { error: EMAIL_ADDRESS_NEEDED };
-}
-
-/**
  * Parses an untrusted change to your profile. Returns why it's refused instead. Each field is saved as
  * typed, even a blank name, except a username (kept as `usernameOf` keeps one, and refused unless blank
- * or valid), an email address (trimmed, with international domains in ASCII, and refused unless blank or
- * a deliverable address as `isEmailAddress` has them), and a website (kept as `websiteOf` keeps one, and
- * refused unless blank or valid). The server keeps the form's limits too: a new password from the 8
- * characters first run takes, to the 72 sign-in can take, a 200-character bio and a 200-character
- * website, as typed and as kept.
+ * or valid), an email address (refused unless blank or a deliverable address as `isEmailAddress` has
+ * them), and a website (kept as `websiteOf` keeps one, and refused unless blank or valid). The server
+ * keeps the form's limits too: a new password from the 8 characters first run takes, to the 72 sign-in
+ * can take, a 200-character bio and a 200-character website, as typed and as kept.
  */
 export function parseProfileChanges(data: unknown): ProfileChanges | string {
   if (!isJsonObject(data)) return "Expected a JSON object";
@@ -3517,14 +3502,8 @@ export function parseProfileChanges(data: unknown): ProfileChanges | string {
     if (changes.username !== "" && !isUsername(changes.username)) return USERNAME_REFUSED;
   }
   if (changes.emailAddress !== undefined) {
-    const trimmed = changes.emailAddress.trim();
-    if (trimmed === "") {
-      changes.emailAddress = "";
-    } else {
-      const parsed = parseAccountEmailAddress(trimmed);
-      if ("error" in parsed) return parsed.error;
-      changes.emailAddress = parsed.address;
-    }
+    if (changes.emailAddress.length > MAX_EMAIL_ADDRESS_LENGTH) return EMAIL_ADDRESS_TOO_LONG;
+    if (changes.emailAddress !== "" && !isEmailAddress(changes.emailAddress)) return EMAIL_ADDRESS_NEEDED;
   }
   if (changes.password !== undefined && isPasswordTooLong(changes.password)) return PASSWORD_TOO_LONG;
   // A blank one keeps the password you have.
@@ -3580,13 +3559,14 @@ export function parseSignUp(data: unknown): SignUp | string {
   if (typeof data !== "object" || data === null) return "Expected a JSON object";
   const f = data as Record<string, unknown>;
   const name = typeof f.name === "string" ? f.name.trim() : "";
-  const rawEmail = typeof f.emailAddress === "string" ? f.emailAddress.trim() : "";
-  if (!name || !rawEmail || typeof f.password !== "string") return "Name, email address and password are required";
+  // Take the address as typed: the browser trims it, and `isEmailAddress` checks its shape.
+  const emailAddress = typeof f.emailAddress === "string" ? f.emailAddress : "";
+  if (!name || !emailAddress || typeof f.password !== "string") return "Name, email address and password are required";
   if (name.length > MAX_USER_NAME_LENGTH) return NAME_TOO_LONG;
   if (isReservedName(name)) return NAME_RESERVED;
-  const email = parseAccountEmailAddress(rawEmail);
-  if ("error" in email) return email.error;
-  return { name, emailAddress: email.address, password: f.password };
+  if (emailAddress.length > MAX_EMAIL_ADDRESS_LENGTH) return EMAIL_ADDRESS_TOO_LONG;
+  if (!isEmailAddress(emailAddress)) return EMAIL_ADDRESS_NEEDED;
+  return { name, emailAddress, password: f.password };
 }
 
 /** Parses an untrusted open sign-up, as `parseSignUp` does, with Turnstile's token if it has one. Returns why it's refused instead. */

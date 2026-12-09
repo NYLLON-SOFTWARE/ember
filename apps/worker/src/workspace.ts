@@ -3813,8 +3813,7 @@ export class Workspace extends DurableObject<Env> {
   private async notifyPasswordChanged(emailAddresses: ReadonlyArray<string | null>, origin?: string): Promise<void> {
     const seen = new Set<string>();
     const recipients: string[] = [];
-    for (const raw of emailAddresses) {
-      const address = raw?.trim();
+    for (const address of emailAddresses) {
       if (!address || !isEmailAddress(address)) continue;
       const key = asStored(address);
       if (seen.has(key)) continue;

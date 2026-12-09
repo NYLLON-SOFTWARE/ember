@@ -1377,6 +1377,8 @@ describe("Edit your profile", () => {
     ["a name longer than Ember keeps", { name: "x".repeat(MAX_USER_NAME_LENGTH + 1) }, "Name must be at most 100 characters"],
     ["an email address longer than any deliverable one", { emailAddress: `${"x".repeat(MAX_EMAIL_ADDRESS_LENGTH)}@example.com` }, "Email address must be at most 254 characters"],
     ["an email address with a display name", { emailAddress: '"Your account is locked" <victim@example.net>' }, EMAIL_ADDRESS_NEEDED],
+    ["an email address with surrounding spaces", { emailAddress: " ada@example.com " }, EMAIL_ADDRESS_NEEDED],
+    ["an email address with a non-ASCII domain", { emailAddress: "ada@bücher.example" }, EMAIL_ADDRESS_NEEDED],
     ["a word for an email address", { emailAddress: "ada" }, EMAIL_ADDRESS_NEEDED],
     ["an email address without a domain dot", { emailAddress: "ada@localhost" }, EMAIL_ADDRESS_NEEDED],
     ["a password shorter than first run takes", { password: "1234567" }, PASSWORD_TOO_SHORT],
@@ -1406,12 +1408,6 @@ describe("Edit your profile", () => {
     ["a website with a space in its domain", { website: "ada lovelace.example" }, WEBSITE_REFUSED],
   ])("refuses %s and says why", (_, body, error) => {
     expect(parseProfileChanges(body)).toBe(error);
-  });
-
-  it("trims an email address, converts an international domain to ASCII, and keeps a blank one as none", () => {
-    expect(parseProfileChanges({ emailAddress: " Ada@Example.com " })).toEqual({ emailAddress: "Ada@Example.com" });
-    expect(parseProfileChanges({ emailAddress: "ada@bücher.example" })).toEqual({ emailAddress: "ada@xn--bcher-kva.example" });
-    expect(parseProfileChanges({ emailAddress: "  " })).toEqual({ emailAddress: "" });
   });
 
   it("keeps a username in lowercase, without spaces or the @ before it, in ASCII for fullwidth letters, and a blank one as none", () => {
@@ -1649,16 +1645,11 @@ describe("Check that people are people with Cloudflare Turnstile", () => {
 });
 
 describe("Set up the workspace", () => {
-  it("takes a name, an email address and a password, trimming the name and email address without trimming the password", () => {
-    expect(parseSignUp({ name: "  Ada Lovelace ", emailAddress: " Ada@Example.com ", password: " secret  words " })).toEqual({
+  it("takes a name, an email address and a password, trimming only the name", () => {
+    expect(parseSignUp({ name: "  Ada Lovelace ", emailAddress: "ada@example.com", password: " secret  words " })).toEqual({
       name: "Ada Lovelace",
-      emailAddress: "Ada@Example.com",
+      emailAddress: "ada@example.com",
       password: " secret  words ",
-    });
-    expect(parseSignUp({ name: "Ada", emailAddress: "ada@bücher.example", password: "secret words" })).toEqual({
-      name: "Ada",
-      emailAddress: "ada@xn--bcher-kva.example",
-      password: "secret words",
     });
   });
 
@@ -1667,7 +1658,6 @@ describe("Set up the workspace", () => {
     ["no name", { emailAddress: "ada@example.com", password: "12345678" }, "Name, email address and password are required"],
     ["a blank name", { name: "  ", emailAddress: "ada@example.com", password: "12345678" }, "Name, email address and password are required"],
     ["no email address", { name: "Ada", emailAddress: "", password: "12345678" }, "Name, email address and password are required"],
-    ["a blank email address", { name: "Ada", emailAddress: "  ", password: "12345678" }, "Name, email address and password are required"],
     ["no password", { name: "Ada", emailAddress: "ada@example.com" }, "Name, email address and password are required"],
     ["a password that isn't text", { name: "Ada", emailAddress: "ada@example.com", password: 12345678 }, "Name, email address and password are required"],
     ["a name longer than Ember keeps", { name: "x".repeat(MAX_USER_NAME_LENGTH + 1), emailAddress: "ada@example.com", password: "secret words" }, "Name must be at most 100 characters"],
@@ -1676,6 +1666,9 @@ describe("Set up the workspace", () => {
       { name: "Ada", emailAddress: `${"x".repeat(MAX_EMAIL_ADDRESS_LENGTH)}@example.com`, password: "secret words" },
       "Email address must be at most 254 characters",
     ],
+    ["a blank email address", { name: "Ada", emailAddress: "  ", password: "secret words" }, EMAIL_ADDRESS_NEEDED],
+    ["an email address with surrounding spaces", { name: "Ada", emailAddress: " ada@example.com ", password: "secret words" }, EMAIL_ADDRESS_NEEDED],
+    ["an email address with a non-ASCII domain", { name: "Ada", emailAddress: "ada@bücher.example", password: "secret words" }, EMAIL_ADDRESS_NEEDED],
     ["an email address with a display name", { name: "Ada", emailAddress: '"Your account is locked" <victim@example.net>', password: "secret words" }, EMAIL_ADDRESS_NEEDED],
     ["a word for an email address", { name: "Ada", emailAddress: "ada", password: "secret words" }, EMAIL_ADDRESS_NEEDED],
     ["an email address without a domain dot", { name: "Ada", emailAddress: "ada@localhost", password: "secret words" }, EMAIL_ADDRESS_NEEDED],
