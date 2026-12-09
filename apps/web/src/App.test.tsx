@@ -16,6 +16,7 @@ import {
   type WorkspaceSettings,
 } from "@ember/protocol";
 import type { HangsSetup } from "@ember/protocol/hangs";
+import { EMAIL_QUESTION } from "@/components/setup-email";
 import { QUESTION } from "@/components/setup-hangs";
 import { ACCOUNT_DELETED } from "@/components/workspace/delete-account";
 import { flashOnNextPage } from "@/lib/flash";
@@ -137,6 +138,12 @@ function serve({
   let rooms = [general];
   let account = given;
   let me = ada;
+  let email: WorkspaceSettings["email"] = {
+    provider: "cloudflare",
+    resendKey: null,
+    cloudflare: true,
+    from: passwordResetCodes ? "chat@acme.example" : null,
+  };
   return vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const route = `${init?.method ?? "GET"} ${String(input)}`;
     if (route === "GET /api/bootstrap") {
@@ -203,25 +210,38 @@ function serve({
         huddles: null,
         outsideAi: false,
         cloudflareAccountId: null,
-        email: { provider: "cloudflare", resendKey: null, cloudflare: true, from: null },
+        email,
         invitations: [],
         emailDomains: [],
         blockedWords: [],
         addresses: { deployed: null, others: [] },
       } satisfies WorkspaceSettings);
+    if (route === "PUT /api/account/resend_api_key") {
+      email = { ...email, provider: "resend", resendKey: "saved" };
+      return Response.json(email);
+    }
+    if (route === "DELETE /api/account/resend_api_key") {
+      email = { ...email, provider: email.cloudflare ? "cloudflare" : null, resendKey: null };
+      return Response.json(email);
+    }
     if (route === "PUT /api/account/huddles") {
       account = { ...account, huddles: true };
       return Response.json({ huddles: { appId: (JSON.parse(String(init?.body)) as HangsSetup).appId, relayKeyId: null } });
     }
     if (route === "GET /api/users") return Response.json({ users: [] });
+    if (route === "GET /api/bots") return Response.json({ bots: [] });
     if (route === "GET /api/users/me/profile") return Response.json({ profile: { name: me.name, username: null, emailAddress: null, bio: null, apps: [], outsideAi: null } });
     if (route === "PATCH /api/users/me/profile") {
       const { username = null } = JSON.parse(String(init?.body)) as ProfileChanges;
       return Response.json({ profile: { name: me.name, username, emailAddress: null, bio: null, apps: [], outsideAi: null } });
     }
     if (route === "PATCH /api/account") {
-      const { name = account.name, tagline = account.tagline, settings, customDomain = account.customDomain } = JSON.parse(String(init?.body)) as AccountChanges;
+      const { name = account.name, tagline = account.tagline, settings, customDomain = account.customDomain, emailFrom } = JSON.parse(String(init?.body)) as AccountChanges;
       account = { ...account, name, tagline, hideTranslationButtons: settings?.hideTranslationButtons ?? account.hideTranslationButtons, customDomain };
+      if (emailFrom !== undefined) {
+        email = { ...email, from: emailFrom };
+        passwordResetCodes = email.provider !== null && email.from !== null;
+      }
       return Response.json({ account });
     }
     // Each read, at the level a room starts at.
@@ -249,9 +269,10 @@ async function roomSocket(): Promise<RoomSocket> {
   return RoomSocket.all[0]!;
 }
 const signInPage = () => screen.findByRole("heading", { name: "Sign in to Ember" });
-/** What first run asks about hangs, once the workspace is made, before it opens Ember. */
-// It shows once the workspace's pages have loaded, which a test can wait more than a second for while
+/** What first run asks about email, then hangs, once the workspace is made, before it opens Ember. */
+// They show once the workspace's pages have loaded, which a test can wait more than a second for while
 // they're compiled for the first.
+const emailQuestion = () => screen.findByRole("heading", { level: 1, name: EMAIL_QUESTION }, { timeout: 5_000 });
 const hangsQuestion = () => screen.findByRole("heading", { level: 1, name: QUESTION }, { timeout: 5_000 });
 
 async function signInAsAda(password = "correct horse") {
@@ -290,7 +311,7 @@ describe("Set up the workspace", () => {
     expect(screen.queryByRole("heading")).not.toBeInTheDocument();
   });
 
-  it("sets up Ember at /first_run, asks about hangs, then opens general signed in as its administrator", async () => {
+  it("sets up Ember at /first_run, asks about email and hangs, then opens general signed in as its administrator", async () => {
     history.replaceState(null, "", "/first_run");
     const fetch = serve({ signedIn: false, setup: "pending" });
     render(<App />);
@@ -303,7 +324,12 @@ describe("Set up the workspace", () => {
     await user.type(screen.getByLabelText("Email address"), "ada@example.com");
     await user.type(screen.getByLabelText("Password"), "correct horse{Enter}");
 
-    // The question comes before Ember opens, still at setup's address. Its title takes focus in an effect, just after it shows.
+    // Email comes first, then hangs, still at setup's address. Each title takes focus as it shows.
+    const emailPrompt = await emailQuestion();
+    await waitFor(() => expect(emailPrompt).toHaveFocus());
+    expect(location.pathname).toBe("/first_run");
+    await user.click(screen.getByRole("button", { name: "Not now" }));
+
     const question = await hangsQuestion();
     await waitFor(() => expect(question).toHaveFocus());
     expect(location.pathname).toBe("/first_run");
@@ -314,6 +340,99 @@ describe("Set up the workspace", () => {
     expect(screen.getAllByRole("link", { name: "Your profile" })[0]).toHaveAttribute("title", "Ada");
     expect(fetch.mock.calls.some(([path]) => path === "/api/account/huddles")).toBe(false);
     expect(loadPage).not.toHaveBeenCalled();
+  });
+
+  it("sets up email during first run, which keeps the admin settings notifications clear without reloading", async () => {
+    history.replaceState(null, "", "/first_run");
+    serve({ signedIn: false, setup: "pending" });
+    render(<App />);
+    const user = userEvent.setup();
+    await user.type(await screen.findByLabelText("Name"), "Ada");
+    await user.type(screen.getByLabelText("Email address"), "ada@example.com");
+    await user.type(screen.getByLabelText("Password"), "correct horse{Enter}");
+
+    await emailQuestion();
+    await user.click(screen.getByRole("button", { name: "Set up email" }));
+    await user.click(screen.getByRole("radio", { name: "Resend" }));
+    await user.type(screen.getByLabelText("API key"), "re_123456789_abcdefghijklmnop");
+    await user.type(screen.getByLabelText("From"), "Ember <chat@acme.example>");
+    await user.click(screen.getByRole("button", { name: "Save and continue" }));
+
+    expect(await screen.findByRole("heading", { level: 1, name: "Email is on" })).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Continue" }));
+    await hangsQuestion();
+    await user.click(screen.getByRole("button", { name: "Not now" }));
+    expect(await screen.findByRole("heading", { level: 1, name: "general" })).toBeInTheDocument();
+
+    // Opening Admin shows no missing-email notification because email was configured during setup.
+    await user.click(screen.getAllByRole("link", { name: "Admin" })[0]!);
+    expect(await screen.findByRole("heading", { level: 1, name: "Community settings" })).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Settings notifications" })).not.toBeInTheDocument();
+  });
+
+  it("shows the email notification across Admin tabs until email is set up, and clears it immediately on save", async () => {
+    history.replaceState(null, "", "/account/bots");
+    serve({ signedIn: true, passwordResetCodes: false });
+    render(<App />);
+    const user = userEvent.setup();
+
+    const notifications = await screen.findByRole("region", { name: "Settings notifications" });
+    expect(notifications).toHaveTextContent("Email isn't set up");
+    await user.click(screen.getByRole("link", { name: "Set up email" }));
+
+    expect(location.pathname + location.hash).toBe("/account/edit#email-settings");
+    // On the Email tab, the notification remains visible without a redundant link until email is saved.
+    expect(screen.getByRole("region", { name: "Settings notifications" })).toHaveTextContent("Email isn't set up");
+    await user.click(await screen.findByRole("radio", { name: "Resend" }));
+    await user.type(screen.getByLabelText("API key"), "re_123456789_abcdefghijklmnop");
+    await user.type(screen.getByLabelText("From"), "chat@acme.example");
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+
+    await waitFor(() => expect(screen.queryByRole("region", { name: "Settings notifications" })).not.toBeInTheDocument());
+  });
+
+  it("refreshes the email notification when returning to an open Admin tab after email changes elsewhere", async () => {
+    history.replaceState(null, "", "/account/bots");
+    let configuredElsewhere = false;
+    const fetch = serve({ signedIn: true, passwordResetCodes: false });
+    const original = fetch.getMockImplementation()!;
+    fetch.mockImplementation(async (input, init) => {
+      const response = await original(input, init);
+      if (`${init?.method ?? "GET"} ${String(input)}` === "GET /api/account") {
+        const body = (await response.json()) as WorkspaceSettings;
+        return Response.json({
+          ...body,
+          email: configuredElsewhere
+            ? { provider: "resend", resendKey: "saved", cloudflare: true, from: "chat@acme.example" }
+            : { provider: "cloudflare", resendKey: null, cloudflare: true, from: null },
+        });
+      }
+      return response;
+    });
+
+    render(<App />);
+    expect(await screen.findByRole("region", { name: "Settings notifications" })).toHaveTextContent("Email isn't set up");
+
+    const setVisibility = (state: DocumentVisibilityState) => {
+      Object.defineProperty(document, "visibilityState", { configurable: true, value: state });
+      act(() => void document.dispatchEvent(new Event("visibilitychange")));
+    };
+
+    try {
+      // Another administrator sets up email while this tab is hidden; returning clears the warning.
+      configuredElsewhere = true;
+      setVisibility("hidden");
+      setVisibility("visible");
+      await waitFor(() => expect(screen.queryByRole("region", { name: "Settings notifications" })).not.toBeInTheDocument());
+
+      // Another administrator stops email while this tab is hidden; returning brings the warning back.
+      configuredElsewhere = false;
+      setVisibility("hidden");
+      setVisibility("visible");
+      expect(await screen.findByRole("region", { name: "Settings notifications" })).toHaveTextContent("Email isn't set up");
+    } finally {
+      Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" });
+    }
   });
 
   it("turns hangs on as Ember is set up, with an SFU app's keys, which gives general's header its hang button", async () => {
@@ -327,6 +446,8 @@ describe("Set up the workspace", () => {
     await user.type(screen.getByLabelText("Email address"), "ada@example.com");
     await user.type(screen.getByLabelText("Password"), "correct horse{Enter}");
 
+    await emailQuestion();
+    await user.click(screen.getByRole("button", { name: "Not now" }));
     await hangsQuestion();
     await user.click(screen.getByRole("button", { name: "Set up hangs" }));
     expect(screen.getByRole("heading", { level: 1, name: "Set up hangs" })).toHaveFocus();
@@ -366,6 +487,8 @@ describe("Set up the workspace", () => {
     await user.type(name, "Ada");
     await user.type(screen.getByLabelText("Email address"), "ada@example.com");
     await user.type(screen.getByLabelText("Password"), "correct horse{Enter}");
+    await emailQuestion();
+    await user.click(screen.getByRole("button", { name: "Not now" }));
     await hangsQuestion();
     await user.click(screen.getByRole("button", { name: "Not now" }));
 

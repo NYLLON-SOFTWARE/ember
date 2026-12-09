@@ -62,6 +62,9 @@ describe("Host-aware copy on non-Cloudflare deployments", () => {
       room: { id: "r1", kind: "open", name: "general", icon: null },
     };
     vi.mocked(setUpWorkspace).mockResolvedValueOnce(created);
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      Response.json({ email: { provider: null, from: null, cloudflare: false, resendKey: null } }),
+    );
     const onSetUp = vi.fn();
 
     render(
@@ -73,6 +76,10 @@ describe("Host-aware copy on non-Cloudflare deployments", () => {
     await user.type(screen.getByLabelText("Email address"), "ada@example.com");
     await user.type(screen.getByLabelText("Password"), "analytical engine");
     await user.click(screen.getByRole("button", { name: /Continue/i }));
+
+    expect(await screen.findByRole("heading", { level: 1, name: "Would you like to set up email?" })).toBeInTheDocument();
+    expect(screen.queryByText(/Cloudflare/i)).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Not now" }));
 
     await waitFor(() => expect(onSetUp).toHaveBeenCalledWith(created));
     expect(screen.queryByText(/Set up hangs/i)).not.toBeInTheDocument();

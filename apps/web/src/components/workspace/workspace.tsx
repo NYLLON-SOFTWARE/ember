@@ -11,14 +11,16 @@ import { useAppBadge } from "@/hooks/use-app-badge";
 import { BlockingContext, type Blocking } from "@/hooks/use-blocking";
 import { ActivePeople, DirectoryLoaded, PeopleContext, useDirectory, usePauseEnd } from "@/hooks/use-directory";
 import { RoomsContext, useRoomCards } from "@/hooks/use-rooms";
+import { useHost } from "@/hooks/use-host";
 import { useHang } from "@/hooks/use-hang";
 import { useMounted } from "@/hooks/use-mounted";
+import { usePageShown } from "@/hooks/use-page-shown";
 import { useReleaseCheck } from "@/hooks/use-release-check";
 import { ReportingContext, type OpenReport, type ReportTarget } from "@/hooks/use-reporting";
 import { useSidebar } from "@/hooks/use-sidebar";
 import { ThreadFollowBusContext } from "@/hooks/use-thread-follows";
 import { agentsToAsk, canAsk } from "@/lib/agents";
-import { answerHuddleInvitation, ApiError, changeBlock, dismissInvitation, isSignedOut, startDirect } from "@/lib/api";
+import { answerHuddleInvitation, ApiError, changeBlock, dismissInvitation, fetchWorkspaceSettings, isSignedOut, startDirect } from "@/lib/api";
 import { desktopApp } from "@/lib/desktop-app";
 import { invitationsReducer, NO_INVITATIONS } from "@/lib/hang-invitations";
 import { hasHangs } from "@/lib/hang-people";
@@ -45,6 +47,7 @@ import { Rail, type RailPage } from "./rail";
 import { RoomView, type RoomViewHandle } from "./room-view";
 import { OpenSearchContext, SearchBox, type SearchBoxOptions } from "./search-box";
 import { SettingsLayout, settingsSectionOf, type SettingsPlace } from "./settings-navigation";
+import { settingsNotifications } from "./settings-notifications";
 import { Sidebar } from "./sidebar";
 import { TopBar } from "./top-bar";
 import { UpdatedNotice } from "./updated-notice";
@@ -260,6 +263,10 @@ interface Props {
   me: Me;
   /** The workspace's name, which titles the rail's logo and heads the sidebar. */
   workspaceName: string;
+  /** Whether Ember is configured to send email (provider + From address), which settings notifications watch. */
+  emailConfigured?: boolean;
+  /** Called whenever email settings are loaded or changed in Community settings. */
+  onEmailConfiguredChanged?: (configured: boolean) => void;
   /**
    * Called with the workspace as the workspace socket last said it is, or as its settings last loaded or
    * saved it, when the socket has said nothing since they were asked for.
@@ -276,7 +283,7 @@ interface Props {
   onSessionChanged: (me: Me | null) => void;
 }
 
-export function Workspace({ me, workspaceName, onAccountChanged, onSignOut, onDeleteAccount, onSessionChanged }: Props) {
+export function Workspace({ me, workspaceName, emailConfigured = true, onEmailConfiguredChanged, onAccountChanged, onSignOut, onDeleteAccount, onSessionChanged }: Props) {
   // How many times the workspace socket has said what the account is. A page's answer from the server
   // shows only if no more has been said since it was asked for, since it may have been read before.
   const accountsHeard = useRef(0);
@@ -325,13 +332,21 @@ export function Workspace({ me, workspaceName, onAccountChanged, onSignOut, onDe
   const roomView = useRef<RoomViewHandle>(null);
   const route = useRoute();
   const hash = useHash();
+  const host = useHost();
   // On a page of community settings, the links to their sections take the conversations' place.
   const section = settingsSectionOf(route, hash);
   const administrator = me.administrator;
   // How many reports are open, which only an administrator's sidebar says, and how many times it has said.
   const openReports = administrator ? (list?.openReports ?? 0) : 0;
   const reportsHeard = administrator ? heard : 0;
-  const settings = useMemo<SettingsPlace | null>(() => section && { section, administrator, openReports, reportsHeard }, [section, administrator, openReports, reportsHeard]);
+  const notifications = useMemo(
+    () => (administrator ? settingsNotifications({ emailConfigured, nativeEmail: host?.nativeEmail !== false }) : undefined),
+    [administrator, emailConfigured, host?.nativeEmail],
+  );
+  const settings = useMemo<SettingsPlace | null>(
+    () => section && { section, administrator, openReports, reportsHeard, notifications },
+    [section, administrator, openReports, reportsHeard, notifications],
+  );
 
   const rooms = list?.rooms ?? null;
   const roomCards = useRoomCards(rooms);
@@ -363,8 +378,41 @@ export function Workspace({ me, workspaceName, onAccountChanged, onSignOut, onDe
   useEffect(() => (listed ? whenIdle(() => void loadRarePages().catch(() => {})) : undefined), [listed]);
   // And for an administrator, whether a newer release of Ember is out, or for a beta the beta after it,
   // which the rail's Admin marks, asked afresh each time Admin opens, and by General's Check for updates.
-  const { check: release, checkAgain: checkForUpdates } = useReleaseCheck(administrator, listed, settings !== null);
+  const inAdmin = settings !== null;
+  const { check: release, checkAgain: checkForUpdates } = useReleaseCheck(administrator, listed, inAdmin);
   const newRelease = (release && updateOf(release)?.release) ?? null;
+
+  // Keep emailConfigured fresh when an administrator enters a Community settings page that doesn't fetch
+  // `/api/account` itself (such as Chat bots or Custom styles), or returns to an open Admin tab after email
+  // may have been changed elsewhere.
+  const pageShown = usePageShown();
+  const [adminView, setAdminView] = useState({
+    open: inAdmin,
+    shown: pageShown,
+    refresh: inAdmin && route.page !== "workspace-settings" ? 1 : 0,
+  });
+  if (adminView.open !== inAdmin || adminView.shown !== pageShown) {
+    const entered = inAdmin && !adminView.open && route.page !== "workspace-settings";
+    const returned = inAdmin && pageShown && !adminView.shown;
+    setAdminView({
+      open: inAdmin,
+      shown: pageShown,
+      refresh: !inAdmin ? 0 : adminView.refresh + (entered || returned ? 1 : 0),
+    });
+  }
+  useEffect(() => {
+    if (!administrator || !inAdmin || adminView.refresh === 0 || !onEmailConfiguredChanged) return;
+    let current = true;
+    fetchWorkspaceSettings().then(
+      ({ canAdminister, email }) => {
+        if (current && canAdminister) onEmailConfiguredChanged(email.provider !== null && email.from !== null);
+      },
+      () => {},
+    );
+    return () => {
+      current = false;
+    };
+  }, [administrator, inAdmin, adminView.refresh, onEmailConfiguredChanged]);
 
   // On a phone, the drawer closes as New direct message opens.
   const openNewDirect = (opener: HTMLElement | null) => {
@@ -918,6 +966,7 @@ export function Workspace({ me, workspaceName, onAccountChanged, onSignOut, onDe
             onSessionChanged={onSessionChanged}
             release={release}
             onCheckForUpdates={checkForUpdates}
+            onEmailConfiguredChanged={onEmailConfiguredChanged}
           />
         ));
       case "custom-styles":

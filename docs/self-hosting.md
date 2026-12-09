@@ -750,9 +750,11 @@ either provider, enters its settings and the From address Ember's email comes fr
 community's name unless it names another), and clicks **Save changes** directly on the page. Once
 saved, **Send me a test email** sends a test email to the administrator's own address to verify
 delivery, and **Stop sending email** clears the From address, stopping Ember from emailing anything
-until a From address is saved again (without forgetting a saved Resend API key). While Ember can't
-send email, Membership's Email domain, Invite by email and Memberful cards link directly to **Email**
-in Admin.
+until a From address is saved again (without forgetting a saved Resend API key). First-run setup also
+offers to configure email right after creating the administrator account (with **Not now** to skip).
+While Ember can't send email, a persistent notifications area at the top of Community settings warns
+administrators across every Admin tab — and Membership's Email domain, Invite by email and Memberful
+cards link directly to **Email** in Admin.
 
 With Resend, which sends 3,000 emails a month, at most 100 a day, for free, on Workers Free too:
 

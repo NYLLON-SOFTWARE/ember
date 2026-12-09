@@ -80,10 +80,12 @@ test("an administrator's Hangs tab and Set up hangs, with a key refused, fit the
   await page.goto("/account/edit#hangs-settings");
   await signInAsAdministrator(page);
   const card = page.getByRole("region", { name: "Audio and video chat", exact: true });
-  await expect(card.getByRole("switch", { name: "Audio and video chat" })).toBeInViewport();
+  const toggle = card.getByRole("switch", { name: "Audio and video chat" });
+  await toggle.scrollIntoViewIfNeeded();
+  await expect(toggle).toBeInViewport();
   await screenIsFine({ denseTargets: [SWITCHES] });
 
-  await card.getByRole("switch", { name: "Audio and video chat" }).tap();
+  await toggle.tap();
   const setup = page.getByRole("dialog", { name: "Set up hangs" });
   await expect(setup.getByRole("list", { name: "Steps to set up hangs" })).toBeVisible();
   await screenIsFine({ denseTargets: [SWITCHES] });

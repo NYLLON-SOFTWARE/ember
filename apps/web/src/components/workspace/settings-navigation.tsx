@@ -4,6 +4,7 @@ import { PageLink } from "@/components/page-link";
 import { BOTS_PATH, CUSTOM_STYLES_PATH, WORKSPACE_SETTINGS_PATH, type Route } from "@/hooks/use-route";
 import { cn } from "@/lib/utils";
 import { useInPageGrid } from "./page-grid";
+import type { SettingsNotification } from "./settings-notifications";
 
 // Community settings: the pages that set the workspace up share a layout whose column of links to them
 // takes the conversations' place, and workspace settings show one of their sections at a time, the one
@@ -83,6 +84,8 @@ export interface SettingsPlace {
   administrator: boolean;
   openReports?: number;
   reportsHeard?: number;
+  /** System updates and configuration warnings for administrators across community settings. */
+  notifications?: readonly SettingsNotification[];
 }
 
 /** What says how many reports are open: Membership's count, and the rail's dot on Admin. */

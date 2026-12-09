@@ -5,6 +5,7 @@ import { PageLink } from "@/components/page-link";
 import { cn } from "@/lib/utils";
 import { HEADER_BUTTON, PageHeader } from "./page-header";
 import { SettingsLayout } from "./settings-navigation";
+import { SettingsNotifications } from "./settings-notifications";
 
 /**
  * The pages beside rooms, such as New room and a room's settings: Go Back in the top bar, with any
@@ -12,6 +13,7 @@ import { SettingsLayout } from "./settings-navigation";
  * scrolls clear of the home indicator.
  */
 export function SettingsPage({ back, links, children }: { back: string; links?: ReactNode; children: ReactNode }) {
+  const settings = useContext(SettingsLayout);
   return (
     <>
       <PageHeader>
@@ -22,6 +24,9 @@ export function SettingsPage({ back, links, children }: { back: string; links?: 
         {links && <div className="ml-auto flex items-center gap-[1ch]">{links}</div>}
       </PageHeader>
       <MainContent className="min-h-0 min-w-0 overflow-x-hidden overflow-y-auto overscroll-contain bg-background pr-[env(safe-area-inset-right)] pb-[env(safe-area-inset-bottom)] max-md:pl-[env(safe-area-inset-left)]">
+        {settings?.administrator && settings.notifications && settings.notifications.length > 0 && (
+          <SettingsNotifications notifications={settings.notifications} currentSection={settings.section} />
+        )}
         {children}
       </MainContent>
     </>
