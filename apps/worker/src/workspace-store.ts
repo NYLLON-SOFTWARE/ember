@@ -2313,6 +2313,20 @@ export const DIRECT_MEMBERS_FOR_USER = `SELECT members.room_id, users.id, users.
     JOIN memberships AS members ON members.room_id = mine.room_id JOIN users ON users.id = members.user_id
   WHERE mine.user_id = ? AND rooms.kind = 'direct' ORDER BY members.room_id, members.user_id`;
 
+/**
+ * A room a member can see quoted, joined through their membership so someone who isn't in it, and a room
+ * that's gone, both come back as nothing.
+ */
+const PREVIEW_ROOM = `SELECT rooms.kind, rooms.name FROM memberships
+  JOIN rooms ON rooms.id = memberships.room_id
+  WHERE memberships.room_id = ? AND memberships.user_id = ?`;
+
+/** Everyone in a direct room the reader is still in, by id, as the sidebar lists a DM's members. */
+const PREVIEW_ROOM_MEMBERS = `SELECT users.id, users.name FROM memberships AS mine
+  JOIN memberships ON memberships.room_id = mine.room_id
+  JOIN users ON users.id = memberships.user_id
+  WHERE mine.room_id = ? AND mine.user_id = ? ORDER BY users.id`;
+
 /** Who's in a room's hang while it has none going on: nobody. */
 const NOBODY = "[]";
 
@@ -6629,6 +6643,19 @@ export class WorkspaceStore {
   async roomKind(roomId: RoomId): Promise<RoomKind | null> {
     const [row] = await this.db.all<{ kind: RoomKind }>(`SELECT kind FROM rooms WHERE id = ?`, roomId);
     return row?.kind ?? null;
+  }
+
+  /**
+   * Room `roomId` as a quote of a message in it names it for a member `userId`: its kind and name, and
+   * for a direct one, everyone in it by id. Null when they aren't a member, or the room is gone.
+   */
+  async previewRoom(roomId: RoomId, userId: UserId): Promise<{ kind: RoomKind; name: string | null; members: User[] } | null> {
+    const [row] = await this.db.all<{ kind: RoomKind; name: string | null }>(PREVIEW_ROOM, roomId, userId);
+    if (!row) return null;
+    if (row.kind !== "direct") return { kind: row.kind, name: row.name, members: [] };
+    const members = await this.db.all<User>(PREVIEW_ROOM_MEMBERS, roomId, userId);
+    // The first query saw them in it and this one doesn't: they left between the two, so it isn't named.
+    return members.length > 0 ? { kind: row.kind, name: row.name, members } : null;
   }
 
   /** Whether room `roomId` is a direct conversation between `userId` and `otherId` alone, each an active member of it. */

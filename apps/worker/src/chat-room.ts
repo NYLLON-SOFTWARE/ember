@@ -117,7 +117,7 @@ import { listed, ScheduledMessages, type KeptScheduled } from "./scheduled-messa
 import { searchIndex } from "./search-index";
 import { narrowed, widestOf } from "./special-mentions";
 import { CLOSE_REASONS, closedAtOnce, closeTooLarge, isTooLarge, MAX_ROOM_FRAME_SIZE, RESERVED_CLOSE_CODES } from "./sockets";
-import { MessageStore, type Deletion, type InThread, type JoinLine, type PageCursor, type PostedFile, type StoredBody, type ThreadSnapshot } from "./store";
+import { MessageStore, type Deletion, type InThread, type JoinLine, type PageCursor, type PostedFile, type StoredBody, type StoredPreview, type ThreadSnapshot } from "./store";
 import { unfurler } from "./unfurl";
 import { viewersOf, type Viewing } from "./viewing";
 import { workspace, type AssistantAccess, type BotAccess, type OutsideSender, type WebhookAccess } from "./workspace";
@@ -855,6 +855,15 @@ export class ChatRoom extends DurableObject<Env> {
    */
   async messagesWithIds(roomId: RoomId, ids: string[]): Promise<Message[]> {
     return this.serially(() => this.storeFor(roomId).withIds(ids));
+  }
+
+  /**
+   * One message as a pasted link quotes it: who wrote it, when, the start of its plain text, and the
+   * message it replies to. Null when the room is gone, or the message is missing or deleted. The room
+   * and the author's avatar are the Workspace's to add, for the reader who asked.
+   */
+  async messagePreview(roomId: RoomId, id: string): Promise<StoredPreview | null> {
+    return this.serially(async () => ((await this.isDeleted()) ? null : this.storeFor(roomId).preview(id)));
   }
 
   /** Parents and newest replies for each thread in `wanted` (DO SQLite `/api/threads` loader). */

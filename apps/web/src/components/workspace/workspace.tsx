@@ -34,6 +34,7 @@ import { isQuietWelcome, markedUnread } from "@/lib/room-list";
 import { cn } from "@/lib/utils";
 import { afterNavigating, leave, messagePath, navigate, pageMark, roomPath, routeOf, THREADS_PATH, useHash, useRoute, useVisit, type Route } from "@/hooks/use-route";
 import { HangsContext, joinsNoHang, NO_HANGS, type Hangs } from "./hang-button";
+import { readMessagePreviewsAs } from "./message-link-preview";
 import { MovedNotice } from "./moved-notice";
 import { KeyboardShortcutsDialog } from "./keyboard-shortcuts-dialog";
 import { NewDirectDialog, startedWithout } from "./new-direct-dialog";
@@ -277,6 +278,8 @@ interface Props {
 }
 
 export function Workspace({ me, workspaceName, onAccountChanged, onSignOut, onDeleteAccount, onSessionChanged }: Props) {
+  // Before any message quotes another, so whoever's signed in never sees one read for someone before them.
+  readMessagePreviewsAs(me.id);
   // How many times the workspace socket has said what the account is. A page's answer from the server
   // shows only if no more has been said since it was asked for, since it may have been read before.
   const accountsHeard = useRef(0);

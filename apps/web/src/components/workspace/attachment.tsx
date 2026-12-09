@@ -1,6 +1,7 @@
 import { isPreviewableSize, isWebImage, MAX_PREVIEW_SIZE, PREVIEW_MAX_HEIGHT, PREVIEW_MAX_WIDTH, type StoredFile } from "@ember/protocol";
 import { useEffect, useId, useRef, useState, type CSSProperties, type RefObject } from "react";
 import { Lightbox } from "@/components/lightbox";
+import { NEAR_VIEW_MARGIN, scrollerOf } from "@/hooks/use-near-view";
 import type { Size } from "@/lib/previews";
 import { svgDataUrl } from "@/lib/svg-preview";
 import { fileText, languageOf, showsText } from "@/lib/text-preview";
@@ -188,7 +189,7 @@ function useLoadedNearView<Found>(element: RefObject<HTMLElement | null>, url: s
           if (!abort.signal.aborted) setFound(loaded);
         });
       },
-      { root: scrollerOf(element.current!), rootMargin: "200px" },
+      { root: scrollerOf(element.current!), rootMargin: NEAR_VIEW_MARGIN },
     );
     observer.observe(element.current!);
     return () => {
@@ -197,12 +198,4 @@ function useLoadedNearView<Found>(element: RefObject<HTMLElement | null>, url: s
     };
   }, [element, url, load]);
   return found;
-}
-
-/** The nearest of `element`'s ancestors that scrolls, as the timeline does, or null for the page. */
-function scrollerOf(element: HTMLElement): HTMLElement | null {
-  for (let ancestor = element.parentElement; ancestor; ancestor = ancestor.parentElement) {
-    if (/auto|scroll/.test(getComputedStyle(ancestor).overflowY)) return ancestor;
-  }
-  return null;
 }

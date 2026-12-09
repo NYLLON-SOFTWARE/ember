@@ -4,7 +4,7 @@ import { cardAddress, displayBody, type DisplayElement, type DisplayNode } from 
 import { Button } from "@/components/ui/button";
 import { dateTimeLabel } from "@/lib/messages";
 import { cn } from "@/lib/utils";
-import { MessageBody, MessageLink, RemoteImage } from "./message-body";
+import { MessageBody, MessageLink, MessageQuotes, RemoteImage, messageLinksIn } from "./message-body";
 import { Marked } from "./search-marks";
 
 // A bot's cards (packages/protocol/src/cards.ts), which a Slack-compatible webhook's legacy attachments and
@@ -37,17 +37,50 @@ export type CardClick = (action: CardAction) => Promise<boolean>;
 /** What the buttons that act do when they're clicked, where the cards are a message's in a room. Elsewhere, they're disabled. */
 const OnAction = createContext<CardClick | undefined>(undefined);
 
-/** A message's cards, one under another, whose buttons that act do `onAction`. */
-export function BotCards({ cards, className, onAction }: { cards: Card[]; className?: string; onAction?: CardClick }) {
+/**
+ * A message's cards, one under another, whose buttons that act do `onAction`, then the messages their text
+ * links to, quoted once for all of them, at most three, as a message's own text quotes them, clear of a fold.
+ */
+export function BotCards({ cards, body, className, onAction }: { cards: Card[]; body?: DisplayNode[] | null; className?: string; onAction?: CardClick }) {
+  // The message's own text quotes its links first; the cards quote theirs after, within the same three.
+  const linking = useMemo(() => [...(body ?? []), ...cards.flatMap(quotingHtml).flatMap((html) => shownText(html) ?? [])], [body, cards]);
+  const quotedByBody = useMemo(() => (body ? messageLinksIn(body).length : 0), [body]);
   return (
     <OnAction value={onAction}>
       <div className={cn("flex flex-col gap-2 pt-1", className)}>
         {cards.map((card, index) => (
           <BotCard key={index} card={card} />
         ))}
+        <div className="empty:hidden">
+          <MessageQuotes nodes={linking} skip={quotedByBody} />
+        </div>
       </div>
     </OnAction>
   );
+}
+
+/** A card's rich text whose links to messages it quotes: all but what it sets in small gray type, its context and a tile's subtext. */
+function quotingHtml(card: Card): string[] {
+  const fieldsHtml = (fields: CardField[] = []) => fields.map((field) => field.html);
+  return [
+    ...(card.pretext === undefined ? [] : [card.pretext]),
+    ...card.parts.flatMap((part) => {
+      switch (part.kind) {
+        case "text":
+          return [part.html];
+        case "section":
+          return [...(part.html === undefined ? [] : [part.html]), ...fieldsHtml(part.fields)];
+        case "fields":
+          return fieldsHtml(part.fields);
+        case "table":
+          return part.rows.flat();
+        case "tiles":
+          return part.tiles.flatMap((tile) => (tile.body === undefined ? [] : [tile.body]));
+        default:
+          return [];
+      }
+    }),
+  ].filter((html) => html !== "");
 }
 
 /**
@@ -143,7 +176,7 @@ function CardText({ html, folds = false, small = false, className }: { html: str
   const long = folds && isLong(nodes);
   return (
     <div className={className}>
-      <MessageBody nodes={nodes} mentions={[]} className={cn(small && "text-xs leading-[18px] text-message-muted", long && !open && "max-h-[5lh] overflow-hidden")} />
+      <MessageBody nodes={nodes} mentions={[]} quotes={false} className={cn(small && "text-xs leading-[18px] text-message-muted", long && !open && "max-h-[5lh] overflow-hidden")} />
       {long && (
         <button
           type="button"

@@ -282,7 +282,7 @@ function MessageText({ message }: { message: ReportedMessage }) {
       {message.accountDeleted && <p className={NOTE}>{DELETED_WITH_ACCOUNT.message}</p>}
       {message.body !== "" && (shown ? <MessageBody nodes={shown} mentions={message.mentions} /> : <p className="wrap-anywhere whitespace-pre-wrap">{message.plainText}</p>)}
       {message.attachment && <p className={NOTE}>File: {message.attachment.name}</p>}
-      {message.cards && <BotCards cards={message.cards} />}
+      {message.cards && <BotCards cards={message.cards} body={message.body !== "" ? shown : null} />}
       <p className={NOTE}>
         Written <time dateTime={message.createdAt}>{dateTimeLabel(new Date(message.createdAt))}</time>
         {message.editedAt && ", edited before it was reported"}

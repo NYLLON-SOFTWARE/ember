@@ -95,6 +95,7 @@ import {
   type Involvement,
   type MemberfulAccount,
   type MemberfulStatus,
+  type MessagePreview,
   type NewJoinCode,
   type NewRoomForm,
   type NotificationsPaused,
@@ -1636,6 +1637,40 @@ async function notified(request: Request, env: Env, roomId: RoomId): Promise<Res
   return counts === "not found" ? problem(404, ROOM_NOT_FOUND) : json(counts satisfies NotifiedCounts);
 }
 
+/** What a link to a message answers when it isn't there, or the reader can't see its room: the same either way. */
+const previewNotFound = () => json({ error: "Not found" }, { status: 404, headers: { "Cache-Control": "no-store" } });
+
+/**
+ * A message as a pasted link to it quotes it, for a reader in its room: who wrote it, their avatar, the
+ * room as they name it, when, and the start of what it says. Missing, deleted, and a room they aren't in
+ * all answer 404 the same way, so a private room's words, and that it exists, stay with its members.
+ * Nothing is stored; the next read sees an edit or a deletion. Checked before the room's id is, so someone
+ * who isn't signed in can't tell a well-formed id from any other, and the room's object is asked only once
+ * they're in it, so a room nobody may open is never created.
+ */
+async function messagePreview(request: Request, env: Env, roomId: string, rawMessageId: string): Promise<Response> {
+  const credentials = await credentialsOf(request, env);
+  if (!credentials) return problem(401, "Not signed in");
+  const messageId = segmentText(rawMessageId);
+  if (!isRoomId(roomId) || !messageId || messageId.length > MAX_ID_LENGTH) return previewNotFound();
+  const reader = await workspace(env).quotedRoom(credentials, roomId);
+  if (!reader) return problem(401, "Not signed in");
+  if (reader.roomName === null) return previewNotFound();
+  const quote = await env.CHAT_ROOM.getByName(roomId).messagePreview(roomId, messageId);
+  if (!quote) return previewNotFound();
+  const avatarUrl = await workspace(env).quotedAvatar(quote.author);
+  const preview = {
+    author: quote.author,
+    avatarUrl,
+    roomName: reader.roomName,
+    createdAt: quote.createdAt,
+    text: quote.text,
+    ...(quote.threadParentId !== undefined ? { threadParentId: quote.threadParentId } : {}),
+  } satisfies MessagePreview;
+  // Private to this reader, and stale the moment the message is edited, so it isn't kept.
+  return json(preview, { headers: { "Cache-Control": "no-store" } });
+}
+
 /** A room's settings page, for its members, read-only for those who can't change it. */
 async function roomSettings(request: Request, env: Env, roomId: RoomId): Promise<Response> {
   const credentials = await credentialsOf(request, env);
@@ -2006,6 +2041,8 @@ function apiAction(request: Request, env: Env, pathname: string): (() => Respons
   if (notifiedBy && request.method === "GET") return () => (isRoomId(notifiedBy[1]!) ? notified(request, env, notifiedBy[1]!) : problem(404, ROOM_NOT_FOUND));
   const settings = pathname.match(/^\/api\/rooms\/([^/]+)\/settings$/);
   if (settings && request.method === "GET") return () => (isRoomId(settings[1]!) ? roomSettings(request, env, settings[1]!) : problem(404, ROOM_NOT_FOUND));
+  const quotedMessage = pathname.match(/^\/api\/rooms\/([^/]+)\/messages\/([^/]+)$/);
+  if (quotedMessage && request.method === "GET") return () => messagePreview(request, env, quotedMessage[1]!, quotedMessage[2]!);
   const favorite = pathname.match(/^\/api\/rooms\/([^/]+)\/favorite$/);
   if (favorite && request.method === "PUT") return () => setFavorite(request, env, favorite[1]!);
   const involvement = pathname.match(/^\/api\/rooms\/([^/]+)\/involvement$/);

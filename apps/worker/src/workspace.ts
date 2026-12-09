@@ -3,10 +3,12 @@ import { DurableObject, timingSafeEqual } from "./runtime";
 import {
   ASSISTANT_ID,
   ASSISTANT_NAME,
+  avatarSvg,
   CANT_SEND_EMAIL,
   MEMBERFUL_SIGN_IN_NEEDED,
   CloseCode,
   DELETED_PERSON_NAME,
+  directRoomName,
   domainOfEmailAddress,
   EMAILS_PER_ADDRESS,
   EMAIL_LINKS_PER_NETWORK,
@@ -1250,6 +1252,15 @@ const shownApp = (app: StoredApp, everyPicks: readonly AgentToolPicks[]): App =>
   setAside: setAsideTools(app, everyPicks),
   signIn: app.signedIn && { ...app.signedIn, ended: app.sealedSignIn === null, clientId: app.signInClient?.id ?? null, wantsScope: app.scopeWanted },
 });
+
+/**
+ * A room as a pasted link's quote names it for `readerId`: a shared room's own name after a #, or a DM
+ * named as the sidebar names it (`directRoomName`). Nobody left to name is "Direct message".
+ */
+function quotedRoomName(room: { kind: RoomKind; name: string | null; members: User[] }, readerId: UserId): string {
+  if (room.kind !== "direct") return `#${room.name ?? ""}`;
+  return directRoomName(room, readerId) || "Direct message";
+}
 
 /**
  * What a workspace shares across its rooms: its account, its people and their sessions, and its
@@ -6869,6 +6880,27 @@ export class Workspace extends DurableObject<Env> {
     // From the database rather than what `isBanned` keeps, which a ban saving now hasn't changed yet.
     const { member, banned } = await this.store.roomAccess(roomId, session.user.id, credentials.client.ip, session.id);
     return { user: session.user, sessionId: session.id, member, banned, authorizedAt };
+  }
+
+  /**
+   * Who signed in with `credentials`, and room `roomId` as a pasted link to a message in it is quoted for
+   * them, named as they name it: null when they aren't signed in, and a null `roomName` when they aren't
+   * in the room or it's gone. Membership and the name come from one read, and nothing is written: a
+   * timeline can ask this for every link it shows, and reading a room doesn't record the address it's
+   * read from, as joining its socket does (`roomAccess`).
+   */
+  async quotedRoom(credentials: Credentials, roomId: RoomId): Promise<{ roomName: string | null } | null> {
+    const session = await this.session(credentials);
+    if (!session) return null;
+    const room = await this.store.previewRoom(roomId, session.user.id);
+    return { roomName: room && quotedRoomName(room, session.user.id) };
+  }
+
+  /** `author`'s avatar as the people directory gives it, or their initials when they've gone. */
+  async quotedAvatar(author: User): Promise<string> {
+    const person = await this.store.person(author.id);
+    if (!person) return `data:image/svg+xml,${encodeURIComponent(avatarSvg(author.id, author.name))}`;
+    return (await this.directoryUser(person)).avatarUrl;
   }
 
   /**

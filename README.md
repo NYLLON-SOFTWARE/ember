@@ -44,9 +44,11 @@ the answer. Mention people, or the whole room with @channel and @here, and every
 an open room, which ask first in a room of six or more, and which administrators can keep to
 themselves or turn off in a room. Link a room with #: anyone who isn't in a private room sees a lock
 and "private room" in place of its name. Quote a message, react with any emoji or a few words of your
-own, and edit or delete what you wrote. You see who's here and who's typing, as it happens. Rest the
-pointer on someone's name or picture, or tap it on a phone, for a Slack-inspired card that says who
-they are and links their website, with buttons to message them or start a hang.
+own, and edit or delete what you wrote. Paste a link to a message and anyone who can open its room sees
+it quoted under the link: who wrote it, the room, when and what it says. You see who's here and who's
+typing, as it happens. Rest the pointer on someone's name or picture, or tap it on a phone, for a
+Slack-inspired card that says who they are and links their website, with buttons to message them or
+start a hang.
 
 ![Ember's Launch room under its top bar: the sidebar in sections, a deploy bot's card, reactions, and a thread open beside the room](docs/screenshots/hero.png)
 
