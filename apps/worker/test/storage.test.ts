@@ -21,6 +21,7 @@ const TABLES: Record<Exclude<Scope, "search">, string[]> = {
     "bans",
     "blocks",
     "deleted_rooms",
+    "device_tokens",
     "email_link_requests",
     "email_links",
     "favorites",

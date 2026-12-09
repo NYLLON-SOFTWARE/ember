@@ -87,10 +87,13 @@ export const encodedPush = ({ title, body, path }: PushPayload, badge: number): 
 
 const ELLIPSIS = "…";
 
+/** The bytes `text` takes as a JSON string's contents, between its quotes. */
+export const jsonBytes = (text: string): number => [...text].reduce((bytes, character) => bytes + jsonLength(character), 0);
+
 /** `text`, cut short with an ellipsis if it takes more than `maxBytes` as a JSON string's contents. */
-function truncated(text: string, maxBytes: number): string {
+export function truncated(text: string, maxBytes: number): string {
   const characters = [...text];
-  if (characters.reduce((bytes, character) => bytes + jsonLength(character), 0) <= maxBytes) return text;
+  if (jsonBytes(text) <= maxBytes) return text;
   let used = jsonLength(ELLIPSIS);
   const kept = characters.findIndex((character) => (used += jsonLength(character)) > maxBytes);
   return characters.slice(0, kept).join("") + ELLIPSIS;

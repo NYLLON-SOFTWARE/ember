@@ -179,6 +179,7 @@ function messagePush(payload: PushPayload, ...deliveries: Array<[string, { p256d
   return {
     payload,
     deliveries: deliveries.map(([endpoint, { p256dh, auth }, badge = 0], index) => ({ subscriptionId: index + 1, endpoint, p256dhKey: p256dh, authKey: auth, badge })),
+    devices: [],
   };
 }
 

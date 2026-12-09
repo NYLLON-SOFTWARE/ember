@@ -69,6 +69,8 @@ import {
   type Profile,
   type ProfileChanges,
   type PushSubscriptionSave,
+  type DeviceTokenSave,
+  type SavedDeviceToken,
   type ResentInvitation,
   type Room,
   type RoomChanges,
@@ -182,9 +184,11 @@ import {
 } from "./memberful-api";
 import { discover, refreshTokens } from "./oidc";
 import { Presence } from "./presence";
+import { apns, sendDevicePushes } from "./push/apns";
 import { sendPushes } from "./push/delivery";
 import { webPush } from "./push/keys";
 import { reportPayload } from "./push/payload";
+import { DeviceInputs, routedDevices, routedPushes } from "./push/routing";
 import { AddressLimit, FixedWindowLimit } from "./rate-limit";
 import { urlOf } from "./request-url";
 import { OPEN_ROOMS_ONLY, sessionTag } from "./revocations";
@@ -239,6 +243,8 @@ import {
   type PasswordResetTarget,
   type PendingRevocation,
   type ProfileEntry,
+  type DeviceDelivery,
+  type Pushing,
   type PushDelivery,
   type RoomEventDeliveries,
   type SavedAssistant,
@@ -1300,6 +1306,8 @@ export class Workspace extends DurableObject<Env> {
   private lastChange: Promise<unknown> = Promise.resolve();
   /** Who's active, as the workspace sockets' tabs say, which the tabs that listen hear of. */
   private readonly presence: Presence;
+  /** When the ircX Macs in use last had input, which chooses whom of a person's devices a push goes to. */
+  private readonly deviceInputs: DeviceInputs;
   /** Ember AI's models being asked through their providers' endpoints, while they are (see `moveToProviderEndpoints`). */
   private movingToProviderEndpoints: Promise<void> | null = null;
   /** Counts the times Ember AI is set up, changed or turned off, so a move onto the providers' endpoints that overlapped one isn't kept. */
@@ -1334,6 +1342,7 @@ export class Workspace extends DurableObject<Env> {
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('{"type":"ping"}', '{"type":"pong"}'));
     this.db = openDb(env, ctx.storage, "workspace");
     this.presence = new Presence(ctx);
+    this.deviceInputs = new DeviceInputs(ctx.storage);
     this.store = new WorkspaceStore(this.db);
     this.outside = new OutsideStore(this.db);
     this.reports = new ReportStore(this.db);
@@ -2365,7 +2374,7 @@ export class Workspace extends DurableObject<Env> {
    * does: each of them who's in the room, hears its @mentions of them or more and hasn't blocked `by` is
    * told on every tab they have open, where it rings. Nobody else is told, so nobody hears of a room they
    * aren't in, and nothing is kept of an invitation. Whoever of them has Ember in view nowhere, with no tab open or
-   * none of them shown, is pushed it too, while Web Push is on: this answers their pushes, for the room
+   * none of them shown, is pushed it too, while Web Push or APNs push is on: this answers their pushes, for the room
    * to send, none of them to a guest while `EMBER_GUEST_SIGN_IN` doesn't let guests stay signed in. Those
    * of them with an app open that shows notifications itself are sent its notification there, whether or
    * not Web Push is on.
@@ -2378,8 +2387,9 @@ export class Workspace extends DurableObject<Env> {
     const notifying = new Set(this.notifyingIds());
     const notified = away.filter((userId) => notifying.has(userId));
     if (notified.length > 0) this.notify(await this.store.invitationNotifications(roomId, by, notified, guestSignIn(this.env)));
-    if (!(await webPush(this.env)).on) return [];
-    return this.store.invitationPushes(roomId, by, away, guestSignIn(this.env));
+    const pushing = await this.pushing();
+    if (!(pushing.web || pushing.devices)) return [];
+    return this.routed(await this.store.invitationPushes(roomId, by, away, guestSignIn(this.env), pushing));
   }
 
   /**
@@ -4505,7 +4515,10 @@ export class Workspace extends DurableObject<Env> {
     if (!kept) return !(await this.reports.isDeletedAccount(report.subjectId));
     this.tellOpenReports(kept.open.filter(({ userId }) => userId !== report.subjectId));
     const payload = reportPayload(reporter.name, subjectName, report.subject, report.reason);
-    if (kept.deliveries.length > 0) this.ctx.waitUntil(this.pushReport([{ payload, deliveries: kept.deliveries }], reporter.id));
+    const devices = routedDevices(kept.devices, await this.deviceInputs.lastInput(), Date.now());
+    if (kept.deliveries.length > 0 || devices.length > 0) {
+      this.ctx.waitUntil(this.pushReport([{ payload, deliveries: kept.deliveries, devices }], reporter.id));
+    }
     this.notify([{ id: `report:${report.id}`, notification: payload, userIds: kept.notifiedIds }]);
     return true;
   }
@@ -4517,8 +4530,12 @@ export class Workspace extends DurableObject<Env> {
    */
   private async pushReport(pushes: Parameters<typeof sendPushes>[1], reporterId: UserId): Promise<void> {
     try {
-      const gone = await sendPushes(this.env, pushes, (id) => this.reports.pushable(id, reporterId));
+      const [gone, goneDevices] = await Promise.all([
+        sendPushes(this.env, pushes, (id) => this.reports.pushable(id, reporterId)),
+        sendDevicePushes(this.env, pushes, (id) => this.reports.devicePushable(id, reporterId)),
+      ]);
       if (gone.length > 0) await this.forgetPushSubscriptions(gone);
+      if (goneDevices.length > 0) await this.forgetDeviceTokens(goneDevices);
     } catch (error) {
       console.error("Could not push a report", error);
     }
@@ -6559,19 +6576,19 @@ export class Workspace extends DurableObject<Env> {
    * changes hears of it on their workspace sockets, and nobody else does. A new message in a DM moves it
    * to the top of everyone's DMs there, its author's too, and one call's messages move it once. It
    * answers the bots' webhooks each new message is delivered to, the new messages @ember is to answer
-   * and, while Web Push is on, their pushes, for the room to send, none of them to a guest while
-   * `EMBER_GUEST_SIGN_IN` doesn't let guests stay signed in, and the version of the blocked words, which
-   * tells the room whether the list it keeps is still the latest. Whoever a new message would be pushed
-   * to who has an app open that shows notifications itself is sent its notification there, whether or not
-   * Web Push is on.
+   * and, while Web Push or APNs push is on, their pushes, for the room to send, none of them to a guest
+   * while `EMBER_GUEST_SIGN_IN` doesn't let guests stay signed in, and the version of the blocked words,
+   * which tells the room whether the list it keeps is still the latest. Whoever a new message would be
+   * pushed to who has an app open that shows notifications itself is sent its notification there, whether
+   * or not either push is on. Each person's pushes go to the ircX Mac they're using, or else their phones
+   * (`routedPushes`).
    */
   async applyRoomEvents(roomId: RoomId, events: RoomEvent[], viewerIds: UserId[]): Promise<RoomEventAnswer> {
     const { version: blockedWords } = await this.blockedWordsNow();
     if (events.length === 0) return { pushes: [], webhooks: [], asks: [], blockedWords };
-    const { on: pushing } = await webPush(this.env);
     // @here notifies those who are active, as presence has them now, which pushes and counts its mentions.
     const activeIds = events.some((event) => event.message?.notifies === "here") ? [...this.presence.active()] : [];
-    const applied = await this.store.applyRoomEvents(roomId, events, viewerIds, pushing, guestSignIn(this.env), activeIds, this.notifyingIds());
+    const applied = await this.store.applyRoomEvents(roomId, events, viewerIds, await this.pushing(), guestSignIn(this.env), activeIds, this.notifyingIds());
     const { marks, active, pushes, notifications, webhooks, asks, threads } = applied;
     for (const [userId, mark] of marks) this.tell([userId], mark === null ? { type: "room.read", roomId } : { type: "room.unread", roomId, ...mark });
     for (const { threadId, userIds } of threads.followed) this.tell(userIds, { type: "thread.follow", roomId, threadId, following: true });
@@ -6579,7 +6596,84 @@ export class Workspace extends DurableObject<Env> {
     if (threads.nudged.length > 0) this.tell(threads.nudged, { type: "threads.changed" });
     if (active) this.tell(active.userIds, { type: "room.active", roomId, at: active.at });
     this.notify(notifications);
-    return { pushes, webhooks, asks, blockedWords };
+    return { pushes: await this.routed(pushes), webhooks, asks, blockedWords };
+  }
+
+  /** Which pushes to find: to browsers while Web Push is on, and to devices while APNs push is. */
+  private async pushing(): Promise<Pushing> {
+    const [web, devices] = await Promise.all([webPush(this.env), apns(this.env)]);
+    return { web: web.on, devices: devices.on };
+  }
+
+  /** Whether device `id` is still saved, for someone still active, as `pushable` asks of a subscription. */
+  async devicePushable(id: number): Promise<boolean> {
+    return this.store.devicePushable(id);
+  }
+
+  /** Forgets the devices with `ids`, which APNs has said are gone, logging each, and when they last had input. */
+  async forgetDeviceTokens(ids: number[]): Promise<void> {
+    for (const id of ids) console.log(`Destroying device token: ${id}`);
+    await this.store.forgetDeviceTokens(ids);
+    await this.deviceInputs.forget(ids);
+  }
+
+  /** `pushes`, each going only to the devices `routedPushes` chooses as of now. */
+  private async routed<T extends MessagePush | InvitationPush>(pushes: T[]): Promise<T[]> {
+    if (!pushes.some(({ devices }) => devices.length > 0)) return pushes;
+    return routedPushes(pushes, await this.deviceInputs.lastInput(), Date.now());
+  }
+
+  /**
+   * Keeps that device `id`, a Mac of the person `credentials` signs in, last had input `at`, which is
+   * taken as now if it's later. Answers "missing" if it's someone else's or there's no such device or
+   * no id, "not a mac" for a phone, and null without a valid session.
+   */
+  async noteDeviceInput(credentials: Credentials, id: number | null, at: number): Promise<"noted" | "missing" | "not a mac" | null> {
+    const user = await this.authenticate(credentials);
+    if (!user) return null;
+    const platform = id === null ? null : await this.store.devicePlatformOf(user.id, id);
+    if (id === null || platform === null) return "missing";
+    if (platform !== "macos") return "not a mac";
+    const now = Date.now();
+    await this.deviceInputs.noted(id, Math.min(at, now), now);
+    return "noted";
+  }
+
+  /**
+   * Saves a device's token, already checked, for the person `credentials` signs in, in their session,
+   * which it goes with. Answers the device, "signed out" without a valid session, or if it ends before
+   * the device is saved.
+   */
+  async saveDeviceToken(credentials: Credentials, device: DeviceTokenSave): Promise<SavedDeviceToken | "signed out"> {
+    const session = await this.session(credentials);
+    const saved = session && (await this.store.saveDeviceToken(session.user.id, session.id, device, new Date().toISOString()));
+    return saved || "signed out";
+  }
+
+  /** The devices of the person `credentials` signs in, oldest first, or null without a valid session. */
+  async deviceTokens(credentials: Credentials): Promise<SavedDeviceToken[] | null> {
+    const user = await this.authenticate(credentials);
+    return user && this.store.deviceTokensOf(user.id);
+  }
+
+  /**
+   * Where a test push to device `id` goes, if it's the person's `credentials` signs in: "missing" if it's
+   * someone else's, or there's no such device or no id, and null without a valid session.
+   */
+  async testDeviceDelivery(credentials: Credentials, id: number | null): Promise<DeviceDelivery | "missing" | null> {
+    const user = await this.authenticate(credentials);
+    if (!user) return null;
+    return (id !== null && (await this.store.testDeviceDelivery(user.id, id))) || "missing";
+  }
+
+  /**
+   * Deletes device `id`, and when it last had input, if it's the person's `credentials` signs in,
+   * answering false without a valid session.
+   */
+  async deleteDeviceToken(credentials: Credentials, id: number | null): Promise<boolean> {
+    const user = await this.authenticate(credentials);
+    if (user && id !== null && (await this.store.deleteDeviceToken(user.id, id))) await this.deviceInputs.forget([id]);
+    return user !== null;
   }
 
   /**
@@ -6592,13 +6686,18 @@ export class Workspace extends DurableObject<Env> {
   }
 
   /**
-   * Sends pushes a room has no requests left for, as it sends its own: each once the Workspace has checked
-   * that it may still go, forgetting the subscriptions they find gone. A call is an invocation of its own,
-   * with requests of its own, so a room hands a big room's pushes over a call at a time.
+   * Sends pushes a room has no requests left for, to browsers and devices, as it sends its own: each once
+   * the Workspace has checked that it may still go, forgetting the subscriptions and devices they find
+   * gone. A call is an invocation of its own, with requests of its own, so a room hands a big room's pushes
+   * over a call at a time.
    */
   async sendRoomPushes(pushes: Array<MessagePush | InvitationPush>): Promise<void> {
-    const gone = await sendPushes(this.env, pushes, (id) => this.store.pushable(id));
+    const [gone, goneDevices] = await Promise.all([
+      sendPushes(this.env, pushes, (id) => this.store.pushable(id)),
+      sendDevicePushes(this.env, pushes, (id) => this.store.devicePushable(id)),
+    ]);
     if (gone.length > 0) await this.forgetPushSubscriptions(gone);
+    if (goneDevices.length > 0) await this.forgetDeviceTokens(goneDevices);
   }
 
   /**

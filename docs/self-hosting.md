@@ -842,6 +842,26 @@ through it at the foot of the rail or on their profile: for 30 minutes, an hour,
 browsers, an invitation into a hang shows without its ring, and a half-moon on their picture tells
 everyone else. What came meanwhile stays unread, and nothing is pushed of it once the pause ends.
 
+#### Native push (APNs)
+
+The ircX apps for macOS and iOS are pushed to through Apple's push service, beside browsers, with
+an APNs key from the Apple Developer account that owns the apps' bundle id. The deploy doesn't make
+these; give the Worker the key's id, the team's id, the `.p8` file's contents and the bundle id:
+
+```sh
+pnpm exec wrangler secret put APNS_KEY_ID
+pnpm exec wrangler secret put APNS_TEAM_ID
+pnpm exec wrangler secret put APNS_PRIVATE_KEY < AuthKey_XXXXXXXXXX.p8
+pnpm exec wrangler secret put APNS_TOPIC
+```
+
+Without all four, or with a key that doesn't read, native push is off, `/api/bootstrap` says
+`apnsPush: false`, and `/api/health` tells an administrator why. An app saves its device's token
+in the session it signed in with (`/api/device-tokens`), so it goes when that session ends, and is
+pushed what the same person's browsers are, with the same rules, from the same rooms; each push is
+an outgoing request, which counts toward the same 50 on the Free plan. A device APNs says is gone,
+or whose token it refuses, is forgotten.
+
 ### Files
 
 The files people upload go to an R2 bucket, bound as `FILES` in `wrangler.jsonc` and

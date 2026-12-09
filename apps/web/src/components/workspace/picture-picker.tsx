@@ -1,5 +1,6 @@
 import type { ChangeEvent } from "react";
 import { Camera } from "@/components/icons/iconoir";
+import { useLogoInk } from "@/hooks/use-logo-ink";
 import { cn } from "@/lib/utils";
 
 /** Remove: Campfire's `.btn.txt-small`, in muted text, 44px tall for fingers. */
@@ -29,6 +30,8 @@ interface FieldProps {
   disabled: boolean;
   /** Whether the picture inverts its colors in dark mode. */
   invertDark?: boolean;
+  /** Whether the picture is a logo, which is inverted in a theme its one ink would disappear into (`useLogoInk`). */
+  logo?: boolean;
   size?: keyof typeof SIZES;
 }
 
@@ -36,8 +39,9 @@ interface FieldProps {
  * A picture in a circle with a camera on its corner, which picks a picture to save at once, described by
  * what has the id `<id>-description`. The camera is white in dark mode, as the logo's is.
  */
-export function PictureField({ id, src, alt, label, onChoose, disabled, invertDark = false, size = "large" }: FieldProps) {
+export function PictureField({ id, src, alt, label, onChoose, disabled, invertDark = false, logo = false, size = "large" }: FieldProps) {
   const { circle, pixels, camera, icon } = SIZES[size];
+  const ink = useLogoInk(src);
   const choose = (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
     // The field forgets it, so picking the same file again picks it again.
@@ -52,7 +56,15 @@ export function PictureField({ id, src, alt, label, onChoose, disabled, invertDa
         circle,
       )}
     >
-      <img src={src} alt={alt} width={pixels} height={pixels} className={cn("size-full rounded-[inherit] object-cover", invertDark && "dark:invert")} />
+      {/* The border and background are the circle's, so that inverting the picture leaves them be. */}
+      <img
+        src={src}
+        alt={alt}
+        width={pixels}
+        height={pixels}
+        onLoad={logo ? ink.onLoad : undefined}
+        className={cn("size-full rounded-[inherit] object-cover", invertDark && "dark:invert", logo && ink.className)}
+      />
       <span
         aria-hidden="true"
         className={cn(

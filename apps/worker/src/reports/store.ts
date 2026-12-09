@@ -11,7 +11,21 @@ import {
   type ReportSubject,
 } from "@ember/protocol/reports";
 import { statement, type Db } from "../db";
-import { ACTIVE, ADMINISTRATOR, badgeOf, deliveryOf, notPaused, type DeliveryRow, type PushDelivery } from "../workspace-store";
+import {
+  ACTIVE,
+  ADMINISTRATOR,
+  badgeOf,
+  DEVICE_PUSH_TARGET,
+  deliveryOf,
+  deviceDeliveryOf,
+  notPaused,
+  WEB_PUSH_TARGET,
+  type DeliveryRow,
+  type DeviceDelivery,
+  type DeviceRow,
+  type PushDelivery,
+  type PushTarget,
+} from "../workspace-store";
 
 // What the Workspace keeps of reports (migrations/0073_reports.sql): who reported whom, for which of
 // their messages or for themselves, why, and the message or the person as they were then, until an
@@ -42,6 +56,7 @@ export interface OpenReports {
 export interface KeptReport {
   open: OpenReports[];
   deliveries: PushDelivery[];
+  devices: DeviceDelivery[];
   notifiedIds: UserId[];
 }
 
@@ -116,11 +131,14 @@ const REACHED_BY_REPORT = `users.role = ${ADMINISTRATOR} AND users.status = ${AC
  * (`REACHED_BY_REPORT`), in the order they were saved, each with the count its push sets the badge to, as
  * a message's does.
  */
-export const REPORT_PUSHES = `SELECT push_subscriptions.id, push_subscriptions.endpoint, push_subscriptions.p256dh_key, push_subscriptions.auth_key,
+const reportPushesTo = ({ table, columns }: PushTarget) => `SELECT ${columns},
     ${badgeOf("users.id")} AS badge
-  FROM users JOIN push_subscriptions ON push_subscriptions.user_id = users.id
+  FROM users JOIN ${table} ON ${table}.user_id = users.id
   WHERE ${REACHED_BY_REPORT}
-  ORDER BY push_subscriptions.id`;
+  ORDER BY ${table}.id`;
+export const REPORT_PUSHES = reportPushesTo(WEB_PUSH_TARGET);
+/** The same, to those administrators' devices. */
+export const REPORT_DEVICE_PUSHES = reportPushesTo(DEVICE_PUSH_TARGET);
 
 /** Whose apps a report made by ?1 of ?2 at ?3 is sent to as a notification: those it reaches whom a JSON list ?4 names. */
 export const REPORT_NOTIFICATIONS = `SELECT users.id AS user_id FROM users WHERE ${REACHED_BY_REPORT} AND users.id IN (SELECT value FROM json_each(?4))`;
@@ -129,9 +147,12 @@ export const REPORT_NOTIFICATIONS = `SELECT users.id AS user_id FROM users WHERE
  * Whether subscription ?1 may still have the push of a report made by ?2 as its turn comes, at ?3: it's
  * an active administrator's still, who hasn't blocked them or paused their notifications since.
  */
-export const REPORT_PUSHABLE = `SELECT 1 FROM push_subscriptions JOIN users ON users.id = push_subscriptions.user_id
-  WHERE push_subscriptions.id = ?1 AND users.role = ${ADMINISTRATOR} AND users.status = ${ACTIVE}
+const reportPushableTo = ({ table }: PushTarget) => `SELECT 1 FROM ${table} JOIN users ON users.id = ${table}.user_id
+  WHERE ${table}.id = ?1 AND users.role = ${ADMINISTRATOR} AND users.status = ${ACTIVE}
     AND NOT EXISTS (SELECT 1 FROM blocks WHERE blocks.user_id = users.id AND blocks.blocked_id = ?2) AND ${notPaused("?3")}`;
+export const REPORT_PUSHABLE = reportPushableTo(WEB_PUSH_TARGET);
+/** The same, of device ?1. */
+export const REPORT_DEVICE_PUSHABLE = reportPushableTo(DEVICE_PUSH_TARGET);
 
 /** The newest open reports, leaving out the reports of ?. */
 export const OPEN_REPORTS = `SELECT ${COLUMNS} FROM reports WHERE handled_at IS NULL AND subject_id <> ?
@@ -168,8 +189,8 @@ export class ReportStore {
   /**
    * Keeps `report`, in one transaction, unless whoever made it has an open report of the same message, or
    * person, already, or whoever it's of has deleted their account: answers null then, or else each active
-   * administrator's open reports, where the report's pushes go, and which of `apps`, whose apps show
-   * notifications themselves, it's sent to as one.
+   * administrator's open reports, where the report's pushes go, to subscriptions and devices, and which of
+   * `apps`, whose apps show notifications themselves, it's sent to as one.
    */
   async keep(report: ReportToKeep, apps: UserId[] = []): Promise<KeptReport | null> {
     const { id, reporterId, subjectId, subject, reason, note, createdAt } = report;
@@ -178,15 +199,23 @@ export class ReportStore {
         ? statement(KEEP_MESSAGE_REPORT, id, reporterId, subjectId, subject.roomId, subject.message.id, JSON.stringify(subject), reason, note, createdAt)
         : statement(KEEP_PERSON_REPORT, id, reporterId, subjectId, JSON.stringify(subject), reason, note, createdAt);
     const now = new Date().toISOString();
-    const statements = [kept, statement(OPEN_REPORTS_BY_ADMINISTRATOR), statement(REPORT_PUSHES, reporterId, subjectId, now)];
+    const statements = [
+      kept,
+      statement(OPEN_REPORTS_BY_ADMINISTRATOR),
+      statement(REPORT_PUSHES, reporterId, subjectId, now),
+      statement(REPORT_DEVICE_PUSHES, reporterId, subjectId, now),
+    ];
     if (apps.length > 0) statements.push(statement(REPORT_NOTIFICATIONS, reporterId, subjectId, now, JSON.stringify(apps)));
-    const [[saved], open, deliveries, notified = []] = (await this.db.batch(statements)) as [
+    const [[saved], open, deliveries, devices, notified = []] = (await this.db.batch(statements)) as [
       unknown[],
       Array<{ user_id: UserId; open: number }>,
       DeliveryRow[],
+      DeviceRow[],
       Array<{ user_id: UserId }>?,
     ];
-    return saved ? { open: open.map(openOf), deliveries: deliveries.map(deliveryOf), notifiedIds: notified.map(({ user_id }) => user_id) } : null;
+    return saved
+      ? { open: open.map(openOf), deliveries: deliveries.map(deliveryOf), devices: devices.map(deviceDeliveryOf), notifiedIds: notified.map(({ user_id }) => user_id) }
+      : null;
   }
 
   /** Whether `userId` has deleted their account, whose reports keep nothing of them, as a new one can't be kept. */
@@ -197,6 +226,11 @@ export class ReportStore {
   /** Whether subscription `id` may still have the push of a report `reporterId` made (`REPORT_PUSHABLE`). */
   async pushable(id: number, reporterId: UserId): Promise<boolean> {
     return (await this.db.all(REPORT_PUSHABLE, id, reporterId, new Date().toISOString())).length > 0;
+  }
+
+  /** Whether device `id` may still have the push of a report `reporterId` made (`REPORT_DEVICE_PUSHABLE`). */
+  async devicePushable(id: number, reporterId: UserId): Promise<boolean> {
+    return (await this.db.all(REPORT_DEVICE_PUSHABLE, id, reporterId, new Date().toISOString())).length > 0;
   }
 
   /** The reports administrator `userId` sees: the newest open ones and the ones handled last, leaving out the reports of them. */

@@ -182,11 +182,27 @@ export {
   MAX_PUSH_ENDPOINT_LENGTH,
   MAX_PUSH_KEY_LENGTH,
   MAX_PUSH_SUBSCRIPTIONS,
+  DEVICE_ENVIRONMENTS,
+  DEVICE_PLATFORMS,
+  MAX_DEVICE_NAME_LENGTH,
+  MAX_DEVICE_ORIGIN_LENGTH,
+  MAX_DEVICE_TOKEN_LENGTH,
+  MAX_DEVICE_TOKENS,
+  MIN_DEVICE_TOKEN_LENGTH,
+  parseDeviceInput,
+  parseDeviceTokenSave,
   parseNotificationsPause,
   parsePushSubscription,
   signOutEndpointOf,
+  type DeviceEnvironment,
+  type DeviceInput,
+  type DevicePlatform,
+  type DevicePushData,
+  type DeviceTokens,
+  type DeviceTokenSave,
   type NotificationsPause,
   type NotificationsPaused,
+  type SavedDeviceToken,
   type PushSubscriptionKeys,
   type PushSubscriptions,
   type PushSubscriptionSave,
@@ -1414,6 +1430,11 @@ export interface Bootstrap {
    * Push is off.
    */
   vapidPublicKey: string | null;
+  /**
+   * Whether this deployment pushes to the ircX apps' devices through APNs (`/api/device-tokens`): while
+   * APNS_KEY_ID, APNS_TEAM_ID, APNS_PRIVATE_KEY and APNS_TOPIC are set and the key reads.
+   */
+  apnsPush: boolean;
   /** The browser and system that asked, which choose the steps the notification setup help gives. */
   platform: Platform;
   /** Optional host metadata for non-Cloudflare deployments; omitted on Cloudflare Workers. */

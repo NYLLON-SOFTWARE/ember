@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { pushesInChunks } from "../src/push/delivery";
 import { UNDELIVERED_EVENTS, type RoomEvent } from "../src/room-log";
 import type { Workspace } from "../src/workspace";
-import { MESSAGE_PUSHES, ROOM_MENTION_PUSHES, THREAD_REPLY_PUSHES, type MessagePush, type PushDelivery, type WorkspaceStore } from "../src/workspace-store";
+import { MESSAGE_PUSHES, ROOM_MENTION_PUSHES, THREAD_REPLY_PUSHES, type DeviceDelivery, type MessagePush, type PushDelivery, type WorkspaceStore } from "../src/workspace-store";
 import {
   api,
   connect,
@@ -360,11 +360,23 @@ describe("Who @channel, @here and @everyone push", () => {
 
   it("splits pushes into lists of at most so many deliveries, in order, a push split between lists going in each with its share", () => {
     const delivery = (n: number): PushDelivery => ({ subscriptionId: n, endpoint: `https://fcm.googleapis.com/fcm/send/${n}`, p256dhKey: "", authKey: "", badge: 0 });
-    const push = (title: string, ...deliveries: number[]): MessagePush => ({ payload: { title, body: "", path: "" }, deliveries: deliveries.map(delivery) });
+    const push = (title: string, ...deliveries: number[]): MessagePush => ({ payload: { title, body: "", path: "" }, deliveries: deliveries.map(delivery), devices: [] });
     const chunks = pushesInChunks([push("a", 1, 2, 3), push("b", 4), push("c", 5, 6, 7, 8)], 3);
     expect(chunks.map(labelsOf)).toEqual([["1", "2", "3"], ["4", "5", "6"], ["7", "8"]]);
     expect(chunks.map((chunk) => chunk.map(({ payload }) => payload.title))).toEqual([["a"], ["b", "c"], ["c"]]);
     expect(pushesInChunks([], 3)).toEqual([]);
+  });
+
+  it("counts a push's devices with its browsers when it splits pushes, each going in one list only", () => {
+    const delivery = (n: number): PushDelivery => ({ subscriptionId: n, endpoint: `https://fcm.googleapis.com/fcm/send/${n}`, p256dhKey: "", authKey: "", badge: 0 });
+    const device = (n: number): DeviceDelivery => ({ deviceId: n, token: "a".repeat(64), environment: "production", origin: "https://ember.example", userId: "ada", platform: "ios" });
+    const push: MessagePush = { payload: { title: "a", body: "", path: "" }, deliveries: [1, 2].map(delivery), devices: [3, 4, 5].map(device) };
+    const chunks = pushesInChunks([push], 2);
+    expect(chunks.map((chunk) => chunk.map(({ deliveries, devices }) => [deliveries.map(({ subscriptionId }) => subscriptionId), devices.map(({ deviceId }) => deviceId)]))).toEqual([
+      [[[1, 2], []]],
+      [[[], [3, 4]]],
+      [[[], [5]]],
+    ]);
   });
 });
 

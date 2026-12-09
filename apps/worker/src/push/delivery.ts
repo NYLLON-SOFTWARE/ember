@@ -52,19 +52,24 @@ export async function sendPushes(env: Env, pushes: Array<MessagePush | Invitatio
 }
 
 /**
- * `pushes` split into lists of at most `size` deliveries, in order, a push whose deliveries are split
- * going in each list with its own share of them.
+ * `pushes` split into lists of at most `size` deliveries, counting those to browsers and to devices alike,
+ * in order, a push whose deliveries are split going in each list with its own share of them.
  */
 export function pushesInChunks<T extends MessagePush | InvitationPush>(pushes: T[], size: number): T[][] {
   const chunks: T[][] = [];
   let chunk: T[] = [];
   let count = 0;
   for (const push of pushes) {
-    for (let start = 0; start < push.deliveries.length; ) {
-      const deliveries = push.deliveries.slice(start, start + size - count);
-      chunk.push({ ...push, deliveries });
-      start += deliveries.length;
-      count += deliveries.length;
+    // A room on code from before devices were pushed to, as it may be for some minutes after an update, names none.
+    const devices = push.devices ?? [];
+    const browsers = push.deliveries.length;
+    const total = browsers + devices.length;
+    for (let start = 0; start < total; ) {
+      const end = Math.min(total, start + size - count);
+      const deliveries = push.deliveries.slice(start, end);
+      chunk.push({ ...push, deliveries, devices: devices.slice(Math.max(0, start - browsers), Math.max(0, end - browsers)) });
+      count += end - start;
+      start = end;
       if (count === size) {
         chunks.push(chunk);
         chunk = [];

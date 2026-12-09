@@ -6,8 +6,10 @@ import {
   uploadsPath,
   workspaceSocketQuery,
   type ClientFrame,
+  type DeviceTokenSave,
   type DirectRoom,
   type Me,
+  type SavedDeviceToken,
   type Message,
   type Room,
   type RoomIconChoice,
@@ -694,4 +696,43 @@ async function hkdf(salt: Uint8Array, secret: Uint8Array, info: Uint8Array, leng
 export function gemMessage(plaintext: Uint8Array): string {
   expect([...plaintext.subarray(-2)]).toEqual([2, 0]);
   return new TextDecoder().decode(plaintext.subarray(0, -2));
+}
+
+/** An APNs device token, 64 hexadecimal digits, ending in `label`'s, padded with zeros. */
+export const deviceTokenOf = (label: number) => label.toString(16).padStart(64, "0");
+
+/**
+ * Saves the APNs token `deviceTokenOf(label)` for `session`'s person, as the ircX app does once it's
+ * allowed to notify, for the production host unless `changes` says otherwise, answering the device saved.
+ */
+export async function registerDevice(session: Session, label: number, changes: Partial<DeviceTokenSave> = {}): Promise<SavedDeviceToken> {
+  const save: DeviceTokenSave = { token: deviceTokenOf(label), platform: "ios", environment: "production", origin, ...changes };
+  const response = await api("/api/device-tokens", { method: "POST", headers: { Cookie: session.cookie }, body: JSON.stringify(save) });
+  expect(response.status, await response.clone().text()).toBe(200);
+  return (await response.json()) as SavedDeviceToken;
+}
+
+/** A push APNs was sent: the host and token it went to, its headers and its JSON. */
+export interface ApnsPushed {
+  host: string;
+  token: string;
+  headers: Record<string, string>;
+  body: Record<string, unknown> & { aps: { alert: { title: string; body: string }; sound: string; "thread-id"?: string } };
+}
+
+/**
+ * Stands in for APNs, answering each push with `answer`'s status and reason, and keeps what was pushed,
+ * in the order it came. Anything else fetched answers `others`, a Web Push service's 201 unless given.
+ */
+export function apnsService(answer: (token: string) => { status: number; reason?: string } = () => ({ status: 200 }), others: (url: string) => Response = () => new Response(null, { status: 201 })) {
+  const pushed: ApnsPushed[] = [];
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const url = new URL(input instanceof Request ? input.url : String(input));
+    const device = /^\/3\/device\/([0-9a-f]+)$/.exec(url.pathname);
+    if (!device || !url.hostname.endsWith("push.apple.com") || url.hostname === "web.push.apple.com") return others(url.href);
+    pushed.push({ host: url.hostname, token: device[1]!, headers: init!.headers as Record<string, string>, body: JSON.parse(init!.body as string) as ApnsPushed["body"] });
+    const { status, reason } = answer(device[1]!);
+    return status === 200 ? new Response(null, { status }) : Response.json({ reason }, { status });
+  });
+  return pushed;
 }

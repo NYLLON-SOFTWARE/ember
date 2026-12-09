@@ -7,6 +7,7 @@ import {
   MAX_FAVORITES,
   MAX_ID_LENGTH,
   MAX_OTHER_ADDRESSES,
+  MAX_DEVICE_TOKENS,
   MAX_PUSH_SUBSCRIPTIONS,
   MAX_SECTIONS,
   MAX_SHARED_ORDER,
@@ -82,6 +83,7 @@ import type { AppId } from "@ember/protocol/apps";
 import { ALL_HANG_SOUNDS, DEFAULT_HANG_VIDEO, isHangVideoQuality, PAST_HANGS_LISTED, type HangSoundChanges, type HangSounds, type HangVideoQuality, type LiveHang, type PastHang } from "@ember/protocol/hangs";
 import { DEFAULT_GROUPS_CLAIM, DEFAULT_SSO_NAME } from "@ember/protocol/sso";
 import { SPECIAL_MENTIONS, type SpecialMention } from "@ember/richtext";
+import type { DeviceEnvironment, DevicePlatform, DeviceTokenSave, SavedDeviceToken } from "@ember/protocol";
 import { statement, type Db, type Statement } from "./db";
 import type { StoredPicture } from "./files/pictures";
 import { INVITATION_TTL_SECONDS, invitationPayload, messagePayload, type PushPayload } from "./push/payload";
@@ -889,11 +891,29 @@ export interface Mark {
  */
 export type RoomEventDeliveries = Pick<AppliedEvents, "pushes" | "webhooks" | "asks">;
 
-/** A new message's pushes: what they say, and the subscriptions they go to. */
+/** A new message's pushes: what they say, what about, and the subscriptions and devices they go to. */
 export interface MessagePush {
   payload: PushPayload;
+  /** The room and message a push to a device names, where there's one. */
+  about?: PushAbout;
   deliveries: PushDelivery[];
+  devices: DeviceDelivery[];
 }
+
+/** What a push to a device is about: the room, and for a message, the message, and for a reply the message it replies to. */
+export interface PushAbout {
+  roomId: RoomId;
+  messageId?: string;
+  parentId?: string;
+}
+
+/** Which pushes to find: to browsers' subscriptions while Web Push is on, and to devices while APNs push is. */
+export interface Pushing {
+  web: boolean;
+  devices: boolean;
+}
+
+export const NOT_PUSHING: Pushing = { web: false, devices: false };
 
 /**
  * The pushes of an invitation into a hang, which are as a message's but for how long a push service
@@ -927,6 +947,19 @@ export interface PushDelivery {
   p256dhKey: string;
   authKey: string;
   badge: number;
+}
+
+/**
+ * A device a message or an invitation is pushed to: its APNs token, the host it's for, and the address it
+ * knows this server by, with whose it is and its platform, which choose among a person's devices (`routedPushes`).
+ */
+export interface DeviceDelivery {
+  deviceId: number;
+  token: string;
+  environment: DeviceEnvironment;
+  origin: string;
+  userId: UserId;
+  platform: DevicePlatform;
 }
 
 /**
@@ -2093,24 +2126,42 @@ interface UserIdRow {
 
 const userIdsOf = (rows: UserIdRow[]) => rows.map((row) => row.user_id);
 
-/** A new message's pushes, from the subscriptions `MESSAGE_PUSHES` found for it: none when it found none. */
-function messagePushes(roomId: RoomId, { message }: RoomEvent, rows: PushRow[]): MessagePush[] {
-  if (rows.length === 0) return [];
-  const [{ kind, name, author_name }] = rows as [PushRow];
+/**
+ * A new message's pushes, from the subscriptions `MESSAGE_PUSHES` and the devices `MESSAGE_DEVICE_PUSHES`
+ * found for it: none when they found none.
+ */
+function messagePushes(roomId: RoomId, { message }: RoomEvent, rows: PushRow[], devices: Array<DeviceRow & PushedRoomRow>): MessagePush[] {
+  const [first] = [...rows, ...devices];
+  if (!first) return [];
+  const { kind, name, author_name } = first;
   const { id, plainText, parentId } = message!;
   return [
     {
       payload: messagePayload(roomId, { kind, name }, author_name, plainText, parentId === undefined ? undefined : { parentId, replyId: id }),
+      about: { roomId, messageId: id, ...(parentId !== undefined && { parentId }) },
       deliveries: rows.map(deliveryOf),
+      devices: devices.map(deviceDeliveryOf),
     },
   ];
 }
 
-/** An invitation's pushes, from the subscriptions `INVITATION_PUSHES` found for it: none when it found none. */
-function invitationPushes(roomId: RoomId, rows: InvitationPushRow[]): InvitationPush[] {
-  if (rows.length === 0) return [];
-  const [{ kind, name, inviter_name }] = rows as [InvitationPushRow];
-  return [{ payload: invitationPayload(roomId, { kind, name }, inviter_name), deliveries: rows.map(deliveryOf), ttl: INVITATION_TTL_SECONDS }];
+/**
+ * An invitation's pushes, from the subscriptions `INVITATION_PUSHES` and the devices
+ * `INVITATION_DEVICE_PUSHES` found for it: none when they found none.
+ */
+function invitationPushes(roomId: RoomId, rows: InvitationPushRow[], devices: Array<DeviceRow & InvitedRoomRow>): InvitationPush[] {
+  const [first] = [...rows, ...devices];
+  if (!first) return [];
+  const { kind, name, inviter_name } = first;
+  return [
+    {
+      payload: invitationPayload(roomId, { kind, name }, inviter_name),
+      about: { roomId },
+      deliveries: rows.map(deliveryOf),
+      devices: devices.map(deviceDeliveryOf),
+      ttl: INVITATION_TTL_SECONDS,
+    },
+  ];
 }
 
 /** A new message's notification, for the people `MESSAGE_NOTIFICATIONS` found it reaches: none when it found nobody. */
@@ -2463,21 +2514,43 @@ const REACHED_BY_INVITATION = `rooms.id = ?1 AND memberships.user_id IN (SELECT 
     AND NOT ${blockedBy("?2")}`;
 
 /**
+ * Where a statement finding pushes sends them: to browsers' push subscriptions, with their endpoints
+ * and keys (`DeliveryRow`), or to devices, with their tokens (`DeviceRow`), which the same rules choose.
+ */
+export interface PushTarget {
+  table: "push_subscriptions" | "device_tokens";
+  columns: string;
+}
+
+export const WEB_PUSH_TARGET: PushTarget = {
+  table: "push_subscriptions",
+  columns: "push_subscriptions.id, push_subscriptions.endpoint, push_subscriptions.p256dh_key, push_subscriptions.auth_key",
+};
+
+export const DEVICE_PUSH_TARGET: PushTarget = {
+  table: "device_tokens",
+  columns: "device_tokens.id, device_tokens.token, device_tokens.environment, device_tokens.origin, device_tokens.user_id, device_tokens.platform",
+};
+
+/**
  * Where an invitation into room ?1's hang by ?2 is pushed: to the subscriptions of those of the
  * people a JSON list ?3 names whom it reaches, as `HANG_INVITEES` has it, in the order they were
  * saved. Guests are left out unless ?4 says they can stay signed in, and anyone whose notifications are
  * paused past ?5, now (`notPaused`). Each comes with the room, the name of whoever invites and the count
  * its push sets the badge to, as a message's does.
  */
-export const INVITATION_PUSHES = `SELECT push_subscriptions.id, push_subscriptions.endpoint, push_subscriptions.p256dh_key, push_subscriptions.auth_key,
+const invitationPushesTo = ({ table, columns }: PushTarget) => `SELECT ${columns},
     ${badgeOf("memberships.user_id")} AS badge,
     rooms.kind, rooms.name, (SELECT name FROM users AS inviters WHERE inviters.id = ?2) AS inviter_name
   FROM rooms
     JOIN memberships ON memberships.room_id = rooms.id
     JOIN users ON users.id = memberships.user_id
-    JOIN push_subscriptions ON push_subscriptions.user_id = memberships.user_id
+    JOIN ${table} ON ${table}.user_id = memberships.user_id
   WHERE ${REACHED_BY_INVITATION}
-  ORDER BY push_subscriptions.id`;
+  ORDER BY ${table}.id`;
+export const INVITATION_PUSHES = invitationPushesTo(WEB_PUSH_TARGET);
+/** The same, to the devices of those it reaches. */
+export const INVITATION_DEVICE_PUSHES = invitationPushesTo(DEVICE_PUSH_TARGET);
 
 /**
  * Whose apps an invitation is sent to as a notification, as `INVITATION_PUSHES` has it pushed, with the
@@ -3059,15 +3132,15 @@ const TOLD_OF_DIRECT_MESSAGE = `SELECT user_id FROM memberships
  * name and the count its push sets the badge to: how many of its owner's conversations Activity counts
  * (`badgeOf`). Nothing once the Workspace has applied the message's event.
  */
-const pushesOfMessage = (whom: string) => `SELECT push_subscriptions.id, push_subscriptions.endpoint, push_subscriptions.p256dh_key, push_subscriptions.auth_key,
+const pushesOfMessage = (whom: string, { table, columns }: PushTarget) => `SELECT ${columns},
     ${badgeOf("memberships.user_id")} AS badge,
     rooms.kind, rooms.name, (SELECT name FROM users AS authors WHERE authors.id = ?2) AS author_name
   FROM rooms
     JOIN memberships ON memberships.room_id = rooms.id
     JOIN users ON users.id = memberships.user_id
-    JOIN push_subscriptions ON push_subscriptions.user_id = memberships.user_id
+    JOIN ${table} ON ${table}.user_id = memberships.user_id
   WHERE ${reachedByMessage(whom)}
-  ORDER BY memberships.involvement = 'mentions', push_subscriptions.id`;
+  ORDER BY memberships.involvement = 'mentions', ${table}.id`;
 
 /**
  * Whom of room ?1's members a new message, numbered ?4 and written at ?7, by ?2 reaches, as
@@ -3114,13 +3187,26 @@ const REACHED_BY_THREAD_REPLY = `((memberships.involvement = 'everything' AND ?8
 const REACHED_BY_ROOM_MENTION = `memberships.involvement IN ('everything', 'mentions')`;
 
 /** Where a top-level message is pushed (`pushesOfMessage`), to those `REACHED_BY_MESSAGE` picks. */
-export const MESSAGE_PUSHES = pushesOfMessage(REACHED_BY_MESSAGE);
+export const MESSAGE_PUSHES = pushesOfMessage(REACHED_BY_MESSAGE, WEB_PUSH_TARGET);
 
 /** Where a thread reply is pushed (`pushesOfMessage`), to those `REACHED_BY_THREAD_REPLY` picks. */
-export const THREAD_REPLY_PUSHES = pushesOfMessage(REACHED_BY_THREAD_REPLY);
+export const THREAD_REPLY_PUSHES = pushesOfMessage(REACHED_BY_THREAD_REPLY, WEB_PUSH_TARGET);
 
 /** Where a new message that notifies everyone in its room is pushed (`pushesOfMessage`), to those `REACHED_BY_ROOM_MENTION` picks. */
-export const ROOM_MENTION_PUSHES = pushesOfMessage(REACHED_BY_ROOM_MENTION);
+export const ROOM_MENTION_PUSHES = pushesOfMessage(REACHED_BY_ROOM_MENTION, WEB_PUSH_TARGET);
+
+/** The same as `MESSAGE_PUSHES`, to the devices of those it's pushed to, which the same rules choose. */
+export const MESSAGE_DEVICE_PUSHES = pushesOfMessage(REACHED_BY_MESSAGE, DEVICE_PUSH_TARGET);
+
+/** The same as `THREAD_REPLY_PUSHES`, to the devices of those it's pushed to. */
+export const THREAD_REPLY_DEVICE_PUSHES = pushesOfMessage(REACHED_BY_THREAD_REPLY, DEVICE_PUSH_TARGET);
+
+/** The same as `ROOM_MENTION_PUSHES`, to the devices of those it's pushed to. */
+export const ROOM_MENTION_DEVICE_PUSHES = pushesOfMessage(REACHED_BY_ROOM_MENTION, DEVICE_PUSH_TARGET);
+
+/** The statements finding where a new message is pushed: to browsers' subscriptions, and to devices. */
+const WEB_MESSAGE_PUSHES = { room: ROOM_MENTION_PUSHES, reply: THREAD_REPLY_PUSHES, others: MESSAGE_PUSHES };
+const DEVICE_MESSAGE_PUSHES = { room: ROOM_MENTION_DEVICE_PUSHES, reply: THREAD_REPLY_DEVICE_PUSHES, others: MESSAGE_DEVICE_PUSHES };
 
 /** Whose apps a top-level message is sent to (`notificationsOfMessage`), of those a JSON list ?9 names, as `MESSAGE_PUSHES` pushes it. */
 export const MESSAGE_NOTIFICATIONS = notificationsOfMessage(REACHED_BY_MESSAGE, "?9");
@@ -3132,11 +3218,13 @@ export const THREAD_REPLY_NOTIFICATIONS = notificationsOfMessage(REACHED_BY_THRE
 export const ROOM_MENTION_NOTIFICATIONS = notificationsOfMessage(REACHED_BY_ROOM_MENTION, "?8");
 
 /**
- * The statement that finds where the new message of `event`, in room `roomId`, is pushed, with the people
- * a JSON list `seeing` names viewing it, as of `now`: `ROOM_MENTION_PUSHES` for one that notifies everyone
- * in the room, `THREAD_REPLY_PUSHES` for a reply in a thread, and `MESSAGE_PUSHES` for any other.
+ * The statement of `pushes` that finds where the new message of `event`, in room `roomId`, is pushed,
+ * with the people a JSON list `seeing` names viewing it, as of `now`: `ROOM_MENTION_PUSHES` (or its
+ * devices' statement) for one that notifies everyone in the room, `THREAD_REPLY_PUSHES` for a reply in a
+ * thread, and `MESSAGE_PUSHES` for any other, which take those @here notifies, `activeIds`, as mentioned.
  */
 function messagePushesOf(
+  pushes: { room: string; reply: string; others: string },
   roomId: RoomId,
   event: RoomEvent & { message: PushedMessage },
   seeing: string,
@@ -3144,7 +3232,7 @@ function messagePushesOf(
   activeIds: UserId[],
   now: string,
 ): Statement {
-  return reachOf({ room: ROOM_MENTION_PUSHES, reply: THREAD_REPLY_PUSHES, others: MESSAGE_PUSHES }, roomId, event, seeing, guests, activeIds, now);
+  return reachOf(pushes, roomId, event, seeing, guests, activeIds, now);
 }
 
 /**
@@ -3267,6 +3355,10 @@ const NOTIFIES_ROOM = `SELECT rooms.kind = 'open' AND users.guest = 0 AS everyon
 const PUSHABLE = `SELECT 1 FROM push_subscriptions JOIN users ON users.id = push_subscriptions.user_id
   WHERE push_subscriptions.id = ?1 AND users.status = ${ACTIVE} AND ${notPaused("?2")}`;
 
+/** Whether device ?1 is still saved, for someone active whose notifications aren't paused past ?2, as `PUSHABLE` asks of a subscription. */
+const DEVICE_PUSHABLE = `SELECT 1 FROM device_tokens JOIN users ON users.id = device_tokens.user_id
+  WHERE device_tokens.id = ?1 AND users.status = ${ACTIVE} AND ${notPaused("?2")}`;
+
 /** A subscription a push goes to, and the count it sets the badge to. */
 export interface DeliveryRow {
   id: number;
@@ -3276,13 +3368,48 @@ export interface DeliveryRow {
   badge: number;
 }
 
-interface PushRow extends DeliveryRow {
+/** A device a push goes to. */
+export interface DeviceRow {
+  id: number;
+  token: string;
+  environment: DeviceEnvironment;
+  origin: string;
+  user_id: UserId;
+  platform: DevicePlatform;
+}
+
+/** A device as its owner sees it listed. */
+const DEVICE_COLUMNS = `id, token, platform, environment, origin, device_name, updated_at`;
+
+interface SavedDeviceRow {
+  id: number;
+  token: string;
+  platform: DevicePlatform;
+  environment: DeviceEnvironment;
+  origin: string;
+  device_name: string;
+  updated_at: string;
+}
+
+const savedDeviceOf = (row: SavedDeviceRow): SavedDeviceToken => ({
+  id: row.id,
+  token: row.token,
+  platform: row.platform,
+  environment: row.environment,
+  origin: row.origin,
+  deviceName: row.device_name,
+  updatedAt: row.updated_at,
+});
+
+/** The room a message's push is from, and its author's name. */
+interface PushedRoomRow {
   kind: RoomKind;
   name: string | null;
   author_name: string;
 }
 
-interface InvitationPushRow extends DeliveryRow {
+/** The room an invitation's push is into, and the name of whoever invites. */
+interface InvitedRoomRow {
   kind: RoomKind;
   name: string | null;
   inviter_name: string;
@@ -3301,6 +3428,9 @@ interface InvitedRow extends UserIdRow {
   name: string | null;
   inviter_name: string;
 }
+type PushRow = DeliveryRow & PushedRoomRow;
+
+type InvitationPushRow = DeliveryRow & InvitedRoomRow;
 
 /**
  * Someone's push subscription ?1, to send a test push to, with the count it sets the badge to, as
@@ -3309,6 +3439,18 @@ interface InvitedRow extends UserIdRow {
 const TEST_PUSH = `SELECT id, endpoint, p256dh_key, auth_key,
     ${badgeOf("push_subscriptions.user_id")} AS badge
   FROM push_subscriptions WHERE id = ?1 AND user_id = ?2`;
+
+/** Someone's device ?1, to send a test push to, and nothing when it's someone else's, ?2 being whose it should be. */
+const TEST_DEVICE_PUSH = `SELECT id, token, environment, origin, user_id, platform FROM device_tokens WHERE id = ?1 AND user_id = ?2`;
+
+export const deviceDeliveryOf = (row: DeviceRow): DeviceDelivery => ({
+  deviceId: row.id,
+  token: row.token,
+  environment: row.environment,
+  origin: row.origin,
+  userId: row.user_id,
+  platform: row.platform,
+});
 
 export const deliveryOf = (row: DeliveryRow): PushDelivery => ({
   subscriptionId: row.id,
@@ -4134,6 +4276,29 @@ const TRIM_PUSH_SUBSCRIPTIONS = `DELETE FROM push_subscriptions WHERE user_id = 
  */
 const FORGET_SESSION_PUSH_ENDPOINT = `DELETE FROM push_subscriptions
   WHERE user_id = (SELECT user_id FROM sessions WHERE token_digest = ?1) AND endpoint = ?2`;
+
+/**
+ * Forgets device token ?1 if someone other than ?2 saved it, as ?2 saves it in their session ?3, if it
+ * hasn't ended: a device signed in to another account no longer hears the previous one's pushes.
+ */
+const MOVE_DEVICE_TOKEN = `DELETE FROM device_tokens WHERE token = ?1 AND user_id <> ?2
+  AND EXISTS (SELECT 1 FROM sessions WHERE id = ?3 AND user_id = ?2)`;
+
+/**
+ * Saves a device's token for someone, ?1, in their session ?2, with its platform, environment, the
+ * address it knows the server by and its name, or, when they've saved it before, records that it was
+ * saved again, in this session, as it is now. It saves nothing once the session has ended, answering the
+ * device only if it saves.
+ */
+const SAVE_DEVICE_TOKEN = `INSERT INTO device_tokens (user_id, session_id, token, platform, environment, origin, device_name, created_at, updated_at)
+  SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8 WHERE EXISTS (SELECT 1 FROM sessions WHERE id = ?2 AND user_id = ?1)
+  ON CONFLICT (token) DO UPDATE SET session_id = excluded.session_id, platform = excluded.platform, environment = excluded.environment,
+    origin = excluded.origin, device_name = excluded.device_name, updated_at = excluded.updated_at
+  RETURNING ${DEVICE_COLUMNS}`;
+
+/** Forgets someone's devices past the ?2 they saved most recently, as `TRIM_PUSH_SUBSCRIPTIONS` does browsers'. */
+const TRIM_DEVICE_TOKENS = `DELETE FROM device_tokens WHERE user_id = ?1
+  AND id NOT IN (SELECT id FROM device_tokens WHERE user_id = ?1 ORDER BY updated_at DESC, id DESC LIMIT ?2)`;
 
 /** Gives someone a role and records when. */
 const CHANGE_ROLE = `UPDATE users SET role = ?, updated_at = ? WHERE id = ?`;
@@ -6044,6 +6209,53 @@ export class WorkspaceStore {
     return saved!.length > 0;
   }
 
+  /**
+   * Saves a device's token for someone in their session `sessionId`, taking it from whoever else saved
+   * it, or records that they saved it again, and forgets theirs past the `MAX_DEVICE_TOKENS` saved most
+   * recently. Answers the device, or null once the session has ended. Its session ending forgets it.
+   */
+  async saveDeviceToken(userId: UserId, sessionId: string, { token, platform, environment, origin, deviceName = "" }: DeviceTokenSave, now: string): Promise<SavedDeviceToken | null> {
+    const [, saved] = (await this.db.batch([
+      statement(MOVE_DEVICE_TOKEN, token, userId, sessionId),
+      statement(SAVE_DEVICE_TOKEN, userId, sessionId, token, platform, environment, origin, deviceName, now),
+      statement(TRIM_DEVICE_TOKENS, userId, MAX_DEVICE_TOKENS),
+    ])) as [unknown[], SavedDeviceRow[], unknown[]];
+    const [row] = saved;
+    return row ? savedDeviceOf(row) : null;
+  }
+
+  /** Someone's devices, oldest first. */
+  async deviceTokensOf(userId: UserId): Promise<SavedDeviceToken[]> {
+    return (await this.db.all<SavedDeviceRow>(`SELECT ${DEVICE_COLUMNS} FROM device_tokens WHERE user_id = ? ORDER BY id`, userId)).map(savedDeviceOf);
+  }
+
+  /** Where a test push to someone's device `id` goes, or null if it isn't theirs or there's no such device. */
+  async testDeviceDelivery(userId: UserId, id: number): Promise<DeviceDelivery | null> {
+    const [row] = await this.db.all<DeviceRow>(TEST_DEVICE_PUSH, id, userId);
+    return row ? deviceDeliveryOf(row) : null;
+  }
+
+  /** Deletes someone's device `id`, if it's theirs, answering whether it was. */
+  async deleteDeviceToken(userId: UserId, id: number): Promise<boolean> {
+    return (await this.db.all(`DELETE FROM device_tokens WHERE id = ? AND user_id = ? RETURNING id`, id, userId)).length > 0;
+  }
+
+  /** The platform of someone's device `id`, or null if it isn't theirs or there's no such device. */
+  async devicePlatformOf(userId: UserId, id: number): Promise<DevicePlatform | null> {
+    const [row] = await this.db.all<{ platform: DevicePlatform }>(`SELECT platform FROM device_tokens WHERE id = ? AND user_id = ?`, id, userId);
+    return row ? row.platform : null;
+  }
+
+  /** Whether device `id` is still saved, for someone active whose notifications aren't paused (`DEVICE_PUSHABLE`). */
+  async devicePushable(id: number): Promise<boolean> {
+    return (await this.db.all(DEVICE_PUSHABLE, id, new Date().toISOString())).length > 0;
+  }
+
+  /** Forgets the devices with `ids`, which APNs has said are gone or whose tokens are bad. */
+  async forgetDeviceTokens(ids: number[]): Promise<void> {
+    await this.db.run(`DELETE FROM device_tokens WHERE id IN (SELECT value FROM json_each(?))`, JSON.stringify(ids));
+  }
+
   /** Someone's push subscriptions, oldest first. */
   async pushSubscriptionsOf(userId: UserId): Promise<StoredPushSubscription[]> {
     const rows = await this.db.all<{ id: number; endpoint: string; user_agent: string | null }>(
@@ -6164,12 +6376,17 @@ export class WorkspaceStore {
 
   /**
    * The pushes of an invitation into room `roomId`'s hang by `by`, to those of `userIds` it reaches
-   * who have saved a subscription and haven't paused their notifications, and to guests only if `guests`
-   * says they can stay signed in.
+   * who have saved a subscription or a device, as `pushing` asks for each, and haven't paused their
+   * notifications, and to guests only if `guests` says they can stay signed in.
    */
-  async invitationPushes(roomId: RoomId, by: UserId, userIds: UserId[], guests: boolean): Promise<InvitationPush[]> {
+  async invitationPushes(roomId: RoomId, by: UserId, userIds: UserId[], guests: boolean, pushing: Pushing): Promise<InvitationPush[]> {
     const now = new Date().toISOString();
-    return invitationPushes(roomId, await this.db.all<InvitationPushRow>(INVITATION_PUSHES, roomId, by, JSON.stringify(userIds), guests ? 1 : 0, now));
+    const pushed = async <Row>(on: boolean, to: string) => (on ? this.db.all<Row>(to, roomId, by, JSON.stringify(userIds), guests ? 1 : 0, now) : []);
+    const [rows, devices] = await Promise.all([
+      pushed<InvitationPushRow>(pushing.web, INVITATION_PUSHES),
+      pushed<DeviceRow & InvitedRoomRow>(pushing.devices, INVITATION_DEVICE_PUSHES),
+    ]);
+    return invitationPushes(roomId, rows, devices);
   }
 
   /**
@@ -6397,18 +6614,26 @@ export class WorkspaceStore {
    * event's `viewerIds` say are viewing the thread, in place of those viewing the room. Those the Workspace
    * has applied before change nothing. Answers whose marks changed, in a DM whose counts did, and in a room
    * whose mentions did, and how each is marked now, and, when a message has come in a DM, when the latest
-   * did and everyone in the DM, to tell. With `pushing`, it answers each new message's pushes too, found
-   * just after its marks, so that a push's badge counts them and none of the events after it, to guests
-   * only if `guests` says they can stay signed in, and to nobody whose notifications are paused, a
-   * message that notifies the room going to everyone in it for @channel and @everyone, as a mention of
-   * each of them, and to those of `activeIds` in it for @here. It answers the bots' webhooks each new
-   * message is delivered to, but for a bot's reply to one, which reaches the room as any message does
-   * but goes to no webhook. A message marks, counts and pushes for nobody who joined the room after it was
-   * written, as someone can before the room tells the Workspace of it. Whether or not it's pushing, it
-   * answers the notifications of each new message for the apps of those of `apps` it reaches as it
-   * would push them, apps that show notifications themselves.
+   * did and everyone in the DM, to tell. As `pushing` asks, it answers each new message's pushes to
+   * subscriptions, devices or both too, found just after its marks, so that a push's badge counts them and
+   * none of the events after it, to guests only if `guests` says they can stay signed in, and to nobody
+   * whose notifications are paused, a message that notifies the room going to everyone in it for @channel
+   * and @everyone, as a mention of each of them, and to those of `activeIds` in it for @here. It answers
+   * the bots' webhooks each new message is delivered to, but for a bot's reply to one, which reaches the
+   * room as any message does but goes to no webhook. A message marks, counts and pushes for nobody who
+   * joined the room after it was written, as someone can before the room tells the Workspace of it.
+   * Whether or not it's pushing, it answers the notifications of each new message for the apps of those of
+   * `apps` it reaches as it would push them, apps that show notifications themselves.
    */
-  async applyRoomEvents(roomId: RoomId, events: RoomEvent[], viewerIds: UserId[], pushing = false, guests = false, activeIds: UserId[] = [], apps: UserId[] = []): Promise<AppliedEvents> {
+  async applyRoomEvents(
+    roomId: RoomId,
+    events: RoomEvent[],
+    viewerIds: UserId[],
+    pushing: Pushing = NOT_PUSHING,
+    guests = false,
+    activeIds: UserId[] = [],
+    apps: UserId[] = [],
+  ): Promise<AppliedEvents> {
     const viewers = JSON.stringify(viewerIds);
     const last = events.at(-1)!.seq;
     const message = events.findLast(isRoomMessage);
@@ -6436,13 +6661,14 @@ export class WorkspaceStore {
       const counting = mentionCountsOf(roomId, event, seeing, activeIds);
       const mentioned = counting && statements.push(counting) - 1;
       const mentions = event.message ? JSON.stringify(event.message.mentionIds) : null;
-      const pushes = pushing && event.message ? statements.push(messagePushesOf(roomId, { ...event, message: event.message }, seeing, guests, activeIds, now)) - 1 : null;
-      const notified =
-        notifying !== null && event.message ? statements.push(messageNotificationsOf(roomId, { ...event, message: event.message }, seeing, guests, activeIds, now, notifying)) - 1 : null;
+      const pushed = event.message && { ...event, message: event.message };
+      const pushes = pushing.web && pushed ? statements.push(messagePushesOf(WEB_MESSAGE_PUSHES, roomId, pushed, seeing, guests, activeIds, now)) - 1 : null;
+      const devices = pushing.devices && pushed ? statements.push(messagePushesOf(DEVICE_MESSAGE_PUSHES, roomId, pushed, seeing, guests, activeIds, now)) - 1 : null;
+      const notified = notifying !== null && pushed ? statements.push(messageNotificationsOf(roomId, pushed, seeing, guests, activeIds, now, notifying)) - 1 : null;
       // A bot's reply is never delivered to webhooks, as Campfire posts one without delivering it, nor is
       // @ember's answer, which is a reply too.
       const bots = kind === "message" && mentions !== null ? statements.push(statement(MESSAGE_BOTS, roomId, userId, mentions, seq)) - 1 : null;
-      return { event, marks, mentioned, pushes, notified, bots, followed };
+      return { event, marks, mentioned, pushes, devices, notified, bots, followed };
     });
     const told = statements.length;
     statements.push(...(message ? [statement(TOLD_OF_DIRECT_MESSAGE, roomId, message.seq), statement(APPLIED_WITH_MESSAGE, last, roomId, messageAt!)] : [statement(APPLIED, last, roomId)]));
@@ -6458,7 +6684,10 @@ export class WorkspaceStore {
         for (const row of results[changed] as MarkRow[]) marks.set(row.user_id, markOf(row, counted));
       }
     }
-    const pushes = applied.flatMap(({ event, pushes: at }) => (at === null ? [] : messagePushes(roomId, event, results[at] as PushRow[])));
+    const rowsAt = <Row>(at: number | null) => (at === null ? [] : (results[at] as Row[]));
+    const pushes = applied.flatMap(({ event, pushes, devices }) =>
+      pushes === null && devices === null ? [] : messagePushes(roomId, event, rowsAt<PushRow>(pushes), rowsAt<DeviceRow & PushedRoomRow>(devices)),
+    );
     const notifications = applied.flatMap(({ event, notified: at }) => (at === null ? [] : messageNotifications(roomId, event, results[at] as NotifiedRow[])));
     const deliveries = applied.flatMap(({ event, bots: at }) => (at === null ? [] : messageDeliveries(event, results[at] as MessageBotRow[])));
     const webhooks = deliveries.flatMap(({ answers, ...delivery }) => (answers ? [] : [delivery]));

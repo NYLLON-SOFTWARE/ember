@@ -1,5 +1,6 @@
 import { credentialsOf } from "./auth";
 import type { Env } from "./env";
+import { apns } from "./push/apns";
 import { webPush } from "./push/keys";
 import { carriesRecoveryToken } from "./recovery";
 import { urlOf } from "./request-url";
@@ -85,8 +86,9 @@ export async function health(request: Request, env: Env): Promise<Response> {
     return failed("Storage isn't answering", error);
   }
   if (!detailed) return Response.json({ ok: true });
-  const push = await webPush(env);
-  return Response.json({ ok: true, storage, push: push.on ? { on: true } : { on: false, reason: push.reason }, files: { on: env.FILES !== undefined } });
+  const [push, native] = await Promise.all([webPush(env), apns(env)]);
+  const state = (service: { on: true } | { on: false; reason: string }) => (service.on ? { on: true } : { on: false, reason: service.reason });
+  return Response.json({ ok: true, storage, push: state(push), apns: state(native), files: { on: env.FILES !== undefined } });
 }
 
 /** Whether the request is an administrator's, or carries the recovery token, which needs no session. */

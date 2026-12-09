@@ -113,3 +113,115 @@ export function parseNotificationsPause(data: unknown, now: number): Notificatio
   if (end - now > LONGEST_PAUSE_MS) return "Notifications can be paused for a week at most";
   return { until };
 }
+
+// The ircX apps' devices, as `/api/device-tokens` takes and lists them: each an APNs device token,
+// kept apart from browsers' subscriptions, which Web Push sends to.
+
+/** The longest device token saved. APNs's are 32 bytes today, 64 hexadecimal digits, and may grow to 100 bytes. */
+export const MAX_DEVICE_TOKEN_LENGTH = 200;
+/** The shortest: 32 bytes. */
+export const MIN_DEVICE_TOKEN_LENGTH = 64;
+/** The longest address a device can name the server by. */
+export const MAX_DEVICE_ORIGIN_LENGTH = 256;
+/** The longest name a device can give itself. */
+export const MAX_DEVICE_NAME_LENGTH = 100;
+/** How many devices one person keeps: the ones they saved most recently, as `MAX_PUSH_SUBSCRIPTIONS` has it for browsers. */
+export const MAX_DEVICE_TOKENS = 10;
+
+export const DEVICE_PLATFORMS = ["ios", "macos"] as const;
+export type DevicePlatform = (typeof DEVICE_PLATFORMS)[number];
+
+/** Which of APNs's hosts the token was issued by: the development (sandbox) one, or production's. */
+export const DEVICE_ENVIRONMENTS = ["development", "production"] as const;
+export type DeviceEnvironment = (typeof DEVICE_ENVIRONMENTS)[number];
+
+/**
+ * What `POST /api/device-tokens` takes: the app's APNs device token, in hexadecimal, the platform and
+ * APNs environment it was issued for, the address the app knows this server by, which every push to it
+ * carries back so that opening one opens this server, and the device's name, if it gives one.
+ */
+export interface DeviceTokenSave {
+  token: string;
+  platform: DevicePlatform;
+  environment: DeviceEnvironment;
+  origin: string;
+  deviceName?: string;
+}
+
+/** One of your devices, as `GET /api/device-tokens` lists them and `POST` answers the one it saved. */
+export interface SavedDeviceToken {
+  id: number;
+  token: string;
+  platform: DevicePlatform;
+  environment: DeviceEnvironment;
+  origin: string;
+  /** "" when the device gave none. */
+  deviceName: string;
+  updatedAt: string;
+}
+
+/** What `GET /api/device-tokens` answers: your devices, oldest first. */
+export interface DeviceTokens {
+  deviceTokens: SavedDeviceToken[];
+}
+
+/**
+ * What an APNs push to an ircX app carries beside `aps`: the server's address as the device saved it,
+ * the page opening it opens, and the room and message it's about, where there's one. `aps.thread-id` is
+ * the room's id, so a room's notifications are grouped.
+ */
+export interface DevicePushData {
+  origin: string;
+  path: string;
+  roomId?: string;
+  messageId?: string;
+  /** For a reply in a thread, the message it replies to. */
+  parentId?: string;
+}
+
+/**
+ * Parses what `POST /api/device-tokens` takes. Returns why it's refused instead: the token is hexadecimal,
+ * 64 to 200 digits, the platform and environment are among those listed, the origin is an http or https
+ * URL's origin, and a device name, which may be left out, is text of up to 100 characters. The token is
+ * kept in lower case.
+ */
+export function parseDeviceTokenSave(data: unknown): DeviceTokenSave | string {
+  const { token, platform, environment, origin, deviceName } = typeof data === "object" && data !== null ? (data as Record<string, unknown>) : {};
+  if (typeof token !== "string" || !/^[0-9a-fA-F]+$/.test(token) || token.length < MIN_DEVICE_TOKEN_LENGTH || token.length > MAX_DEVICE_TOKEN_LENGTH) {
+    return `A device token is ${MIN_DEVICE_TOKEN_LENGTH} to ${MAX_DEVICE_TOKEN_LENGTH} hexadecimal digits`;
+  }
+  if (!DEVICE_PLATFORMS.includes(platform as DevicePlatform)) return `Platform must be one of ${DEVICE_PLATFORMS.join(", ")}`;
+  if (!DEVICE_ENVIRONMENTS.includes(environment as DeviceEnvironment)) return `Environment must be one of ${DEVICE_ENVIRONMENTS.join(", ")}`;
+  if (typeof origin !== "string" || origin.length > MAX_DEVICE_ORIGIN_LENGTH || !isOrigin(origin)) return "Origin must be an http or https origin";
+  if (deviceName !== undefined && (typeof deviceName !== "string" || deviceName.length > MAX_DEVICE_NAME_LENGTH)) {
+    return `Device name can't be longer than ${MAX_DEVICE_NAME_LENGTH} characters`;
+  }
+  return {
+    token: token.toLowerCase(),
+    platform: platform as DevicePlatform,
+    environment: environment as DeviceEnvironment,
+    origin,
+    ...(deviceName !== undefined && deviceName !== "" && { deviceName }),
+  };
+}
+
+/**
+ * What `PUT /api/device-tokens/:id/input` takes from an ircX Mac app: when the Mac last had keyboard or
+ * mouse input, in milliseconds since the epoch, which decides whether a push goes to it or to the phone.
+ */
+export interface DeviceInput {
+  at: number;
+}
+
+/** Parses what `PUT /api/device-tokens/:id/input` takes. Returns why it's refused instead: `at` is a finite number. */
+export function parseDeviceInput(data: unknown): DeviceInput | string {
+  const { at } = typeof data === "object" && data !== null ? (data as Record<string, unknown>) : {};
+  if (typeof at !== "number" || !Number.isFinite(at)) return "At must be a time in milliseconds since the epoch";
+  return { at };
+}
+
+/**
+ * Whether `text` is an http or https URL's origin as a browser writes it: the scheme, a lower-case host
+ * name or a bracketed IPv6 address, and a port, if any, with nothing after.
+ */
+const isOrigin = (text: string) => /^https?:\/\/(?:[a-z0-9-]+(?:\.[a-z0-9-]+)*|\[[0-9a-f:.]+\])(?::\d{1,5})?$/.test(text);

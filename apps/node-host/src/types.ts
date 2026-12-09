@@ -613,6 +613,10 @@ export interface NodeHostEnv {
   VAPID_PUBLIC_KEY?: string;
   VAPID_PRIVATE_KEY?: string;
   VAPID_SUBJECT?: string;
+  APNS_KEY_ID?: string;
+  APNS_TEAM_ID?: string;
+  APNS_PRIVATE_KEY?: string;
+  APNS_TOPIC?: string;
   APP_VERSION?: string;
   GIT_REVISION?: string;
   GITHUB_REPOSITORY?: string;

@@ -233,6 +233,8 @@ import { askForMemberfulCode, memberfulApiFor, memberfulConnectionCodeDigest, ne
 import { anyOtherPage, formAnswer } from "./pages";
 import { askForPasswordReset, passwordResetPage, resetPasswordWithCode } from "./password-resets";
 import { DUMMY_DIGEST, passwordHasher } from "./passwords";
+import { apns } from "./push/apns";
+import { deleteDeviceToken, listDeviceTokens, noteDeviceInput, saveDeviceToken, sendTestDeviceNotification } from "./push/device-tokens";
 import { webPush } from "./push/keys";
 import { deletePushSubscription, listPushSubscriptions, savePushSubscription, sendTestNotification } from "./push/subscriptions";
 import { showQrCode } from "./qr-code";
@@ -355,14 +357,15 @@ async function signInGuest(given: unknown, request: Request, env: Env): Promise<
 
 /**
  * What the app asks first: whether Ember is set up yet, who this browser is signed in as, the key
- * browsers subscribe to push notifications with, and the platform its notification setup help is for.
+ * browsers subscribe to push notifications with, whether the ircX apps can be pushed to, and the platform its notification setup help is for.
  */
 async function bootstrap(request: Request, env: Env): Promise<Response> {
   const token = sessionToken(request);
   const deployedMemberful = deployedMemberfulOf(env);
-  const [{ account, user, signInWithMemberful, signInWithSso, passwordResetCodes, turnstileSiteKey }, push] = await Promise.all([
+  const [{ account, user, signInWithMemberful, signInWithSso, passwordResetCodes, turnstileSiteKey }, push, native] = await Promise.all([
     workspace(env).bootstrap(token ? await credentialsFor(token, request, env) : null, deployedMemberful?.site ?? null, deployedAddressOf(request)),
     webPush(env),
+    apns(env),
   ]);
   const body: Bootstrap = {
     setup: account ? "complete" : "pending",
@@ -379,6 +382,7 @@ async function bootstrap(request: Request, env: Env): Promise<Response> {
     account: account ?? ACCOUNT_BEFORE_SETUP,
     version: versionOf(env),
     vapidPublicKey: push.on ? push.keys.publicKey : null,
+    apnsPush: native.on,
     platform: platformOf(request.headers.get("User-Agent")),
     ...(env.HOST && { host: env.HOST }),
     user,
@@ -1990,6 +1994,14 @@ function apiAction(request: Request, env: Env, pathname: string): (() => Respons
   if (pushSubscription && request.method === "DELETE") return () => deletePushSubscription(request, env, pushSubscription[1]!);
   const testNotification = pathname.match(/^\/api\/push-subscriptions\/([^/]+)\/test-notifications$/);
   if (testNotification && request.method === "POST") return () => sendTestNotification(request, env, testNotification[1]!);
+  if (pathname === "/api/device-tokens" && request.method === "GET") return () => listDeviceTokens(request, env);
+  if (pathname === "/api/device-tokens" && request.method === "POST") return () => saveDeviceToken(request, env);
+  const deviceToken = pathname.match(/^\/api\/device-tokens\/([^/]+)$/);
+  if (deviceToken && request.method === "DELETE") return () => deleteDeviceToken(request, env, deviceToken[1]!);
+  const deviceInput = pathname.match(/^\/api\/device-tokens\/([^/]+)\/input$/);
+  if (deviceInput && request.method === "PUT") return () => noteDeviceInput(request, env, deviceInput[1]!);
+  const testDeviceNotification = pathname.match(/^\/api\/device-tokens\/([^/]+)\/test-notifications$/);
+  if (testDeviceNotification && request.method === "POST") return () => sendTestDeviceNotification(request, env, testDeviceNotification[1]!);
 
   const socket = pathname.match(/^\/api\/rooms\/([^/]+)\/socket$/);
   if (socket) {

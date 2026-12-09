@@ -171,6 +171,18 @@ export interface Env {
    * Unset, it's this project's address.
    */
   VAPID_SUBJECT?: string;
+  /**
+   * The id of the APNs key (`.p8`) that signs pushes to the ircX apps, from the Apple Developer account
+   * that owns APNS_TOPIC. Without it, APNS_TEAM_ID, APNS_PRIVATE_KEY and APNS_TOPIC, or with a key that
+   * doesn't read, native push is off.
+   */
+  APNS_KEY_ID?: string;
+  /** The id of the Apple Developer team the key belongs to. */
+  APNS_TEAM_ID?: string;
+  /** The `.p8` file's contents: a P-256 private key in PKCS #8, with or without its PEM lines. */
+  APNS_PRIVATE_KEY?: string;
+  /** The ircX apps' bundle id, which APNs pushes are for. */
+  APNS_TOPIC?: string;
   /** What to call this deployment's version. */
   APP_VERSION?: string;
   /** The commit deployed, which stands in for the version when APP_VERSION isn't set. */

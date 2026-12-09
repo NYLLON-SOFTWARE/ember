@@ -3,6 +3,8 @@ import { BLOCKED_WORDS_NOT_A_LIST, blockedWordUnmatchable } from "./blocked-word
 import {
   ASSISTANT_ID,
   ASSISTANT_NAME,
+  parseDeviceInput,
+  parseDeviceTokenSave,
   canBeCustomDomain,
   CUSTOM_DOMAIN_NOT_A_HOST,
   DEFAULT_NAVIGATION_ICONS,
@@ -1722,6 +1724,51 @@ describe("Check for updates", () => {
       expect(isNewer(later!, earlier!), `${later} after ${earlier}`).toBe(true);
       expect(isNewer(earlier!, later!), `${earlier} after ${later}`).toBe(false);
       expect(isNewer(later!, later!), `${later} after itself`).toBe(false);
+    }
+  });
+});
+
+describe("Native push devices", () => {
+  const token = "AB".repeat(32);
+  const save = { token, platform: "ios", environment: "production", origin: "https://irc.example.com" };
+
+  it("takes an APNs token in hexadecimal, kept in lower case, with its platform, environment and the server's origin", () => {
+    expect(parseDeviceTokenSave(save)).toEqual({ ...save, token: token.toLowerCase() });
+    expect(parseDeviceTokenSave({ ...save, platform: "macos", environment: "development", deviceName: "Ada's Mac" })).toEqual({
+      ...save,
+      token: token.toLowerCase(),
+      platform: "macos",
+      environment: "development",
+      deviceName: "Ada's Mac",
+    });
+    expect(parseDeviceTokenSave({ ...save, origin: "http://localhost:8787", deviceName: "" })).toEqual({ ...save, token: token.toLowerCase(), origin: "http://localhost:8787" });
+  });
+
+  it("refuses a token that isn't 64 to 200 hexadecimal digits, an unknown platform or environment, an origin that isn't one, and a long name", () => {
+    for (const refused of [
+      { ...save, token: "ab".repeat(31) },
+      { ...save, token: "a".repeat(201) },
+      { ...save, token: "zz".repeat(32) },
+      { ...save, token: undefined },
+      { ...save, platform: "android" },
+      { ...save, environment: "sandbox" },
+      { ...save, origin: "https://irc.example.com/" },
+      { ...save, origin: "https://irc.example.com/rooms" },
+      { ...save, origin: "ftp://irc.example.com" },
+      { ...save, origin: "irc.example.com" },
+      { ...save, origin: `https://${"a".repeat(250)}.com` },
+      { ...save, deviceName: "x".repeat(101) },
+      { ...save, deviceName: 7 },
+      null,
+    ]) {
+      expect(typeof parseDeviceTokenSave(refused), JSON.stringify(refused)).toBe("string");
+    }
+  });
+
+  it("takes a Mac's last input as a finite number of milliseconds, and refuses anything else", () => {
+    expect(parseDeviceInput({ at: 1_765_000_000_000 })).toEqual({ at: 1_765_000_000_000 });
+    for (const refused of [{ at: "1765000000000" }, { at: Number.NaN }, { at: Number.POSITIVE_INFINITY }, {}, null]) {
+      expect(typeof parseDeviceInput(refused), String(refused && (refused as { at?: unknown }).at)).toBe("string");
     }
   });
 });

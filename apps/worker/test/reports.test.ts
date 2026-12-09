@@ -25,7 +25,27 @@ import {
 import { PUSHES_AT_ONCE } from "../src/at-once";
 import { MIGRATIONS } from "../src/migrations";
 import { CLEAR_REPORTS_OF, OPEN_REPORTS_OF_ADMINISTRATOR } from "../src/workspace-store";
-import { api, connect, createRoom, direct, freshDeploy, openWorkspaceSocket, pauseNotifications, post, pushBrowser, roomSql, signIn, upload, workspaceSql, type PushBrowser, type Session, type WorkspaceSocket } from "./support";
+import {
+  api,
+  apnsService,
+  connect,
+  createRoom,
+  deviceTokenOf,
+  direct,
+  freshDeploy,
+  openWorkspaceSocket,
+  pauseNotifications,
+  post,
+  pushBrowser,
+  registerDevice,
+  roomSql,
+  signIn,
+  upload,
+  workspaceSql,
+  type PushBrowser,
+  type Session,
+  type WorkspaceSocket,
+} from "./support";
 
 // Report a message, in its More actions, or someone, on their page, which Apple asks of every app where
 // people post: the workspace's administrators hear of it, see what was reported as it was then, and delete
@@ -461,6 +481,26 @@ describe("Who hears of a report", () => {
       "Linus reported Grace's message in a direct message as spam",
       "Linus reported Kay",
     ]);
+  });
+
+  it("pushes a report to the devices of the active administrators but whoever made it, opening the Reports list", async () => {
+    const pushed = apnsService();
+    const [ada, kay, grace, linus] = await people("Ada", "Kay", "Grace", "Linus");
+    await administrators(ada, kay, linus);
+    const general = await createRoom("general");
+    const inGeneral = await written(grace, general.id, "Cheap watches");
+    await registerDevice(ada, 1);
+    await registerDevice(kay, 2);
+    await registerDevice(linus, 3);
+    await registerDevice(grace, 4);
+
+    await reported(reportMessage(linus, general.id, inGeneral.id, { reason: "harassment" }));
+    await vi.waitFor(() => expect(pushed.filter(({ body }) => body.aps.alert.title === "New report").map(({ token }) => token)).toEqual([deviceTokenOf(1), deviceTokenOf(2)]));
+    expect(pushed.find(({ body }) => body.aps.alert.title === "New report")!.body).toEqual({
+      aps: { alert: { title: "New report", body: "Linus reported Grace's message in general for harassment" }, sound: "default" },
+      origin: expect.any(String) as string,
+      path: REPORTS_PATH,
+    });
   });
 
   it("pushes a report to nobody who, by the time its turn comes, is no longer an administrator or has blocked whoever made it", async () => {

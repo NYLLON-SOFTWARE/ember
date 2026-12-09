@@ -109,6 +109,7 @@ import { NO_STORAGE, type Uploader } from "./files/uploads";
 import { HangMessage, type HangMessageFrame, type HangNow } from "./hangs/message";
 import { Hang, HANG_CHECK_MS, HANG_TAG } from "./hangs/room";
 import { base36, sortableId } from "./ids";
+import { sendDevicePushes } from "./push/apns";
 import { pushesInChunks, sendPushes } from "./push/delivery";
 import { urlOf } from "./request-url";
 import { addressTag, EVERYONE, heldUpTooLong, REVOCATIONS_KEPT_MS, Revocations, sessionTag, type Revocation } from "./revocations";
@@ -3006,10 +3007,10 @@ export class ChatRoom extends DurableObject<Env> {
   }
 
   /**
-   * Sends new messages' pushes, or those of an invitation into the hang, as the Workspace still allows
-   * each when its turn comes, and has it forget the subscriptions they found gone: the first
-   * `PUSHES_PER_INVOCATION` itself, and the rest through the Workspace, as many a call, so that a message
-   * that notifies a big room reaches everyone in it.
+   * Sends new messages' pushes, or those of an invitation into the hang, to browsers and devices, as
+   * the Workspace still allows each when its turn comes, and has it forget the subscriptions and devices
+   * they found gone: the first `PUSHES_PER_INVOCATION` itself, and the rest through the Workspace, as many
+   * a call, so that a message that notifies a big room reaches everyone in it.
    */
   private async push(pushes: Array<MessagePush | InvitationPush>): Promise<void> {
     const [own = [], ...handed] = pushesInChunks(pushes, PUSHES_PER_INVOCATION);
@@ -3018,11 +3019,20 @@ export class ChatRoom extends DurableObject<Env> {
 
   /** Sends `pushes` from the room, as `push` does those it sends itself. */
   private async sendOwnPushes(pushes: Array<MessagePush | InvitationPush>): Promise<void> {
-    const gone = await sendPushes(this.env, pushes, (id) => workspace(this.env).pushable(id));
-    if (gone.length === 0) return;
-    await workspace(this.env)
-      .forgetPushSubscriptions(gone)
-      .catch((error: unknown) => console.error(`Error in WebPush::Pool.invalid_subscription_handler: ${error}`));
+    const [gone, goneDevices] = await Promise.all([
+      sendPushes(this.env, pushes, (id) => workspace(this.env).pushable(id)),
+      sendDevicePushes(this.env, pushes, (id) => workspace(this.env).devicePushable(id)),
+    ]);
+    if (gone.length > 0) {
+      await workspace(this.env)
+        .forgetPushSubscriptions(gone)
+        .catch((error: unknown) => console.error(`Error in WebPush::Pool.invalid_subscription_handler: ${error}`));
+    }
+    if (goneDevices.length > 0) {
+      await workspace(this.env)
+        .forgetDeviceTokens(goneDevices)
+        .catch((error: unknown) => console.error(`Error forgetting device tokens APNs says are gone: ${error}`));
+    }
   }
 
   /** Has the Workspace send `pushes`, which the room has no requests left for, logging why when it can't. */

@@ -519,6 +519,7 @@ export function WorkspaceSettingsPage({
                 alt="Community icon"
                 label="Upload icon"
                 description="Choose a community icon"
+                logo
                 onChoose={saveLogo}
                 disabled={savingLogo}
                 // Remove icon: no confirmation first, and no notice after.

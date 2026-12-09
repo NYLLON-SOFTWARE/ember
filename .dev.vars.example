@@ -20,6 +20,12 @@ EMBER_SETUP_PASSWORD=
 # VAPID_PRIVATE_KEY=
 # Whom push services may contact about your pushes, a mailto: or https: address; this project's otherwise.
 # VAPID_SUBJECT=
+# Turns push to the ircX apps on: an APNs key (.p8) from the Apple Developer account that owns the
+# apps' bundle id, APNS_TOPIC. The deploy never makes these.
+# APNS_KEY_ID=
+# APNS_TEAM_ID=
+# APNS_PRIVATE_KEY=
+# APNS_TOPIC=
 # A Memberful custom app's keys, with which an administrator can let a Memberful site's members sign
 # in, in place of any given in Set up Memberful, which asks for them all in Membership: the site's
 # address, such as https://example.memberful.com, and the app's OAuth identifier and client secret.

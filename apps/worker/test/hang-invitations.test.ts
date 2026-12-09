@@ -16,8 +16,10 @@ import {
   direct,
   freshDeploy,
   openWorkspaceSocket,
+  deviceTokenOf,
   pauseNotifications,
   pushBrowser,
+  registerDevice,
   roomStub,
   sharedD1,
   signIn,
@@ -381,6 +383,23 @@ describe("Pushing an invitation into a hang", () => {
     expect(labelsOf(await pushesOf(room, ada, linus, grace))).toEqual(["linus", "grace-phone", "grace-laptop"]);
   });
 
+  it("pushes an invitation to the devices of whoever it reaches who has Ember open nowhere, about its room, as their browsers", async () => {
+    const { ada } = await hangsOn();
+    const [grace, linus] = [await signIn("Grace"), await signIn("Linus")];
+    const room = (await createRoom("Launch", { closedTo: [ada.user.id, grace.user.id, linus.user.id], as: ada })).id;
+    await registerDevice(grace, 1);
+    await registerDevice(linus, 2);
+    await subscribe(linus, "linus");
+    const linussTab = await openWorkspaceSocket(linus, { visible: true });
+
+    const [push] = await pushesOf(room, ada, linus, grace);
+    expect(push!.devices.map(({ token }) => token)).toEqual([deviceTokenOf(1)]);
+    expect(push!.deliveries).toEqual([]);
+    expect(push!.about).toEqual({ roomId: room });
+    linussTab.ws.close(1000);
+    await linussTab.closed;
+  });
+
   it("counts as away someone whose tabs are all in the background, as their addresses say or they've said since, until one is shown", async () => {
     const { ada } = await hangsOn();
     const grace = await signIn("Grace");
@@ -555,7 +574,7 @@ describe("Pushing an invitation into a hang", () => {
     const endpoint = await subscribe(grace, "grace");
 
     expect(await pushesOf(room, ada, grace)).toEqual([
-      { payload: { title: "Ada Lovelace", body: "Invites you to a hang in Launch", path: `/rooms/${room}` }, deliveries: [expect.objectContaining({ endpoint, badge: 0 })], ttl: 60 },
+      { payload: { title: "Ada Lovelace", body: "Invites you to a hang in Launch", path: `/rooms/${room}` }, deliveries: [expect.objectContaining({ endpoint, badge: 0 })], devices: [], about: { roomId: room }, ttl: 60 },
     ]);
     expect(await pushesOf(dm, ada, grace)).toEqual([expect.objectContaining({ payload: { title: "Ada Lovelace", body: "Invites you to a hang", path: `/rooms/${dm}` }, ttl: 60 })]);
   });

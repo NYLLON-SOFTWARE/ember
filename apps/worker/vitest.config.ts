@@ -16,6 +16,21 @@ const recordedImages = Object.fromEntries(
 // does, each a quarter of a second of scrypt, and a runner can take twice as long as it usually does.
 const TEST_TIMEOUT_MS = 15_000;
 
+// A P-256 key made for the suite, as an APNs .p8 holds one, so native push is on unless a test turns it
+// off. No Apple account knows it.
+const APNS_SUITE = {
+  APNS_KEY_ID: "TESTKEY123",
+  APNS_TEAM_ID: "TESTTEAM12",
+  APNS_PRIVATE_KEY: [
+    "-----BEGIN PRIVATE KEY-----",
+    "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg4oFu1S5HTZkk9M+8",
+    "yc6GKDPgoWKB8LbHla/UR3gEWwKhRANCAATqzVlFnswQR2JulqpDrvm3WQ4pD5c8",
+    "9sokmgReH9yTwuZyCRlCu5Bz9SMBIvjNtPt0EtSYDJR6KhzVPimprdBW",
+    "-----END PRIVATE KEY-----",
+  ].join("\n"),
+  APNS_TOPIC: "ai.dxnd.ircX",
+};
+
 const backend = (name: "do-sqlite" | "d1") => ({
   extends: true as const,
   test: { name, include: ["test/**/*.test.ts"], setupFiles: ["./test/waits.ts", ...(name === "d1" ? ["./test/apply-migrations.ts"] : [])], testTimeout: TEST_TIMEOUT_MS },
@@ -35,6 +50,7 @@ const backend = (name: "do-sqlite" | "d1") => ({
           // unless a test turns it off.
           VAPID_PUBLIC_KEY: "BEYXTBB5_jNhNzXDmx5KEU55Vbbd-u--Lk9rM5OFQvUkPIBwZJ9QzAq0zdEzFw6yTV8cTriz_qYBVicY02_VxTQ=",
           VAPID_PRIVATE_KEY: "qfXLHghuG1rSHZUVo9SscNRI-0EIHRbIrfeGCqbAwak=",
+          ...APNS_SUITE,
           TEST_MIGRATIONS: migrations,
           TEST_SEARCH_MIGRATIONS: searchMigrations,
           TEST_RECORDED_IMAGES: recordedImages,
@@ -60,6 +76,7 @@ const nodeHost = {
         EMBER_SETUP_TOKEN: "fedcba9876543210".repeat(4),
         VAPID_PUBLIC_KEY: "BEYXTBB5_jNhNzXDmx5KEU55Vbbd-u--Lk9rM5OFQvUkPIBwZJ9QzAq0zdEzFw6yTV8cTriz_qYBVicY02_VxTQ=",
         VAPID_PRIVATE_KEY: "qfXLHghuG1rSHZUVo9SscNRI-0EIHRbIrfeGCqbAwak=",
+        ...APNS_SUITE,
       },
     }),
   ],
