@@ -1150,9 +1150,10 @@ const passingChange = (): Statement[] => [
 /**
  * Keeps the code the person ?1 was emailed to reset their password, whose digest is ?2, in place of any
  * they had, for the address ?3 and the password whose digest is ?4, made at ?5 and working until ?6, and
- * not tried yet.
+ * not tried yet—only while they are still active with that address and password.
  */
-const SAVE_PASSWORD_RESET = `INSERT INTO password_resets (user_id, code_digest, email_address, password_digest, created_at, expires_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+const SAVE_PASSWORD_RESET = `INSERT INTO password_resets (user_id, code_digest, email_address, password_digest, created_at, expires_at)
+  SELECT id, ?2, ?3, ?4, ?5, ?6 FROM users WHERE id = ?1 AND status = ${ACTIVE} AND email_address = ?3 AND password_digest = ?4
   ON CONFLICT (user_id) DO UPDATE SET code_digest = excluded.code_digest, email_address = excluded.email_address, password_digest = excluded.password_digest,
     created_at = excluded.created_at, expires_at = excluded.expires_at, attempts = 0`;
 
@@ -5695,6 +5696,7 @@ export class WorkspaceStore {
       statement(QUEUE_PERSON_SESSION_REVOCATIONS, SESSION_TAG_PREFIX, code, dueAt, userId),
       statement(`DELETE FROM sessions WHERE user_id = ?`, userId),
       statement(`DELETE FROM push_subscriptions WHERE user_id = ?`, userId),
+      statement(`DELETE FROM password_resets WHERE user_id = ?`, userId),
       statement(`UPDATE users SET status = ${SUSPENDED}, updated_at = ? WHERE id = ? AND status = ${ACTIVE}`, now, userId),
       statement(STAMP_MEMBERSHIPS, issuer, JSON.stringify([subject]), readAt, 1),
     ]);

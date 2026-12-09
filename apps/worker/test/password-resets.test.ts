@@ -716,6 +716,91 @@ describe("Reset a forgotten password with an emailed code", () => {
       await expectWrong(await reset(grace.emailAddress, beforeRemoval));
     });
 
+    it("discards queued and in-flight reset requests when the password changes before they finish", async () => {
+      const administrator = await setUp();
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => (release = resolve));
+      const sent: EmailMessageBuilder[] = [];
+      const binding = {
+        send: async (message: EmailMessageBuilder) => {
+          sent.push(message);
+          if (sent.length === 1) await held;
+          return { messageId: `<${crypto.randomUUID()}@example.com>` };
+        },
+      } as unknown as SendEmail;
+
+      await withWorkspaceEnv({ EMAIL: binding }, async () => {
+        expect((await ask("ada@example.com")).status).toBe(202);
+        await vi.waitFor(() => expect(sent).toHaveLength(1));
+        expect((await ask("ada@example.com")).status).toBe(202);
+
+        const changed = await api("/api/users/me/profile", {
+          method: "PATCH",
+          headers: as(administrator),
+          body: JSON.stringify({ password: "a password of her own", currentPassword: ada.password }),
+        });
+        expect(changed.status).toBe(200);
+
+        release();
+        await emailed();
+      });
+
+      expect(sent.map(({ subject }) => subject)).toEqual(["Reset your password at Ember", "Your password at Ember was changed"]);
+      expect(await count("password_resets")).toBe(0);
+      await expectWrong(await reset("ada@example.com", codeIn(sent[0]!)));
+    });
+
+    it("saves no code if the account is banned (or banned and unbanned) while the provider is sending it", async () => {
+      const administrator = await setUp();
+      const member = await joinAsGrace();
+
+      // Case 1: banned while the provider is paused, then unbanned after it finishes.
+      let releaseFirst!: () => void;
+      const heldFirst = new Promise<void>((resolve) => (releaseFirst = resolve));
+      const firstSent: EmailMessageBuilder[] = [];
+      const firstBinding = {
+        send: async (message: EmailMessageBuilder) => {
+          firstSent.push(message);
+          await heldFirst;
+          return { messageId: `<${crypto.randomUUID()}@example.com>` };
+        },
+      } as unknown as SendEmail;
+
+      await withWorkspaceEnv({ EMAIL: firstBinding }, async () => {
+        expect((await ask(grace.emailAddress)).status).toBe(202);
+        await vi.waitFor(() => expect(firstSent).toHaveLength(1));
+        expect((await api(`/api/users/${member.user.id}/ban`, { method: "POST", headers: as(administrator) })).status).toBe(200);
+        releaseFirst();
+        await emailed();
+      });
+      expect(await count("password_resets")).toBe(0);
+      expect((await api(`/api/users/${member.user.id}/ban`, { method: "DELETE", headers: as(administrator) })).status).toBe(200);
+      await expectWrong(await reset(grace.emailAddress, codeIn(firstSent[0]!)));
+
+      // Case 2: banned and unbanned before the provider finishes sending.
+      let releaseSecond!: () => void;
+      const heldSecond = new Promise<void>((resolve) => (releaseSecond = resolve));
+      const secondSent: EmailMessageBuilder[] = [];
+      const secondBinding = {
+        send: async (message: EmailMessageBuilder) => {
+          secondSent.push(message);
+          await heldSecond;
+          return { messageId: `<${crypto.randomUUID()}@example.com>` };
+        },
+      } as unknown as SendEmail;
+
+      await withWorkspaceEnv({ EMAIL: secondBinding }, async () => {
+        expect((await ask(grace.emailAddress)).status).toBe(202);
+        await vi.waitFor(() => expect(secondSent).toHaveLength(1));
+        expect((await api(`/api/users/${member.user.id}/ban`, { method: "POST", headers: as(administrator) })).status).toBe(200);
+        expect((await api(`/api/users/${member.user.id}/ban`, { method: "DELETE", headers: as(administrator) })).status).toBe(200);
+        releaseSecond();
+        await emailed();
+      });
+      expect(await count("password_resets")).toBe(0);
+      await expectWrong(await reset(grace.emailAddress, codeIn(secondSent[0]!)));
+    });
+
     it("stops working once the account's email address changes, for either address", async () => {
       const administrator = await setUp();
       const code = await codeFor("ada@example.com");

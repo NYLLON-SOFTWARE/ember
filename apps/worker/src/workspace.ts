@@ -1312,6 +1312,8 @@ export class Workspace extends DurableObject<Env> {
    * wait for them (see `emailInTurn`). An address is forgotten once its last email has gone.
    */
   private readonly emailsOnTheirWay = new Map<string, { asked: number; last: Promise<unknown> }>();
+  /** Queued or in-flight password reset emails by user id, cancelled when their password, email, or status changes. */
+  private readonly pendingPasswordResets = new Map<UserId, Set<{ cancelled: boolean }>>();
   /** The query that finds a member by email address at the Memberful site, with the site and API key it was found with (`memberfulMemberWith`). */
   private memberByEmail: (MemberfulApi & { query: string }) | null = null;
   /** The last report being handled, which the next one waits for (see `handleReport`). */
@@ -2995,10 +2997,10 @@ export class Workspace extends DurableObject<Env> {
    * is dropped, so that asks for an address the provider is slow with, or refuses, can't pile up.
    * Security alerts pass `bounded = false` so they are never dropped behind pending code requests.
    */
-  private emailInTurn(emailAddress: string, send: () => Promise<void>, failure: string, bounded = true): void {
+  private emailInTurn(emailAddress: string, send: () => Promise<void>, failure: string, bounded = true): boolean {
     const address = asStored(emailAddress);
     const line = this.emailsOnTheirWay.get(address) ?? { asked: 0, last: Promise.resolve() };
-    if (bounded && line.asked >= EMAILS_PER_ADDRESS) return;
+    if (bounded && line.asked >= EMAILS_PER_ADDRESS) return false;
     line.asked++;
     line.last = line.last
       .then(send)
@@ -3008,6 +3010,7 @@ export class Workspace extends DurableObject<Env> {
       });
     this.emailsOnTheirWay.set(address, line);
     this.ctx.waitUntil(line.last);
+    return true;
   }
 
   /**
@@ -3654,6 +3657,7 @@ export class Workspace extends DurableObject<Env> {
         (session) => session.user.id === userId,
         () => this.store.suspendPerson(userId, issuer, subject, readAt, CloseCode.Revoked, now, new Date(now).toISOString()),
       );
+      this.cancelPasswordResets(userId);
     } finally {
       // Whether or not it saved: the app connects them again if they're still signed in.
       this.closeSockets(userId, CloseCode.Revoked);
@@ -3788,6 +3792,7 @@ export class Workspace extends DurableObject<Env> {
         (session) => session.user.id === userId,
         () => this.store.resetPassword(userId, passwordDigest, CloseCode.Reconnect, now, new Date(now).toISOString()),
       );
+      this.cancelPasswordResets(userId);
     } finally {
       // Whether or not it saved: sockets whose sessions didn't end are let in again, and the sites nobody
       // is linked at anymore are forgotten.
@@ -3855,13 +3860,37 @@ export class Workspace extends DurableObject<Env> {
     const target = await this.store.passwordResetTarget(emailAddress);
     if (target) {
       const branding = emailBrandingOf(account, origin);
-      this.emailInTurn(
+      const pending = { cancelled: false };
+      const queued = this.emailInTurn(
         target.emailAddress,
-        () => this.emailPasswordReset(target, code, account, branding, sending, memberfulSite),
+        async () => {
+          try {
+            await this.emailPasswordReset(target, pending, code, account, branding, sending, memberfulSite);
+          } finally {
+            const forUser = this.pendingPasswordResets.get(target.userId);
+            forUser?.delete(pending);
+            if (forUser && forUser.size === 0) this.pendingPasswordResets.delete(target.userId);
+          }
+        },
         "Could not email a code to reset a password",
       );
+      if (queued) {
+        let forUser = this.pendingPasswordResets.get(target.userId);
+        if (!forUser) {
+          forUser = new Set();
+          this.pendingPasswordResets.set(target.userId, forUser);
+        }
+        forUser.add(pending);
+      }
     }
     return "asked";
+  }
+
+  /** Marks any queued or in-flight password reset emails for `userId` as cancelled so they neither send nor save a stale code. */
+  private cancelPasswordResets(userId: UserId): void {
+    const forUser = this.pendingPasswordResets.get(userId);
+    if (!forUser) return;
+    for (const pending of forUser) pending.cancelled = true;
   }
 
   /**
@@ -3878,25 +3907,28 @@ export class Workspace extends DurableObject<Env> {
   }
 
   /**
-   * Emails `target` either the reset code (re-verifying their active password right before sending and
-   * stamping expiry once the provider accepts the email) or, for a passwordless user with a linked
-   * external provider, a link-free notice naming that provider. Counts against `email_link_requests`
-   * (uncounted on provider refusal), leaving any previous code intact on failure.
+   * Emails `target` either the reset code (re-verifying their active password matches `target.passwordDigest`
+   * right before sending and stamping expiry once the provider accepts the email, aborting if their password,
+   * email, or status changed meanwhile) or, for a passwordless user with a linked external provider, a link-free
+   * notice naming that provider. Counts against `email_link_requests` (uncounted on abort before send or provider
+   * refusal), leaving any previous code intact on failure.
    */
   private async emailPasswordReset(
     target: PasswordResetTarget,
+    pending: { cancelled: boolean },
     code: NewResetCode,
     account: JoinableAccount,
     branding: EmailBranding,
     sending: { sender: Sender; from: Mailbox },
     memberfulSite: string | null,
   ): Promise<void> {
+    if (pending.cancelled) return;
     if (target.kind === "passwordless") {
       const providers = await this.passwordlessProvidersFor(target.userId, account, memberfulSite);
-      if (providers.length === 0) return;
+      if (pending.cancelled || providers.length === 0) return;
       const now = Date.now();
       const { count, countedSince } = await this.store.countEmailRequest(target.emailAddress, new Date(now).toISOString(), new Date(now - EMAIL_ASK_WINDOW_MS).toISOString());
-      if (count > EMAILS_PER_ADDRESS) return this.store.uncountEmailRequest(target.emailAddress, countedSince);
+      if (pending.cancelled || count > EMAILS_PER_ADDRESS) return this.store.uncountEmailRequest(target.emailAddress, countedSince);
       if ((await sendEmail(sending.sender, sending.from, noPasswordSignInEmail(target.emailAddress, account.name, providers, branding))) !== null) {
         return this.store.uncountEmailRequest(target.emailAddress, countedSince);
       }
@@ -3906,19 +3938,22 @@ export class Workspace extends DurableObject<Env> {
     const now = Date.now();
     const { count, countedSince } = await this.store.countEmailRequest(target.emailAddress, new Date(now).toISOString(), new Date(now - EMAIL_ASK_WINDOW_MS).toISOString());
     // The count is of the emails sent, or being sent, so that one the provider refuses frees a place.
-    if (count > EMAILS_PER_ADDRESS) return this.store.uncountEmailRequest(target.emailAddress, countedSince);
+    if (pending.cancelled || count > EMAILS_PER_ADDRESS) return this.store.uncountEmailRequest(target.emailAddress, countedSince);
     const current = await this.store.passwordFor(target.emailAddress);
-    if (!current || current.userId !== target.userId) return this.store.uncountEmailRequest(target.emailAddress, countedSince);
+    if (pending.cancelled || !current || current.userId !== target.userId || current.passwordDigest !== target.passwordDigest) {
+      return this.store.uncountEmailRequest(target.emailAddress, countedSince);
+    }
     if ((await sendEmail(sending.sender, sending.from, passwordResetCodeEmail(target.emailAddress, account.name, code.code, branding))) !== null) {
       return this.store.uncountEmailRequest(target.emailAddress, countedSince);
     }
+    if (pending.cancelled) return;
     const savedAt = Date.now();
     const [createdAt, expiresAt] = [new Date(savedAt).toISOString(), new Date(savedAt + PASSWORD_RESET_CODE_MS).toISOString()];
     await this.store.savePasswordReset({
-      userId: current.userId,
+      userId: target.userId,
       codeDigest: code.digest,
       emailAddress: target.emailAddress,
-      passwordDigest: current.passwordDigest,
+      passwordDigest: target.passwordDigest,
       createdAt,
       expiresAt,
     });
@@ -4839,6 +4874,7 @@ export class Workspace extends DurableObject<Env> {
         (session) => session.user.id === id,
         () => this.store.removePerson(id, crypto.randomUUID(), CloseCode.Revoked, now, removedAt),
       );
+      this.cancelPasswordResets(id);
     } finally {
       // Whether or not it saved: the app connects them again if they're still signed in.
       this.closeSockets(id, CloseCode.Revoked);
@@ -4905,6 +4941,7 @@ export class Workspace extends DurableObject<Env> {
             (session) => session.user.id === person.id,
             () => this.store.deleteAccount(person.id, person.avatar?.key ?? null, CloseCode.Revoked, now, deletedAt),
           );
+          this.cancelPasswordResets(person.id);
         } finally {
           this.closeSockets(person.id, CloseCode.Revoked);
           if (deletion.queued) await this.revocationsQueued(now);
@@ -5976,6 +6013,7 @@ export class Workspace extends DurableObject<Env> {
           (session) => session.user.id === userId,
           () => this.store.banPerson(userId, ipAddresses, CloseCode.Revoked, CloseCode.Reconnect, now, bannedAt),
         );
+        this.cancelPasswordResets(userId);
       } finally {
         this.banChanges++;
         this.knownBannedAddresses = null;
@@ -6183,6 +6221,7 @@ export class Workspace extends DurableObject<Env> {
           (session) => session.user.id === user.id,
           () => this.store.changeProfile(user.id, { ...profile, passwordDigest }, at, ended),
         );
+        if (passwordDigest !== null || profile.emailAddress !== person.emailAddress) this.cancelPasswordResets(user.id);
       } finally {
         // Whether or not it saved: the sockets of sessions that didn't end are let in again, and the sites
         // nobody is linked at anymore are forgotten.
