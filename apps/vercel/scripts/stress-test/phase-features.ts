@@ -94,7 +94,7 @@ export async function runFeatureMatrix(
   });
 
   await runner.check("Phase 2", "1. Workspace & Admin", "PATCH /api/account updates tagline and restores cleanly", async () => {
-    const testTagline = `Stress test tagline (${tag})`;
+    const testTagline = `Stress test (${tag})`.slice(0, 30);
     try {
       await client.json("/api/account", "PATCH", { tagline: testTagline }, { session: admin, expected: [200] });
       const updated = await client.settings(admin);

@@ -162,6 +162,7 @@ export async function runLoadPhase(
           const user = activeUsers[i]!;
           const targetRoom = loadRooms[i % loadRooms.length]!;
           const delayMs = i * profile.socketStaggerMs;
+          const halfStaggerMs = Math.floor(profile.socketStaggerMs / 2);
           pending.push(
             (async () => {
               if (delayMs > 0) await sleep(delayMs);
@@ -170,11 +171,16 @@ export async function runLoadPhase(
                   openLatencies.push(wsRes.openMs);
                   workspaceSockets.push(wsRes.socket);
                 }),
-                client.openRoomSocket(user.session, targetRoom.id, { visible: true, timeoutMs: 30_000 }).then((roomRes) => {
+                (async () => {
+                  if (halfStaggerMs > 0) await sleep(halfStaggerMs);
+                  const roomRes = await client.openRoomSocket(user.session, targetRoom.id, {
+                    visible: true,
+                    timeoutMs: 30_000,
+                  });
                   openLatencies.push(roomRes.openMs);
                   roomSockets.push(roomRes.socket);
                   roomGroups.get(targetRoom.id)!.push(roomRes.socket);
-                }),
+                })(),
               ]);
             })(),
           );

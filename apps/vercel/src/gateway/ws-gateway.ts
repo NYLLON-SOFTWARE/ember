@@ -46,6 +46,12 @@ export const DEFAULT_HEARTBEAT_FLUSH_MS = 20_000;
  * frame (e.g. `closedAtOnce(4004)`), giving edge WS proxies a tick to flush the `101` upgrade.
  */
 export const DEFAULT_BUFFERED_CLOSE_DELAY_MS = 20;
+/**
+ * Default grace window (50 ms) after sending a server-initiated WebSocket Close frame before
+ * sending TCP FIN (`rawSocket.end()`). Prevents 2 s browser / 30 s Node `ws` stalls when an edge
+ * WS proxy forwards the Close frame to the client without relaying the client's Close echo back.
+ */
+export const DEFAULT_SERVER_CLOSE_FIN_MS = 50;
 
 const ROOM_SOCKET_RE = /^\/api\/rooms\/[^/]+\/socket$/;
 const ROOM_HUDDLE_RE = /^\/api\/rooms\/[^/]+\/huddle$/;
@@ -103,6 +109,8 @@ export interface EmberWsGatewayOptions {
   readonly heartbeatFlushMs?: number;
   /** Minimum delay after `wss.handleUpgrade` before sending a Daemon `ws.close` (default 20 ms). */
   readonly bufferedCloseDelayMs?: number;
+  /** Grace window after a server-initiated WS Close frame before flushing TCP FIN (default 50 ms). */
+  readonly serverCloseFinMs?: number;
   readonly defaultProto?: "http" | "https";
   readonly trustSocketRemoteAddress?: boolean;
   /** Optional random source `[0, 1)` for deterministic jitter testing. */
@@ -327,6 +335,7 @@ export class EmberWsGateway {
   readonly #maxInboundBufferedBytes: number;
   readonly #heartbeatFlushMs: number;
   readonly #bufferedCloseDelayMs: number;
+  readonly #serverCloseFinMs: number;
   readonly #defaultProto: "http" | "https";
   readonly #trustSocketRemoteAddress: boolean;
   readonly #random: () => number;
@@ -375,6 +384,10 @@ export class EmberWsGateway {
     this.#bufferedCloseDelayMs = Math.max(
       0,
       options.bufferedCloseDelayMs ?? DEFAULT_BUFFERED_CLOSE_DELAY_MS,
+    );
+    this.#serverCloseFinMs = Math.max(
+      0,
+      options.serverCloseFinMs ?? DEFAULT_SERVER_CLOSE_FIN_MS,
     );
     this.#defaultProto = options.defaultProto ?? "https";
     this.#trustSocketRemoteAddress = options.trustSocketRemoteAddress ?? false;
@@ -499,6 +512,9 @@ export class EmberWsGateway {
       entry.state = "closed";
       if (entry.ws) {
         safeCloseWs(entry.ws, 1012, "Service Restart", true);
+        if (!entry.rawSocket.destroyed && !entry.rawSocket.writableEnded) {
+          entry.rawSocket.end();
+        }
       } else if (!entry.rawSocket.destroyed) {
         entry.rawSocket.destroy();
       }
@@ -787,7 +803,14 @@ export class EmberWsGateway {
       entry.closedByFailover = true;
       entry.dropQueuedFrames = true;
       this.#cleanupSocket(entry);
-      this.#closeAfterUpgradeFlush(ws, 1012, "Service Restart", true, this.#bufferedCloseDelayMs);
+      this.#closeAfterUpgradeFlush(
+        ws,
+        entry.rawSocket,
+        1012,
+        "Service Restart",
+        true,
+        this.#bufferedCloseDelayMs,
+      );
       return;
     }
 
@@ -802,7 +825,7 @@ export class EmberWsGateway {
       const byteLength = rawDataByteLength(data);
       if (byteLength > entry.maxFrameBytes) {
         entry.closedByDaemon = true; // Prevent duplicate ws.close from ws.on("close").
-        safeCloseWs(ws, 1009, "Message too big", true);
+        this.#closeWs(ws, entry.rawSocket, 1009, "Message too big", true);
         this.#enqueuePublish(entry, () =>
           this.#relay.publishIn({
             type: "ws.close",
@@ -895,6 +918,7 @@ export class EmberWsGateway {
       this.#cleanupSocket(entry);
       this.#closeAfterUpgradeFlush(
         ws,
+        entry.rawSocket,
         pendingClose.code,
         pendingClose.reason,
         pendingClose.wasClean,
@@ -903,8 +927,48 @@ export class EmberWsGateway {
     }
   }
 
+  #closeWs(
+    ws: WsWebSocket,
+    rawSocket: Duplex,
+    code: number,
+    reason: string,
+    wasClean: boolean,
+  ): void {
+    safeCloseWs(ws, code, reason, wasClean);
+    if (
+      ws.readyState !== WsWebSocket.CLOSING ||
+      rawSocket.destroyed ||
+      rawSocket.writableEnded
+    ) {
+      return;
+    }
+    const endHalfClosed = () => {
+      if (rawSocket.destroyed || rawSocket.writableEnded || ws.readyState === WsWebSocket.CLOSED) {
+        return;
+      }
+      // Node's net.Socket.end() flushes any queued Close frame bytes before sending TCP FIN.
+      rawSocket.end();
+    };
+    if (this.#serverCloseFinMs <= 0) {
+      endHalfClosed();
+      return;
+    }
+    const timer = setTimeout(() => {
+      this.#deferredCloses.delete(timer);
+      endHalfClosed();
+    }, this.#serverCloseFinMs);
+    timer.unref?.();
+    this.#deferredCloses.set(timer, ws);
+    ws.once("close", () => {
+      if (this.#deferredCloses.delete(timer)) {
+        clearTimeout(timer);
+      }
+    });
+  }
+
   #closeAfterUpgradeFlush(
     ws: WsWebSocket,
+    rawSocket: Duplex,
     code: number,
     reason: string,
     wasClean: boolean,
@@ -914,12 +978,12 @@ export class EmberWsGateway {
     // edge proxies (e.g. Vercel's WS proxy) before sending the Close frame; writing
     // 101 and Close in the same TCP segment can stall Close delivery.
     if (delayMs <= 0) {
-      safeCloseWs(ws, code, reason, wasClean);
+      this.#closeWs(ws, rawSocket, code, reason, wasClean);
       return;
     }
     const timer = setTimeout(() => {
       this.#deferredCloses.delete(timer);
-      safeCloseWs(ws, code, reason, wasClean);
+      this.#closeWs(ws, rawSocket, code, reason, wasClean);
     }, delayMs);
     timer.unref?.();
     this.#deferredCloses.set(timer, ws);
@@ -938,7 +1002,7 @@ export class EmberWsGateway {
       const ws = entry.ws;
       entry.closedByDaemon = true; // We send explicit gateway_cutoff close below.
       this.#cleanupSocket(entry);
-      safeCloseWs(ws, 1012, "Service Restart", true);
+      this.#closeWs(ws, entry.rawSocket, 1012, "Service Restart", true);
       this.#enqueuePublish(entry, () =>
         this.#relay.publishIn({
           type: "ws.close",
@@ -1092,7 +1156,7 @@ export class EmberWsGateway {
         const ws = entry.ws;
         this.#cleanupSocket(entry);
         if (ws) {
-          safeCloseWs(ws, 1012, "Service Restart", true);
+          this.#closeWs(ws, entry.rawSocket, 1012, "Service Restart", true);
         } else if (!entry.rawSocket.destroyed) {
           entry.rawSocket.destroy();
         }
@@ -1192,7 +1256,14 @@ export class EmberWsGateway {
         );
         this.#cleanupSocket(entry);
         if (ws) {
-          this.#closeAfterUpgradeFlush(ws, msg.code, msg.reason, msg.wasClean, remainingDelayMs);
+          this.#closeAfterUpgradeFlush(
+            ws,
+            entry.rawSocket,
+            msg.code,
+            msg.reason,
+            msg.wasClean,
+            remainingDelayMs,
+          );
         }
         return;
       }
