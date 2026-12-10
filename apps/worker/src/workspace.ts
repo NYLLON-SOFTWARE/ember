@@ -187,7 +187,7 @@ import { webPush } from "./push/keys";
 import { reportPayload } from "./push/payload";
 import { AddressLimit, FixedWindowLimit } from "./rate-limit";
 import { urlOf } from "./request-url";
-import { OPEN_ROOMS_ONLY, sessionTag } from "./revocations";
+import { OPEN_ROOMS_ONLY, OUTSIDE_AI_TAG, outsideConnectionTag, sessionTag } from "./revocations";
 import type { HangChange, RoomEvent } from "./room-log";
 import { searchIndex } from "./search-index";
 import type { RoomReaders } from "./search-words";
@@ -327,6 +327,27 @@ export interface OutsideSender {
   /** What the room turns it away for a revocation of since the Workspace checked, as a socket's tags (`outsideTagsOf`). */
   tags: string[];
   /** When the Workspace checked, in milliseconds since the epoch, as a room's socket has it. */
+  authorizedAt: number;
+}
+
+/** Live verified outside AI connection details for Ember's MCP App view. */
+export interface OutsideAppConnection {
+  connectionId: string;
+  user: User;
+  me: Me;
+  scopes: OutsideScope[];
+  workspaceName: string;
+}
+
+/** What the Workspace answers for an MCP App view opening or querying a room. */
+export interface OutsideAppRoomAccess {
+  user: User;
+  connectionId: string;
+  scopes: OutsideScope[];
+  member: boolean;
+  banned: boolean;
+  openOnly: boolean;
+  readOnly: boolean;
   authorizedAt: number;
 }
 
@@ -758,6 +779,7 @@ const sameRooms = (rooms: AgentRoom[] | null, picked: RoomId[] | null): boolean 
 
 /** The header in which the Worker passes a workspace socket's credentials on to the Workspace. */
 export const CREDENTIALS_HEADER = "X-Ember-Credentials";
+export const WORKSPACE_OUTSIDE_CONNECTION_HEADER = "X-Ember-Outside-Connection";
 
 /** What a request brings to say who it's from. */
 export interface Credentials {
@@ -1359,6 +1381,26 @@ export class Workspace extends DurableObject<Env> {
    */
   override async fetch(request: Request): Promise<Response> {
     if (request.headers.get("Upgrade") !== "websocket") return new Response("Expected a WebSocket upgrade", { status: 426 });
+    const outsideConnectionId = request.headers.get(WORKSPACE_OUTSIDE_CONNECTION_HEADER);
+    if (outsideConnectionId !== null) {
+      const connection = await this.outsideAppConnection(outsideConnectionId);
+      if (!connection || connection === "off") return Response.json({ error: "Connect to Ember first" }, { status: 401 });
+      const { visible } = parseWorkspaceSocketParams(urlOf(request).searchParams);
+      const openOnly = !connection.scopes.includes("private");
+      const { 0: client, 1: server } = new WebSocketPair();
+      this.ctx.acceptWebSocket(server, [
+        connection.user.id,
+        outsideConnectionTag(connection.connectionId),
+        OUTSIDE_AI_TAG,
+        ...(openOnly ? [OPEN_ROOMS_ONLY] : []),
+      ]);
+      this.presence.connected(server, connection.user.id, visible);
+      // Match session socket race safety on D1: re-verify live connection after accepting.
+      const [current, account] = await Promise.all([this.outsideAppConnection(outsideConnectionId), this.account()]);
+      if (current && current !== "off") send(server, { type: "welcome", you: current.me, account: account ?? ACCOUNT_BEFORE_SETUP });
+      else this.closeSocket(server, CloseCode.Revoked);
+      return new Response(null, { status: 101, webSocket: client });
+    }
     const credentials = JSON.parse(request.headers.get(CREDENTIALS_HEADER) ?? "null") as Credentials | null;
     if (!credentials) return new Response("Missing credentials", { status: 400 });
     const session = await this.session(credentials);
@@ -1887,10 +1929,25 @@ export class Workspace extends DurableObject<Env> {
    * and forgets every app that registered, so turning it on again starts afresh.
    */
   async changeOutsideAi(credentials: Credentials, on: boolean): Promise<OutsideAiSettings | "forbidden" | null> {
-    return this.administerAccount(credentials, async (account) => {
-      if (account.outsideAi !== on) await this.saveAccount({ ...account, outsideAi: on }, (now) => this.outside.turn(on, now));
-      return { on };
-    });
+    return this.afterQueuing(() =>
+      this.administerAccount(credentials, async (account) => {
+        if (account.outsideAi !== on) {
+          const now = Date.now();
+          let queued = !on;
+          try {
+            await this.saveAccount({ ...account, outsideAi: on }, async (savedAt) => {
+              queued = await this.outside.turn(on, savedAt, on ? undefined : { code: CloseCode.Revoked, dueAt: now });
+            });
+          } finally {
+            if (!on) {
+              this.closeSockets(OUTSIDE_AI_TAG, CloseCode.Revoked);
+              if (queued) await this.revocationsQueued(now);
+            }
+          }
+        }
+        return { on };
+      }),
+    );
   }
 
   /**
@@ -1961,11 +2018,18 @@ export class Workspace extends DurableObject<Env> {
     next: NextOutsideTokens,
   ): Promise<{ scope: string } | "off" | null> {
     if (!(await this.outsideAi())) return "off";
-    return this.oneAtATime(async () => {
+    return this.closingSockets(async () => {
       const connection = await this.outside.byCode(codeDigest);
       if (!connection || connection.clientId !== proof.clientId) return null;
       if (connection.exchanged) {
-        await this.outside.forget(connection.id);
+        const now = Date.now();
+        let queued = true;
+        try {
+          queued = await this.outside.forget(connection.id, { code: CloseCode.Revoked, dueAt: now });
+        } finally {
+          this.closeSockets(outsideConnectionTag(connection.id), CloseCode.Revoked);
+          if (queued) await this.revocationsQueued(now);
+        }
         return null;
       }
       if (proof.redirectUri !== null && proof.redirectUri !== connection.redirectUri) return null;
@@ -1986,11 +2050,17 @@ export class Workspace extends DurableObject<Env> {
    */
   async refreshOutside(refreshDigest: string, clientId: string, next: NextOutsideTokens): Promise<{ scope: string } | "off" | null> {
     if (!(await this.outsideAi())) return "off";
-    return this.oneAtATime(async () => {
+    return this.closingSockets(async () => {
       const now = Date.now();
       const connection = await this.outside.byRefresh(refreshDigest);
       if (!connection) {
-        await this.outside.forgetSpent(refreshDigest, new Date(now).toISOString());
+        let ended: { ids: string[]; queued: boolean } = { ids: [], queued: true };
+        try {
+          ended = await this.outside.forgetSpent(refreshDigest, new Date(now).toISOString(), { code: CloseCode.Revoked, dueAt: now });
+        } finally {
+          for (const id of ended.ids) this.closeSockets(outsideConnectionTag(id), CloseCode.Revoked);
+          if (ended.queued) await this.revocationsQueued(now);
+        }
         return null;
       }
       if (connection.clientId !== clientId || connection.refreshExpiresAt === null || connection.refreshExpiresAt <= new Date(now).toISOString()) return null;
@@ -2001,7 +2071,16 @@ export class Workspace extends DurableObject<Env> {
 
   /** Ends the connection of the AI app `clientId` one of whose tokens has the digest `tokenDigest`, if there is one, as the app asks when it's disconnected there. */
   async revokeOutside(tokenDigest: string, clientId: string): Promise<void> {
-    await this.outside.forgetByToken(tokenDigest, clientId);
+    await this.afterQueuing(async () => {
+      const now = Date.now();
+      let ended: { ids: string[]; queued: boolean } = { ids: [], queued: true };
+      try {
+        ended = await this.outside.forgetByToken(tokenDigest, clientId, { code: CloseCode.Revoked, dueAt: now });
+      } finally {
+        for (const id of ended.ids) this.closeSockets(outsideConnectionTag(id), CloseCode.Revoked);
+        if (ended.queued) await this.revocationsQueued(now);
+      }
+    });
   }
 
   /**
@@ -2028,7 +2107,18 @@ export class Workspace extends DurableObject<Env> {
   async disconnectOutside(credentials: Credentials, id: string): Promise<OutsideConnection[] | "not found" | "off" | "forbidden" | null> {
     const person = await this.outsidePerson(credentials);
     if (!person || typeof person === "string") return person;
-    if (!(await this.outside.disconnect(person.user.id, id))) return "not found";
+    const disconnected = await this.afterQueuing(async () => {
+      const now = Date.now();
+      let result: { disconnected: boolean; queued: boolean } = { disconnected: false, queued: true };
+      try {
+        result = await this.outside.disconnect(person.user.id, id, { code: CloseCode.Revoked, dueAt: now });
+      } finally {
+        if (result.disconnected) this.closeSockets(outsideConnectionTag(id), CloseCode.Revoked);
+        if (result.queued) await this.revocationsQueued(now);
+      }
+      return result.disconnected;
+    });
+    if (!disconnected) return "not found";
     return (await this.outside.connectionsOf(person.user.id, new Date().toISOString())).map(shownConnection);
   }
 
@@ -2057,6 +2147,122 @@ export class Workspace extends DurableObject<Env> {
     const [[user], { member }, kind] = await Promise.all([this.store.peopleWithIds([userId]), this.store.roomAccess(roomId, userId, null), this.store.roomKind(roomId)]);
     if (!user || !member || !reaches(scopes, kind)) return null;
     return this.outsideSends.attempt(userId) ? { user, tags: outsideTagsOf(userId, scopes), authorizedAt } : "limited";
+  }
+
+  /**
+   * Like `outsideSender` for interactive MCP App reaction toggles (no AI-send rate limit), returning null
+   * unless the user is in `roomId` and `scopes` reaches it.
+   */
+  async outsideAppBooster({ userId, scopes }: OutsideReach, roomId: RoomId): Promise<OutsideSender | null> {
+    const authorizedAt = Date.now();
+    const [[user], { member }, kind] = await Promise.all([this.store.peopleWithIds([userId]), this.store.roomAccess(roomId, userId, null), this.store.roomKind(roomId)]);
+    if (!user || !member || !reaches(scopes, kind)) return null;
+    return { user, tags: outsideTagsOf(userId, scopes), authorizedAt };
+  }
+
+  /**
+   * Validates a live outside AI connection by id for the MCP App view, returning the user profile,
+   * granted scopes, and workspace name, or `"off"` / `null` if outside AI is off or the connection ended.
+   */
+  async outsideAppConnection(connectionId: string): Promise<OutsideAppConnection | "off" | null> {
+    const on = await this.outsideAi();
+    if (!on) return "off";
+    const now = Date.now();
+    const connection = await this.outside.byId(connectionId, new Date(now).toISOString());
+    if (!connection) return null;
+    const person = await this.store.personWithProfile(connection.userId);
+    if (!person || person.status !== "active") return null;
+    if (connection.usedAt === null || Date.parse(connection.usedAt) <= now - OUTSIDE_USED_EVERY_MS) {
+      await this.outside.touch(connection.id, new Date(now).toISOString());
+    }
+    const user: User = { id: person.id, name: person.name };
+    const me: Me = { ...user, administrator: person.role === "administrator" };
+    return { connectionId: connection.id, user, me, scopes: outsideScopesOf(connection.scope), workspaceName: on.name };
+  }
+
+  /**
+   * Sidebar data for an MCP App view, filtered to the rooms the connection's scopes reach so private
+   * room metadata, DM unreads, and private thread counts never leak when `"private"` wasn't granted.
+   */
+  async outsideAppSidebar(connectionId: string): Promise<Sidebar | "off" | null> {
+    const conn = await this.outsideAppConnection(connectionId);
+    if (!conn || conn === "off") return conn;
+    const [{ rooms, favorites, sharedOrder, sections, hangs, blocks, huddleSounds, openReports, unreadThreads, threadMentions, badgeUnreadThreads }] = await Promise.all([
+      this.store.roomsFor(conn.user.id),
+    ]);
+    const hasPrivate = conn.scopes.includes("private");
+    const visibleRooms = hasPrivate ? rooms : rooms.filter(({ kind }) => reaches(conn.scopes, kind));
+    const allowedIds = new Set(visibleRooms.map(({ id }) => id));
+    const filteredFavorites: Favorites = hasPrivate
+      ? favorites
+      : { rooms: favorites.rooms.filter((id) => allowedIds.has(id)), version: favorites.version };
+    const filteredOrder = hasPrivate ? sharedOrder : sharedOrder.filter((id) => allowedIds.has(id));
+    const filteredSections = hasPrivate
+      ? sections
+      : sections.map((section) => ({ ...section, roomIds: section.roomIds.filter((id) => allowedIds.has(id)) })).filter((section) => section.roomIds.length > 0);
+    const filteredHangs = hasPrivate ? hangs : Object.fromEntries(Object.entries(hangs).filter(([id]) => allowedIds.has(id)));
+    return {
+      rooms: visibleRooms,
+      favorites: filteredFavorites,
+      sharedOrder: filteredOrder,
+      ...(filteredSections.length > 0 && { sections: filteredSections }),
+      invitation: null,
+      huddles: filteredHangs,
+      blocks,
+      ...(!hearsAllHangSounds(huddleSounds) && { huddleSounds }),
+      ...(hasPrivate && openReports !== null && { openReports }),
+      ...(hasPrivate && unreadThreads > 0 && { unreadThreads }),
+      ...(hasPrivate && threadMentions > 0 && { threadMentions }),
+      ...(hasPrivate && badgeUnreadThreads > 0 && { badgeUnreadThreads }),
+    };
+  }
+
+  /** Directory entries visible to the user of an MCP App connection. */
+  async outsideAppDirectory(connectionId: string): Promise<DirectoryEntry[] | "off" | null> {
+    const conn = await this.outsideAppConnection(connectionId);
+    if (!conn || conn === "off") return conn;
+    return this.store.directory(conn.user.id);
+  }
+
+  /** Avatar owner visible to the user of an MCP App connection (same visibility rules as `avatarOwner`). */
+  async outsideAppAvatarOwner(connectionId: string, userId: UserId): Promise<AvatarOwner | "not found" | "off" | null> {
+    const conn = await this.outsideAppConnection(connectionId);
+    if (!conn || conn === "off") return conn;
+    const owner = await this.store.avatarOwner(userId);
+    if (!owner || (owner.keptFor === "admin-dms" && !conn.me.administrator)) return "not found";
+    return owner;
+  }
+
+  /**
+   * Checks live access to `roomId` for an MCP App connection (used before WS upgrade and room-scoped
+   * HTTP routes). Records `authorizedAt` before reads so concurrent revocations win cleanly.
+   */
+  async outsideAppRoomAccess(connectionId: string, roomId: RoomId, ip: string | null): Promise<OutsideAppRoomAccess | "off" | null> {
+    const authorizedAt = Date.now();
+    const conn = await this.outsideAppConnection(connectionId);
+    if (!conn || conn === "off") return conn;
+    const [{ member, banned }, kind] = await Promise.all([this.store.roomAccess(roomId, conn.user.id, ip), this.store.roomKind(roomId)]);
+    return {
+      user: conn.user,
+      connectionId: conn.connectionId,
+      scopes: conn.scopes,
+      member: member && reaches(conn.scopes, kind),
+      banned,
+      openOnly: !conn.scopes.includes("private"),
+      readOnly: !conn.scopes.includes("write"),
+      authorizedAt,
+    };
+  }
+
+  /** Marks `threadId` in `roomId` read for an MCP App connection if the connection reaches `roomId`. */
+  async outsideAppMarkThreadRead(connectionId: string, roomId: RoomId, threadId: string, upTo?: string): Promise<"ok" | "not found" | "off" | null> {
+    const access = await this.outsideAppRoomAccess(connectionId, roomId, null);
+    if (!access || access === "off") return access;
+    if (!access.member) return "not found";
+    const marked = await this.store.markThreadRead(access.user.id, roomId, threadId, upTo);
+    if (!marked) return "not found";
+    if (marked.cleared) this.tell([access.user.id], { type: "threads.changed", ...marked.counts });
+    return "ok";
   }
 
   /**
@@ -2280,7 +2486,7 @@ export class Workspace extends DurableObject<Env> {
    */
   async reportHuddle(roomId: RoomId, at: number, hang: LiveHang | null): Promise<number | null> {
     const { memberIds, outdatedBy } = await this.store.reportHuddle(roomId, at, hang);
-    if (memberIds) this.tell(memberIds, { type: "room.huddle", roomId, huddle: hang });
+    if (memberIds) this.tell(memberIds, { type: "room.huddle", roomId, huddle: hang }, await this.isNonOpenForOpenOnlySockets(roomId));
     return outdatedBy;
   }
 
@@ -2335,7 +2541,7 @@ export class Workspace extends DurableObject<Env> {
     if (!user) return null;
     const saved = await this.store.setThreadFollow(user.id, roomId, threadId, following, repliedAt);
     if (!saved) return "not found";
-    this.tell([user.id], { type: "thread.follow", roomId, threadId, following });
+    this.tell([user.id], { type: "thread.follow", roomId, threadId, following }, await this.isNonOpenForOpenOnlySockets(roomId));
     this.tell([user.id], { type: "threads.changed", ...saved.counts });
     return following;
   }
@@ -2372,7 +2578,7 @@ export class Workspace extends DurableObject<Env> {
    */
   async inviteToHuddle(roomId: RoomId, by: UserId, userIds: UserId[]): Promise<InvitationPush[]> {
     const invited = await this.store.hangInvitees(roomId, by, userIds);
-    this.tell(invited, { type: "huddle.invited", roomId, by });
+    this.tell(invited, { type: "huddle.invited", roomId, by }, await this.isNonOpenForOpenOnlySockets(roomId));
     const away = invited.filter((userId) => !this.presence.inView(userId));
     if (away.length === 0) return [];
     const notifying = new Set(this.notifyingIds());
@@ -2391,7 +2597,7 @@ export class Workspace extends DurableObject<Env> {
   async answerHuddleInvitation(credentials: Credentials, roomId: RoomId): Promise<boolean> {
     const user = await this.authenticate(credentials);
     if (!user) return false;
-    this.tell([user.id], { type: "huddle.answered", roomId });
+    this.tell([user.id], { type: "huddle.answered", roomId }, await this.isNonOpenForOpenOnlySockets(roomId));
     return true;
   }
 
@@ -4411,7 +4617,7 @@ export class Workspace extends DurableObject<Env> {
     if (!user) return null;
     const saved = await this.store.setInvolvement(user.id, roomId, involvement);
     if (typeof saved === "string") return saved;
-    this.tell([user.id], { type: "room.involvement", roomId, involvement: saved.involvement });
+    this.tell([user.id], { type: "room.involvement", roomId, involvement: saved.involvement }, await this.isNonOpenForOpenOnlySockets(roomId));
     if (saved.favorites) this.starsChanged(user.id, saved.favorites);
     await this.tellUnreadThreads(roomId, [user.id]);
     return saved.involvement;
@@ -4586,7 +4792,7 @@ export class Workspace extends DurableObject<Env> {
   /** Tells every tab of `userId`'s what `change` leaves: their level in the DM it hid or showed again, then whom they've blocked. */
   private async blocksChanged(userId: UserId, change: ChangedBlocks): Promise<ChangedBlocks> {
     if (change.direct) {
-      this.tell([userId], { type: "room.involvement", roomId: change.direct.roomId, involvement: change.direct.involvement });
+      this.tell([userId], { type: "room.involvement", roomId: change.direct.roomId, involvement: change.direct.involvement }, true);
       await this.tellUnreadThreads(change.direct.roomId, [userId]);
     }
     this.tell([userId], { type: "blocks.changed", blocks: change.blocks });
@@ -4611,11 +4817,40 @@ export class Workspace extends DurableObject<Env> {
     return entry !== undefined && (entry.keptFor !== "admin-dms" || (await this.store.isAdministrator(askerId)));
   }
 
+  /** Whether any open-rooms-only MCP App socket is connected and `roomId` is private or a DM (zero DB cost when none are connected). */
+  private async isNonOpenForOpenOnlySockets(roomId: RoomId): Promise<boolean> {
+    return this.ctx.getWebSockets(OPEN_ROOMS_ONLY).length > 0 && isPrivate(await this.store.roomKind(roomId));
+  }
+
+  /** Whether `frame` inherently carries private or global metadata that must never reach `OPEN_ROOMS_ONLY` sockets. */
+  private isExcludedFromOpenOnly(frame: WorkspaceServerFrame): boolean {
+    if (frame.type === "room.saved") return isPrivate(frame.room.kind);
+    return frame.type === "threads.changed" || frame.type === "favorites.changed" || frame.type === "reports.changed" || frame.type === "huddles.changed";
+  }
+
   /** Sends `frame` on the workspace sockets of each of `userIds`, every tab of theirs, and nobody else's. */
-  private tell(userIds: Iterable<UserId>, frame: WorkspaceServerFrame): void {
+  private tell(userIds: Iterable<UserId>, frame: WorkspaceServerFrame, excludeOpenOnly = false): void {
+    const filterOpenOnly = (excludeOpenOnly || this.isExcludedFromOpenOnly(frame)) && this.ctx.getWebSockets(OPEN_ROOMS_ONLY).length > 0;
     const data = JSON.stringify(frame);
     for (const userId of userIds) {
       for (const socket of this.ctx.getWebSockets(userId)) {
+        if (filterOpenOnly && this.ctx.getTags(socket).includes(OPEN_ROOMS_ONLY)) continue;
+        try {
+          socket.send(data);
+        } catch {
+          // It has closed since, and its close handler has nothing to clean up.
+        }
+      }
+    }
+  }
+
+  /** Sends `frame` only on open-rooms-only MCP App workspace sockets of `userIds` (e.g. `room.gone` when an open room turns private). */
+  private tellOpenOnly(userIds: Iterable<UserId>, frame: WorkspaceServerFrame): void {
+    if (this.ctx.getWebSockets(OPEN_ROOMS_ONLY).length === 0) return;
+    const data = JSON.stringify(frame);
+    for (const userId of userIds) {
+      for (const socket of this.ctx.getWebSockets(userId)) {
+        if (!this.ctx.getTags(socket).includes(OPEN_ROOMS_ONLY)) continue;
         try {
           socket.send(data);
         } catch {
@@ -6458,9 +6693,11 @@ export class Workspace extends DurableObject<Env> {
       room,
       ...((section || saved.sectionChanged) && { section }),
     });
+    // An open room turned private vanishes at once from open-rooms-only MCP App sidebars.
+    if (before.kind === "open" && room.kind !== "open") this.tellOpenOnly(saved.memberIds, { type: "room.gone", roomId });
     // Whoever it puts in has heard nothing of a hang going on there.
     const hang = saved.addedIds.length > 0 ? await this.store.liveHang(roomId) : null;
-    if (hang) this.tell(saved.addedIds, { type: "room.huddle", roomId, huddle: hang });
+    if (hang) this.tell(saved.addedIds, { type: "room.huddle", roomId, huddle: hang }, isPrivate(room.kind));
     // The shared order their sidebars have leaves out the rooms they weren't in, so they load it again.
     if (saved.ranked) this.tell(saved.addedIds, { type: "rooms.reordered" });
     // Threads they followed there before count again, or stop counting.
@@ -6490,7 +6727,7 @@ export class Workspace extends DurableObject<Env> {
         // As when signing out: the database may have saved it, and so queued it, though its answer was lost.
         await this.revocationsQueued(now);
       }
-      this.tell([user.id], { type: "room.gone", roomId });
+      this.tell([user.id], { type: "room.gone", roomId }, true);
       await this.tellUnreadThreads(roomId, [user.id]);
       return "left";
     });
@@ -6545,7 +6782,7 @@ export class Workspace extends DurableObject<Env> {
         // As when signing out: the database may have saved the deletion, and so queued it, though its answer was lost.
         await this.revocationsQueued(now);
       }
-      this.tell(memberIds, { type: "room.gone", roomId });
+      this.tell(memberIds, { type: "room.gone", roomId }, isPrivate(found.kind));
       await this.tellUnreadThreads(roomId, memberIds, followerIds);
       return "deleted";
     });
@@ -6573,11 +6810,12 @@ export class Workspace extends DurableObject<Env> {
     const activeIds = events.some((event) => event.message?.notifies === "here") ? [...this.presence.active()] : [];
     const applied = await this.store.applyRoomEvents(roomId, events, viewerIds, pushing, guestSignIn(this.env), activeIds, this.notifyingIds());
     const { marks, active, pushes, notifications, webhooks, asks, threads } = applied;
-    for (const [userId, mark] of marks) this.tell([userId], mark === null ? { type: "room.read", roomId } : { type: "room.unread", roomId, ...mark });
-    for (const { threadId, userIds } of threads.followed) this.tell(userIds, { type: "thread.follow", roomId, threadId, following: true });
+    const privateRoom = await this.isNonOpenForOpenOnlySockets(roomId);
+    for (const [userId, mark] of marks) this.tell([userId], mark === null ? { type: "room.read", roomId } : { type: "room.unread", roomId, ...mark }, privateRoom);
+    for (const { threadId, userIds } of threads.followed) this.tell(userIds, { type: "thread.follow", roomId, threadId, following: true }, privateRoom);
     for (const [userId, counts] of threads.counts) this.tell([userId], { type: "threads.changed", ...counts });
     if (threads.nudged.length > 0) this.tell(threads.nudged, { type: "threads.changed" });
-    if (active) this.tell(active.userIds, { type: "room.active", roomId, at: active.at });
+    if (active) this.tell(active.userIds, { type: "room.active", roomId, at: active.at }, privateRoom);
     this.notify(notifications);
     return { pushes, webhooks, asks, blockedWords };
   }

@@ -23,11 +23,15 @@ export const CLOSE_REASONS: Record<CloseCode | HangCloseCode | typeof TOO_LARGE,
  * a clean close handshake: the runtime raises it once the close event has fired, where nothing here can
  * catch it, and the Worker's tests, which have no network between them and the Worker, never see it.
  */
-export function closedAtOnce(code: CloseCode | HangCloseCode): Response {
+export function closedAtOnce(code: CloseCode | HangCloseCode, protocol?: string): Response {
   const { 0: client, 1: server } = new WebSocketPair();
   server.accept();
   server.close(code, CLOSE_REASONS[code]);
-  return new Response(null, { status: 101, webSocket: client });
+  return new Response(null, {
+    status: 101,
+    webSocket: client,
+    ...(protocol !== undefined && { headers: { "Sec-WebSocket-Protocol": protocol } }),
+  });
 }
 
 /**

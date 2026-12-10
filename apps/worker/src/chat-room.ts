@@ -111,7 +111,7 @@ import { Hang, HANG_CHECK_MS, HANG_TAG } from "./hangs/room";
 import { base36, sortableId } from "./ids";
 import { pushesInChunks, sendPushes } from "./push/delivery";
 import { urlOf } from "./request-url";
-import { addressTag, EVERYONE, heldUpTooLong, REVOCATIONS_KEPT_MS, Revocations, sessionTag, type Revocation } from "./revocations";
+import { addressTag, EVERYONE, heldUpTooLong, OPEN_ROOMS_ONLY, OUTSIDE_AI_TAG, outsideConnectionTag, REVOCATIONS_KEPT_MS, Revocations, sessionTag, type Revocation } from "./revocations";
 import { RoomLog, type RoomEvent } from "./room-log";
 import { listed, ScheduledMessages, type KeptScheduled } from "./scheduled-messages";
 import { searchIndex } from "./search-index";
@@ -132,6 +132,8 @@ interface Attachment extends Viewing {
   revoked?: true;
   /** Set when a ban blocks the IP address the socket comes from: it can read, but not change anything. */
   banned?: true;
+  /** Set when an outside AI MCP App connection lacks the `"write"` scope: it can read, but not change anything. */
+  readOnly?: true;
   /** Set while the tab is typing, from its typing.start until its typing.stop or message, so closing it stops only typing it did. */
   typing?: true;
 }
@@ -139,6 +141,12 @@ interface Attachment extends Viewing {
 export const USER_HEADER = "X-Ember-User";
 export const ROOM_HEADER = "X-Ember-Room";
 export const SESSION_HEADER = "X-Ember-Session";
+/** Set in place of `SESSION_HEADER` on sockets opened by an outside AI MCP App connection. */
+export const OUTSIDE_CONNECTION_HEADER = "X-Ember-Outside-Connection";
+/** "true" on an outside AI socket whose connection lacks the `"private"` scope (open rooms only). */
+export const OPEN_ONLY_HEADER = "X-Ember-Open-Only";
+/** "true" on an outside AI socket whose connection lacks the `"write"` scope (read only). */
+export const READ_ONLY_HEADER = "X-Ember-Read-Only";
 /** When the Workspace checked the socket's session and membership, in milliseconds since the epoch. */
 export const AUTHORIZED_AT_HEADER = "X-Ember-Authorized-At";
 /** The IP address the socket comes from, which the room tags it with, so banning the address can find it. */
@@ -194,7 +202,9 @@ const OUTDATED = "Ember has been updated. Reload the page to keep chatting.";
  * of the 429 the Worker answers such a request with.
  */
 const BANNED = "Request failed (429)";
-/** The frames that change something, which a banned address's sockets can't send. */
+/** What the room tells a read-only MCP App socket that tries to change something. */
+const READ_ONLY = "This connection only allows reading messages.";
+/** The frames that change something, which a banned address's or read-only connection's sockets can't send. */
 const CHANGES = new Set<ClientFrame["type"]>([
   "message.create",
   "message.schedule",
@@ -554,14 +564,26 @@ export class ChatRoom extends DurableObject<Env> {
     const user = JSON.parse(request.headers.get(USER_HEADER) ?? "null") as User | null;
     const roomId = request.headers.get(ROOM_HEADER);
     const sessionId = request.headers.get(SESSION_HEADER);
+    const outsideConnectionId = request.headers.get(OUTSIDE_CONNECTION_HEADER);
     const authorizedAt = Number(request.headers.get(AUTHORIZED_AT_HEADER) ?? NaN);
-    if (!user || !roomId || !sessionId || !Number.isFinite(authorizedAt)) return new Response("Missing user, room, session or time", { status: 400 });
+    if (!user || !roomId || (!sessionId && !outsideConnectionId) || !Number.isFinite(authorizedAt)) {
+      return new Response("Missing user, room, session or time", { status: 400 });
+    }
     const address = request.headers.get(ADDRESS_HEADER);
     const banned = request.headers.get(BANNED_HEADER) === "true";
-    const tags = [user.id, sessionTag(sessionId), ...(address ? [addressTag(address)] : [])];
+    const openOnly = outsideConnectionId !== null && request.headers.get(OPEN_ONLY_HEADER) === "true";
+    const readOnly = outsideConnectionId !== null && request.headers.get(READ_ONLY_HEADER) === "true";
+    const tags = [
+      user.id,
+      ...(sessionId ? [sessionTag(sessionId)] : []),
+      ...(outsideConnectionId ? [outsideConnectionTag(outsideConnectionId), OUTSIDE_AI_TAG] : []),
+      ...(openOnly ? [OPEN_ROOMS_ONLY] : []),
+      ...(address ? [addressTag(address)] : []),
+    ];
     if (request.headers.get(HANG_HEADER) === "true") {
       // A banned address reads the room and changes nothing in it, and the Worker turns it away from the hang.
-      if (banned) return closedAtOnce(CloseCode.NotFound);
+      // Outside AI MCP App connections do not join hangs inside Claude's sandbox (they hand off to full Ember).
+      if (banned || outsideConnectionId !== null) return closedAtOnce(CloseCode.NotFound);
       return this.joinHang(user, roomId, tags, authorizedAt, parseHangSocketParams(urlOf(request).searchParams).muted);
     }
     const { visible, since, around, apart, protocol } = parseRoomSocketParams(urlOf(request).searchParams);
@@ -576,7 +598,16 @@ export class ChatRoom extends DurableObject<Env> {
       if (refused) return closedAtOnce(CloseCode.Reconnect);
       const { 0: client, 1: server } = new WebSocketPair();
       this.ctx.acceptWebSocket(server, tags);
-      server.serializeAttachment({ user, roomId, visible, protocol, heardAt: Date.now(), ...(apart && { apart }), ...(banned && { banned }) } satisfies Attachment);
+      server.serializeAttachment({
+        user,
+        roomId,
+        visible,
+        protocol,
+        heardAt: Date.now(),
+        ...(apart && { apart }),
+        ...(banned && { banned }),
+        ...(readOnly && { readOnly }),
+      } satisfies Attachment);
 
       // With the cards of the calls asked in the room's timeline that wait on them, which only they see, in
       // the place of any the tab showed. A thread's come with its `thread.opened`. A tab too old to know of
@@ -1016,6 +1047,34 @@ export class ChatRoom extends DurableObject<Env> {
     return this.serially(() => this.storeFor(roomId).pageAt(cursor, HISTORY_PAGE_SIZE));
   }
 
+  /** Marks `roomId` read for `userId` from an authenticated MCP App view (HTTP or app-only tool). */
+  async outsideRead(roomId: RoomId, userId: UserId): Promise<void> {
+    await this.serially(async () => {
+      if (!(await this.isDeleted())) await this.read(roomId, userId);
+    });
+  }
+
+  /**
+   * Adds or removes an emoji boost `content` on `messageId` for an authenticated MCP App connection
+   * with write scope (used by the tool-backed fallback when WebSockets are unavailable).
+   */
+  async outsideToggleBoost(roomId: RoomId, { user, tags, authorizedAt }: OutsideSender, messageId: string, content: string): Promise<{ added: boolean } | string | null> {
+    return this.serially(async () => {
+      if ((await this.isDeleted()) || (await this.revocationsFor(roomId).refuse(tags, authorizedAt))) return null;
+      const store = this.storeFor(roomId);
+      const message = await this.findUndeleted(store, messageId);
+      if (!message) return "That message no longer exists";
+      const existing = message.boosts.find((b) => b.booster.id === user.id && b.content === content);
+      if (existing) {
+        await this.removeBoost(store, existing);
+        return { added: false };
+      }
+      if (await this.hasBlockedWord(content)) return BLOCKED_WORDS_REFUSED;
+      await this.addBoost(store, messageId, user, content, new Date().toISOString());
+      return { added: true };
+    });
+  }
+
   /**
    * The thread of the message `parentId` names, for a bot or an AI app reading the room: the message and
    * its newest replies, oldest first, or null when the room has no such message or it's a reply, which
@@ -1337,8 +1396,10 @@ export class ChatRoom extends DurableObject<Env> {
 
   private async handle(ws: WebSocket, user: User, store: MessageStore, frame: ClientFrame): Promise<void> {
     const now = new Date().toISOString();
-    if (CHANGES.has(frame.type) && (ws.deserializeAttachment() as Attachment).banned) {
-      return this.send(ws, { type: "error", message: BANNED, ...aboutOf(frame), failed: frame.type });
+    const attachment = ws.deserializeAttachment() as Attachment;
+    if (CHANGES.has(frame.type)) {
+      if (attachment.banned) return this.send(ws, { type: "error", message: BANNED, ...aboutOf(frame), failed: frame.type });
+      if (attachment.readOnly) return this.send(ws, { type: "error", message: READ_ONLY, ...aboutOf(frame), failed: frame.type });
     }
 
     switch (frame.type) {
@@ -1414,6 +1475,7 @@ export class ChatRoom extends DurableObject<Env> {
       }
       case "typing.start":
       case "typing.stop": {
+        if (attachment.readOnly) return;
         const typing = frame.type === "typing.start";
         markTyping(ws, typing);
         if (typing) this.typedAt.set(ws, Date.now());

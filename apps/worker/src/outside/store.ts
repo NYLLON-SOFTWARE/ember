@@ -1,5 +1,6 @@
-import type { UserId } from "@ember/protocol";
+import type { CloseCode, UserId } from "@ember/protocol";
 import { statement, type Db } from "../db";
+import { OUTSIDE_AI_TAG, OUTSIDE_CONNECTION_TAG_PREFIX } from "../revocations";
 import { ACTIVE, setSetting } from "../workspace-store";
 
 // What the Workspace keeps of outside AI (migrations/0062_outside_ai.sql): the AI apps that registered
@@ -92,18 +93,55 @@ const CONNECTIONS = `SELECT c.id, c.user_id, c.client_id, c.client_name, c.redir
 
 const SET_OUTSIDE_AI = setSetting("outside_ai");
 
+/** Queues closing every outside AI socket across every room of anyone with an active outside connection. */
+const QUEUE_ALL_OUTSIDE_REVOCATIONS = `INSERT INTO pending_revocations (room_id, tag, code, due_at)
+  SELECT DISTINCT memberships.room_id, ?, ?, ? FROM outside_connections JOIN memberships ON memberships.user_id = outside_connections.user_id
+  RETURNING id`;
+
+/** Queues closing the sockets of one outside connection `id` in every room its person is in. */
+const QUEUE_CONNECTION_REVOCATIONS = `INSERT INTO pending_revocations (room_id, tag, code, due_at)
+  SELECT memberships.room_id, ? || outside_connections.id, ?, ? FROM outside_connections JOIN memberships ON memberships.user_id = outside_connections.user_id
+  WHERE outside_connections.id = ? RETURNING id`;
+
+/** Queues closing the sockets of one outside connection `id` owned by `user_id` in every room they're in. */
+const QUEUE_USER_CONNECTION_REVOCATIONS = `INSERT INTO pending_revocations (room_id, tag, code, due_at)
+  SELECT memberships.room_id, ? || outside_connections.id, ?, ? FROM outside_connections JOIN memberships ON memberships.user_id = outside_connections.user_id
+  WHERE outside_connections.id = ? AND outside_connections.user_id = ? RETURNING id`;
+
+/** Queues closing the sockets of any connection of `client_id` matching `token_digest` (access or refresh). */
+const QUEUE_TOKEN_REVOCATIONS = `INSERT INTO pending_revocations (room_id, tag, code, due_at)
+  SELECT memberships.room_id, ? || outside_connections.id, ?, ? FROM outside_connections JOIN memberships ON memberships.user_id = outside_connections.user_id
+  WHERE outside_connections.client_id = ? AND (outside_connections.access_digest = ? OR outside_connections.refresh_digest = ?) RETURNING id`;
+
+/** Queues closing the sockets of any connection whose spent refresh token `digest` has not yet expired. */
+const QUEUE_SPENT_REVOCATIONS = `INSERT INTO pending_revocations (room_id, tag, code, due_at)
+  SELECT memberships.room_id, ? || outside_connections.id, ?, ? FROM outside_connections JOIN memberships ON memberships.user_id = outside_connections.user_id
+  WHERE outside_connections.id IN (SELECT connection_id FROM outside_spent_tokens WHERE digest = ? AND expires_at > ?) RETURNING id`;
+
 /** Forgets the spent refresh tokens of connections that are gone: it goes in the batch of whatever forgets connections. */
 export const FORGET_SPENT_OF_FORGOTTEN = `DELETE FROM outside_spent_tokens WHERE connection_id NOT IN (SELECT id FROM outside_connections)`;
 
 export class OutsideStore {
   constructor(private readonly db: Db) {}
 
-  /** Turns outside AI on or off, recording when. Turning it off forgets every connection and every app that registered. */
-  async turn(on: boolean, now: string): Promise<void> {
-    await this.db.batch([
-      statement(SET_OUTSIDE_AI, JSON.stringify(on), now),
-      ...(on ? [] : [statement(`DELETE FROM outside_connections`), statement(`DELETE FROM outside_spent_tokens`), statement(`DELETE FROM outside_clients`)]),
+  /**
+   * Turns outside AI on or off, recording when. Turning it off queues closing every outside AI
+   * socket in affected rooms (returning whether any were queued) and forgets every connection and
+   * every app that registered.
+   */
+  async turn(on: boolean, now: string, revoke?: { code: CloseCode; dueAt: number }): Promise<boolean> {
+    if (on) {
+      await this.db.batch([statement(SET_OUTSIDE_AI, JSON.stringify(true), now)]);
+      return false;
+    }
+    const results = await this.db.batch([
+      ...(revoke ? [statement(QUEUE_ALL_OUTSIDE_REVOCATIONS, OUTSIDE_AI_TAG, revoke.code, revoke.dueAt)] : []),
+      statement(SET_OUTSIDE_AI, JSON.stringify(false), now),
+      statement(`DELETE FROM outside_connections`),
+      statement(`DELETE FROM outside_spent_tokens`),
+      statement(`DELETE FROM outside_clients`),
     ]);
+    return revoke ? results[0]!.length > 0 : false;
   }
 
   /**
@@ -210,13 +248,22 @@ export class OutsideStore {
   /**
    * Forgets the connection one of whose refresh tokens, spent since, has the digest `spentDigest`:
    * something has a copy of it. One that would have expired by `now` ends nothing, whether or not it's
-   * been forgotten yet, as any expired token is only refused.
+   * been forgotten yet, as any expired token is only refused. Returns forgotten connection ids and
+   * whether room revocations were queued.
    */
-  async forgetSpent(spentDigest: string, now: string): Promise<void> {
-    await this.db.batch([
-      statement(`DELETE FROM outside_connections WHERE id IN (SELECT connection_id FROM outside_spent_tokens WHERE digest = ? AND expires_at > ?)`, spentDigest, now),
+  async forgetSpent(spentDigest: string, now: string, revoke?: { code: CloseCode; dueAt: number }): Promise<{ ids: string[]; queued: boolean }> {
+    const results = await this.db.batch([
+      ...(revoke ? [statement(QUEUE_SPENT_REVOCATIONS, OUTSIDE_CONNECTION_TAG_PREFIX, revoke.code, revoke.dueAt, spentDigest, now)] : []),
+      statement(
+        `DELETE FROM outside_connections WHERE id IN (SELECT connection_id FROM outside_spent_tokens WHERE digest = ? AND expires_at > ?) RETURNING id`,
+        spentDigest,
+        now,
+      ),
       statement(FORGET_SPENT_OF_FORGOTTEN),
     ]);
+    const queued = revoke ? results[0]!.length > 0 : false;
+    const deleted = (results[revoke ? 1 : 0] as Array<{ id: string }>).map((row) => row.id);
+    return { ids: deleted, queued };
   }
 
   /** The connection whose access token has the digest `accessDigest`, while that hasn't expired, or null. */
@@ -225,23 +272,45 @@ export class OutsideStore {
     return row ? connection(row) : null;
   }
 
+  /**
+   * The active, exchanged connection `id`, whose refresh token hasn't expired and whose owner is
+   * active and not a guest, or null. Used to validate short-lived MCP App embed tokens against live
+   * connection state.
+   */
+  async byId(id: string, now: string): Promise<StoredOutsideConnection | null> {
+    const [row] = await this.db.all<ConnectionRow>(`${CONNECTIONS} WHERE c.id = ? AND c.access_digest IS NOT NULL AND c.refresh_expires_at > ?`, id, now);
+    return row ? connection(row) : null;
+  }
+
   /** Records that the app of the connection `id` asked Ember something at `now`. */
   async touch(id: string, now: string): Promise<void> {
     await this.db.batch([statement(`UPDATE outside_connections SET used_at = ? WHERE id = ?`, now, id)]);
   }
 
-  /** Forgets the connection `id`. */
-  async forget(id: string): Promise<void> {
-    await this.db.batch([statement(`DELETE FROM outside_connections WHERE id = ?`, id), statement(`DELETE FROM outside_spent_tokens WHERE connection_id = ?`, id)]);
+  /** Forgets the connection `id`, queueing closing its room sockets when `revoke` is given. */
+  async forget(id: string, revoke?: { code: CloseCode; dueAt: number }): Promise<boolean> {
+    const results = await this.db.batch([
+      ...(revoke ? [statement(QUEUE_CONNECTION_REVOCATIONS, OUTSIDE_CONNECTION_TAG_PREFIX, revoke.code, revoke.dueAt, id)] : []),
+      statement(`DELETE FROM outside_connections WHERE id = ?`, id),
+      statement(`DELETE FROM outside_spent_tokens WHERE connection_id = ?`, id),
+    ]);
+    return revoke ? results[0]!.length > 0 : false;
   }
 
-  /** Forgets the connection of the app `clientId` one of whose tokens has the digest `tokenDigest`, if there is one. */
-  async forgetByToken(tokenDigest: string, clientId: string): Promise<void> {
-    await this.db.batch([
-      statement(`DELETE FROM outside_connections WHERE access_digest = ? AND client_id = ?`, tokenDigest, clientId),
-      statement(`DELETE FROM outside_connections WHERE refresh_digest = ? AND client_id = ?`, tokenDigest, clientId),
+  /**
+   * Forgets the connection of the app `clientId` one of whose tokens has the digest `tokenDigest`, if
+   * there is one, queueing closing its room sockets when `revoke` is given.
+   */
+  async forgetByToken(tokenDigest: string, clientId: string, revoke?: { code: CloseCode; dueAt: number }): Promise<{ ids: string[]; queued: boolean }> {
+    const results = await this.db.batch([
+      ...(revoke ? [statement(QUEUE_TOKEN_REVOCATIONS, OUTSIDE_CONNECTION_TAG_PREFIX, revoke.code, revoke.dueAt, clientId, tokenDigest, tokenDigest)] : []),
+      statement(`DELETE FROM outside_connections WHERE access_digest = ? AND client_id = ? RETURNING id`, tokenDigest, clientId),
+      statement(`DELETE FROM outside_connections WHERE refresh_digest = ? AND client_id = ? RETURNING id`, tokenDigest, clientId),
       statement(FORGET_SPENT_OF_FORGOTTEN),
     ]);
+    const offset = revoke ? 1 : 0;
+    const ids = [...(results[offset] as Array<{ id: string }>), ...(results[offset + 1] as Array<{ id: string }>)].map((row) => row.id);
+    return { ids: [...new Set(ids)], queued: revoke ? results[0]!.length > 0 : false };
   }
 
   /** The apps connected as `userId`, newest first: the ones that exchanged their code, whose refresh token hasn't expired. */
@@ -254,12 +323,15 @@ export class OutsideStore {
     return rows.map(connection);
   }
 
-  /** Forgets the connection `id` of `userId`'s: answers whether they had it. */
-  async disconnect(userId: UserId, id: string): Promise<boolean> {
-    const [forgotten] = (await this.db.batch([
+  /** Forgets the connection `id` of `userId`'s, queueing closing its room sockets when `revoke` is given. */
+  async disconnect(userId: UserId, id: string, revoke?: { code: CloseCode; dueAt: number }): Promise<{ disconnected: boolean; queued: boolean }> {
+    const results = await this.db.batch([
+      ...(revoke ? [statement(QUEUE_USER_CONNECTION_REVOCATIONS, OUTSIDE_CONNECTION_TAG_PREFIX, revoke.code, revoke.dueAt, id, userId)] : []),
       statement(`DELETE FROM outside_connections WHERE id = ? AND user_id = ? RETURNING id`, id, userId),
       statement(FORGET_SPENT_OF_FORGOTTEN),
-    ])) as [unknown[], unknown[]];
-    return forgotten.length > 0;
+    ]);
+    const queued = revoke ? results[0]!.length > 0 : false;
+    const forgotten = results[revoke ? 1 : 0] as unknown[];
+    return { disconnected: forgotten.length > 0, queued };
   }
 }
