@@ -28,6 +28,7 @@ import {
   OUTSIDE_CONNECTION_HEADER,
   READ_ONLY_HEADER,
   ROOM_HEADER,
+  SESSION_HEADER,
   USER_HEADER,
 } from "../chat-room";
 import { sharedDb } from "../db";
@@ -38,7 +39,7 @@ import { searchIndex } from "../search-index";
 import { matchesOf } from "../searches";
 import { closedAtOnce } from "../sockets";
 import { MessageStore } from "../store";
-import { workspace, WORKSPACE_OUTSIDE_CONNECTION_HEADER } from "../workspace";
+import { CREDENTIALS_HEADER, workspace, WORKSPACE_OUTSIDE_CONNECTION_HEADER } from "../workspace";
 import { claudeSandboxOrigin } from "./app-meta";
 import { outsideAppTokenFromProtocols, verifyOutsideAppToken, type OutsideAppClaims } from "./app-tokens";
 
@@ -118,6 +119,7 @@ async function connectOutsideWorkspace(request: Request, env: Env, origin: strin
   const claims = token ? await verifyOutsideAppToken(env.SESSION_SECRET, token, origin) : null;
   if (!claims) return problem(401, "Invalid or expired session token", allowedOrigin);
   const headers = new Headers(request.headers);
+  headers.delete(CREDENTIALS_HEADER);
   headers.set(WORKSPACE_OUTSIDE_CONNECTION_HEADER, claims.cid);
   const response = await workspace(env).fetch(new Request(request, { headers }));
   return response.webSocket ? withSubprotocol(response) : withSandboxCors(response, allowedOrigin);
@@ -138,7 +140,7 @@ async function connectOutsideRoom(request: Request, env: Env, origin: string, al
   const headers = new Headers(request.headers);
   headers.set(USER_HEADER, JSON.stringify(access.user));
   headers.set(ROOM_HEADER, roomId);
-  headers.delete("X-Ember-Session");
+  headers.delete(SESSION_HEADER);
   headers.set(OUTSIDE_CONNECTION_HEADER, access.connectionId);
   headers.set(OPEN_ONLY_HEADER, String(access.openOnly));
   headers.set(READ_ONLY_HEADER, String(access.readOnly));

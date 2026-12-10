@@ -451,4 +451,43 @@ describe("MCP App protocol integration", () => {
     expect((await room3Closed).code).toBe(CloseCode.Revoked);
     expect((await api("/api/outside-app/sidebar", { headers: { Origin: sandboxOrigin, Authorization: `Bearer ${embed3.token}` } })).status).toBe(404);
   });
+
+  it("strips spoofed outside-connection headers on normal /api/socket and /api/rooms/:id/socket upgrades", async () => {
+    const { member, general } = await setUpOn();
+    await connectOAuth(member, "read write");
+    const [{ id: connId }] = (await workspaceSql("SELECT id FROM outside_connections ORDER BY rowid DESC LIMIT 1")) as [{ id: string }];
+    const cookieName = member.cookie.split("=")[0]!;
+    const bogusCookie = `${cookieName}=${toBase64url(new Uint8Array(32))}`;
+
+    // Spoofing X-Ember-Outside-Connection on /api/socket with an unknown session cookie must fail with 401.
+    const spoofedWs = await api("/api/socket?visible=1", {
+      headers: {
+        Upgrade: "websocket",
+        Origin: origin,
+        Cookie: bogusCookie,
+        "X-Ember-Outside-Connection": connId,
+      },
+    });
+    expect(spoofedWs.status).toBe(401);
+    expect(spoofedWs.webSocket).toBeNull();
+
+    // Spoofing outside/read-only headers on /api/rooms/:id/socket must not downgrade a normal signed-in user's socket.
+    const spoofedRoom = await api(`/api/rooms/${general}/socket${roomSocketQuery({ visible: true })}`, {
+      headers: {
+        Upgrade: "websocket",
+        Origin: origin,
+        Cookie: member.cookie,
+        "X-Ember-Outside-Connection": connId,
+        "X-Ember-Read-Only": "true",
+        "X-Ember-Open-Only": "true",
+      },
+    });
+    expect(spoofedRoom.status).toBe(101);
+    const sock = attachSocket(spoofedRoom.webSocket!);
+    expect((await sock.next()).type).toBe("welcome");
+    sock.send({ type: "message.create", body: "<p>Normal session write</p>", clientMessageId: "norm-1" });
+    const created = await sock.next<{ type: string; message: Message }>((f) => f.type === "message.created");
+    expect(created.message.plainText).toBe("Normal session write");
+    sock.close();
+  });
 });

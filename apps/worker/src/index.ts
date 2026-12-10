@@ -200,7 +200,19 @@ import type { BanProblem } from "./bans";
 import { BodyTooLarge, jsonBodyOf } from "./bodies";
 import { botPage, changeBot, createBot, deleteBot, listBots, resetBotKey, showBot } from "./bots/accounts";
 import { botAction, exception, isBotPath, withoutBotKeys } from "./bots/api";
-import { ADDRESS_HEADER, AUTHORIZED_AT_HEADER, BANNED_HEADER, HANG_HEADER, MESSAGE_GONE, ROOM_HEADER, SESSION_HEADER, USER_HEADER } from "./chat-room";
+import {
+  ADDRESS_HEADER,
+  AUTHORIZED_AT_HEADER,
+  BANNED_HEADER,
+  HANG_HEADER,
+  MESSAGE_GONE,
+  OPEN_ONLY_HEADER,
+  OUTSIDE_CONNECTION_HEADER,
+  READ_ONLY_HEADER,
+  ROOM_HEADER,
+  SESSION_HEADER,
+  USER_HEADER,
+} from "./chat-room";
 import { sharedDb } from "./db";
 import { guestSignIn, type Env } from "./env";
 import { failed, notFound } from "./error-pages";
@@ -258,6 +270,7 @@ import {
   CREDENTIALS_HEADER,
   signInNeededWith,
   workspace,
+  WORKSPACE_OUTSIDE_CONNECTION_HEADER,
   type Credentials,
   type OnlyWay,
   type SectionRefusal,
@@ -1793,6 +1806,7 @@ async function connectToWorkspace(request: Request, env: Env): Promise<Response>
   const credentials = await credentialsOf(request, env);
   if (!credentials) return problem(401, "Sign in first");
   const headers = new Headers(request.headers);
+  headers.delete(WORKSPACE_OUTSIDE_CONNECTION_HEADER);
   headers.set(CREDENTIALS_HEADER, JSON.stringify(credentials));
   return workspace(env).fetch(new Request(request, { headers }));
 }
@@ -1813,6 +1827,9 @@ async function connectToRoom(request: Request, env: Env, roomId: RoomId, hang = 
   if (!access.member || (hang && access.banned)) return closedAtOnce(CloseCode.NotFound);
 
   const headers = new Headers(request.headers);
+  headers.delete(OUTSIDE_CONNECTION_HEADER);
+  headers.delete(OPEN_ONLY_HEADER);
+  headers.delete(READ_ONLY_HEADER);
   headers.set(USER_HEADER, JSON.stringify(access.user));
   headers.set(ROOM_HEADER, roomId);
   headers.set(SESSION_HEADER, access.sessionId);

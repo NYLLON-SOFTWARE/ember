@@ -59,10 +59,17 @@ function makeMessage(overrides: Partial<Message> = {}): Message {
   };
 }
 
-function createFakeHost(scopes: OutsideScope[], options: { revoked?: boolean } = {}) {
+function createFakeHost(
+  scopes: OutsideScope[],
+  options: {
+    revoked?: boolean;
+    onCallTool?: (name: string, args: Record<string, unknown>) => Promise<unknown> | unknown;
+  } = {},
+) {
   let viewActions: EmberViewActions | null = null;
   let contextListener: ((ctx: HostViewContext) => void) | null = null;
   let hintListener: ((hint: OpenEmberArgs) => void) | null = null;
+  let connected = false;
   const sentMessages: string[] = [];
   const openedLinks: string[] = [];
   const toolCalls: Array<{ name: string; args: Record<string, unknown> }> = [];
@@ -79,14 +86,23 @@ function createFakeHost(scopes: OutsideScope[], options: { revoked?: boolean } =
   };
 
   const host: McpAppHost = {
-    connect: vi.fn(async () => ({
-      theme: "light" as const,
-      displayMode: "inline" as const,
-      availableDisplayModes: ["inline" as const, "fullscreen" as const],
-      safeAreaInsets: { top: 0, right: 0, bottom: 0, left: 0 },
-    })),
+    connect: vi.fn(async () => {
+      // Mirrors the real `@modelcontextprotocol/ext-apps` SDK App, which throws on a second connect().
+      if (connected) throw new Error("App is already connected. Call close() before connecting again.");
+      connected = true;
+      return {
+        theme: "light" as const,
+        displayMode: "inline" as const,
+        availableDisplayModes: ["inline" as const, "fullscreen" as const],
+        safeAreaInsets: { top: 0, right: 0, bottom: 0, left: 0 },
+      };
+    }),
     callTool: async <T,>(name: string, args: Record<string, unknown>): Promise<T> => {
       toolCalls.push({ name, args });
+      if (options.onCallTool) {
+        const custom = await options.onCallTool(name, args);
+        if (custom !== undefined) return custom as T;
+      }
       if (name === "ember_app_session") {
         if (options.revoked) throw new Error("This connection is no longer active.");
         return session as T;
@@ -99,6 +115,12 @@ function createFakeHost(scopes: OutsideScope[], options: { revoked?: boolean } =
       }
       if (name === "ember_app_mark_read") {
         return { ok: true } as T;
+      }
+      if (name === "read_thread") {
+        return {
+          message: { id: String(args.message_id), at: "2026-12-09T12:01:00.000Z", from: "Ada Lovelace", text: "Original thread parent" },
+          replies: [],
+        } as T;
       }
       if (name === "send_message") {
         return { room: { id: args.room_id }, message: { id: "msg-sent" } } as T;
@@ -132,6 +154,7 @@ function createFakeHost(scopes: OutsideScope[], options: { revoked?: boolean } =
 
   return {
     host,
+    sidebar,
     sentMessages,
     openedLinks,
     toolCalls,
@@ -141,16 +164,60 @@ function createFakeHost(scopes: OutsideScope[], options: { revoked?: boolean } =
   };
 }
 
+class MockWebSocket {
+  static readonly CONNECTING = 0;
+  static readonly OPEN = 1;
+  static readonly CLOSING = 2;
+  static readonly CLOSED = 3;
+  static instances: MockWebSocket[] = [];
+
+  readyState = MockWebSocket.CONNECTING;
+  readonly sent: string[] = [];
+  onopen: (() => void) | null = null;
+  onmessage: ((event: { data: string }) => void) | null = null;
+  onclose: ((event: { code: number; reason: string }) => void) | null = null;
+  onerror: (() => void) | null = null;
+
+  constructor(
+    readonly url: string,
+    readonly protocols?: string | string[],
+  ) {
+    MockWebSocket.instances.push(this);
+  }
+
+  open() {
+    this.readyState = MockWebSocket.OPEN;
+    this.onopen?.();
+  }
+
+  receive(frame: unknown) {
+    this.onmessage?.({ data: JSON.stringify(frame) });
+  }
+
+  send(data: string) {
+    this.sent.push(data);
+  }
+
+  close(code = 1000, reason = "") {
+    if (this.readyState === MockWebSocket.CLOSED) return;
+    this.readyState = MockWebSocket.CLOSED;
+    this.onclose?.({ code, reason });
+  }
+}
+
 describe("EmberMcpApp", () => {
   beforeEach(() => {
     Element.prototype.scrollIntoView = vi.fn();
+    MockWebSocket.instances = [];
+    vi.restoreAllMocks();
   });
 
-  it("shows missing-private nudge and read-only banner when only read scope is granted", async () => {
+  it("shows missing-private nudge and read-only banner when only read scope is granted and connects host only once", async () => {
     const fake = createFakeHost(["read"]);
     render(<EmberMcpApp host={fake.host} forcePolling />);
 
     await waitFor(() => expect(screen.getByText("Hello from Ember")).toBeInTheDocument());
+    expect(fake.host.connect).toHaveBeenCalledTimes(1);
     expect(screen.getByText(/Private rooms and DMs aren't connected/i)).toBeInTheDocument();
     expect(screen.getByText(/Read-only connection/i)).toBeInTheDocument();
     expect(screen.queryByPlaceholderText(/Message #general/i)).not.toBeInTheDocument();
@@ -192,6 +259,217 @@ describe("EmberMcpApp", () => {
     // Clicking Send explicitly dispatches the message.
     fireEvent.click(screen.getByRole("button", { name: /Send message/i }));
     await waitFor(() => expect(fake.toolCalls.some((c) => c.name === "send_message")).toBe(true));
+  });
+
+  it("isolates thread drafts per thread so closing thread A does not carry its draft into thread B", async () => {
+    const fake = createFakeHost(["read", "write", "private"]);
+    render(<EmberMcpApp host={fake.host} forcePolling />);
+
+    await waitFor(() => expect(screen.getByPlaceholderText(/Message #general/i)).toBeInTheDocument());
+
+    act(() => {
+      fake.getViewActions()!.openThread(GENERAL_ID, "msg-a");
+    });
+    const threadBoxA = await screen.findByPlaceholderText(/Reply in thread/i);
+    fireEvent.change(threadBoxA, { target: { value: "Private note for A" } });
+    expect(threadBoxA).toHaveValue("Private note for A");
+
+    act(() => {
+      fake.getViewActions()!.openThread(GENERAL_ID, "msg-b");
+    });
+    expect(await screen.findByPlaceholderText(/Reply in thread/i)).toHaveValue("");
+
+    act(() => {
+      fake.getViewActions()!.openThread(GENERAL_ID, "msg-a");
+    });
+    expect(await screen.findByPlaceholderText(/Reply in thread/i)).toHaveValue("Private note for A");
+  });
+
+  it("guards polling sends against double-submit, preserves newer text typed in flight, and ignores post-send refresh failures", async () => {
+    let resolveSend!: () => void;
+    let pollAfterSend = false;
+    const fake = createFakeHost(["read", "write", "private"], {
+      onCallTool: (name) => {
+        if (name === "send_message") {
+          pollAfterSend = true;
+          return new Promise((resolve) => {
+            resolveSend = () => resolve({ room: { id: GENERAL_ID }, message: { id: "msg-sent" } });
+          });
+        }
+        if (name === "ember_app_poll_room" && pollAfterSend) {
+          return Promise.reject(new Error("Transient poll hiccup"));
+        }
+        return undefined;
+      },
+    });
+    render(<EmberMcpApp host={fake.host} forcePolling />);
+
+    const composer = await screen.findByPlaceholderText(/Message #general/i);
+    fireEvent.change(composer, { target: { value: "First draft" } });
+
+    const sendBtn = screen.getByRole("button", { name: "Send message" });
+    fireEvent.click(sendBtn);
+    fireEvent.click(sendBtn);
+    expect(fake.toolCalls.filter((c) => c.name === "send_message")).toHaveLength(1);
+
+    // User starts typing a newer message while the first send is still in flight.
+    fireEvent.change(composer, { target: { value: "Follow-up draft" } });
+    await act(async () => {
+      resolveSend();
+    });
+
+    // Newer text is preserved and the post-send poll failure does NOT show a send error banner.
+    await waitFor(() => expect(sendBtn).not.toBeDisabled());
+    expect(composer).toHaveValue("Follow-up draft");
+    expect(screen.queryByText(/Transient poll hiccup/i)).not.toBeInTheDocument();
+  });
+
+  it("recovers Load older button on failure and keeps loaded older messages when polling refreshes", async () => {
+    let failBefore = true;
+    const olderMsg = makeMessage({ id: "msg-0", body: "<p>Older history</p>", plainText: "Older history" });
+    const newestMsg = makeMessage({ id: "msg-1", body: "<p>Newest message</p>", plainText: "Newest message" });
+    const fake = createFakeHost(["read", "write", "private"], {
+      onCallTool: (name, args) => {
+        if (name === "ember_app_poll_room") {
+          if (args.before) {
+            if (failBefore) {
+              failBefore = false;
+              return Promise.reject(new Error("History unavailable"));
+            }
+            return { room: fake.sidebar.rooms[0], messages: [olderMsg], hasMore: false, hasNewer: false };
+          }
+          return { room: fake.sidebar.rooms[0], messages: [newestMsg], hasMore: true, hasNewer: false };
+        }
+        return undefined;
+      },
+    });
+
+    render(<EmberMcpApp host={fake.host} forcePolling />);
+    await waitFor(() => expect(screen.getByText("Newest message")).toBeInTheDocument());
+
+    const loadOlderBtn = screen.getByRole("button", { name: "Load older messages" });
+    fireEvent.click(loadOlderBtn);
+    await waitFor(() => expect(screen.getByText("History unavailable")).toBeInTheDocument());
+    expect(screen.getByRole("button", { name: "Load older messages" })).not.toBeDisabled();
+
+    // Retry succeeds and prepends older history without scrolling back to bottom.
+    const scrollSpy = Element.prototype.scrollIntoView as ReturnType<typeof vi.fn>;
+    scrollSpy.mockClear();
+    fireEvent.click(screen.getByRole("button", { name: "Load older messages" }));
+    await waitFor(() => expect(screen.getByText("Older history")).toBeInTheDocument());
+    expect(scrollSpy).not.toHaveBeenCalled();
+
+    // Sending a message triggers a polling refresh that merges updates without wiping `Older history`.
+    const composer = screen.getByPlaceholderText(/Message #general/i);
+    fireEvent.change(composer, { target: { value: "New ping" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+    await waitFor(() => expect(composer).toHaveValue(""));
+    expect(screen.getByText("Older history")).toBeInTheDocument();
+  });
+
+  it("handles realtime thread filtering, thread.open parent + pagination, blocked-word draft recovery, and workspace reconnect refresh", async () => {
+    const fake = createFakeHost(["read", "write", "private"]);
+    const originalWs = globalThis.WebSocket;
+    globalThis.WebSocket = MockWebSocket as unknown as typeof WebSocket;
+
+    let sidebarFetches = 0;
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes("/sidebar")) {
+        sidebarFetches++;
+        return new Response(JSON.stringify(fake.sidebar), { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      if (url.includes("/directory")) {
+        return new Response(JSON.stringify({ users: [] }), { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      return new Response(null, { status: 204 });
+    });
+
+    try {
+      render(<EmberMcpApp host={fake.host} />);
+      await waitFor(() => expect(MockWebSocket.instances.length).toBeGreaterThanOrEqual(2));
+      expect(fake.host.connect).toHaveBeenCalledTimes(1);
+
+      const wsWorkspace = MockWebSocket.instances.find((s) => s.url.includes("/api/outside-app/socket"))!;
+      const wsRoom = MockWebSocket.instances.find((s) => s.url.includes(`/rooms/${GENERAL_ID}/socket`))!;
+
+      act(() => {
+        wsWorkspace.open();
+        wsWorkspace.receive({ type: "welcome" });
+        wsRoom.open();
+        wsRoom.receive({
+          type: "welcome",
+          messages: [makeMessage({ id: "msg-1", body: "<p>Main msg</p>", plainText: "Main msg" })],
+          hasMore: false,
+          hasNewer: false,
+          around: null,
+          seq: 1,
+          you: { id: GRACE_ID, name: "Grace Hopper" },
+          present: [],
+        });
+      });
+
+      await waitFor(() => expect(screen.getByText("Main msg")).toBeInTheDocument());
+      const fetchesAfterBoot = sidebarFetches;
+
+      // Opening an older thread not present in the room timeline sends `thread.open` and receives parent + pagination.
+      act(() => {
+        fake.getViewActions()!.openThread(GENERAL_ID, "old-parent");
+      });
+      await waitFor(() => expect(wsRoom.sent.some((raw) => JSON.parse(raw).type === "thread.open")).toBe(true));
+
+      act(() => {
+        wsRoom.receive({
+          type: "thread.opened",
+          parentId: "old-parent",
+          parent: makeMessage({ id: "old-parent", body: "<p>Older parent context</p>", plainText: "Older parent context" }),
+          messages: [makeMessage({ id: "reply-2", parentId: "old-parent", body: "<p>Reply in A</p>", plainText: "Reply in A" })],
+          hasMore: true,
+        });
+      });
+
+      await waitFor(() => expect(screen.getByText("Older parent context")).toBeInTheDocument());
+      expect(screen.getByText("Reply in A")).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Load older replies" })).toBeInTheDocument();
+
+      // A thread-only reply to thread B must NOT appear in the main timeline OR in thread A's drawer.
+      act(() => {
+        wsRoom.receive({
+          type: "message.created",
+          seq: 2,
+          message: makeMessage({ id: "reply-other", parentId: "other-thread", body: "<p>Secret reply in B</p>", plainText: "Secret reply in B" }),
+        });
+      });
+      expect(screen.queryByText("Secret reply in B")).not.toBeInTheDocument();
+
+      // Live send creates an optimistic message; server refusal restores the draft and shows the error banner.
+      const composer = screen.getByPlaceholderText(/Message #general/i);
+      fireEvent.change(composer, { target: { value: "forbidden phrase" } });
+      fireEvent.click(screen.getAllByRole("button", { name: "Send message" })[0]!);
+      const sentCreate = JSON.parse(wsRoom.sent.at(-1)!) as { type: string; clientMessageId: string };
+      expect(sentCreate.type).toBe("message.create");
+
+      act(() => {
+        wsRoom.receive({
+          type: "error",
+          message: "Blocked word detected",
+          clientMessageId: sentCreate.clientMessageId,
+          failed: "message.create",
+          rewrite: true,
+        });
+      });
+      await waitFor(() => expect(screen.getByText("Blocked word detected")).toBeInTheDocument());
+      expect(composer).toHaveValue("forbidden phrase");
+
+      // Reconnecting workspace WS (a second `welcome`) reloads sidebar and directory.
+      act(() => {
+        wsWorkspace.receive({ type: "welcome" });
+      });
+      await waitFor(() => expect(sidebarFetches).toBeGreaterThan(fetchesAfterBoot));
+    } finally {
+      fetchSpy.mockRestore();
+      globalThis.WebSocket = originalWs;
+    }
   });
 
   it("shows a clean disconnected screen when the connection is revoked", async () => {

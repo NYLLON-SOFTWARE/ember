@@ -37,7 +37,7 @@ import {
   Xmark,
 } from "@/components/icons/iconoir";
 import { reconnectingSocket, type ReconnectingSocket } from "@/lib/reconnecting-socket";
-import { initialRoomState, roomReducer } from "@/lib/room-state";
+import { initialRoomState, isPending, roomReducer, type PendingMessage } from "@/lib/room-state";
 import { cn } from "@/lib/utils";
 import {
   clearAvatarCache,
@@ -48,9 +48,7 @@ import {
   fallbackToggleBoost,
   fetchOutsideDirectory,
   fetchOutsideSidebar,
-  fetchOutsideThreadReplies,
   markOutsideRoomRead,
-  markOutsideThreadRead,
   OutsideApiError,
   outsideRoomSocketUrl,
   outsideSocketProtocols,
@@ -65,7 +63,9 @@ import { McpMessageContent, plainTextToMessageHtml } from "./rich-text";
 
 const QUICK_REACTIONS = ["👍", "❤️", "🎉", "😂", "👀"] as const;
 const FALLBACK_POLL_MS = 3_000;
+const FALLBACK_SIDEBAR_POLL_MS = 12_000;
 const TYPING_EXPIRE_MS = 5_000;
+const NEAR_BOTTOM_PX = 120;
 
 type TransportMode = "connecting" | "realtime" | "polling" | "revoked" | "error";
 
@@ -73,6 +73,13 @@ interface DraftState {
   text: string;
   fromClaude: boolean;
 }
+
+const EMPTY_DRAFT: DraftState = { text: "", fromClaude: false };
+
+const threadDraftKey = (roomId: RoomId, threadId: string) => `${roomId}:${threadId}`;
+
+/** Whether a message belongs in the main room timeline (top-level or a thread reply also sent to the room). */
+const isInRoom = (message: Message) => message.parentId === undefined || message.alsoSent === true;
 
 /** Human-readable name for a shared room or direct message. */
 function roomDisplayName(room: Room, meId: UserId | null): string {
@@ -173,20 +180,34 @@ export function EmberMcpApp({ host: injectedHost, forcePolling = false }: EmberM
   const roomSocketRef = useRef<ReconnectingSocket<ClientFrame> | null>(null);
   const workspaceSocketRef = useRef<ReconnectingSocket<WorkspaceClientFrame> | null>(null);
   const sessionRef = useRef<OutsideAppSession | null>(null);
+  const modeRef = useRef<TransportMode>(mode);
   const activeRoomIdRef = useRef<RoomId | null>(null);
+  const openThreadIdRef = useRef<string | null>(null);
+  const roomMessagesRef = useRef<Array<Message | PendingMessage>>(roomState.messages);
   const pendingLaunchRef = useRef<OpenEmberArgs | null>(null);
+  const timelineScrollRef = useRef<HTMLDivElement | null>(null);
   const timelineEndRef = useRef<HTMLDivElement | null>(null);
+  const lastScrollRef = useRef<{ roomId: RoomId | null; newestId: string | null }>({ roomId: null, newestId: null });
+  const searchRequestIdRef = useRef(0);
+  const sendingTargetsRef = useRef<Set<string>>(new Set());
+  const pendingLiveSendsRef = useRef<Map<string, { roomId: RoomId; parentId?: string; rawText: string; fromClaude: boolean }>>(new Map());
 
-  // Composer drafts keyed by roomId (and thread draft).
+  // Composer drafts keyed by roomId (and thread drafts keyed by `${roomId}:${threadId}`).
   const [drafts, setDrafts] = useState<Record<string, DraftState>>({});
+  const [threadDrafts, setThreadDrafts] = useState<Record<string, DraftState>>({});
+  const draftsRef = useRef(drafts);
+  const threadDraftsRef = useRef(threadDrafts);
+  const [roomReady, setRoomReady] = useState<{ roomId: RoomId; count: number } | null>(null);
+  const [sendingTargets, setSendingTargets] = useState<Record<string, boolean>>({});
   const [editingMessage, setEditingMessage] = useState<{ id: string; text: string } | null>(null);
 
   // Thread pane state.
   const [openThreadId, setOpenThreadId] = useState<string | null>(null);
   const [threadParent, setThreadParent] = useState<Message | null>(null);
   const [threadReplies, setThreadReplies] = useState<Message[]>([]);
+  const [threadHasMore, setThreadHasMore] = useState(false);
   const [threadLoading, setThreadLoading] = useState(false);
-  const [threadDraft, setThreadDraft] = useState<DraftState>({ text: "", fromClaude: false });
+  const [threadLoadingOlder, setThreadLoadingOlder] = useState(false);
 
   // Search pane state.
   const [searchOpen, setSearchOpen] = useState(false);
@@ -200,6 +221,11 @@ export function EmberMcpApp({ host: injectedHost, forcePolling = false }: EmberM
   const canWrite = scopes.includes("write");
   const meId = (session?.me.id as UserId | undefined) ?? null;
 
+  modeRef.current = mode;
+  roomMessagesRef.current = roomState.messages;
+  draftsRef.current = drafts;
+  threadDraftsRef.current = threadDrafts;
+
   useEffect(() => {
     sessionRef.current = session;
   }, [session]);
@@ -207,6 +233,10 @@ export function EmberMcpApp({ host: injectedHost, forcePolling = false }: EmberM
   useEffect(() => {
     activeRoomIdRef.current = activeRoomId;
   }, [activeRoomId]);
+
+  useEffect(() => {
+    openThreadIdRef.current = openThreadId;
+  }, [openThreadId]);
 
   const peopleById = useMemo(() => new Map(directory.map((u) => [u.id, u])), [directory]);
   const roomsById = useMemo(() => new Map((sidebar?.rooms ?? []).map((r) => [r.id, r])), [sidebar]);
@@ -250,28 +280,138 @@ export function EmberMcpApp({ host: injectedHost, forcePolling = false }: EmberM
       );
       setMode("polling");
     } catch (error) {
-      setErrorMessage(error instanceof Error ? error.message : "Could not load Ember");
-      setMode("error");
+      const msg = error instanceof Error ? error.message : "Could not load Ember";
+      if (/no longer active|unauthorized|revoked/i.test(msg)) {
+        setMode("revoked");
+      } else {
+        setErrorMessage(msg);
+        setMode("error");
+      }
     }
   }, [host]);
 
-  /** Runs search against `/api/outside-app/searches` (or `search_messages` in polling fallback). */
+  /** Loads session, sidebar, and directory after `host.connect()` has already succeeded (used on boot and retry). */
+  const bootstrapEmber = useCallback(
+    async (isDisposed: () => boolean = () => false) => {
+      const minted = await refreshSession();
+      if (isDisposed() || !minted) return;
+      if (forcePolling) {
+        await enterPollingMode();
+        return;
+      }
+      try {
+        const [loadedSidebar, loadedDirectory] = await Promise.all([fetchOutsideSidebar(minted), fetchOutsideDirectory(minted)]);
+        if (isDisposed()) return;
+        setSidebar(loadedSidebar);
+        setDirectory(loadedDirectory.users);
+        setMode("realtime");
+      } catch (error) {
+        if (isDisposed()) return;
+        if (error instanceof OutsideApiError && error.status === 401) {
+          setMode("revoked");
+          return;
+        }
+        // Network or host CSP restriction -> gracefully fall back to MCP tool polling.
+        await enterPollingMode();
+      }
+    },
+    [enterPollingMode, forcePolling, refreshSession],
+  );
+
+  /** Applies a polled newest room page without discarding older history already loaded via `loadOlder()`. */
+  const applyPolledRoomPage = useCallback((page: { messages: Message[]; hasMore: boolean; hasNewer: boolean }, initial: boolean) => {
+    const you = { id: (sessionRef.current?.me.id ?? "") as UserId, name: sessionRef.current?.me.name ?? "" };
+    const current = roomMessagesRef.current.filter((m) => !isPending(m));
+    if (initial || current.length === 0) {
+      dispatchRoom({
+        type: "frame",
+        now: Date.now(),
+        frame: {
+          type: "welcome",
+          messages: page.messages,
+          hasMore: page.hasMore,
+          hasNewer: page.hasNewer,
+          around: null,
+          seq: 0,
+          you,
+          present: [],
+        },
+      });
+      return;
+    }
+    const pageIds = new Set(page.messages.map((m) => m.id));
+    const windowStart = page.messages[0]?.id;
+    const deletedIds =
+      windowStart !== undefined
+        ? current.filter((m) => m.id >= windowStart && !pageIds.has(m.id)).map((m) => m.id)
+        : !page.hasMore
+          ? current.map((m) => m.id)
+          : [];
+    dispatchRoom({
+      type: "frame",
+      now: Date.now(),
+      frame: {
+        type: "resumed",
+        messages: page.messages,
+        deletedIds,
+        seq: 0,
+        you,
+        present: [],
+      },
+    });
+  }, []);
+
+  /** Loads a thread over MCP `read_thread` in polling mode. */
+  const loadPollingThread = useCallback(
+    async (roomId: RoomId, threadId: string, isCancelled: () => boolean = () => false) => {
+      const data = await host.callTool<{
+        message: { id: string; at: string; from: string; text: string };
+        replies: Array<{ id: string; at: string; from: string; text: string }>;
+      }>("read_thread", { room_id: roomId, message_id: threadId });
+      if (isCancelled()) return;
+      const toMessage = (m: { id: string; at: string; from: string; text: string }, parentId?: string): Message => ({
+        id: m.id,
+        roomId,
+        creator: { id: "" as UserId, name: m.from },
+        body: plainTextToMessageHtml(m.text),
+        plainText: m.text,
+        createdAt: m.at,
+        updatedAt: m.at,
+        editedAt: null,
+        clientMessageId: m.id,
+        boosts: [],
+        mentions: [],
+        ...(parentId && { parentId }),
+      });
+      const existingParent = roomMessagesRef.current.find((m) => m.id === threadId) ?? null;
+      setThreadParent(existingParent ?? toMessage(data.message));
+      setThreadReplies(data.replies.map((r) => toMessage(r, threadId)));
+      setThreadHasMore(false);
+    },
+    [host],
+  );
+
+  /** Runs search against `/api/outside-app/searches` (or `search_messages` in polling fallback), ignoring stale responses. */
   const runSearch = useCallback(
     async (query: string, roomId?: RoomId) => {
+      const requestId = ++searchRequestIdRef.current;
       const trimmed = query.trim();
       if (!trimmed) {
         setSearchResults([]);
+        setSearchLoading(false);
         return;
       }
       setSearchLoading(true);
       try {
-        if (mode === "realtime" && sessionRef.current) {
+        if (modeRef.current === "realtime" && sessionRef.current) {
           const data = await searchOutsideMessages(sessionRef.current, trimmed, roomId);
+          if (searchRequestIdRef.current !== requestId) return;
           setSearchResults(data.matches);
         } else {
           const data = await host.callTool<{
             matches: Array<{ room: { id: RoomId; kind: Room["kind"]; name: string }; id: string; at: string; from: string; text: string; reply_to?: string }>;
           }>("search_messages", { words: trimmed, ...(roomId && { room_id: roomId }) });
+          if (searchRequestIdRef.current !== requestId) return;
           setSearchResults(
             data.matches.map((hit) => ({
               room: hit.room,
@@ -293,12 +433,12 @@ export function EmberMcpApp({ host: injectedHost, forcePolling = false }: EmberM
           );
         }
       } catch {
-        setSearchResults([]);
+        if (searchRequestIdRef.current === requestId) setSearchResults([]);
       } finally {
-        setSearchLoading(false);
+        if (searchRequestIdRef.current === requestId) setSearchLoading(false);
       }
     },
-    [host, mode],
+    [host],
   );
 
   /** Applies launch hints from `open_ember` or client-side tools once sidebar rooms are loaded. */
@@ -318,7 +458,8 @@ export function EmberMcpApp({ host: injectedHost, forcePolling = false }: EmberM
     [runSearch],
   );
 
-  // Initial connection handshake with Claude host + Ember session bootstrap.
+  // One-time connection handshake with Claude host + Ember session bootstrap.
+  // Dependencies are strictly stable for the lifetime of `host` so `host.connect()` is never called twice.
   useEffect(() => {
     let disposed = false;
 
@@ -341,27 +482,7 @@ export function EmberMcpApp({ host: injectedHost, forcePolling = false }: EmberM
         const ctx = await host.connect();
         if (disposed) return;
         setHostCtx(ctx);
-        const minted = await refreshSession();
-        if (disposed || !minted) return;
-        if (forcePolling) {
-          await enterPollingMode();
-          return;
-        }
-        try {
-          const [loadedSidebar, loadedDirectory] = await Promise.all([fetchOutsideSidebar(minted), fetchOutsideDirectory(minted)]);
-          if (disposed) return;
-          setSidebar(loadedSidebar);
-          setDirectory(loadedDirectory.users);
-          setMode("realtime");
-        } catch (error) {
-          if (disposed) return;
-          if (error instanceof OutsideApiError && error.status === 401) {
-            setMode("revoked");
-            return;
-          }
-          // Network or host CSP restriction -> gracefully fall back to MCP tool polling.
-          await enterPollingMode();
-        }
+        await bootstrapEmber(() => disposed);
       } catch (error) {
         if (disposed) return;
         setErrorMessage(error instanceof Error ? error.message : "Could not initialize Ember view");
@@ -379,7 +500,7 @@ export function EmberMcpApp({ host: injectedHost, forcePolling = false }: EmberM
       workspaceSocketRef.current?.close();
       clearAvatarCache();
     };
-  }, [applyLaunchHint, enterPollingMode, forcePolling, host, refreshSession]);
+  }, [applyLaunchHint, bootstrapEmber, host]);
 
   // Select default room once sidebar loads (or honor pending launch hint).
   useEffect(() => {
@@ -404,10 +525,42 @@ export function EmberMcpApp({ host: injectedHost, forcePolling = false }: EmberM
     return () => clearTimeout(timer);
   }, [mode, refreshSession, session]);
 
+  // Periodic sidebar refresh while running in polling fallback mode.
+  useEffect(() => {
+    if (mode !== "polling") return;
+    let stopped = false;
+    const refreshSidebar = async () => {
+      try {
+        const boot = await fallbackBootstrap(host);
+        if (stopped) return;
+        const currentRoomId = activeRoomIdRef.current;
+        setSidebar({
+          ...boot.sidebar,
+          rooms: boot.sidebar.rooms.map((r) =>
+            r.id === currentRoomId ? { ...r, unread: false, unreadSince: undefined, unreadCount: undefined, mentionCount: undefined } : r,
+          ),
+        });
+      } catch (error) {
+        if (stopped) return;
+        const msg = error instanceof Error ? error.message : "";
+        if (/no longer active|unauthorized|revoked/i.test(msg)) setMode("revoked");
+      }
+    };
+    const timer = setInterval(() => {
+      if (document.visibilityState === "visible") void refreshSidebar();
+    }, FALLBACK_SIDEBAR_POLL_MS);
+    return () => {
+      stopped = true;
+      clearInterval(timer);
+    };
+  }, [host, mode]);
+
   // Real-time Workspace WebSocket (live rooms, unreads, active hangs, user updates).
   useEffect(() => {
     if (mode !== "realtime" || !sessionRef.current?.wsOrigin) return;
+    let closed = false;
     let refreshing = false;
+    let hadWelcome = false;
     const ws = reconnectingSocket<WorkspaceClientFrame>({
       url: () => outsideWorkspaceSocketUrl(sessionRef.current!.wsOrigin, document.visibilityState === "visible"),
       protocols: () => outsideSocketProtocols(sessionRef.current!.token),
@@ -415,7 +568,22 @@ export function EmberMcpApp({ host: injectedHost, forcePolling = false }: EmberM
         const frame = parseWorkspaceFrame(raw);
         if (!frame) return;
         if (frame.type === "welcome") {
+          const isReconnect = hadWelcome;
+          hadWelcome = true;
           ws.connected();
+          // Reload sidebar and directory on reconnect so updates missed while disconnected are restored.
+          if (isReconnect && sessionRef.current) {
+            const currentSession = sessionRef.current;
+            void Promise.all([fetchOutsideSidebar(currentSession), fetchOutsideDirectory(currentSession)])
+              .then(([loadedSidebar, loadedDirectory]) => {
+                if (closed) return;
+                setSidebar(loadedSidebar);
+                setDirectory(loadedDirectory.users);
+              })
+              .catch((error) => {
+                if (!closed && error instanceof OutsideApiError && error.status === 401) setMode("revoked");
+              });
+          }
           return;
         }
         if (frame.type === "user.updated") {
@@ -458,6 +626,7 @@ export function EmberMcpApp({ host: injectedHost, forcePolling = false }: EmberM
     });
     workspaceSocketRef.current = ws;
     return () => {
+      closed = true;
       ws.close();
       if (workspaceSocketRef.current === ws) workspaceSocketRef.current = null;
     };
@@ -467,6 +636,7 @@ export function EmberMcpApp({ host: injectedHost, forcePolling = false }: EmberM
   useEffect(() => {
     if (!activeRoomId) return;
     dispatchRoom({ type: "reset" });
+    setRoomReady(null);
     setEditingMessage(null);
 
     if (mode === "realtime" && sessionRef.current?.wsOrigin) {
@@ -483,6 +653,7 @@ export function EmberMcpApp({ host: injectedHost, forcePolling = false }: EmberM
           if (frame.type === "welcome" || frame.type === "resumed") {
             roomWs.connected();
             latestChange = frame.seq;
+            setRoomReady((prev) => ({ roomId: activeRoomId, count: (prev?.roomId === activeRoomId ? prev.count : 0) + 1 }));
             setSidebar((prev) =>
               prev
                 ? {
@@ -496,9 +667,61 @@ export function EmberMcpApp({ host: injectedHost, forcePolling = false }: EmberM
           } else if ("seq" in frame && typeof frame.seq === "number") {
             latestChange = frame.seq;
           }
-          dispatchRoom({ type: "frame", frame, now: Date.now() });
-          // Mirror live thread updates into the open thread drawer.
-          if (frame.type === "message.created" && frame.message.parentId) {
+
+          // Thread-only replies belong in the thread drawer, never as top-level room timeline messages.
+          if (frame.type !== "message.created" || isInRoom(frame.message)) {
+            dispatchRoom({ type: "frame", frame, now: Date.now() });
+          }
+
+          // Reconcile pending live sends and surface/restore refused messages.
+          if (frame.type === "message.created" && frame.message.clientMessageId) {
+            pendingLiveSendsRef.current.delete(frame.message.clientMessageId);
+          } else if (frame.type === "error") {
+            if (frame.failed === "thread.open" || frame.failed === "thread.before") {
+              setThreadLoading(false);
+              setThreadLoadingOlder(false);
+              dispatchRoom({ type: "warn", message: frame.message });
+            }
+            if (frame.clientMessageId) {
+              const entry = pendingLiveSendsRef.current.get(frame.clientMessageId);
+              if (entry) {
+                pendingLiveSendsRef.current.delete(frame.clientMessageId);
+                if (entry.parentId) {
+                  const key = threadDraftKey(entry.roomId, entry.parentId);
+                  if (!threadDraftsRef.current[key]?.text) {
+                    setThreadDrafts((prev) => (prev[key]?.text ? prev : { ...prev, [key]: { text: entry.rawText, fromClaude: entry.fromClaude } }));
+                  }
+                  dispatchRoom({ type: "warn", message: frame.message });
+                } else {
+                  const composerEmpty = !draftsRef.current[entry.roomId]?.text;
+                  if (composerEmpty) {
+                    setDrafts((prev) => (prev[entry.roomId]?.text ? prev : { ...prev, [entry.roomId]: { text: entry.rawText, fromClaude: entry.fromClaude } }));
+                    if (frame.rewrite) {
+                      dispatchRoom({ type: "given-back", clientMessageId: frame.clientMessageId, taken: true });
+                      dispatchRoom({ type: "warn", message: frame.message });
+                    }
+                  }
+                }
+              }
+            }
+          }
+
+          // Mirror live thread snapshots, pagination, and updates into the open thread drawer.
+          const currentThreadId = openThreadIdRef.current;
+          if (frame.type === "thread.opened" && currentThreadId && frame.parentId === currentThreadId) {
+            setThreadParent(frame.parent);
+            setThreadReplies(frame.messages);
+            setThreadHasMore(frame.hasMore);
+            setThreadLoading(false);
+            setThreadLoadingOlder(false);
+          } else if (frame.type === "thread.history" && currentThreadId && frame.parentId === currentThreadId) {
+            setThreadReplies((prev) => {
+              const seen = new Set(prev.map((m) => m.id));
+              return [...frame.messages.filter((m) => !seen.has(m.id)), ...prev];
+            });
+            setThreadHasMore(frame.hasMore);
+            setThreadLoadingOlder(false);
+          } else if (frame.type === "message.created" && currentThreadId && frame.message.parentId === currentThreadId) {
             setThreadReplies((prev) => (prev.some((m) => m.id === frame.message.id) ? prev : [...prev, frame.message]));
           } else if (frame.type === "message.updated") {
             setThreadReplies((prev) => prev.map((m) => (m.id === frame.message.id ? frame.message : m)));
@@ -539,29 +762,21 @@ export function EmberMcpApp({ host: injectedHost, forcePolling = false }: EmberM
         clearInterval(expireTyping);
         roomWs.close();
         if (roomSocketRef.current === roomWs) roomSocketRef.current = null;
+        for (const [id, entry] of pendingLiveSendsRef.current) {
+          if (entry.roomId === activeRoomId) pendingLiveSendsRef.current.delete(id);
+        }
       };
     }
 
     if (mode === "polling") {
       let stopped = false;
+      let loadedInitial = false;
       const loadPage = async () => {
         try {
           const page = await fallbackPollRoom(host, activeRoomId);
           if (stopped) return;
-          dispatchRoom({
-            type: "frame",
-            now: Date.now(),
-            frame: {
-              type: "welcome",
-              messages: page.messages,
-              hasMore: page.hasMore,
-              hasNewer: page.hasNewer,
-              around: null,
-              seq: 0,
-              you: { id: (meId ?? "") as UserId, name: sessionRef.current?.me.name ?? "" },
-              present: [],
-            },
-          });
+          applyPolledRoomPage(page, !loadedInitial);
+          loadedInitial = true;
           void fallbackMarkRead(host, activeRoomId).catch(() => {});
           setSidebar((prev) =>
             prev
@@ -586,61 +801,52 @@ export function EmberMcpApp({ host: injectedHost, forcePolling = false }: EmberM
         clearInterval(timer);
       };
     }
-  }, [activeRoomId, host, meId, mode, refreshSession]);
+  }, [activeRoomId, applyPolledRoomPage, host, mode, refreshSession]);
 
-  // Load thread replies whenever a thread drawer is opened.
+  // Reset thread UI state only when switching to a different thread/room or closing the drawer.
   useEffect(() => {
     if (!openThreadId || !activeRoomId) {
       setThreadParent(null);
       setThreadReplies([]);
+      setThreadHasMore(false);
+      setThreadLoading(false);
+      setThreadLoadingOlder(false);
       return;
     }
-    const existingParent = roomState.messages.find((m) => m.id === openThreadId) ?? null;
+    const existingParent = roomMessagesRef.current.find((m) => m.id === openThreadId) ?? null;
     setThreadParent(existingParent);
-    let cancelled = false;
+    setThreadReplies([]);
+    setThreadHasMore(false);
     setThreadLoading(true);
-    const load = async () => {
-      try {
-        if (mode === "realtime" && sessionRef.current) {
-          const page = await fetchOutsideThreadReplies(sessionRef.current, activeRoomId, openThreadId);
-          if (cancelled) return;
-          setThreadReplies(page.messages);
-          const lastReply = page.messages.at(-1);
-          void markOutsideThreadRead(sessionRef.current, activeRoomId, openThreadId, lastReply?.createdAt).catch(() => {});
-        } else {
-          const data = await host.callTool<{
-            message: { id: string; at: string; from: string; text: string };
-            replies: Array<{ id: string; at: string; from: string; text: string }>;
-          }>("read_thread", { room_id: activeRoomId, message_id: openThreadId });
-          if (cancelled) return;
-          const toMessage = (m: { id: string; at: string; from: string; text: string }, parentId?: string): Message => ({
-            id: m.id,
-            roomId: activeRoomId,
-            creator: { id: "" as UserId, name: m.from },
-            body: plainTextToMessageHtml(m.text),
-            plainText: m.text,
-            createdAt: m.at,
-            updatedAt: m.at,
-            editedAt: null,
-            clientMessageId: m.id,
-            boosts: [],
-            mentions: [],
-            ...(parentId && { parentId }),
-          });
-          setThreadParent(existingParent ?? toMessage(data.message));
-          setThreadReplies(data.replies.map((r) => toMessage(r, openThreadId)));
-        }
-      } catch {
-        if (!cancelled) setThreadReplies([]);
-      } finally {
-        if (!cancelled) setThreadLoading(false);
-      }
-    };
-    void load();
-    return () => {
-      cancelled = true;
-    };
-  }, [activeRoomId, host, mode, openThreadId]);
+    setThreadLoadingOlder(false);
+  }, [activeRoomId, openThreadId]);
+
+  // Open/sync thread over the live ChatRoom WebSocket (`thread.open` returns parent + replies + hasMore)
+  // or via MCP `read_thread` when in polling fallback mode.
+  useEffect(() => {
+    if (!openThreadId || !activeRoomId) return;
+    if (mode === "realtime") {
+      if (roomReady?.roomId !== activeRoomId || !roomSocketRef.current) return;
+      const sent = roomSocketRef.current.send({ type: "thread.open", parentId: openThreadId });
+      if (!sent) setThreadLoading(false);
+      return () => {
+        roomSocketRef.current?.send({ type: "thread.close", parentId: openThreadId });
+      };
+    }
+    if (mode === "polling") {
+      let cancelled = false;
+      void loadPollingThread(activeRoomId, openThreadId, () => cancelled)
+        .catch(() => {
+          if (!cancelled) setThreadReplies([]);
+        })
+        .finally(() => {
+          if (!cancelled) setThreadLoading(false);
+        });
+      return () => {
+        cancelled = true;
+      };
+    }
+  }, [activeRoomId, loadPollingThread, mode, openThreadId, roomReady]);
 
   // Register two-way Claude client tools so the user can steer the open view from Claude chat.
   useEffect(() => {
@@ -676,7 +882,7 @@ export function EmberMcpApp({ host: injectedHost, forcePolling = false }: EmberM
         setSearchOpen(false);
         if (threadId) {
           setOpenThreadId(threadId);
-          setThreadDraft({ text, fromClaude: true });
+          setThreadDrafts((prev) => ({ ...prev, [threadDraftKey(room.id, threadId)]: { text, fromClaude: true } }));
           return `Prefilled thread reply draft in ${roomDisplayName(room, meId)}. Waiting for the user to review and send.`;
         }
         setDrafts((prev) => ({ ...prev, [room.id]: { text, fromClaude: true } }));
@@ -685,10 +891,29 @@ export function EmberMcpApp({ host: injectedHost, forcePolling = false }: EmberM
     });
   }, [host, meId, roomsById, runSearch]);
 
-  // Auto-scroll to bottom when new messages land at the end.
+  // Auto-scroll only on room switches / initial load or when new messages append while near the bottom
+  // (never when prepending older history with `loadOlder()`).
   useEffect(() => {
-    timelineEndRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
-  }, [roomState.messages.length, activeRoomId]);
+    const newest = roomState.messages.at(-1) ?? null;
+    const newestId = newest?.id ?? null;
+    const prev = lastScrollRef.current;
+    const roomChanged = prev.roomId !== activeRoomId;
+    const initialLoad = !roomChanged && prev.newestId === null && newestId !== null;
+    const appended = !roomChanged && prev.newestId !== null && newestId !== null && newestId !== prev.newestId;
+    lastScrollRef.current = { roomId: activeRoomId, newestId };
+
+    if (roomChanged || initialLoad) {
+      if (newestId !== null) timelineEndRef.current?.scrollIntoView({ behavior: "auto", block: "end" });
+      return;
+    }
+    if (!appended || !newest) return;
+    const mine = isPending(newest) || (meId !== null && newest.creator.id === meId);
+    const scroller = timelineScrollRef.current;
+    const nearBottom = !scroller || scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < NEAR_BOTTOM_PX;
+    if (mine || nearBottom) {
+      timelineEndRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
+    }
+  }, [activeRoomId, meId, roomState.messages]);
 
   const selectRoom = useCallback(
     (roomId: RoomId) => {
@@ -707,6 +932,9 @@ export function EmberMcpApp({ host: injectedHost, forcePolling = false }: EmberM
     async (rawText: string, parentId?: string) => {
       const text = rawText.trim();
       if (!text || !activeRoomId || !canWrite) return;
+      const targetRoomId = activeRoomId;
+      const draftKey = parentId ? threadDraftKey(targetRoomId, parentId) : targetRoomId;
+
       if (mode === "realtime" && roomSocketRef.current) {
         const clientMessageId = crypto.randomUUID();
         const body = plainTextToMessageHtml(text);
@@ -720,36 +948,70 @@ export function EmberMcpApp({ host: injectedHost, forcePolling = false }: EmberM
           dispatchRoom({ type: "warn", message: "Not connected yet. Try again in a moment." });
           return;
         }
-      } else {
-        try {
-          await fallbackSendMessage(host, activeRoomId, text, parentId);
-          const page = await fallbackPollRoom(host, activeRoomId);
-          dispatchRoom({
-            type: "frame",
-            now: Date.now(),
-            frame: {
-              type: "welcome",
-              messages: page.messages,
-              hasMore: page.hasMore,
-              hasNewer: page.hasNewer,
-              around: null,
-              seq: 0,
-              you: { id: (meId ?? "") as UserId, name: sessionRef.current?.me.name ?? "" },
-              present: [],
-            },
-          });
-        } catch (error) {
-          dispatchRoom({ type: "warn", message: error instanceof Error ? error.message : "Could not send message." });
-          return;
+        const fromClaude = parentId ? (threadDraftsRef.current[draftKey]?.fromClaude ?? false) : (draftsRef.current[targetRoomId]?.fromClaude ?? false);
+        pendingLiveSendsRef.current.set(clientMessageId, { roomId: targetRoomId, parentId, rawText, fromClaude });
+        if (!parentId) {
+          const now = new Date().toISOString();
+          const optimistic: PendingMessage = {
+            id: clientMessageId,
+            clientMessageId,
+            roomId: targetRoomId,
+            creator: { id: (meId ?? "") as UserId, name: sessionRef.current?.me.name ?? "" },
+            body,
+            plainText: text,
+            createdAt: now,
+            updatedAt: now,
+            editedAt: null,
+            boosts: [],
+            mentions: [],
+            pending: true,
+          };
+          dispatchRoom({ type: "pending", message: optimistic });
+          setDrafts((prev) => (prev[targetRoomId]?.text === rawText ? { ...prev, [targetRoomId]: EMPTY_DRAFT } : prev));
+        } else {
+          setThreadDrafts((prev) => (prev[draftKey]?.text === rawText ? { ...prev, [draftKey]: EMPTY_DRAFT } : prev));
         }
+        return;
       }
+
+      const targetKey = parentId ? `thread:${draftKey}` : `room:${targetRoomId}`;
+      if (sendingTargetsRef.current.has(targetKey)) return;
+      sendingTargetsRef.current.add(targetKey);
+      setSendingTargets((prev) => ({ ...prev, [targetKey]: true }));
+      try {
+        await fallbackSendMessage(host, targetRoomId, text, parentId);
+      } catch (error) {
+        dispatchRoom({ type: "warn", message: error instanceof Error ? error.message : "Could not send message." });
+        return;
+      } finally {
+        sendingTargetsRef.current.delete(targetKey);
+        setSendingTargets((prev) => {
+          const { [targetKey]: _, ...rest } = prev;
+          return rest;
+        });
+      }
+
+      // Send succeeded: clear draft only if the user hasn't edited it while the send was in flight.
       if (parentId) {
-        setThreadDraft({ text: "", fromClaude: false });
+        setThreadDrafts((prev) => (prev[draftKey]?.text === rawText ? { ...prev, [draftKey]: EMPTY_DRAFT } : prev));
       } else {
-        setDrafts((prev) => ({ ...prev, [activeRoomId]: { text: "", fromClaude: false } }));
+        setDrafts((prev) => (prev[targetRoomId]?.text === rawText ? { ...prev, [targetRoomId]: EMPTY_DRAFT } : prev));
+      }
+
+      // Refresh independently so a transient poll error never reports a failed send or retains the sent draft.
+      try {
+        const page = await fallbackPollRoom(host, targetRoomId);
+        if (activeRoomIdRef.current === targetRoomId) {
+          applyPolledRoomPage(page, false);
+        }
+        if (parentId && activeRoomIdRef.current === targetRoomId && openThreadIdRef.current === parentId) {
+          await loadPollingThread(targetRoomId, parentId);
+        }
+      } catch {
+        // The next polling tick will catch up.
       }
     },
-    [activeRoomId, canWrite, host, meId, mode],
+    [activeRoomId, applyPolledRoomPage, canWrite, host, loadPollingThread, meId, mode],
   );
 
   const toggleBoost = useCallback(
@@ -770,7 +1032,11 @@ export function EmberMcpApp({ host: injectedHost, forcePolling = false }: EmberM
     (messageId: string, text: string) => {
       const trimmed = text.trim();
       if (!trimmed || mode !== "realtime" || !roomSocketRef.current) return;
-      roomSocketRef.current.send({ type: "message.update", messageId, body: plainTextToMessageHtml(trimmed) });
+      const sent = roomSocketRef.current.send({ type: "message.update", messageId, body: plainTextToMessageHtml(trimmed) });
+      if (!sent) {
+        dispatchRoom({ type: "warn", message: "Not connected yet. Your edit wasn't saved." });
+        return;
+      }
       setEditingMessage(null);
     },
     [mode],
@@ -779,26 +1045,49 @@ export function EmberMcpApp({ host: injectedHost, forcePolling = false }: EmberM
   const deleteMessage = useCallback(
     (messageId: string) => {
       if (mode !== "realtime" || !roomSocketRef.current) return;
-      roomSocketRef.current.send({ type: "message.delete", messageId });
+      const sent = roomSocketRef.current.send({ type: "message.delete", messageId });
+      if (!sent) dispatchRoom({ type: "warn", message: "Not connected yet. Could not delete message." });
     },
     [mode],
   );
 
   const loadOlder = useCallback(() => {
     if (!activeRoomId || !roomState.hasMore || roomState.loadingOlder || !roomState.oldestId) return;
-    dispatchRoom({ type: "loading-older" });
+    const targetRoomId = activeRoomId;
+    const before = roomState.oldestId;
     if (mode === "realtime" && roomSocketRef.current) {
-      roomSocketRef.current.send({ type: "history.before", before: roomState.oldestId, limit: HISTORY_PAGE_SIZE });
+      const sent = roomSocketRef.current.send({ type: "history.before", before, limit: HISTORY_PAGE_SIZE });
+      if (sent) dispatchRoom({ type: "loading-older" });
+      else dispatchRoom({ type: "warn", message: "Not connected yet. Could not load older messages." });
     } else {
-      void fallbackPollRoom(host, activeRoomId, { before: roomState.oldestId }).then((page) => {
-        dispatchRoom({
-          type: "frame",
-          now: Date.now(),
-          frame: { type: "history", before: roomState.oldestId!, messages: page.messages, hasMore: page.hasMore },
+      dispatchRoom({ type: "loading-older" });
+      void fallbackPollRoom(host, targetRoomId, { before })
+        .then((page) => {
+          if (activeRoomIdRef.current !== targetRoomId) return;
+          dispatchRoom({
+            type: "frame",
+            now: Date.now(),
+            frame: { type: "history", before, messages: page.messages, hasMore: page.hasMore },
+          });
+        })
+        .catch((error) => {
+          if (activeRoomIdRef.current !== targetRoomId) return;
+          dispatchRoom({
+            type: "frame",
+            now: Date.now(),
+            frame: { type: "error", message: error instanceof Error ? error.message : "Could not load older messages.", failed: "history.before" },
+          });
         });
-      });
     }
   }, [activeRoomId, host, mode, roomState.hasMore, roomState.loadingOlder, roomState.oldestId]);
+
+  const loadOlderThreadReplies = useCallback(() => {
+    const oldestReply = threadReplies[0];
+    if (!openThreadId || !threadHasMore || threadLoadingOlder || !oldestReply || mode !== "realtime" || !roomSocketRef.current) return;
+    const sent = roomSocketRef.current.send({ type: "thread.before", parentId: openThreadId, before: oldestReply.id, limit: HISTORY_PAGE_SIZE });
+    if (sent) setThreadLoadingOlder(true);
+    else dispatchRoom({ type: "warn", message: "Not connected yet. Could not load older replies." });
+  }, [mode, openThreadId, threadHasMore, threadLoadingOlder, threadReplies]);
 
   const askClaudeAboutRoom = useCallback(() => {
     if (!activeRoom) return;
@@ -830,7 +1119,11 @@ export function EmberMcpApp({ host: injectedHost, forcePolling = false }: EmberM
     void host.requestDisplayMode(next);
   }, [host, hostCtx.displayMode]);
 
-  const activeDraft = activeRoomId ? (drafts[activeRoomId] ?? { text: "", fromClaude: false }) : { text: "", fromClaude: false };
+  const activeDraft = activeRoomId ? (drafts[activeRoomId] ?? EMPTY_DRAFT) : EMPTY_DRAFT;
+  const activeThreadKey = activeRoomId && openThreadId ? threadDraftKey(activeRoomId, openThreadId) : null;
+  const activeThreadDraft = activeThreadKey ? (threadDrafts[activeThreadKey] ?? EMPTY_DRAFT) : EMPTY_DRAFT;
+  const sendingRoom = activeRoomId ? Boolean(sendingTargets[`room:${activeRoomId}`]) : false;
+  const sendingThread = activeThreadKey ? Boolean(sendingTargets[`thread:${activeThreadKey}`]) : false;
   const typingNames = useMemo(() => Object.values(roomState.typing).map((t) => t.user.name), [roomState.typing]);
 
   // Safe area padding for mobile/embedded viewports.
@@ -867,7 +1160,7 @@ export function EmberMcpApp({ host: injectedHost, forcePolling = false }: EmberM
             onClick={() => {
               setMode("connecting");
               setErrorMessage(null);
-              void refreshSession().then((s) => s && setMode("realtime"));
+              void bootstrapEmber();
             }}
             className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-primary px-3.5 py-2 text-sm font-medium text-primary-foreground hover:opacity-90"
           >
@@ -1067,7 +1360,14 @@ export function EmberMcpApp({ host: injectedHost, forcePolling = false }: EmberM
             query={searchQuery}
             loading={searchLoading}
             results={searchResults}
-            onQueryChange={setSearchQuery}
+            onQueryChange={(next) => {
+              setSearchQuery(next);
+              if (!next.trim()) {
+                searchRequestIdRef.current++;
+                setSearchResults([]);
+                setSearchLoading(false);
+              }
+            }}
             onSubmit={() => void runSearch(searchQuery, searchScopeRoomId)}
             onClose={() => setSearchOpen(false)}
             onSelectHit={(hit) => {
@@ -1089,7 +1389,7 @@ export function EmberMcpApp({ host: injectedHost, forcePolling = false }: EmberM
                 </div>
               )}
 
-              <div className="flex-1 space-y-1 overflow-y-auto px-3 py-3">
+              <div ref={timelineScrollRef} className="flex-1 space-y-1 overflow-y-auto px-3 py-3">
                 {roomState.hasMore && (
                   <div className="flex justify-center pb-2">
                     <button
@@ -1150,6 +1450,7 @@ export function EmberMcpApp({ host: injectedHost, forcePolling = false }: EmberM
                     <ComposerBox
                       value={activeDraft.text}
                       fromClaude={activeDraft.fromClaude}
+                      sending={sendingRoom}
                       placeholder={`Message ${activeRoom.kind === "direct" ? roomDisplayName(activeRoom, meId) : `#${activeRoom.name}`}`}
                       onChange={(text) => {
                         setDrafts((prev) => ({ ...prev, [activeRoom.id]: { text, fromClaude: prev[activeRoom.id]?.fromClaude ?? false } }));
@@ -1218,6 +1519,19 @@ export function EmberMcpApp({ host: injectedHost, forcePolling = false }: EmberM
                     </div>
                   )}
 
+                  {threadHasMore && (
+                    <div className="flex justify-center pb-1">
+                      <button
+                        type="button"
+                        disabled={threadLoadingOlder}
+                        onClick={loadOlderThreadReplies}
+                        className="cursor-pointer rounded-md border border-border bg-surface px-2.5 py-1 text-xs font-medium text-muted-foreground hover:bg-hover hover:text-foreground disabled:opacity-50"
+                      >
+                        {threadLoadingOlder ? "Loading older…" : "Load older replies"}
+                      </button>
+                    </div>
+                  )}
+
                   {threadLoading ? (
                     <p className="py-4 text-center text-xs text-muted-foreground">Loading replies…</p>
                   ) : threadReplies.length === 0 ? (
@@ -1248,15 +1562,20 @@ export function EmberMcpApp({ host: injectedHost, forcePolling = false }: EmberM
                   )}
                 </div>
 
-                {canWrite && (
+                {canWrite && activeThreadKey && (
                   <div className="border-t border-border p-2.5">
                     <ComposerBox
-                      value={threadDraft.text}
-                      fromClaude={threadDraft.fromClaude}
+                      value={activeThreadDraft.text}
+                      fromClaude={activeThreadDraft.fromClaude}
+                      sending={sendingThread}
                       placeholder="Reply in thread…"
-                      onChange={(text) => setThreadDraft((prev) => ({ text, fromClaude: prev.fromClaude }))}
-                      onSend={() => void sendMessage(threadDraft.text, openThreadId)}
-                      onClearClaudeFlag={() => setThreadDraft((prev) => ({ ...prev, fromClaude: false }))}
+                      onChange={(text) =>
+                        setThreadDrafts((prev) => ({ ...prev, [activeThreadKey]: { text, fromClaude: prev[activeThreadKey]?.fromClaude ?? false } }))
+                      }
+                      onSend={() => void sendMessage(activeThreadDraft.text, openThreadId)}
+                      onClearClaudeFlag={() =>
+                        setThreadDrafts((prev) => ({ ...prev, [activeThreadKey]: { text: activeThreadDraft.text, fromClaude: false } }))
+                      }
                     />
                   </div>
                 )}
@@ -1347,7 +1666,7 @@ function TimelineMessage({
   onOpenLink,
   onSelectRoom,
 }: {
-  message: Message;
+  message: Message | PendingMessage;
   meId: UserId | null;
   canWrite: boolean;
   realtime: boolean;
@@ -1367,6 +1686,8 @@ function TimelineMessage({
   onOpenLink: (url: string) => void;
   onSelectRoom: (roomId: RoomId) => void;
 }) {
+  const pending = isPending(message);
+  const failed = pending && message.failed === true;
   const author = peopleById.get(message.creator.id);
   const avatarSrc = useOutsideAvatar(
     { id: message.creator.id, name: author?.name ?? message.creator.name, avatarUrl: author?.avatarUrl },
@@ -1389,7 +1710,13 @@ function TimelineMessage({
   }, [meId, message.boosts]);
 
   return (
-    <article className={cn("group relative flex gap-2.5 rounded-lg px-2 py-1.5 transition-colors hover:bg-message-hover", compact && "px-1.5 py-1")}>
+    <article
+      className={cn(
+        "group relative flex gap-2.5 rounded-lg px-2 py-1.5 transition-colors hover:bg-message-hover",
+        compact && "px-1.5 py-1",
+        pending && !failed && "opacity-60",
+      )}
+    >
       <img src={avatarSrc} alt="" className={cn("mt-0.5 flex-none rounded-full object-cover", compact ? "size-7" : "size-8")} />
       <div className="min-w-0 flex-1">
         <div className="flex items-baseline gap-2">
@@ -1398,6 +1725,8 @@ function TimelineMessage({
             {formatClock(message.createdAt)}
           </time>
           {message.editedAt && <span className="text-[11px] text-muted-foreground">(edited)</span>}
+          {pending && !failed && <span className="text-[11px] text-muted-foreground">Sending…</span>}
+          {failed && <span className="text-[11px] font-medium text-destructive">Not sent</span>}
         </div>
 
         {editing !== null ? (
@@ -1469,7 +1798,7 @@ function TimelineMessage({
       </div>
 
       {/* Hover Action Toolbar */}
-      {!message.deleted && !message.joined && editing === null && (
+      {!pending && !message.deleted && !message.joined && editing === null && (
         <div className="absolute -top-2.5 end-2 hidden items-center gap-0.5 rounded-md border border-border bg-popover p-0.5 shadow-sm group-hover:flex">
           {canWrite &&
             QUICK_REACTIONS.slice(0, 3).map((emoji) => (
@@ -1532,6 +1861,7 @@ function TimelineMessage({
 function ComposerBox({
   value,
   fromClaude,
+  sending = false,
   placeholder,
   onChange,
   onSend,
@@ -1539,6 +1869,7 @@ function ComposerBox({
 }: {
   value: string;
   fromClaude: boolean;
+  sending?: boolean;
   placeholder: string;
   onChange: (value: string) => void;
   onSend: () => void;
@@ -1564,7 +1895,7 @@ function ComposerBox({
           onKeyDown={(e) => {
             if (e.key === "Enter" && !e.shiftKey) {
               e.preventDefault();
-              onSend();
+              if (!sending) onSend();
             }
           }}
           rows={1}
@@ -1573,7 +1904,7 @@ function ComposerBox({
         />
         <button
           type="button"
-          disabled={!value.trim()}
+          disabled={sending || !value.trim()}
           onClick={onSend}
           aria-label="Send message"
           className="flex size-8 flex-none cursor-pointer items-center justify-center rounded-md bg-send text-send-foreground transition-opacity hover:opacity-90 disabled:cursor-default disabled:opacity-40"
