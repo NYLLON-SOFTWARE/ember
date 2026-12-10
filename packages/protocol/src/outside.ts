@@ -152,3 +152,37 @@ export function outsideScopesOf(asked: string | null): OutsideScope[] {
   const given = OUTSIDE_SCOPES.filter((scope) => named.has(scope));
   return given.some((scope) => scope !== "private") ? given : OUTSIDE_SCOPES.filter((scope) => DEFAULT_OUTSIDE_SCOPES.includes(scope) || given.includes(scope));
 }
+
+/** The MCP Apps UI resource URI served by Ember's `/mcp` endpoint (`io.modelcontextprotocol/ui`). */
+export const MCP_APP_RESOURCE_URI = "ui://ember/chat";
+
+/** Where the single-file MCP App HTML bundle lives inside `apps/web/dist` (blocked from direct public HTTP). */
+export const MCP_APP_BUNDLE_PATH = "/_mcp-app/index.html";
+
+/** Route prefix for origin-pinned, Bearer/subprotocol-authenticated MCP App HTTP and WebSocket endpoints. */
+export const OUTSIDE_APP_PREFIX = "/api/outside-app";
+
+/** WebSocket subprotocol echoed by `/api/outside-app/*` upgrades alongside the embed token subprotocol. */
+export const OUTSIDE_APP_PROTOCOL = "ember-app";
+
+/** Prefix for the second `Sec-WebSocket-Protocol` entry carrying the short-lived HMAC embed token. */
+export const OUTSIDE_APP_TOKEN_PREFIX = "token.";
+
+/** Short-lived embed session returned by the app-only `ember_app_session` tool. */
+export interface OutsideAppSession {
+  token: string;
+  expiresAt: number;
+  apiOrigin: string;
+  wsOrigin: string;
+  scopes: OutsideScope[];
+  me: { id: string; name: string; avatarUrl: string; role: string };
+  workspaceName: string;
+}
+
+/** Initial open/launch hints passed to the `open_ember` tool (all optional for global launching). */
+export interface OpenEmberArgs {
+  room_id?: string;
+  thread_id?: string;
+  query?: string;
+}
+

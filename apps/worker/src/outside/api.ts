@@ -1,4 +1,5 @@
 import {
+  MCP_APP_BUNDLE_PATH,
   MCP_PATH,
   OUTSIDE_ASK_REFUSED,
   OUTSIDE_CONNECTION_GONE,
@@ -22,6 +23,7 @@ import { notFound as pageNotFound } from "../error-pages";
 import { anyOtherPage } from "../pages";
 import { urlOf } from "../request-url";
 import { workspace } from "../workspace";
+import { outsideAppAction } from "./app-api";
 import { outsideAi } from "./endpoint";
 import {
   ACCESS_TTL_SECONDS,
@@ -86,10 +88,13 @@ function taking(request: Request, method: "GET" | "POST", respond: () => Promise
 
 /**
  * What answers an AI app's own request at `pathname`, if that's one of the addresses apps ask: `/mcp`,
- * the two documents that say how to sign in to it, and registering, tokens and revoking. While outside
- * AI is off, each answers 404, whatever it's asked and however.
+ * the two documents that say how to sign in to it, registering, tokens, revoking, and the interactive
+ * MCP App's origin-pinned `/api/outside-app/*` endpoints. While outside AI is off, each answers 404,
+ * whatever it's asked and however.
  */
 export function outsideAction(request: Request, env: Env, pathname: string): (() => Promise<Response>) | null {
+  const outsideApp = outsideAppAction(request, env, pathname);
+  if (outsideApp) return async () => ((await workspace(env).outsideAi()) ? outsideApp() : problem(404, "Not found"));
   const action = appAction(request, env, pathname);
   return action && (async () => ((await workspace(env).outsideAi()) ? action() : notFound()));
 }
@@ -200,6 +205,18 @@ function unauthorized(request: Request, presented: boolean): Response {
   return Response.json({ error: "Connect to Ember to ask it." }, { status: 401, headers: { ...ANY_ORIGIN, ...PRIVATE, "WWW-Authenticate": challenge } });
 }
 
+/** Loads the built MCP App bundle from the Worker's `env.ASSETS` only when the MCP request reads a resource. */
+async function mcpAppHtmlFor(request: Request, env: Env, readAllowed: boolean): Promise<{ request: Request; html?: string }> {
+  if (request.method !== "POST" || !readAllowed || !env.ASSETS) return { request };
+  const contentType = request.headers.get("Content-Type") ?? "";
+  if (!contentType.includes("application/json")) return { request };
+  const raw = await request.text();
+  const forwarded = new Request(request.url, { method: request.method, headers: request.headers, body: raw });
+  if (!/"method"\s*:\s*"resources\/read"/.test(raw)) return { request: forwarded };
+  const asset = await env.ASSETS.fetch(new Request(new URL(MCP_APP_BUNDLE_PATH, request.url)));
+  return asset.ok ? { request: forwarded, html: await asset.text() } : { request: forwarded };
+}
+
 /** `/mcp`: what a connected AI app asks Ember, over the Model Context Protocol, with its access token. */
 async function answerApp(request: Request, env: Env): Promise<Response> {
   if (request.method === "OPTIONS") return preflight(request, "GET, POST, DELETE");
@@ -208,7 +225,8 @@ async function answerApp(request: Request, env: Env): Promise<Response> {
   if (access === "off") return notFound();
   // A token is good only where its app said it would use it.
   if (!access || (access.resource !== null && access.resource !== resourceAt(urlOf(request).origin))) return unauthorized(request, token !== null);
-  const answer = await outsideAi(env).answer(request, access);
+  const { request: forwarded, html } = await mcpAppHtmlFor(request, env, access.scopes.includes("read"));
+  const answer = await outsideAi(env).answer(forwarded, access, html);
   const response = new Response(answer.body, answer);
   for (const [name, value] of Object.entries({ ...ANY_ORIGIN, ...PRIVATE })) response.headers.set(name, value);
   return response;

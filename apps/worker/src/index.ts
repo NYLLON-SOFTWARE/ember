@@ -2125,6 +2125,8 @@ async function route(request: Request, env: Env, pathname: string): Promise<Resp
   if (page?.page === "agent-settings") return agentPage(request, env, pathname, page.agentId);
   if (page?.page === "app-settings") return appPage(request, env, pathname, page.appId);
   if (pathname === OUTSIDE_AUTHORIZE_PATH && !write) return outsideConnectPage(request, env, pathname);
+  // The MCP App single-file bundle is served exclusively through authenticated `/mcp` `resources/read`.
+  if (pathname.startsWith("/_mcp-app/")) return notFound(request);
   return anyOtherPage(request, env, pathname);
 }
 
