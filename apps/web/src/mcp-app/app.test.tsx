@@ -472,6 +472,158 @@ describe("EmberMcpApp", () => {
     }
   });
 
+  it("ignores IME composition Enter, clears stale thread on top-level search hit, resets on polling gaps, and cancels stale post-send thread refresh", async () => {
+    let pollCount = 0;
+    let resolveDelayedThreadA!: (value: unknown) => void;
+    let readThreadACalls = 0;
+    const fake = createFakeHost(["read", "write", "private"], {
+      onCallTool: (name, args) => {
+        if (name === "ember_app_poll_room") {
+          pollCount++;
+          if (pollCount === 1) {
+            return { room: fake.sidebar.rooms[0], messages: [makeMessage({ id: "m010", body: "<p>Old message</p>", plainText: "Old message" })], hasMore: false, hasNewer: false };
+          }
+          // Non-overlapping newer page (gap between m010 and m090 with hasMore: true) -> resets instead of stitching gap.
+          return { room: fake.sidebar.rooms[0], messages: [makeMessage({ id: "m090", body: "<p>Latest after gap</p>", plainText: "Latest after gap" })], hasMore: true, hasNewer: false };
+        }
+        if (name === "read_thread") {
+          if (args.message_id === "thread-a") {
+            readThreadACalls++;
+            if (readThreadACalls === 2) {
+              return new Promise((resolve) => {
+                resolveDelayedThreadA = resolve;
+              });
+            }
+            return { message: { id: "thread-a", at: "2026-12-09T12:00:00.000Z", from: "Ada", text: "Parent A" }, replies: [] };
+          }
+          return { message: { id: "thread-b", at: "2026-12-09T12:00:00.000Z", from: "Ada", text: "Parent B" }, replies: [] };
+        }
+        if (name === "search_messages") {
+          return {
+            matches: [
+              { room: { id: GENERAL_ID, kind: "open", name: "general" }, id: "m090", at: "2026-12-09T12:05:00.000Z", from: "Ada", text: "Top level hit" },
+            ],
+          };
+        }
+        return undefined;
+      },
+    });
+
+    render(<EmberMcpApp host={fake.host} forcePolling />);
+    const composer = await screen.findByPlaceholderText(/Message #general/i);
+    expect(screen.getByText("Old message")).toBeInTheDocument();
+
+    // IME composition Enter must not submit.
+    fireEvent.change(composer, { target: { value: "にほんご" } });
+    fireEvent.keyDown(composer, { key: "Enter", keyCode: 229, isComposing: true });
+    expect(fake.toolCalls.filter((c) => c.name === "send_message")).toHaveLength(0);
+
+    // Open thread A, send a reply, then switch to thread B before thread A's post-send refresh resolves.
+    act(() => {
+      fake.getViewActions()!.openThread(GENERAL_ID, "thread-a");
+    });
+    await waitFor(() => expect(screen.getByText("Parent A")).toBeInTheDocument());
+    const threadComposer = screen.getByPlaceholderText(/Reply in thread/i);
+    fireEvent.change(threadComposer, { target: { value: "Reply to A" } });
+    fireEvent.click(screen.getAllByRole("button", { name: "Send message" })[1]!);
+
+    // Non-overlapping poll refresh replaces `Old message` with `Latest after gap` (no silent gap stitched).
+    await waitFor(() => expect(screen.getByText("Latest after gap")).toBeInTheDocument());
+    expect(screen.queryByText("Old message")).not.toBeInTheDocument();
+
+    // Switch to thread B while thread A's post-send `read_thread` is still pending, then resolve A's stale refresh.
+    await waitFor(() => expect(resolveDelayedThreadA).toBeDefined());
+    act(() => {
+      fake.getViewActions()!.openThread(GENERAL_ID, "thread-b");
+    });
+    await waitFor(() => expect(screen.getByText("Parent B")).toBeInTheDocument());
+    await act(async () => {
+      resolveDelayedThreadA({
+        message: { id: "thread-a", at: "2026-12-09T12:00:00.000Z", from: "Ada", text: "Stale Parent A" },
+        replies: [{ id: "r-stale", at: "2026-12-09T12:02:00.000Z", from: "Grace", text: "Stale Reply A" }],
+      });
+    });
+    expect(screen.getByText("Parent B")).toBeInTheDocument();
+    expect(screen.queryByText("Stale Reply A")).not.toBeInTheDocument();
+
+    // Selecting a top-level search hit closes the previously open thread drawer.
+    act(() => {
+      fake.getViewActions()!.searchView("hit");
+    });
+    const hitButton = await screen.findByRole("button", { name: /Top level hit/i });
+    fireEvent.click(hitButton);
+    expect(screen.queryByRole("complementary", { name: "Thread" })).not.toBeInTheDocument();
+  });
+
+  it("hides inline edit for rich-text messages, offers Jump to newest when hasNewer is true, and syncs presence.visible", async () => {
+    const fake = createFakeHost(["read", "write", "private"]);
+    const originalWs = globalThis.WebSocket;
+    globalThis.WebSocket = MockWebSocket as unknown as typeof WebSocket;
+
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes("/sidebar")) return new Response(JSON.stringify(fake.sidebar), { status: 200, headers: { "Content-Type": "application/json" } });
+      if (url.includes("/directory")) return new Response(JSON.stringify({ users: [] }), { status: 200, headers: { "Content-Type": "application/json" } });
+      return new Response(null, { status: 204 });
+    });
+
+    try {
+      render(<EmberMcpApp host={fake.host} />);
+      await waitFor(() => expect(MockWebSocket.instances.length).toBeGreaterThanOrEqual(2));
+
+      const wsWorkspace = MockWebSocket.instances.find((s) => s.url.includes("/api/outside-app/socket"))!;
+      const wsRoom = MockWebSocket.instances.find((s) => s.url.includes(`/rooms/${GENERAL_ID}/socket`))!;
+
+      act(() => {
+        wsWorkspace.open();
+        wsWorkspace.receive({ type: "welcome" });
+        wsRoom.open();
+        wsRoom.receive({
+          type: "welcome",
+          messages: [
+            makeMessage({ id: "m-plain", creator: { id: GRACE_ID, name: "Grace Hopper" }, body: "<p>Plain text</p>", plainText: "Plain text" }),
+            makeMessage({
+              id: "m-rich",
+              creator: { id: GRACE_ID, name: "Grace Hopper" },
+              body: '<p>See <a href="https://example.com">docs</a></p>',
+              plainText: "See docs",
+            }),
+          ],
+          hasMore: true,
+          hasNewer: true,
+          around: null,
+          seq: 1,
+          you: { id: GRACE_ID, name: "Grace Hopper" },
+          present: [],
+        });
+      });
+
+      await waitFor(() => expect(screen.getByText("Plain text")).toBeInTheDocument());
+      // Only the plain-text message gets an inline Edit button; the rich-text message does not.
+      expect(screen.getAllByRole("button", { name: "Edit message" })).toHaveLength(1);
+      expect(screen.getAllByRole("button", { name: "Delete message" })).toHaveLength(2);
+
+      // Jump to newest button sends `history.around` to return to live arrivals.
+      fireEvent.click(screen.getByRole("button", { name: "Jump to newest messages" }));
+      expect(wsRoom.sent.some((raw) => JSON.parse(raw).type === "history.around")).toBe(true);
+
+      // Visibility changes broadcast `presence.visible` to both Workspace and ChatRoom sockets.
+      const prevVis = Object.getOwnPropertyDescriptor(document, "visibilityState");
+      Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
+      try {
+        document.dispatchEvent(new Event("visibilitychange"));
+        expect(wsRoom.sent.some((raw) => raw === JSON.stringify({ type: "presence.visible", visible: false }))).toBe(true);
+        expect(wsWorkspace.sent.some((raw) => raw === JSON.stringify({ type: "presence.visible", visible: false }))).toBe(true);
+      } finally {
+        if (prevVis) Object.defineProperty(document, "visibilityState", prevVis);
+        else Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" });
+      }
+    } finally {
+      fetchSpy.mockRestore();
+      globalThis.WebSocket = originalWs;
+    }
+  });
+
   it("shows a clean disconnected screen when the connection is revoked", async () => {
     const fake = createFakeHost(["read"], { revoked: true });
     render(<EmberMcpApp host={fake.host} forcePolling />);

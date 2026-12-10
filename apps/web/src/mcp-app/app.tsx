@@ -81,6 +81,14 @@ const threadDraftKey = (roomId: RoomId, threadId: string) => `${roomId}:${thread
 /** Whether a message belongs in the main room timeline (top-level or a thread reply also sent to the room). */
 const isInRoom = (message: Message) => message.parentId === undefined || message.alsoSent === true;
 
+/** Whether `message` is plain text that our inline editor can round-trip without losing links, formatting, or mentions. */
+const canInlineEdit = (message: Message) =>
+  !message.cards &&
+  !message.huddle &&
+  !message.attachment &&
+  message.mentions.length === 0 &&
+  plainTextToMessageHtml(message.plainText) === message.body;
+
 /** Human-readable name for a shared room or direct message. */
 function roomDisplayName(room: Room, meId: UserId | null): string {
   if (room.kind !== "direct") return room.name;
@@ -184,6 +192,7 @@ export function EmberMcpApp({ host: injectedHost, forcePolling = false }: EmberM
   const activeRoomIdRef = useRef<RoomId | null>(null);
   const openThreadIdRef = useRef<string | null>(null);
   const roomMessagesRef = useRef<Array<Message | PendingMessage>>(roomState.messages);
+  const roomHasNewerRef = useRef(roomState.hasNewer);
   const pendingLaunchRef = useRef<OpenEmberArgs | null>(null);
   const timelineScrollRef = useRef<HTMLDivElement | null>(null);
   const timelineEndRef = useRef<HTMLDivElement | null>(null);
@@ -223,6 +232,7 @@ export function EmberMcpApp({ host: injectedHost, forcePolling = false }: EmberM
 
   modeRef.current = mode;
   roomMessagesRef.current = roomState.messages;
+  roomHasNewerRef.current = roomState.hasNewer;
   draftsRef.current = drafts;
   threadDraftsRef.current = threadDrafts;
 
@@ -318,11 +328,17 @@ export function EmberMcpApp({ host: injectedHost, forcePolling = false }: EmberM
     [enterPollingMode, forcePolling, refreshSession],
   );
 
-  /** Applies a polled newest room page without discarding older history already loaded via `loadOlder()`. */
+  /** Applies a polled newest room page without discarding older history or silently skipping message gaps. */
   const applyPolledRoomPage = useCallback((page: { messages: Message[]; hasMore: boolean; hasNewer: boolean }, initial: boolean) => {
     const you = { id: (sessionRef.current?.me.id ?? "") as UserId, name: sessionRef.current?.me.name ?? "" };
+    if (!initial && roomHasNewerRef.current) return;
     const current = roomMessagesRef.current.filter((m) => !isPending(m));
-    if (initial || current.length === 0) {
+    const windowStart = page.messages[0]?.id;
+    const currentNewestId = current.at(-1)?.id;
+    // If more than one full page arrived while hidden or disconnected, the newest page no longer overlaps
+    // our loaded tail. Reset to the newest contiguous page rather than stitching a silent gap.
+    const hasGap = page.hasMore && windowStart !== undefined && currentNewestId !== undefined && windowStart > currentNewestId;
+    if (initial || current.length === 0 || hasGap) {
       dispatchRoom({
         type: "frame",
         now: Date.now(),
@@ -340,7 +356,6 @@ export function EmberMcpApp({ host: injectedHost, forcePolling = false }: EmberM
       return;
     }
     const pageIds = new Set(page.messages.map((m) => m.id));
-    const windowStart = page.messages[0]?.id;
     const deletedIds =
       windowStart !== undefined
         ? current.filter((m) => m.id >= windowStart && !pageIds.has(m.id)).map((m) => m.id)
@@ -625,8 +640,11 @@ export function EmberMcpApp({ host: injectedHost, forcePolling = false }: EmberM
       },
     });
     workspaceSocketRef.current = ws;
+    const onWorkspaceVisibility = () => ws.send({ type: "presence.visible", visible: document.visibilityState === "visible" });
+    document.addEventListener("visibilitychange", onWorkspaceVisibility);
     return () => {
       closed = true;
+      document.removeEventListener("visibilitychange", onWorkspaceVisibility);
       ws.close();
       if (workspaceSocketRef.current === ws) workspaceSocketRef.current = null;
     };
@@ -642,8 +660,23 @@ export function EmberMcpApp({ host: injectedHost, forcePolling = false }: EmberM
     if (mode === "realtime" && sessionRef.current?.wsOrigin) {
       let latestChange: number | undefined;
       let refreshing = false;
+      const clearActiveUnread = () =>
+        setSidebar((prev) =>
+          prev
+            ? {
+                ...prev,
+                rooms: prev.rooms.map((r) =>
+                  r.id === activeRoomId ? { ...r, unread: false, unreadSince: undefined, unreadCount: undefined, mentionCount: undefined } : r,
+                ),
+              }
+            : prev,
+        );
       const roomWs = reconnectingSocket<ClientFrame>({
-        url: () => outsideRoomSocketUrl(sessionRef.current!.wsOrigin, activeRoomId, { visible: true, since: latestChange }),
+        url: () =>
+          outsideRoomSocketUrl(sessionRef.current!.wsOrigin, activeRoomId, {
+            visible: document.visibilityState === "visible",
+            since: latestChange,
+          }),
         protocols: () => outsideSocketProtocols(sessionRef.current!.token),
         onConnecting: (status) => dispatchRoom({ type: "status", status }),
         onOffline: (offline) => dispatchRoom({ type: "offline", offline }),
@@ -654,16 +687,7 @@ export function EmberMcpApp({ host: injectedHost, forcePolling = false }: EmberM
             roomWs.connected();
             latestChange = frame.seq;
             setRoomReady((prev) => ({ roomId: activeRoomId, count: (prev?.roomId === activeRoomId ? prev.count : 0) + 1 }));
-            setSidebar((prev) =>
-              prev
-                ? {
-                    ...prev,
-                    rooms: prev.rooms.map((r) =>
-                      r.id === activeRoomId ? { ...r, unread: false, unreadSince: undefined, unreadCount: undefined, mentionCount: undefined } : r,
-                    ),
-                  }
-                : prev,
-            );
+            if (document.visibilityState === "visible") clearActiveUnread();
           } else if ("seq" in frame && typeof frame.seq === "number") {
             latestChange = frame.seq;
           }
@@ -757,8 +781,15 @@ export function EmberMcpApp({ host: injectedHost, forcePolling = false }: EmberM
         },
       });
       roomSocketRef.current = roomWs;
+      const onRoomVisibility = () => {
+        const visible = document.visibilityState === "visible";
+        roomWs.send({ type: "presence.visible", visible });
+        if (visible) clearActiveUnread();
+      };
+      document.addEventListener("visibilitychange", onRoomVisibility);
       const expireTyping = setInterval(() => dispatchRoom({ type: "expire-typing", before: Date.now() - TYPING_EXPIRE_MS }), 2_000);
       return () => {
+        document.removeEventListener("visibilitychange", onRoomVisibility);
         clearInterval(expireTyping);
         roomWs.close();
         if (roomSocketRef.current === roomWs) roomSocketRef.current = null;
@@ -936,6 +967,9 @@ export function EmberMcpApp({ host: injectedHost, forcePolling = false }: EmberM
       const draftKey = parentId ? threadDraftKey(targetRoomId, parentId) : targetRoomId;
 
       if (mode === "realtime" && roomSocketRef.current) {
+        if (!parentId && roomHasNewerRef.current && roomSocketRef.current.send({ type: "history.around" })) {
+          dispatchRoom({ type: "loading-page" });
+        }
         const clientMessageId = crypto.randomUUID();
         const body = plainTextToMessageHtml(text);
         const sent = roomSocketRef.current.send({
@@ -1002,10 +1036,10 @@ export function EmberMcpApp({ host: injectedHost, forcePolling = false }: EmberM
       try {
         const page = await fallbackPollRoom(host, targetRoomId);
         if (activeRoomIdRef.current === targetRoomId) {
-          applyPolledRoomPage(page, false);
+          applyPolledRoomPage(page, roomHasNewerRef.current && !parentId);
         }
         if (parentId && activeRoomIdRef.current === targetRoomId && openThreadIdRef.current === parentId) {
-          await loadPollingThread(targetRoomId, parentId);
+          await loadPollingThread(targetRoomId, parentId, () => activeRoomIdRef.current !== targetRoomId || openThreadIdRef.current !== parentId);
         }
       } catch {
         // The next polling tick will catch up.
@@ -1029,10 +1063,19 @@ export function EmberMcpApp({ host: injectedHost, forcePolling = false }: EmberM
   );
 
   const saveEdit = useCallback(
-    (messageId: string, text: string) => {
+    (message: Message, text: string) => {
       const trimmed = text.trim();
       if (!trimmed || mode !== "realtime" || !roomSocketRef.current) return;
-      const sent = roomSocketRef.current.send({ type: "message.update", messageId, body: plainTextToMessageHtml(trimmed) });
+      if (!canInlineEdit(message)) {
+        setEditingMessage(null);
+        dispatchRoom({ type: "warn", message: "Open Ember to edit messages with links, mentions, or formatting." });
+        return;
+      }
+      if (trimmed === message.plainText.trim()) {
+        setEditingMessage(null);
+        return;
+      }
+      const sent = roomSocketRef.current.send({ type: "message.update", messageId: message.id, body: plainTextToMessageHtml(trimmed) });
       if (!sent) {
         dispatchRoom({ type: "warn", message: "Not connected yet. Your edit wasn't saved." });
         return;
@@ -1080,6 +1123,31 @@ export function EmberMcpApp({ host: injectedHost, forcePolling = false }: EmberM
         });
     }
   }, [activeRoomId, host, mode, roomState.hasMore, roomState.loadingOlder, roomState.oldestId]);
+
+  const jumpToNewest = useCallback(() => {
+    if (!activeRoomId || roomState.loadingPage) return;
+    const targetRoomId = activeRoomId;
+    if (mode === "realtime" && roomSocketRef.current) {
+      const sent = roomSocketRef.current.send({ type: "history.around" });
+      if (sent) dispatchRoom({ type: "loading-page" });
+      else dispatchRoom({ type: "warn", message: "Not connected yet. Could not load newest messages." });
+    } else {
+      dispatchRoom({ type: "loading-page" });
+      void fallbackPollRoom(host, targetRoomId)
+        .then((page) => {
+          if (activeRoomIdRef.current !== targetRoomId) return;
+          applyPolledRoomPage(page, true);
+        })
+        .catch((error) => {
+          if (activeRoomIdRef.current !== targetRoomId) return;
+          dispatchRoom({
+            type: "frame",
+            now: Date.now(),
+            frame: { type: "error", message: error instanceof Error ? error.message : "Could not load newest messages.", failed: "history.around" },
+          });
+        });
+    }
+  }, [activeRoomId, applyPolledRoomPage, host, mode, roomState.loadingPage]);
 
   const loadOlderThreadReplies = useCallback(() => {
     const oldestReply = threadReplies[0];
@@ -1372,7 +1440,7 @@ export function EmberMcpApp({ host: injectedHost, forcePolling = false }: EmberM
             onClose={() => setSearchOpen(false)}
             onSelectHit={(hit) => {
               setActiveRoomId(hit.room.id);
-              if (hit.message.parentId) setOpenThreadId(hit.message.parentId);
+              setOpenThreadId(hit.message.parentId ?? null);
               setSearchOpen(false);
             }}
           />
@@ -1424,7 +1492,7 @@ export function EmberMcpApp({ host: injectedHost, forcePolling = false }: EmberM
                       onStartEdit={() => setEditingMessage({ id: message.id, text: message.plainText })}
                       onChangeEdit={(text) => setEditingMessage({ id: message.id, text })}
                       onCancelEdit={() => setEditingMessage(null)}
-                      onSaveEdit={(text) => saveEdit(message.id, text)}
+                      onSaveEdit={(text) => saveEdit(message, text)}
                       onDelete={() => deleteMessage(message.id)}
                       onToggleBoost={(emoji) => toggleBoost(message, emoji)}
                       onOpenThread={() => setOpenThreadId(message.parentId ?? message.id)}
@@ -1433,6 +1501,19 @@ export function EmberMcpApp({ host: injectedHost, forcePolling = false }: EmberM
                       onSelectRoom={selectRoom}
                     />
                   ))
+                )}
+
+                {roomState.hasNewer && (
+                  <div className="flex justify-center pt-2">
+                    <button
+                      type="button"
+                      disabled={roomState.loadingPage}
+                      onClick={jumpToNewest}
+                      className="cursor-pointer rounded-md border border-border bg-surface px-3 py-1 text-xs font-medium text-foreground hover:bg-hover disabled:opacity-50"
+                    >
+                      {roomState.loadingPage ? "Loading newest…" : "Jump to newest messages"}
+                    </button>
+                  </div>
                 )}
                 <div ref={timelineEndRef} />
               </div>
@@ -1552,7 +1633,7 @@ export function EmberMcpApp({ host: injectedHost, forcePolling = false }: EmberM
                         onStartEdit={() => setEditingMessage({ id: reply.id, text: reply.plainText })}
                         onChangeEdit={(text) => setEditingMessage({ id: reply.id, text })}
                         onCancelEdit={() => setEditingMessage(null)}
-                        onSaveEdit={(text) => saveEdit(reply.id, text)}
+                        onSaveEdit={(text) => saveEdit(reply, text)}
                         onDelete={() => deleteMessage(reply.id)}
                         onToggleBoost={(emoji) => toggleBoost(reply, emoji)}
                         onOpenLink={(url) => void host.openLink(url)}
@@ -1834,14 +1915,16 @@ function TimelineMessage({
           )}
           {canWrite && realtime && isMine && !message.cards && !message.huddle && (
             <>
-              <button
-                type="button"
-                onClick={onStartEdit}
-                aria-label="Edit message"
-                className="flex size-6 cursor-pointer items-center justify-center rounded text-muted-foreground hover:bg-hover hover:text-foreground"
-              >
-                <EditPencil className="size-3.5" />
-              </button>
+              {canInlineEdit(message) && (
+                <button
+                  type="button"
+                  onClick={onStartEdit}
+                  aria-label="Edit message"
+                  className="flex size-6 cursor-pointer items-center justify-center rounded text-muted-foreground hover:bg-hover hover:text-foreground"
+                >
+                  <EditPencil className="size-3.5" />
+                </button>
+              )}
               <button
                 type="button"
                 onClick={onDelete}
@@ -1893,6 +1976,7 @@ function ComposerBox({
           value={value}
           onChange={(e) => onChange(e.target.value)}
           onKeyDown={(e) => {
+            if (e.nativeEvent.isComposing || e.keyCode === 229) return;
             if (e.key === "Enter" && !e.shiftKey) {
               e.preventDefault();
               if (!sending) onSend();
