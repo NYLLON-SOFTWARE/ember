@@ -86,7 +86,15 @@ interface Row {
 
 /** @ember's row, from Ember AI's settings: the model it answers everyone with, whether people can pick theirs, and whether it searches. */
 function emberRow(assistant: AssistantSettings, people: People): Row {
-  const user = people.get(ASSISTANT_ID) ?? { id: ASSISTANT_ID, name: ASSISTANT_NAME, bio: null, role: "bot", status: "active", avatarUrl: assistant.avatarUrl };
+  const user: DirectoryUser = people.get(ASSISTANT_ID) ?? {
+    id: ASSISTANT_ID,
+    name: ASSISTANT_NAME,
+    bio: null,
+    role: "bot",
+    status: "active",
+    avatarUrl: assistant.avatarUrl,
+    ...(assistant.avatarInvertDark && { avatarInvertDark: true }),
+  };
   const model = modelName(assistant.model, assistant.models) + (assistant.models.length > 1 ? ", or the model each person picks" : "");
   const searches = assistant.webTools?.includes("search") ?? false;
   return { user, description: EMBER_DOES, details: [model, ...(searches ? [SEARCHES_THE_WEB] : []), roomsOf(null)], builtIn: true };

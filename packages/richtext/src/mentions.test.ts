@@ -170,4 +170,13 @@ describe("@-mention people", () => {
 </lexxy-prompt-item>
 `);
   });
+
+  it("marks avatars that invert in dark mode in mentions, prompt items and editable bodies", () => {
+    const github = { id: id(2), name: "GitHub", avatarUrl: "/users/2.x/avatar?v=1", avatarInvertDark: true };
+    const invertedAvatar = '<img class="avatar avatar--invert-dark" aria-hidden="true" src="/users/2.x/avatar?v=1" width="48" height="48">';
+    expect(mentionContent(github)).toBe(`<span class="mention" sgid="${id(2)}">${invertedAvatar} GitHub</span>`);
+    expect(mentionPromptItem(github)).toContain(`<span class="autocomplete__item">${invertedAvatar}<span class="autocompletable__name">GitHub</span></span>`);
+    expect(mentionPromptItem(github)).toContain(`<template type="editor">${mentionContent(github)}</template>`);
+    expect(editableBody(parseHtml, `<p>Ask ${mention(2)}</p>`, (userId) => (userId === github.id ? github : undefined), "")).toContain("avatar--invert-dark");
+  });
 });

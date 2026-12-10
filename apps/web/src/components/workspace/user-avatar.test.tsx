@@ -136,6 +136,24 @@ describe("Bots' avatars are circles", () => {
     expect(link).not.toHaveClass("rounded-[6px]");
     expect(link.querySelector("img")).toHaveClass("rounded-full");
   });
+
+  it("inverts a bot's served avatar in dark mode when the directory or user marks it, never its initials fallback", () => {
+    const github: DirectoryUser = { ...bot, avatarInvertDark: true };
+    const { image, rerender } = picture(<UserAvatar user={{ id: bot.id, name: bot.name }} square />, new Map([[bot.id, github]]));
+    expect(image).toHaveClass("dark:invert");
+
+    // Once the directory clears dark-mode inversion, the avatar stops inverting even if the user prop still had it.
+    rerender(new Map([[bot.id, bot]]));
+    expect(image).not.toHaveClass("dark:invert");
+
+    // Before the directory lists the bot, it follows the user prop it was given.
+    const unlisted = picture(<UserAvatar user={github} square />, new Map());
+    expect(unlisted.image).toHaveClass("dark:invert");
+
+    // If the served picture fails to load and falls back to drawn initials, initials aren't inverted.
+    fireEvent.error(unlisted.image);
+    expect(unlisted.image).not.toHaveClass("dark:invert");
+  });
 });
 
 describe("Avatars open people's pages", () => {

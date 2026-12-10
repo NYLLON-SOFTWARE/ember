@@ -260,4 +260,39 @@ describe("@ember's avatar", () => {
     expect(await storedAvatars()).toEqual([]);
     expect(await storedAvatar()).toEqual(unchanged);
   });
+
+  it("stores and broadcasts dark-mode inversion for an uploaded avatar, clears it with Use Ember's flame, and never inverts the flame", async () => {
+    const ada = await setUp();
+    await turnOn(ada);
+
+    // While on Ember's flame, avatarInvertDark: true is ignored.
+    const flamePatch = await api("/api/account/assistant", { method: "PATCH", headers: as(ada), body: JSON.stringify({ avatarInvertDark: true }) });
+    expect(flamePatch.status).toBe(200);
+    expect(((await flamePatch.json()) as AssistantChanged).assistant.avatarInvertDark).toBeUndefined();
+    expect((await listedEmber(ada)).avatarInvertDark).toBeUndefined();
+
+    // Uploading an avatar with invertDark=true sets it on settings and the directory.
+    const socket = await openWorkspaceSocket(ada);
+    const form = moonForm();
+    form.append("invertDark", "true");
+    const uploaded = ((await (await upload(ada, form)).json()) as AssistantChanged).assistant;
+    expect(uploaded).toMatchObject({ avatar: true, avatarInvertDark: true });
+    expect((await listedEmber(ada)).avatarInvertDark).toBe(true);
+    expect(await socket.next()).toMatchObject({ type: "user.updated", user: { id: ASSISTANT_ID, avatarInvertDark: true } });
+
+    // Toggling off via PATCH broadcasts user.updated without avatarInvertDark.
+    const off = await api("/api/account/assistant", { method: "PATCH", headers: as(ada), body: JSON.stringify({ avatarInvertDark: false }) });
+    expect(((await off.json()) as AssistantChanged).assistant.avatarInvertDark).toBeUndefined();
+    const cleared = await socket.next();
+    expect(cleared).toMatchObject({ type: "user.updated", user: { id: ASSISTANT_ID } });
+    expect((cleared as { user: { avatarInvertDark?: true } }).user.avatarInvertDark).toBeUndefined();
+
+    // Toggling back on, then Use Ember's flame clears dark-mode inversion.
+    await api("/api/account/assistant", { method: "PATCH", headers: as(ada), body: JSON.stringify({ avatarInvertDark: true }) });
+    await socket.next();
+    const backToFlame = ((await (await useTheFlame(ada)).json()) as AssistantChanged).assistant;
+    expect(backToFlame.avatar).toBe(false);
+    expect(backToFlame.avatarInvertDark).toBeUndefined();
+    expect((await listedEmber(ada)).avatarInvertDark).toBeUndefined();
+  });
 });
