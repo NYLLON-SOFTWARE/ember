@@ -1,0 +1,35 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "regions": ["iad1"],
+  "outputDirectory": "public",
+  "functions": {
+    "api/*.ts": {
+      "maxDuration": 800
+    }
+  },
+  "daemons": {
+    "probe-host": {
+      "root": "daemon/",
+      "entrypoint": "Dockerfile",
+      "instances": {
+        "iad1": 1
+      },
+      "resources": {
+        "requests": {
+          "memory": "1Gi"
+        }
+      },
+      "livenessProbe": {
+        "httpGet": {
+          "port": 8080,
+          "path": "/health"
+        },
+        "initialDelaySeconds": 5,
+        "periodSeconds": 10,
+        "timeoutSeconds": 2,
+        "failureThreshold": 3
+      },
+      "terminationGracePeriodSeconds": 30
+    }
+  }
+}
