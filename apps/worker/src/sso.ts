@@ -28,6 +28,7 @@ import type { Env } from "./env";
 import { notFound } from "./error-pages";
 import { backTo as backToPage, backToSignIn as backToSignInWith, expiredStateCookie, keptStateOf, redirect, returnPathOf, stateCookie, type KeptState } from "./external-sign-in";
 import { authorizationUrl, discover, exchangeCode, isIssuer, logoutTokenSubject, randomValue, type Discovery } from "./oidc";
+import { isNativeChallenge, nativeChallengeIn, nativeEnding } from "./native-sign-in";
 import { formAnswer, home } from "./pages";
 import { urlOf } from "./request-url";
 import { seal } from "./sealed";
@@ -75,12 +76,12 @@ async function discoveryOf(provider: SsoProvider): Promise<Discovery | null> {
 /**
  * Where to sign in at the provider, for a browser at `origin` to come back to `returnPath` from, and the
  * `Set-Cookie` that keeps the state it goes with, and whether it's `connecting` an account, with a new
- * nonce and code verifier.
+ * nonce and code verifier, and after them the challenge an ircX app started with, `native`, if one did.
  */
-async function signInAt(request: Request, provider: SsoProvider, discovery: Discovery, origin: string, returnPath: string, connecting: boolean) {
+async function signInAt(request: Request, provider: SsoProvider, discovery: Discovery, origin: string, returnPath: string, connecting: boolean, native: string | null = null) {
   const [state, nonce, verifier] = [newSessionToken(), randomValue(), randomValue()];
   const location = await authorizationUrl(provider, discovery, { redirectUri: redirectUriOf(origin), state, nonce, verifier, scopes: provider.scopes });
-  const cookie = stateCookie(request, STATE_COOKIE, { state, returnPath, connecting, extras: [nonce, verifier] }, STATE_MAX_AGE_SECONDS);
+  const cookie = stateCookie(request, STATE_COOKIE, { state, returnPath, connecting, extras: [nonce, verifier, ...(native === null ? [] : [native])] }, STATE_MAX_AGE_SECONDS);
   return { state, location, cookie };
 }
 
@@ -89,22 +90,26 @@ async function signInAt(request: Request, provider: SsoProvider, discovery: Disc
  * nonce and code verifier, and the page `return_to` names, in a cookie, to come back to Ember's address,
  * its custom domain if it has one, where the provider sends the browser back. Before first run it goes
  * home, and while it isn't offered (`Workspace.offersSsoSignIn`), back to sign in, which says single
- * sign-on is off, or isn't set up, or didn't work while the provider doesn't answer.
+ * sign-on is off, or isn't set up, or didn't work while the provider doesn't answer. Asked by an ircX app,
+ * with a challenge (`nativeChallengeIn`), it says so at the app's address instead, and the cookie keeps
+ * the challenge for the callback to end there too.
  */
 export async function startSsoSignIn(request: Request, env: Env): Promise<Response> {
   if (request.method !== "GET") return notFound(request);
   const account = await workspace(env).account();
   if (!account) return home(request);
-  const provider = await workspace(env).ssoProvider();
-  if (!provider) return backToSignIn(request, "unavailable");
-  if ((await workspace(env).offersSsoSignIn()) === null) return backToSignIn(request, "off");
   const url = urlOf(request);
+  const native = nativeChallengeIn(url);
+  const back = (problem: SsoSignInProblem) => (native === null ? backToSignIn(request, problem) : nativeEnding(backToSignIn(request, problem), env, native));
+  const provider = await workspace(env).ssoProvider();
+  if (!provider) return back("unavailable");
+  if ((await workspace(env).offersSsoSignIn()) === null) return back("off");
   // The cookie is only sent back to the address that set it.
   const origin = originFor(request, account.customDomain);
   if (origin !== url.origin) return redirect(new URL(`${url.pathname}${url.search}`, origin).href);
   const discovery = await discoveryOf(provider);
-  if (!discovery) return backToSignIn(request, "failed");
-  const { location, cookie } = await signInAt(request, provider, discovery, origin, returnPathOf(url.searchParams.get("return_to"), origin), false);
+  if (!discovery) return back("failed");
+  const { location, cookie } = await signInAt(request, provider, discovery, origin, returnPathOf(url.searchParams.get("return_to"), origin), false, native);
   return redirect(location, cookie);
 }
 
@@ -151,10 +156,14 @@ export async function finishSsoSignIn(request: Request, env: Env): Promise<Respo
   return answer;
 }
 
-/** The nonce and code verifier a sign-in's cookie keeps, after its state and page, or null without them. */
-function secretsKept(kept: KeptState): { nonce: string; verifier: string } | null {
-  const [nonce, verifier] = kept.extras;
-  return nonce && verifier && kept.extras.length === 2 ? { nonce, verifier } : null;
+/**
+ * The nonce and code verifier a sign-in's cookie keeps, after its state and page, and the challenge an
+ * ircX app started it with, if one did, or null without the first two, or with anything else.
+ */
+function secretsKept(kept: KeptState): { nonce: string; verifier: string; native: string | null } | null {
+  const [nonce, verifier, native, ...rest] = kept.extras;
+  if (!nonce || !verifier || rest.length > 0 || (native !== undefined && !isNativeChallenge(native))) return null;
+  return { nonce, verifier, native: native ?? null };
 }
 
 /**
@@ -165,19 +174,22 @@ function secretsKept(kept: KeptState): { nonce: string; verifier: string } | nul
 const isFromProvider = (iss: string | null, discovery: Discovery) => (iss === null ? !discovery.issuerInResponse : iss === discovery.issuer);
 
 async function signedInWithSso(request: Request, env: Env): Promise<Response> {
-  const provider = await workspace(env).ssoProvider();
-  if (!provider) return backToSignIn(request, "unavailable");
   const params = urlOf(request).searchParams;
   const [kept, state, code] = [keptStateOf(request, STATE_COOKIE), params.get("state"), params.get("code")];
   const secrets = kept && secretsKept(kept);
+  // An ircX app's sign-in ends at the app's address, whatever comes of it, and its session goes to the app alone.
+  const native = secrets?.native ?? null;
+  const ending = (answer: Response, token: string | null = null) => (native === null ? answer : nativeEnding(answer, env, native, token));
+  const provider = await workspace(env).ssoProvider();
+  if (!provider) return ending(backToSignIn(request, "unavailable"));
   // A state this browser didn't start with, as another site's link to the callback would bring, signs
   // nobody in and connects nothing, nor does a callback without a code, as when someone cancels there.
-  if (!kept || !secrets || state === null || !(await isToken(state, kept.state)) || !code) return backToSignIn(request, "failed");
+  if (!kept || !secrets || state === null || !(await isToken(state, kept.state)) || !code) return ending(backToSignIn(request, "failed"));
   // Each try counts against the address's sign-in limit, before the provider is asked anything.
   const ip = clientIpOf(request, env) ?? "unknown";
   const connection = kept.connecting ? await tokenDigest(kept.state, env.SESSION_SECRET) : null;
   const [begun, signedIn] = await Promise.all([workspace(env).beginSignInElsewhere(ip, connection), authenticate(request, env)]);
-  const back = (problem: SsoSignInProblem) => (signedIn ? backTo(request, kept.returnPath, problem) : backToSignIn(request, problem));
+  const back = (problem: SsoSignInProblem) => ending(signedIn ? backTo(request, kept.returnPath, problem) : backToSignIn(request, problem));
   if (begun === "limited") return back("refused");
   if (begun === "expired") return back("failed");
   const discovery = await discoveryOf(provider);
@@ -200,11 +212,11 @@ async function signedInWithSso(request: Request, env: Env): Promise<Response> {
     connecting === null
       ? await workspace(env).signInElsewhere("sso", provider.issuer, member, begunAt, digest, clientOf(request, env), keeping)
       : await workspace(env).connectElsewhere("sso", provider.issuer, member, begunAt, connecting, staying ? null : digest, clientOf(request, env), keeping);
-  if (user === "connected") return backTo(request, kept.returnPath, SSO_CONNECTED);
+  if (user === "connected") return ending(backTo(request, kept.returnPath, SSO_CONNECTED));
+  if (typeof user === "string" && user !== "joined") return back(user);
   // Someone new chooses how people here see them first, as with Memberful.
-  if (user === "joined") return redirect(new URL(welcomePath(kept.returnPath), request.url).href, sessionCookie(request, token));
-  if (typeof user === "string") return back(user);
-  return redirect(new URL(kept.returnPath, request.url).href, sessionCookie(request, token));
+  const page = new URL(user === "joined" ? welcomePath(kept.returnPath) : kept.returnPath, request.url).href;
+  return native === null ? redirect(page, sessionCookie(request, token)) : ending(redirect(page), token);
 }
 
 /** The answer to a back-channel logout, which no cache keeps, as the spec has it. */

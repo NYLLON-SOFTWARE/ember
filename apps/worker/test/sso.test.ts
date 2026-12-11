@@ -22,6 +22,9 @@ import {
   CLIENT_SECRET_REFUSED,
   MEMBERFUL_OR_SSO_SIGN_IN_NEEDED,
   MEMBERFUL_WITH_SSO,
+  NATIVE_SESSION_PATH,
+  NATIVE_SIGN_IN_END,
+  NATIVE_SIGN_IN_PARAM,
   OPEN_WITH_SSO,
   PASSWORD_WITH_SSO,
   SSO_CALLBACK_PATH,
@@ -758,6 +761,87 @@ describe("Sign in with SSO", () => {
     expect((await bootstrap()).signInWithSso).toBe("Acme");
     expect((await signedInAs(await signInWithSso(katherine))).id).toBe(katherines.id);
     expect(locationOf(await signInWithSso(dorothy))).toBe(backToSignIn("off"));
+  });
+});
+
+describe("Sign in with SSO from an ircX app", () => {
+  const VERIFIER = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+  const nativeStart = async (verifier = VERIFIER) => `${ssoSignInPath(null)}?${NATIVE_SIGN_IN_PARAM}=${await challengeOf(verifier)}`;
+
+  /** Signs in from an app's browser as `person`, from start to the callback's answer. */
+  async function signInNatively(person: Person = provider.signingIn): Promise<Response> {
+    provider.signingIn = person;
+    const started = await page(await nativeStart());
+    expect(started.status, await started.clone().text()).toBe(302);
+    const location = started.headers.get("Location")!;
+    return callback({ code: provider.authorize(location), state: new URL(location).searchParams.get("state")!, iss: ISSUER }, cookieOf(started));
+  }
+
+  /** Where a native sign-in ended: the page a browser would have gone to, and the code for its session, if it began one. */
+  function endingOf(response: Response): { to: string | null; code: string | null } {
+    expect(response.status).toBe(302);
+    const end = new URL(locationOf(response)!);
+    expect(`${end.protocol}//${end.host}`).toBe(NATIVE_SIGN_IN_END);
+    return { to: end.searchParams.get("to"), code: end.searchParams.get("code") };
+  }
+
+  const trade = (code: string, verifier: string) => api(NATIVE_SESSION_PATH, { method: "POST", body: JSON.stringify({ code, verifier }) });
+
+  it("says it can, in what the app asks first", async () => {
+    await setUp();
+    expect((await bootstrap()).nativeSignIn).toBe(true);
+  });
+
+  it("ends at the app's address with a code, which the app trades with its verifier for the session, and gives the browser no session", async () => {
+    await setUpWithSso();
+    const response = await signInNatively(katherine);
+    const { to, code } = endingOf(response);
+    expect(to).toBe(`${origin}/welcome`);
+    expect(response.headers.getSetCookie().filter((cookie) => !cookie.includes("sso_state"))).toEqual([]);
+    const traded = await trade(code!, VERIFIER);
+    expect(traded.status).toBe(201);
+    const me = await api("/api/me", { headers: { Cookie: cookieOf(traded) } });
+    expect(((await me.json()) as { user: Me }).user).toMatchObject({ name: "Katherine Johnson" });
+    // Again, they're a member already, so it ends at the page a browser would open.
+    expect(endingOf(await signInNatively(katherine)).to).toBe(`${origin}/`);
+  });
+
+  it("gives the session to nobody without the verifier, nor with a code that's made up, tampered with or a minute old", async () => {
+    await setUpWithSso();
+    const { code } = endingOf(await signInNatively(katherine));
+    expect((await trade(code!, "another-verifier-another-verifier-another-ver")).status).toBe(400);
+    expect((await trade(`${code!.slice(0, -2)}AA`, VERIFIER)).status).toBe(400);
+    expect((await trade("v1.made.up", VERIFIER)).status).toBe(400);
+    expect((await api(NATIVE_SESSION_PATH, { method: "POST", body: JSON.stringify({ code }) })).status).toBe(400);
+    expect((await trade(code!, VERIFIER)).status).toBe(201);
+    const later = Date.now() + 61 * 1000;
+    vi.spyOn(Date, "now").mockImplementation(() => later);
+    expect((await trade(code!, VERIFIER)).status).toBe(400);
+  });
+
+  it("ends at the app's address without a code when it signs nobody in, saying why as the page would", async () => {
+    const administrator = await setUp();
+    expect(endingOf(await page(await nativeStart()))).toEqual({ to: backToSignIn("unavailable"), code: null });
+    expect((await saveSso(administrator)).status).toBe(200);
+    expect(endingOf(await page(await nativeStart()))).toEqual({ to: backToSignIn("off"), code: null });
+    await turn(administrator, { ssoJoin: true });
+    const started = await page(await nativeStart());
+    const location = started.headers.get("Location")!;
+    const refused = await callback({ code: "never-given", state: new URL(location).searchParams.get("state")!, iss: ISSUER }, cookieOf(started));
+    expect(endingOf(refused)).toEqual({ to: backToSignIn("failed"), code: null });
+    // Someone who cancels at the provider comes back without a code.
+    const again = await page(await nativeStart());
+    const canceled = await callback({ error: "access_denied", state: new URL(again.headers.get("Location")!).searchParams.get("state")! }, cookieOf(again));
+    expect(endingOf(canceled)).toEqual({ to: backToSignIn("failed"), code: null });
+  });
+
+  it("leaves a browser's sign-in as it was, and takes anything that isn't a challenge for one", async () => {
+    await setUpWithSso();
+    const started = await page(`${ssoSignInPath(null)}?${NATIVE_SIGN_IN_PARAM}=not-a-challenge`);
+    const location = started.headers.get("Location")!;
+    const response = await callback({ code: provider.authorize(location), state: new URL(location).searchParams.get("state")!, iss: ISSUER }, cookieOf(started));
+    expect(locationOf(response)).toBe(`${origin}/welcome`);
+    await signedInAs(response);
   });
 });
 

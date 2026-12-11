@@ -5,13 +5,14 @@ import { toBase64url, urlsafeDecode64 } from "./encoding";
 // through, the API token of the TURN key their relay goes by, the token a connected app takes, the
 // secrets of a Memberful site's custom app and webhook, and the single sign-on provider's client secret
 // and the refresh tokens that provider gives, which the database holds sealed under SESSION_SECRET, so
-// that a copy of the database alone doesn't give them away: AES-GCM, under a 256-bit key HKDF derives
+// that a copy of the database alone doesn't give them away, and the code a sign-in from the ircX apps ends
+// with, which holds its session's token: AES-GCM, under a 256-bit key HKDF derives
 // from SESSION_SECRET for what the secret is kept for, with a random nonce each time. Sealed, a secret is
 // `v1.`, then its nonce and ciphertext in URL-safe Base64, apart by a dot. One sealed under another
 // SESSION_SECRET, or for something else, doesn't open.
 
 /** What a secret is kept for, whose key is derived for it alone. */
-export type SealedSecret = "resend-api-key" | "turnstile-secret-key" | "ai-gateway-token" | "sfu-app-secret" | "turn-key-api-token" | "app-token" | "app-sign-in" | "memberful-secrets" | "sso-client-secret" | "sso-refresh-token";
+export type SealedSecret = "resend-api-key" | "turnstile-secret-key" | "ai-gateway-token" | "sfu-app-secret" | "turn-key-api-token" | "app-token" | "app-sign-in" | "memberful-secrets" | "sso-client-secret" | "sso-refresh-token" | "native-sign-in";
 
 const VERSION = "v1";
 /** AES-GCM's nonce, 96 bits, as it's recommended. */

@@ -24,6 +24,7 @@ const workspace: Omit<Bootstrap, "user"> = {
   version: "0.1",
   vapidPublicKey: null,
   apnsPush: false,
+  nativeSignIn: true,
   platform: CHROME_MAC,
 };
 const TOKEN = "Ab-_9z".repeat(7) + "Q";

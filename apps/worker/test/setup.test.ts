@@ -60,6 +60,7 @@ describe("Set up the workspace", () => {
       vapidPublicKey: "BEYXTBB5_jNhNzXDmx5KEU55Vbbd-u--Lk9rM5OFQvUkPIBwZJ9QzAq0zdEzFw6yTV8cTriz_qYBVicY02_VxTQ",
       // The suite's APNs test key.
       apnsPush: true,
+      nativeSignIn: true,
       // What the useragent gem reads without a user agent, which it takes as "Mozilla/4.0 (compatible)".
       platform: { ios: false, android: false, desktop: true, windows: false, chrome: false, firefox: false, safari: false, edge: false, browser: "Mozilla", operatingSystem: "" },
       user: null,

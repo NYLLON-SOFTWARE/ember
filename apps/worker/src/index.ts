@@ -126,6 +126,7 @@ import { OUTSIDE_AUTHORIZE_PATH } from "@ember/protocol/outside";
 import { parseNewReport, parseReportHandling, type HandledReports, type Reports } from "@ember/protocol/reports";
 import {
   MEMBERFUL_WITH_SSO,
+  NATIVE_SESSION_PATH,
   OPEN_WITH_SSO,
   PASSWORD_WITH_SSO,
   SSO_CALLBACK_PATH,
@@ -248,6 +249,7 @@ import { isOnboardedToEmailSending } from "./sending-domain";
 import { checkSetup, firstRun, isSetupPath, setupAccessOf, setupPage, setupPlaceholdersOf } from "./setup";
 import { closedAtOnce } from "./sockets";
 import { MessageStore, readThreadsAcrossRooms, type ThreadSnapshot } from "./store";
+import { nativeSession } from "./native-sign-in";
 import { newTransferId, transferPage, transferSession } from "./transfers";
 import { refusalOfTurnstileKeys, turnstileCheckPage, turnstileKeysOf } from "./turnstile";
 import { unfurlLink } from "./unfurl";
@@ -383,6 +385,7 @@ async function bootstrap(request: Request, env: Env): Promise<Response> {
     version: versionOf(env),
     vapidPublicKey: push.on ? push.keys.publicKey : null,
     apnsPush: native.on,
+    nativeSignIn: true,
     platform: platformOf(request.headers.get("User-Agent")),
     ...(env.HOST && { host: env.HOST }),
     user,
@@ -1838,6 +1841,7 @@ function apiAction(request: Request, env: Env, pathname: string): (() => Respons
   if (pathname === "/api/session" && request.method === "POST") return () => signIn(request, env);
   if (pathname === "/api/session" && request.method === "DELETE") return () => endSession(request, env);
   if (pathname === "/api/session/transfers" && request.method === "POST") return () => transferSession(request, env);
+  if (pathname === NATIVE_SESSION_PATH && request.method === "POST") return () => nativeSession(request, env);
   if (pathname === "/api/me") return () => me(request, env);
   if (pathname === "/api/account" && request.method === "GET") return () => workspaceSettings(request, env);
   if (pathname === "/api/account" && request.method === "PATCH") return () => changeAccount(request, env);

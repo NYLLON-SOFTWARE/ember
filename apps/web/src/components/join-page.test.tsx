@@ -39,6 +39,7 @@ const workspace: Omit<Bootstrap, "user"> = {
   version: "0.1",
   vapidPublicKey: null,
   apnsPush: false,
+  nativeSignIn: true,
   platform: CHROME_MAC,
 };
 const JOIN_CODE = "aB3d-Ef5h-iJ7k";

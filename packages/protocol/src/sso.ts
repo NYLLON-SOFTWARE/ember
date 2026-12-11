@@ -96,6 +96,23 @@ export const SSO_CONNECTIONS_PATH = "/api/users/me/sso_connections";
 /** Signing in with the provider, coming back to `returnTo`, a page of the workspace, once signed in, or home without one. */
 export const ssoSignInPath = (returnTo: string | null) => (returnTo === null ? SSO_SIGN_IN_PATH : `${SSO_SIGN_IN_PATH}?return_to=${encodeURIComponent(returnTo)}`);
 
+/**
+ * Signing in from the ircX apps, in the system's sign-in browser, whose cookies an app never sees: the app
+ * asks `SSO_SIGN_IN_PATH` with the SHA-256 of a verifier it keeps, in URL-safe Base64, as `?native=`, and
+ * every way the sign-in ends sends the browser to `NATIVE_SIGN_IN_END` in place of a page here, with that
+ * page's address as `to` and, once someone is signed in, a `code` for their session, which the app trades
+ * with its verifier at `NATIVE_SESSION_PATH` (`NativeSession`) for the session's cookie.
+ */
+export const NATIVE_SIGN_IN_PARAM = "native";
+export const NATIVE_SIGN_IN_END = "ircx://sign-in";
+export const NATIVE_SESSION_PATH = "/api/session/native";
+
+/** What `POST /api/session/native` takes: the code a native sign-in ended with, and the verifier it started from. */
+export interface NativeSession {
+  code: string;
+  verifier: string;
+}
+
 /** What connecting your account to one at the provider from your profile takes: your password, while you have one. */
 export type SsoConnectionStart = MemberfulConnectionStart;
 /** What disconnecting it takes: your password, and this browser's push subscription, if it has one, which it keeps. */

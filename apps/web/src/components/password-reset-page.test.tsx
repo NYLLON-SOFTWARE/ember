@@ -37,6 +37,7 @@ const workspace: Omit<Bootstrap, "user"> = {
   version: "0.1",
   vapidPublicKey: null,
   apnsPush: false,
+  nativeSignIn: true,
   platform: CHROME_MAC,
 };
 const SITE_KEY = "1x00000000000000000000AA";
