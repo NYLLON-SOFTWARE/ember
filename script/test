@@ -1,0 +1,10 @@
+#!/bin/bash
+#
+# script/test — Code Review runs this as its Tests step from the worktree root, after script/bootstrap
+# and script/cibuild. The Worker's suite runs inside workerd once per storage backend.
+
+set -euo pipefail
+
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+
+pnpm test

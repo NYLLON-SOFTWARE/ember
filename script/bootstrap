@@ -1,0 +1,10 @@
+#!/bin/bash
+#
+# script/bootstrap — Code Review runs this from the worktree root before it builds.
+# Installs what pnpm-lock.yaml pins: Ember is a pnpm workspace, so `npm ci` has no lockfile to go by.
+
+set -euo pipefail
+
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+
+pnpm install --frozen-lockfile

@@ -1,0 +1,10 @@
+#!/bin/bash
+#
+# script/cibuild — Code Review runs this as its build step from the worktree root, after script/bootstrap.
+
+set -euo pipefail
+
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+
+pnpm typecheck
+pnpm build
