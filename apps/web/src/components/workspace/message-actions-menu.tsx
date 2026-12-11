@@ -105,8 +105,8 @@ export interface MessageActionsHandle {
  * top edge at the timeline's right, with Message options pinned as its last button, and each button names
  * itself in a tooltip as the pointer reaches it. On touch screens it opens beside Message options, with
  * Quote after Reply in thread, Copy link after that, then Block or Unblock its author and Report message
- * on someone else's message. Once opened, the bar stays in the page while it's shut, so Copy link keeps
- * its color.
+ * on someone else's message. Posts you can change offer Delete message before Edit. Once opened, the bar
+ * stays in the page while it's shut, so Copy link keeps its color.
  *
  * With a mouse, Message options then opens More actions under the bar, as Slack's does: Quote, Copy text,
  * Copy link, Get notified about new replies / Turn off notifications for replies on top-level messages,
@@ -417,9 +417,9 @@ export function MessageActionsMenu({ message, nodes, row, threaded, editable, th
       onClick={toggle}
       className={cn(
         "flex size-8 cursor-pointer items-center justify-center rounded-[9px] text-[0.8rem] font-medium text-message-muted hover:bg-hover focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-foreground touch:size-11 [&_svg]:size-4",
-        // Campfire's messages.css: hidden until the message is hovered or holds focus, fading in after a
-        // moment with a mouse, and half shown for fingers.
-        "opacity-0 touch:opacity-50 group-hover/message:opacity-100! group-focus-within/message:opacity-100! aria-expanded:opacity-100!",
+        // Fade in on mouse hover or focus. Keep the entry point visible whenever touch is available,
+        // including on tablets that also have a mouse or trackpad.
+        "opacity-0 touch:opacity-50 [@media(any-pointer:coarse)]:opacity-100! group-hover/message:opacity-100! group-focus-within/message:opacity-100! aria-expanded:opacity-100!",
         "[@media(hover:hover)_and_(pointer:fine)]:transition-opacity [@media(hover:hover)_and_(pointer:fine)]:delay-150 [@media(hover:hover)_and_(pointer:fine)]:duration-150 [@media(hover:hover)_and_(pointer:fine)]:ease-in-out",
         // Message options: at the top right of the message's text, 6px further out for fingers, so 4px
         // lower on a run's first message, whose text starts 4px lower in its row. With a mouse, the open bar
@@ -510,6 +510,13 @@ export function MessageActionsMenu({ message, nodes, row, threaded, editable, th
               <button type="button" aria-label="Report message" className={ACTION} onClick={report}>
                 <TriangleFlag />
               </button>
+            )}
+            {editable && !overlapping && !message.huddle && !message.joined && (
+              <ActionTooltip label="Delete message">
+                <button type="button" aria-label="Delete message" className={cn(ACTION, "text-negative")} onClick={deleteMessage}>
+                  <Trash />
+                </button>
+              </ActionTooltip>
             )}
             {/* As Campfire's `.message__edit-btn` shows (messages.css). */}
             {editable && (

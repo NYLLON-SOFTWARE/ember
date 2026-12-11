@@ -502,10 +502,10 @@ describe("Edit a message", () => {
     expect(within(actionBar()).queryByRole("button", { name: "Edit" })).not.toBeInTheDocument();
   });
 
-  it("puts Edit last, as Slack does, and Delete in the editor", async () => {
+  it("keeps Edit last and offers Delete on messages administrators can change on touch screens", async () => {
     const { user } = show(message({ creator: grace }), { administrator: true });
     await user.click(optionsOn("Hello"));
-    expect(barNames()).toEqual(["👍Thumbs up", "👏Clapping", "👋Waving hand", "More reactions", "Reply in thread", "Quote", "Copy link", "Block Grace", "Report message", "Edit"]);
+    expect(barNames()).toEqual(["👍Thumbs up", "👏Clapping", "👋Waving hand", "More reactions", "Reply in thread", "Quote", "Copy link", "Block Grace", "Report message", "Delete message", "Edit"]);
   });
 
   it("edits in place of the message, starting from its text, and Ctrl or Cmd+Enter saves", async () => {
@@ -913,6 +913,17 @@ describe("More actions on a message", () => {
     const mine = show(joinLine());
     await openMoreActions(mine.user, mine.article);
     expect(items()).toEqual(["Copy link", "Delete message"]);
+  });
+
+  it("offers Delete message in the touch action bar for your own messages", async () => {
+    const { user } = show(message());
+    await user.click(optionsOn("Hello"));
+    expect(within(actionBar()).getByRole("button", { name: "Delete message" })).toBeVisible();
+    cleanup();
+
+    const theirs = show(message(), { me: grace });
+    await theirs.user.click(optionsOn("Hello"));
+    expect(within(actionBar()).queryByRole("button", { name: "Delete message" })).not.toBeInTheDocument();
   });
 
   it("offers Block on touch screens on the bar, after Copy link, where More actions doesn't open", async () => {

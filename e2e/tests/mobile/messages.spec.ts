@@ -15,6 +15,7 @@ test("message actions open with a tap and fit the phone", async ({ page, room, p
   const message = page.getByRole("article").filter({ hasText: "Tap the options button" });
   const options = message.getByRole("button", { name: "Message options" });
   const actions = page.getByRole("group", { name: "Message actions" });
+  await expect(options).toHaveCSS("opacity", "1");
   await options.tap();
   await expect(actions).toBeVisible();
   await screenIsFine();
@@ -122,7 +123,7 @@ test("tapping anywhere else closes the actions, so only one message has them ope
   await expect(actions).toHaveCount(0);
 });
 
-test("your own messages can be edited on a phone", async ({ page, room, screenIsFine }) => {
+test("your own messages can be edited and deleted on a phone", async ({ page, room, screenIsFine }) => {
   await openRoom(page, room);
   const composer = editorField(page, "Write a message");
   await composer.tap();
@@ -150,6 +151,18 @@ test("your own messages can be edited on a phone", async ({ page, room, screenIs
   await edit.tap();
   await message.getByRole("button", { name: "Close editor and discard changes" }).tap();
   await expect(field).toBeHidden();
+
+  await message.getByRole("button", { name: "Message options" }).tap();
+  const remove = page.getByRole("group", { name: "Message actions" }).getByRole("button", { name: "Delete message" });
+  await screenIsFine();
+
+  page.once("dialog", (dialog) => dialog.dismiss());
+  await remove.tap();
+  await expect(remove).toBeVisible();
+
+  page.once("dialog", (dialog) => dialog.accept());
+  await remove.tap();
+  await expect(message).toHaveCount(0);
 });
 
 test("a snippet written on a phone shows its text in its message, folded behind Show more, and fits the phone", async ({ page, room, screenIsFine }) => {
