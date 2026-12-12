@@ -117,12 +117,23 @@ function resendApiOf(env: Env): string {
   return standIn && isLoopback(standIn) ? standIn.origin : RESEND_API;
 }
 
-/** What Cloudflare Email Service's error codes mean, in words an administrator can act on. */
+/**
+ * What Cloudflare Email Service's error codes mean
+ * (https://developers.cloudflare.com/email-service/api/send-emails/workers-api/#error-codes), in words
+ * an administrator can act on.
+ */
 const CLOUDFLARE_REFUSALS: Partial<Record<string, string>> = {
   E_SENDER_DOMAIN_NOT_AVAILABLE:
     "The From address's domain isn't onboarded to Cloudflare Email Service. In the Cloudflare dashboard, open Email Service, Email Sending, and choose Onboard Domain.",
-  E_SENDER_NOT_VERIFIED: "Cloudflare hasn't verified the From address's domain yet. Its page under Email Service, Email Sending in the Cloudflare dashboard says what's left.",
-  E_RECIPIENT_NOT_ALLOWED: "Cloudflare won't send to that address from this account. On the Workers Free plan it sends only to the account's own verified addresses.",
+  E_SENDER_DOMAIN_NOT_CONFIGURED:
+    "Email Sending isn't set up for the From address's domain or its Cloudflare account. In the Cloudflare dashboard, open Email Service, Email Sending, and choose Onboard Domain.",
+  E_EMAIL_SENDING_NOT_READY:
+    "Cloudflare is still setting up the From address's domain for Email Sending. Try again in a few minutes. Its page under Email Service, Email Sending in the Cloudflare dashboard says what's left.",
+  E_SENDER_NOT_VERIFIED: "This Worker's EMAIL binding sends only from the addresses its allowed_sender_addresses lists, and the From address isn't one of them.",
+  E_RECIPIENT_NOT_ALLOWED:
+    "Cloudflare won't send to that address from this account. Until the From address's domain is onboarded to Email Sending, it sends only to the account's own verified addresses, and this Worker's EMAIL binding may allow only the ones it lists.",
+  E_RECIPIENT_PLAN_RESTRICTED:
+    "Cloudflare won't send to that address on this account's plan. On the Workers Free plan it sends only to the account's own verified addresses, and to email anyone else the account needs Workers Paid.",
   E_RECIPIENT_SUPPRESSED: "Cloudflare won't send to that address, since email to it bounced or was marked as spam before.",
   E_ACCOUNT_SUSPENDED: "Cloudflare has paused sending for this account. Email Service in the Cloudflare dashboard says why.",
   E_RATE_LIMIT_EXCEEDED: "Cloudflare is taking too many emails at once. Try again in a moment.",

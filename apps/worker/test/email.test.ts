@@ -300,7 +300,11 @@ describe("Sending email", () => {
     const logged = vi.spyOn(console, "error").mockImplementation(() => {});
     const refusals: Array<[unknown, string]> = [
       [thrownWith("E_SENDER_DOMAIN_NOT_AVAILABLE"), "The From address's domain isn't onboarded to Cloudflare Email Service. In the Cloudflare dashboard, open Email Service, Email Sending, and choose Onboard Domain."],
-      [thrownWith("E_RECIPIENT_NOT_ALLOWED"), "Cloudflare won't send to that address from this account. On the Workers Free plan it sends only to the account's own verified addresses."],
+      [thrownWith("E_SENDER_DOMAIN_NOT_CONFIGURED"), "Email Sending isn't set up for the From address's domain or its Cloudflare account. In the Cloudflare dashboard, open Email Service, Email Sending, and choose Onboard Domain."],
+      [thrownWith("E_EMAIL_SENDING_NOT_READY"), "Cloudflare is still setting up the From address's domain for Email Sending. Try again in a few minutes. Its page under Email Service, Email Sending in the Cloudflare dashboard says what's left."],
+      [thrownWith("E_SENDER_NOT_VERIFIED"), "This Worker's EMAIL binding sends only from the addresses its allowed_sender_addresses lists, and the From address isn't one of them."],
+      [thrownWith("E_RECIPIENT_NOT_ALLOWED"), "Cloudflare won't send to that address from this account. Until the From address's domain is onboarded to Email Sending, it sends only to the account's own verified addresses, and this Worker's EMAIL binding may allow only the ones it lists."],
+      [thrownWith("E_RECIPIENT_PLAN_RESTRICTED"), "Cloudflare won't send to that address on this account's plan. On the Workers Free plan it sends only to the account's own verified addresses, and to email anyone else the account needs Workers Paid."],
       [thrownWith("E_DAILY_LIMIT_EXCEEDED"), "This account has used up its sending quota with Cloudflare for today. The quota grows with good sending."],
       [thrownWith("E_SOMETHING_NEW"), "Cloudflare Email Service didn't send it (E_SOMETHING_NEW)."],
       [thrownWith("<b>not a code</b>"), "Cloudflare Email Service didn't send it."],
