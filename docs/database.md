@@ -24,9 +24,10 @@ calls of apps' tools that wait to be allowed and the messages people have schedu
 subscriptions, webhooks, bans, recent searches, rooms, memberships, stars, pending revocations,
 purges and reindexes, the rooms deleted, the apps connected, the tools picked for each agent, and the AI apps people connect to Ember). On DO SQLite, an object applies only its own scope's
 files, so a room's storage never holds workspace tables. It records each one it applies in
-`d1_migrations`, as wrangler does in D1, and then its version, how many of its scope's files it has,
-in `migration_versions`, so an object that's up to date reads that one row as it opens rather than
-the name of every file it applied. Wrangler applies every file to D1, where
+`d1_migrations`, as wrangler does in D1, and then its version, the names of its scope's files, in
+`migration_versions`, so an object that's up to date reads that one row as it opens rather than the
+name of every file it applied. Any other version, a later release's after a rollback or a branch's
+with other files, has it read every name again, so no file it lacks is skipped. Wrangler applies every file to D1, where
 all the tables share one database and each room's rows carry its `room_id`. The search index's
 schema is in `apps/worker/search-migrations/`, which only the index applies, listed in
 `SEARCH_MIGRATIONS`.

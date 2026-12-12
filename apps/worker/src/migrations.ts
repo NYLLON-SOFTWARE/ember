@@ -246,15 +246,17 @@ export const SEARCH_MIGRATIONS: Migration[] = [
 
 /**
  * Applies the migrations for `scope` that a Durable Object's storage is missing, recording each in
- * the table wrangler keeps for D1, and then the storage's version, how many of the scope's migrations
- * it has, so that an object that's up to date reads that one row as it opens rather than every
- * migration's name. A Worker rolled back to an earlier release finds a version past its own, which
- * has all its migrations too, since migrations are only ever added. Rooms from before `d1_migrations`
- * existed ran 0001 already; it only creates what's missing, so it runs again harmlessly and is recorded.
+ * the table wrangler keeps for D1, and then the storage's version, the names of the scope's migrations
+ * it has caught up to, so that an object that's up to date reads that one row as it opens rather than
+ * every migration's name. Any other version, a later release's that a Worker rolled back finds, or a
+ * branch's with as many migrations but not the same ones, has it read every name again, so none it
+ * lacks is skipped. Rooms from before `d1_migrations` existed ran 0001 already; it only creates
+ * what's missing, so it runs again harmlessly and is recorded.
  */
 export function migrate(storage: DurableObjectStorage, scope: Scope): void {
   const migrations = (scope === "search" ? SEARCH_MIGRATIONS : MIGRATIONS).filter((migration) => migration.scope === scope);
-  if (versionOf(storage, scope) >= migrations.length) return;
+  const version = migrations.map((migration) => migration.name).join(" ");
+  if (versionOf(storage, scope) === version) return;
   storage.sql.exec(`CREATE TABLE IF NOT EXISTS d1_migrations (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     name TEXT UNIQUE,
@@ -271,13 +273,13 @@ export function migrate(storage: DurableObjectStorage, scope: Scope): void {
   storage.sql.exec(
     "INSERT INTO migration_versions (scope, version) VALUES (?, ?) ON CONFLICT (scope) DO UPDATE SET version = excluded.version",
     scope,
-    migrations.length,
+    version,
   );
 }
 
-/** How many of `scope`'s migrations `storage` had once it last migrated, or 0 if it never kept that. */
-function versionOf(storage: DurableObjectStorage, scope: Scope): number {
-  storage.sql.exec("CREATE TABLE IF NOT EXISTS migration_versions (scope TEXT PRIMARY KEY, version INTEGER NOT NULL)");
-  const [kept] = storage.sql.exec<{ version: number }>("SELECT version FROM migration_versions WHERE scope = ?", scope).toArray();
-  return kept?.version ?? 0;
+/** The names of the migrations for `scope` that `storage` last caught up to, or undefined if it never kept them. */
+function versionOf(storage: DurableObjectStorage, scope: Scope): string | undefined {
+  storage.sql.exec("CREATE TABLE IF NOT EXISTS migration_versions (scope TEXT PRIMARY KEY, version TEXT NOT NULL)");
+  const [kept] = storage.sql.exec<{ version: string }>("SELECT version FROM migration_versions WHERE scope = ?", scope).toArray();
+  return kept?.version;
 }

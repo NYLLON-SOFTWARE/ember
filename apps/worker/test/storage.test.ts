@@ -4,7 +4,7 @@ import { env } from "cloudflare:workers";
 import { describe, expect, it, vi } from "vitest";
 import { openDb, sharedDb, statement, type Db, type DbDriver } from "../src/db";
 import type { Env } from "../src/env";
-import { MIGRATIONS, migrate, SEARCH_MIGRATIONS, type Scope } from "../src/migrations";
+import { MIGRATIONS, migrate, SEARCH_MIGRATIONS, type Migration, type Scope } from "../src/migrations";
 import { searchStatement, type IndexSearch } from "../src/search-index";
 import { WorkspaceStore } from "../src/workspace-store";
 import { apiWith, connect, freshRoom, objectSql, post, roomSql, roomStub, searchIndexStub, sharedD1, workspaceStub } from "./support";
@@ -79,6 +79,11 @@ const MIGRATED_TABLES = `SELECT name FROM sqlite_master WHERE type = 'table'
   AND name NOT GLOB 'sqlite_*' AND name NOT GLOB '_cf_*' AND name NOT IN ('d1_migrations', 'migration_versions') ORDER BY name`;
 
 const roomMigrations = MIGRATIONS.filter((migration) => migration.scope === "room");
+
+/** The version a storage keeps once it has caught up to `migrations`: their names, in order. */
+function versionFor(migrations: readonly Migration[]): string {
+  return migrations.map(({ name }) => name).join(" ");
+}
 
 /** Migrates `storage` for `scope`, answering how many rows that read. */
 function rowsReadMigrating(storage: DurableObjectStorage, scope: Scope): number {
@@ -172,12 +177,12 @@ describe("Durable Object SQLite or D1", () => {
   });
 
   it("has an object that's up to date read one row as it opens, its version, rather than every migration's name", async () => {
-    const versions: Record<Scope, number> = {
-      room: roomMigrations.length,
-      workspace: MIGRATIONS.filter((migration) => migration.scope === "workspace").length,
-      search: SEARCH_MIGRATIONS.length,
+    const versions: Record<Scope, string> = {
+      room: versionFor(roomMigrations),
+      workspace: versionFor(MIGRATIONS.filter((migration) => migration.scope === "workspace")),
+      search: versionFor(SEARCH_MIGRATIONS),
     };
-    for (const [scope, version] of Object.entries(versions) as Array<[Scope, number]>) {
+    for (const [scope, version] of Object.entries(versions) as Array<[Scope, string]>) {
       // A new room's storage stands in for each kind's, on either backend.
       const room = await freshRoom(`up-to-date-${scope}`);
       const opened = await runInDurableObject(roomStub(room), (_room, state: DurableObjectState) => {
@@ -209,35 +214,51 @@ describe("Durable Object SQLite or D1", () => {
     });
     const { first, ...after } = opened;
     expect(first).toBeGreaterThanOrEqual(roomMigrations.length);
-    expect(after).toEqual({ again: 1, recorded: roomMigrations.map(({ name }) => ({ name })), kept: [{ version: roomMigrations.length }] });
+    expect(after).toEqual({ again: 1, recorded: roomMigrations.map(({ name }) => ({ name })), kept: [{ version: versionFor(roomMigrations) }] });
   });
 
-  it("applies what an object behind its version is missing, and leaves one a later release migrated as it is", async () => {
-    // New rooms' storage stands in for a room's from before, on either backend.
-    const behind = await freshRoom("version-behind");
-    const caughtUp = await runInDurableObject(roomStub(behind), (_room, state: DurableObjectState) => {
-      const { sql } = state.storage;
-      // A room as the release before its newest migration left it.
-      sql.exec("CREATE TABLE d1_migrations (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT UNIQUE)");
-      for (const { name, sql: migration } of roomMigrations.slice(0, -1)) {
-        sql.exec(migration);
-        sql.exec("INSERT INTO d1_migrations (name) VALUES (?)", name);
-      }
-      sql.exec("CREATE TABLE migration_versions (scope TEXT PRIMARY KEY, version INTEGER NOT NULL)");
-      sql.exec("INSERT INTO migration_versions (scope, version) VALUES ('room', ?)", roomMigrations.length - 1);
-      migrate(state.storage, "room");
-      return { recorded: sql.exec("SELECT name FROM d1_migrations ORDER BY id").toArray(), kept: sql.exec("SELECT version FROM migration_versions").toArray() };
-    });
-    expect(caughtUp).toEqual({ recorded: roomMigrations.map(({ name }) => ({ name })), kept: [{ version: roomMigrations.length }] });
+  it("applies what an object is missing when a release added a migration, or a branch added another in its place", async () => {
+    const newest = roomMigrations.at(-1)!;
+    const before = roomMigrations.slice(0, -1);
+    // The version the release before the newest migration left, and one from a branch with as many migrations.
+    const versions = { release: versionFor(before), branch: `${versionFor(before)} 9999_another_branch` };
+    for (const [left, version] of Object.entries(versions)) {
+      // A new room's storage stands in for one either left, on either backend.
+      const room = await freshRoom(`version-${left}`);
+      const caughtUp = await runInDurableObject(roomStub(room), (_room, state: DurableObjectState) => {
+        const { sql } = state.storage;
+        sql.exec("CREATE TABLE d1_migrations (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT UNIQUE)");
+        for (const { name, sql: migration } of before) {
+          sql.exec(migration);
+          sql.exec("INSERT INTO d1_migrations (name) VALUES (?)", name);
+        }
+        if (left === "branch") sql.exec("INSERT INTO d1_migrations (name) VALUES ('9999_another_branch')");
+        sql.exec("CREATE TABLE migration_versions (scope TEXT PRIMARY KEY, version TEXT NOT NULL)");
+        sql.exec("INSERT INTO migration_versions (scope, version) VALUES ('room', ?)", version);
+        migrate(state.storage, "room");
+        return {
+          newest: sql.exec("SELECT name FROM d1_migrations WHERE name = ?", newest.name).toArray(),
+          kept: sql.exec("SELECT version FROM migration_versions").toArray(),
+        };
+      });
+      expect(caughtUp).toEqual({ newest: [{ name: newest.name }], kept: [{ version: versionFor(roomMigrations) }] });
+    }
+  });
 
-    // A Worker rolled back to an earlier release finds a version past its own.
-    const later = await freshRoom("version-later");
-    const rolledBack = await runInDurableObject(roomStub(later), (_room, state: DurableObjectState) => {
+  it("has a Worker rolled back to an earlier release read every name once, and then one row", async () => {
+    // A new room's storage stands in for one a later release migrated, on either backend.
+    const room = await freshRoom("version-later");
+    const rolledBack = await runInDurableObject(roomStub(room), (_room, state: DurableObjectState) => {
+      const { sql } = state.storage;
       migrate(state.storage, "room");
-      state.storage.sql.exec("UPDATE migration_versions SET version = version + 1");
-      return { rowsRead: rowsReadMigrating(state.storage, "room"), kept: state.storage.sql.exec("SELECT version FROM migration_versions").toArray() };
+      sql.exec("INSERT INTO d1_migrations (name) VALUES ('9999_later_release')");
+      sql.exec("UPDATE migration_versions SET version = ?", `${versionFor(roomMigrations)} 9999_later_release`);
+      const first = rowsReadMigrating(state.storage, "room");
+      return { first, again: rowsReadMigrating(state.storage, "room"), kept: sql.exec("SELECT version FROM migration_versions").toArray() };
     });
-    expect(rolledBack).toEqual({ rowsRead: 1, kept: [{ version: roomMigrations.length + 1 }] });
+    const { first, ...after } = rolledBack;
+    expect(first).toBeGreaterThan(roomMigrations.length);
+    expect(after).toEqual({ again: 1, kept: [{ version: versionFor(roomMigrations) }] });
   });
 
   it("stores the plain text messages had before rich text as the paragraph Lexxy sends for it, as the room would store that now", async () => {
