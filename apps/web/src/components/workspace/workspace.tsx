@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Sheet, SheetClose, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/sheet";
 import { useAccount, useCamerasAllowed, useHangVideo, useScreensAllowed } from "@/hooks/use-account";
 import { useAppBadge } from "@/hooks/use-app-badge";
+import { useUnreadFavicon } from "@/hooks/use-unread-favicon";
 import { BlockingContext, type Blocking } from "@/hooks/use-blocking";
 import { ActivePeople, DirectoryLoaded, PeopleContext, useDirectory, usePauseEnd } from "@/hooks/use-directory";
 import { RoomsContext, useRoomCards } from "@/hooks/use-rooms";
@@ -882,6 +883,7 @@ export function Workspace({ me, workspaceName, emailConfigured = true, onEmailCo
   // The app's badge counts what Activity does, as badge_dot_controller.js counts the sidebar's unread rows,
   // once the server's list has come: the empty one a failed first load leaves knows nothing of what's unread.
   useAppBadge(answered ? activity.unread : null);
+  useUnreadFavicon(answered && activity.unread > 0);
   // The desktop app shows notifications itself, and a click on one opens its page here, as a push's does in a browser.
   useEffect(() => desktopApp()?.onOpen((path) => navigate(path)), []);
   const rail = (
