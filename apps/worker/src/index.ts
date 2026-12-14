@@ -2081,7 +2081,7 @@ async function route(request: Request, env: Env, pathname: string): Promise<Resp
   const write = request.method !== "GET" && request.method !== "HEAD";
   // Nor is an app's authorization server, reading who Ember is.
   if (pathname === CLIENT_DOCUMENT_PATH && !write) return clientDocument(request);
-  // Nor are a room's files, to whoever has the address, whatever their browser.
+  // Nor are a room's files, to the people in the room, whatever their browser.
   // Nor are the AI apps that connect to Ember, whose requests carry a token of their own, or nothing.
   const outside = outsideAction(request, env, pathname);
   if (outside) return write && isOutsideRegistration(pathname) && (await isFromBannedAddress(request, env)) ? tooManyRequests() : outside();

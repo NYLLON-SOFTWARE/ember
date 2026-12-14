@@ -15,7 +15,7 @@ import {
 import type { MessageHang } from "@ember/protocol/hangs";
 import { hasLinkable, type PreparedBody } from "@ember/richtext";
 import { statement, type Db, type Statement } from "./db";
-import { fileSigner, type FileUrls } from "./files/addresses";
+import { fileSigner, type FileSigner } from "./files/addresses";
 import { deletingAllFiles, deletingFilesOf, type AttachedFile } from "./files/blobs";
 import { sortableId } from "./ids";
 import { logEvent, logHang, logHangsOver, logIndexing, logIndexingEach, logIndexingReplies, logParentThreadChanged, logThreadChanged, logThreadsChanged, logThreadsEmptied, logThreadsGone } from "./room-log";
@@ -288,21 +288,18 @@ function toMessage(row: MessageRow): Message {
   };
 }
 
-/** Signs a file's addresses (files/addresses.ts). */
-type Signer = (key: string, name: string, preview?: boolean) => Promise<FileUrls>;
-
-/** `file` as its message shows it, with its addresses signed by `sign`. */
-const shownFile = async ({ preview, ...file }: AttachedFile, sign: Signer) => ({ ...file, ...(await sign(file.id, file.name, preview)) });
+/** `file`, of room `roomId`, as its message shows it, with its addresses signed by `sign`. */
+const shownFile = async (roomId: RoomId, { preview, ...file }: AttachedFile, sign: FileSigner) => ({ ...file, ...(await sign(roomId, file.id, file.name, preview)) });
 
 /** Rows as messages, each file message with its file, whose addresses `signer` signs, only once a row has one. */
-async function toMessages(rows: MessageRow[], signer: () => Promise<Signer>): Promise<Message[]> {
+async function toMessages(rows: MessageRow[], signer: () => Promise<FileSigner>): Promise<Message[]> {
   const messages = rows.map(toMessage);
   if (rows.every((row) => row.attachment === null)) return messages;
   const sign = await signer();
   return Promise.all(
     messages.map(async (message, index) => {
       const { attachment } = rows[index]!;
-      return attachment === null ? message : { ...message, attachment: await shownFile(JSON.parse(attachment) as AttachedFile, sign) };
+      return attachment === null ? message : { ...message, attachment: await shownFile(message.roomId, JSON.parse(attachment) as AttachedFile, sign) };
     }),
   );
 }
@@ -489,7 +486,7 @@ export class MessageStore {
    */
   private seq: number | null = null;
   /** What signs files' addresses, under `secret`, once the store has read a file message. */
-  private signer: Promise<Signer> | null = null;
+  private signer: Promise<FileSigner> | null = null;
   /**
    * The newest page, by how many messages it holds, kept from one read until the room's next change:
    * every socket's welcome starts with it, and the room is the only writer of its messages. Frozen,
@@ -771,7 +768,7 @@ export class MessageStore {
         updatedAt: now,
         editedAt: null,
         boosts: [],
-        ...(posted && { attachment: await shownFile(posted.file, await this.sign()) }),
+        ...(posted && { attachment: await shownFile(this.roomId, posted.file, await this.sign()) }),
         ...(body.cards && { cards: body.cards }),
         ...(inThread && { parentId: inThread.parent.id, alsoSent: inThread.alsoSend, parentText: parentTextOf(inThread.parent.plainText) }),
       },
@@ -978,7 +975,7 @@ export class MessageStore {
     ]);
     const inThread = message.parentId !== undefined || results.at(-1)!.length > 0;
     const { attachment: _, ...rest } = message;
-    const attachment = posted && (await shownFile(posted.file, await this.sign()));
+    const attachment = posted && (await shownFile(this.roomId, posted.file, await this.sign()));
     return { message: { ...rest, ...(attachment && { attachment }), plainText, updatedAt: now, editedAt: now }, seq, inThread };
   }
 
@@ -1217,7 +1214,7 @@ export async function readThreadsAcrossRooms(
 ): Promise<Map<string, ThreadSnapshot>> {
   const snapshots = new Map<string, ThreadSnapshot>();
   if (wanted.length === 0) return snapshots;
-  let cached: Promise<Signer> | null = null;
+  let cached: Promise<FileSigner> | null = null;
   const sign = () => (cached ??= fileSigner(secret));
   const results = await db.batch([
     statement(MESSAGES_ANYWHERE_WITH_IDS, JSON.stringify([...new Set(wanted.map(({ threadId }) => threadId))])),
