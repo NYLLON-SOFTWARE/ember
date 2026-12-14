@@ -93,6 +93,20 @@ describe("Notifications of rooms read", () => {
     expect(general.closed).toBe(false);
   });
 
+  it("closes nothing once the workspace is gone, as when someone else signs in while the browser was listing them", async () => {
+    const general = notification("/rooms/general");
+    let list!: (shown: Array<ReturnType<typeof notification>>) => void;
+    const listed = new Promise<Array<ReturnType<typeof notification>>>((resolve) => (list = resolve));
+    Object.defineProperty(navigator, "serviceWorker", { value: { getRegistration: async () => ({ getNotifications: () => listed }) }, configurable: true });
+    const { unmount } = renderHook(() => useReadNotifications(["general"], 1));
+
+    // Someone else signs in here before the browser has answered, and their workspace takes this one's place.
+    unmount();
+    list([general]);
+    await settled();
+    expect(general.closed).toBe(false);
+  });
+
   it("does nothing in a browser without a service worker, or one that won't list its notifications", async () => {
     await expect(closeNotificationsOf(() => ["general"])).resolves.toBeUndefined();
     const general = notification("/rooms/general");

@@ -17,10 +17,14 @@ import { roomPath } from "./use-route";
 export function useReadNotifications(readIds: RoomId[] | null, listsHeard: number) {
   const read = readIds?.join(" ") ?? null;
   // The rooms read now, which a look reads only once the browser has listed its notifications: a room
-  // marked unread meanwhile keeps the notification its new message brought.
+  // marked unread meanwhile keeps the notification its new message brought, and once the workspace is
+  // gone, as when someone else signs in here, a look still under way closes nothing.
   const readNow = useRef<RoomId[]>([]);
   useLayoutEffect(() => {
     readNow.current = read ? read.split(" ") : [];
+    return () => {
+      readNow.current = [];
+    };
   }, [read]);
   useEffect(() => {
     if (read !== null) void closeNotificationsOf(() => readNow.current);
