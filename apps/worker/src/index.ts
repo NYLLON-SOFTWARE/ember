@@ -199,7 +199,7 @@ import { avatarTokenOf, showAvatar, storeAvatar } from "./avatars";
 import type { BanProblem } from "./bans";
 import { BodyTooLarge, jsonBodyOf } from "./bodies";
 import { botPage, changeBot, createBot, deleteBot, listBots, resetBotKey, showBot } from "./bots/accounts";
-import { botAction, exception, isBotPath, withoutBotKeys } from "./bots/api";
+import { botAction, exception, isBotFilePath, isBotPath, withoutBotKeys } from "./bots/api";
 import { ADDRESS_HEADER, AUTHORIZED_AT_HEADER, BANNED_HEADER, HANG_HEADER, MESSAGE_GONE, ROOM_HEADER, SESSION_HEADER, USER_HEADER } from "./chat-room";
 import { sharedDb } from "./db";
 import { guestSignIn, type Env } from "./env";
@@ -2151,9 +2151,10 @@ export default {
     if (!isHttps(request) && requiresHttps(request, env)) return redirectToHttps(request);
     const { pathname } = urlOf(request);
     // /up skips Campfire's before-actions, being Rails' health check, so it's never checked and carries
-    // no version, and Active Storage's files, which Campfire's controllers don't serve, carry none either.
+    // no version, and Active Storage's files, which Campfire's controllers don't serve, carry none either,
+    // whether a browser or a bot opens them.
     const isUp = isUpPath(pathname) && (request.method === "GET" || request.method === "HEAD");
-    const isFile = fileAddressOf(pathname) !== null;
+    const isFile = fileAddressOf(pathname) !== null || isBotFilePath(pathname);
     const response = isUp ? up(request) : await route(request, env, pathname).catch((error: unknown) => failure(request, pathname, error));
     return withHeaders(response, request, env, { version: !isUp && !isFile, policy: !isFile });
   },

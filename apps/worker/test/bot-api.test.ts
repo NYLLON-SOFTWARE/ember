@@ -723,7 +723,10 @@ describe("Bots read messages", () => {
     const addressFor = async (key: string, { id }: { id: string }) => (await listedBy(key, room.id)).find((message) => message.id === id)!.attachment!.url;
     const moonAddress = await addressFor(bot.key, moon);
     const fileKey = new URL(moonAddress).pathname.split("/")[3]!;
-    expect((await apiWith({}, moonAddress)).status).toBe(200);
+    const shown = await apiWith({}, moonAddress);
+    expect(shown.status).toBe(200);
+    // As a browser's file goes: without a page's policy, which Chrome's PDF viewer is particular about, or Campfire's version.
+    expect([shown.headers.has("Content-Security-Policy"), shown.headers.has("X-Version"), shown.headers.get("Cache-Control")]).toEqual([false, false, "max-age=3600, private"]);
     const head = await apiWith({}, moonAddress, { method: "HEAD" });
     expect([head.status, head.headers.get("Content-Length")]).toEqual([200, String(moon.attachment.byteSize)]);
 

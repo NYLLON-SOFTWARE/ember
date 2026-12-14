@@ -102,6 +102,9 @@ export function botAction(request: Request, env: Env, pathname: string): (() => 
 /** Whether `pathname` is one of the bot API's addresses, whose failures answer JSON. */
 export const isBotPath = (pathname: string) => [BOT_MESSAGES, BOT_MESSAGE, BOT_BOOSTS, BOT_BOOST, BOT_SLACK, BOT_MESSAGE_SLACK, BOT_FILE].some((route) => route.test(pathname));
 
+/** Whether `pathname` is a room's file at a bot's address, which goes without a page's headers, as a browser's does. */
+export const isBotFilePath = (pathname: string) => BOT_FILE.test(pathname);
+
 /** `text` with every bot key in an address `[FILTERED]`, as Campfire's log lines have them. */
 export const withoutBotKeys = (text: string) => text.replace(BOT_KEY_IN_PATH, "$1[FILTERED]");
 
