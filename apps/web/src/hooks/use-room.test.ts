@@ -1544,6 +1544,24 @@ describe("Presence", () => {
     ]);
   });
 
+  it("tells the room the tab was away when a phone froze the page before 5 seconds were up, and shown once it has been for 5, so the room reads what came meanwhile", () => {
+    joinGeneral();
+    visibility("hidden");
+    // The phone puts the app away and freezes the page: the clock moves on, but no timer runs.
+    vi.setSystemTime(Date.now() + 10 * 60_000);
+    visibility("visible");
+    // The socket lived through it, as the room answers the check.
+    wait(200);
+    socket().receive({ type: "pong" });
+    expect(socket().sentOfType("presence.visible")).toEqual([{ type: "presence.visible", visible: false }]);
+    wait(VISIBILITY_CHANGE_DELAY_MS - 200);
+    expect(FakeSocket.all).toHaveLength(1);
+    expect(socket().sentOfType("presence.visible")).toEqual([
+      { type: "presence.visible", visible: false },
+      { type: "presence.visible", visible: true },
+    ]);
+  });
+
   it("tells a room it was connecting to once the room lets the socket in, unless the socket's address said so", () => {
     joinGeneral();
     socket().drop();

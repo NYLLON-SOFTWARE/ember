@@ -15,6 +15,18 @@ export const MAX_PUSH_KEY_LENGTH = 256;
  */
 export const MAX_PUSH_SUBSCRIPTIONS = 10;
 
+/**
+ * What a push's notification keeps in its `data`, which the service worker shows as it is: the page
+ * opening it opens and the count the app's badge is set to, as Campfire's pushes have them, and for an
+ * invitation into a hang, which opens its room as a message there does, `hang`, so that reading the
+ * room leaves it.
+ */
+export interface PushData {
+  path: string;
+  badge: number;
+  hang?: true;
+}
+
 /** A browser's push subscription, as `POST /api/push-subscriptions` takes it from `PushSubscription.toJSON()`. */
 export interface PushSubscriptionKeys {
   endpoint: string;
