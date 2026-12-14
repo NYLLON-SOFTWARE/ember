@@ -511,7 +511,8 @@ describe("EmberMcpApp", () => {
 
     render(<EmberMcpApp host={fake.host} forcePolling />);
     const composer = await screen.findByPlaceholderText(/Message #general/i);
-    expect(screen.getByText("Old message")).toBeInTheDocument();
+    // The composer can show before the first poll's page lands.
+    expect(await screen.findByText("Old message")).toBeInTheDocument();
 
     // IME composition Enter must not submit.
     fireEvent.change(composer, { target: { value: "にほんご" } });
