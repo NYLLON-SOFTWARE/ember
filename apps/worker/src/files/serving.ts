@@ -1,7 +1,11 @@
+import { isRoomId } from "@ember/protocol";
+import { credentialsOf } from "../auth";
 import { toHex } from "../encoding";
 import type { Env } from "../env";
+import { signInFirst } from "../pages";
 import { urlOf } from "../request-url";
 import { byteStream, type FileStore, type StoredObject, type StoredObjectBody } from "../runtime";
+import { workspace } from "../workspace";
 import { isFileSignature } from "./addresses";
 import { objectKey, previewKey } from "./blobs";
 import { forcedDisposition, typeForServing } from "./content-types";
@@ -9,23 +13,26 @@ import { contentDisposition, sanitizedFilename } from "./filename";
 import { BINARY } from "./marcel";
 import { byteRanges, type ByteRange } from "./ranges";
 
-// Serving a room's files from R2 at the addresses addresses.ts makes: the whole file or the byte ranges
-// asked for, 304 for a copy the browser has, and 416 for ranges the file doesn't have, each with its
-// type for serving, how to show it, and an hour anyone may cache it for. Several ranges go as Active
-// Storage's proxy route sends them, since the disk route sends them as the file's own type. A file's
-// preview is served the same way.
+// Serving a room's files from R2 at the addresses addresses.ts makes, to people signed in who are in the
+// room, as Slack serves its files: the whole file or the byte ranges asked for, 304 for a copy the
+// browser has, and 416 for ranges the file doesn't have, each with its type for serving, how to show it,
+// and an hour the browser may keep it for. Several ranges go as Active Storage's proxy route sends them,
+// since the disk route sends them as the file's own type. A file's preview is served the same way.
 
 /**
- * `/files/<key>/<signature>/<name>`, or `/previews/…` for the file's preview, where the name can be
- * anything, as Active Storage's route glob takes it.
+ * `/files/<room id>/<key>/<signature>/<name>`, or `/previews/…` for the file's preview, where the name
+ * can be anything, as Active Storage's route glob takes it.
  */
-const FILE_PATH = /^\/(files|previews)\/([^/]+)\/([^/]+)\/./;
+const FILE_PATH = /^\/(files|previews)\/([^/]+)\/([^/]+)\/([^/]+)\/./;
 
 /** An Active Storage key: 28 lowercase letters and digits. */
 const KEY = /^[0-9a-z]{28}$/;
 
-/** What the disk route's `after_action` adds (Campfire's config/initializers/active_storage.rb). */
-const CACHE_CONTROL = "max-age=3600, public";
+/**
+ * The hour Campfire's disk route's `after_action` adds (config/initializers/active_storage.rb), but for
+ * the browser alone, where Campfire lets anyone keep a file, since each is for its room's people.
+ */
+const CACHE_CONTROL = "max-age=3600, private";
 
 /**
  * The most byte ranges sent one by one: each is a call to R2, of the 50 a request may make on the Free
@@ -40,6 +47,8 @@ const encoder = new TextEncoder();
 
 /** What a file's address names. */
 export interface FileAddress {
+  /** The room whose file it is, as far as the address says. */
+  roomId: string;
   key: string;
   signature: string;
   /** Whether it's the address of the file's preview rather than the file. */
@@ -48,8 +57,12 @@ export interface FileAddress {
 
 export function fileAddressOf(pathname: string): FileAddress | null {
   const match = FILE_PATH.exec(pathname);
-  return match && { key: match[2]!, signature: match[3]!, preview: match[1] === "previews" };
+  return match && { roomId: match[2]!, key: match[3]!, signature: match[4]!, preview: match[1] === "previews" };
 }
+
+/** Whether `address` is one Ember signed under `secret`, for a file of the room it names. */
+export const isSignedAddress = async (secret: string, { roomId, key, signature }: FileAddress) =>
+  isRoomId(roomId) && KEY.test(key) && (await isFileSignature(secret, roomId, key, signature));
 
 /** `head :not_found`: an empty answer, as HTML. */
 const notFound = () => new Response(null, { status: 404, headers: { "Content-Type": "text/html" } });
@@ -61,12 +74,32 @@ export const hasBody = (object: StoredObject): object is StoredObjectBody => "bo
 const dispositionOf = (request: Request) => urlOf(request).searchParams.getAll("disposition").at(-1) ?? "inline";
 
 /**
- * What a GET or HEAD of a file's address answers. An address Ember didn't make, a file R2 doesn't have,
- * and a Worker with no bucket bound all answer an empty 404.
+ * What a GET or HEAD of a file's address answers, to someone signed in who's in its room. Signed out,
+ * the browser is sent to sign in, before the address is looked at, as for an avatar. An address Ember
+ * didn't make, a file of a room they aren't in, a file R2 doesn't have, and a Worker with no bucket bound
+ * all answer an empty 404. What's served depends on who's signed in, so the browser keeps a copy for
+ * their session's cookie alone.
  */
-export async function serveFile(request: Request, env: Env, { key, signature, preview }: FileAddress): Promise<Response> {
+export async function serveFile(request: Request, env: Env, address: FileAddress): Promise<Response> {
+  const credentials = await credentialsOf(request, env);
+  if (!credentials) return signInFirst(request);
+  if (!(await isSignedAddress(env.SESSION_SECRET, address))) return (await workspace(env).authenticate(credentials)) ? notFound() : signInFirst(request);
+  const inRoom = await workspace(env).isInRoom(credentials, address.roomId);
+  if (inRoom === null) return signInFirst(request);
+  if (!inRoom) return notFound();
+  const served = await servedFile(request, env, address);
+  served.headers.append("Vary", "Cookie");
+  return served;
+}
+
+/**
+ * What a GET or HEAD of a file's address answers once whoever asks may read its room, as `serveFile`
+ * decides for a browser and the bot API for a bot: the file R2 keeps under the key `address` names, or
+ * its preview, or an empty 404 when R2 hasn't got it or no bucket is bound.
+ */
+export async function servedFile(request: Request, env: Env, { key, preview }: Pick<FileAddress, "key" | "preview">): Promise<Response> {
   const files = env.FILES;
-  if (!files || !KEY.test(key) || !(await isFileSignature(env.SESSION_SECRET, key, signature))) return notFound();
+  if (!files) return notFound();
   const stored = preview ? previewKey(key) : objectKey(key);
   const since = request.headers.get("If-Modified-Since");
   const range = request.headers.get("Range");

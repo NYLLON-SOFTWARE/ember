@@ -7,6 +7,7 @@ import { useAccount } from "@/hooks/use-account";
 import { BlockingContext } from "@/hooks/use-blocking";
 import { ReportingContext } from "@/hooks/use-reporting";
 import { PeopleContext } from "@/hooks/use-directory";
+import { useHold } from "@/hooks/use-hold";
 import { usePersonCard } from "@/hooks/use-person-card";
 import { messagePath, permalinkOf, personPath, threadPath } from "@/hooks/use-route";
 import { cardsQuote, dateTimeLabel, lastReplyLabel, timeLabel } from "@/lib/messages";
@@ -52,6 +53,17 @@ export interface MessageEditors {
   /** Writes a reply in the composer, starting with `quote`, in place of what's written there. */
   reply: (quote: string) => void;
 }
+
+/**
+ * What a finger holding a message may be holding in place of the message: what it can press, which may
+ * answer a hold of its own, as a reaction does, the message's actions, and pictures and players, which
+ * the phone has a menu of its own for.
+ */
+const HELD_ON_ITS_OWN = [
+  "a[href], button, input, select, textarea, label, summary, [contenteditable], [role=button], [role=slider]",
+  "[data-slot=message-actions]",
+  "img, audio, video, iframe",
+].join(", ");
 
 /** The room a thread's panel shows beside, as the reader reads its name, and whether it's a DM. */
 export interface ThreadPlace {
@@ -312,6 +324,14 @@ export const MessageItem = memo(function MessageItem({ message, me, threaded: fo
   const upload = isPending(message) ? message.upload : undefined;
   // The editor shows only while the message can still be changed.
   const editing = editorOpen && actions !== null && !pending;
+  // Whether the message has its actions, which a finger holding it opens with More actions showing, as
+  // Slack's apps open a message's menu, so where there's no mouse, as the bar's for fingers then, its text
+  // can't be selected.
+  const actionable = actions !== null && !pending && !editing;
+  const hold = useHold(
+    () => menu.current?.openActions(),
+    (event) => !(event.target as Element).closest(HELD_ON_ITS_OWN),
+  );
   const [customizing, setCustomizing] = useState(false);
   const customField = useRef<HTMLInputElement>(null);
   // The Custom reaction form goes as the editor opens, as the editor replaces the whole message.
@@ -373,6 +393,13 @@ export const MessageItem = memo(function MessageItem({ message, me, threaded: fo
       ref={article}
       // An upload stays busy until it's failed, so screen readers say why it failed but not every step it takes.
       aria-busy={(pending && !upload?.error) || undefined}
+      {...(actionable ? hold.handlers : {})}
+      // The click a phone may end a hold with would shut the actions it opened.
+      onClickCapture={(event) => {
+        if (!hold.endedBy(event)) return;
+        event.preventDefault();
+        event.stopPropagation();
+      }}
       className={cn(
         "group/message relative grid grid-cols-[36px_minmax(0,1fr)] gap-x-2 px-5 hover:bg-message-hover max-md:grid-cols-[30px_minmax(0,1fr)] max-md:gap-x-2.5 max-md:px-3",
         // A message that starts a run has 4px more above it, so a new author starts 12px below the
@@ -381,6 +408,7 @@ export const MessageItem = memo(function MessageItem({ message, me, threaded: fo
         // Where Message options is 44px, each message is at least as tall as it, so the buttons of short
         // messages in a row don't overlap.
         "touch:min-h-11",
+        actionable && "[@media_not_all_and_(hover:hover)_and_(pointer:fine)]:select-none",
         pending && !upload && "opacity-60",
         // A hang that's going on tints its message green, as Slack's does, unless its thread is open beside the room.
         message.huddle && isLive(message.huddle) && !open && "bg-positive/8 hover:bg-positive/8",
@@ -492,7 +520,7 @@ export const MessageItem = memo(function MessageItem({ message, me, threaded: fo
         </div>
       )}
 
-      {actions && !pending && !editing && (
+      {actionable && (
         <MessageActionsMenu
           ref={menu}
           message={message}

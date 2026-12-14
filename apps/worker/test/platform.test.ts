@@ -142,8 +142,8 @@ describe("Security headers and HTTPS", () => {
     const local = await exports.default.fetch("http://localhost:8787/api/bootstrap");
     expect(local.headers.get("Content-Security-Policy")).toBe(POLICY.replace("https: data:", "https: http: data:").replace("wss://ember.test", "ws://localhost:8787"));
     // A room's files go without one: nothing served from there can run script, and Chrome's PDF viewer is particular about a policy.
-    const file = await api(`/files/${"a".repeat(28)}/signature/picture.png`);
-    expect([403, 404]).toContain(file.status);
+    const file = await api(`/files/general/${"a".repeat(28)}/signature/picture.png`, { redirect: "manual" });
+    expect(file.status).toBe(302);
     expect(file.headers.has("Content-Security-Policy")).toBe(false);
     expectRailsDefaults(file);
   });

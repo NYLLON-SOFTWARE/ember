@@ -67,3 +67,25 @@ export async function webhookTokenOf(secret: string, roomId: RoomId, botId: User
   const signed = await crypto.subtle.sign("HMAC", await hmacKey(secret), encoder.encode(JSON.stringify(["webhook", roomId, botId, token, url, savedAt])));
   return toHex(new Uint8Array(signed, 0, WEBHOOK_TOKEN_BYTES));
 }
+
+/**
+ * The token in place of a bot's in the address of file `fileKey` of room `roomId` that the bot is given
+ * where it reads the room with the token `token`, its own or its webhook's there: the first 16 bytes of
+ * an HMAC under `secret` of the room, the file, the bot and that token, in hex, as a webhook's is. It
+ * opens that file alone, and only while that token opens the room, so a file's address that the bot
+ * passes on gives nobody its key.
+ */
+export async function botFileTokenOf(secret: string, roomId: RoomId, fileKey: string, botId: UserId, token: string): Promise<string> {
+  const signed = await crypto.subtle.sign("HMAC", await hmacKey(secret), encoder.encode(JSON.stringify(["file", roomId, fileKey, botId, token])));
+  return toHex(new Uint8Array(signed, 0, WEBHOOK_TOKEN_BYTES));
+}
+
+/**
+ * What stands in the key's place in the address of file `fileKey` of room `roomId` given to the bot that
+ * reads the room with the key `key`: the bot's id, then `botFileTokenOf` the key's token. A key without
+ * a token, which opens nothing, stays as it is.
+ */
+export async function botFileKeyOf(secret: string, roomId: RoomId, fileKey: string, key: string): Promise<string> {
+  const parts = botKeyParts(key);
+  return parts ? botKeyOf(parts.botId, await botFileTokenOf(secret, roomId, fileKey, parts.botId, parts.token)) : key;
+}

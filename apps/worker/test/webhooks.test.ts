@@ -80,6 +80,13 @@ async function webhookKeyIn(room: RoomId, bot: Pick<BotSettings, "id">): Promise
   return webhook!.key;
 }
 
+/**
+ * The path a delivery to `bot` in room `room` gives it to open the file at `url`: the file's address
+ * under the room's address for bots, with a key for that file alone where the webhook's goes.
+ */
+const botFilePath = (room: RoomId, bot: Pick<BotSettings, "id">, url: string) =>
+  new RegExp(`^/rooms/${room}/${bot.id}-[0-9a-f]{32}/files/${url.split("/").slice(3).join("/").replaceAll(".", "\\.")}$`);
+
 /** `bot` as `direct` takes the people it starts a DM with. */
 const asSession = (bot: Pick<BotSettings, "id" | "name">): Session => ({ user: { id: bot.id, name: bot.name }, cookie: "" });
 
@@ -143,6 +150,9 @@ const applied = (room: RoomId) =>
 
 /** The R2 bucket that keeps files. */
 const files = () => (env as unknown as Env).FILES!;
+
+/** What the suite's Worker signs under. */
+const SECRET = (env as unknown as Env).SESSION_SECRET;
 
 /** Stands in for keeping a file, where the answer brings none. */
 const noFile: Keep<never> = () => expect.unreachable("The answer brings no file");
@@ -250,15 +260,19 @@ describe("Webhooks", () => {
     expect(payloadOf(delivered[0]!).message).toEqual({
       id: message.id,
       body: { html: null, plain: "moon.jpg" },
-      attachment: { filename: "moon.jpg", content_type: "image/jpeg", byte_size: message.attachment.byteSize, path: message.attachment.url },
+      attachment: { filename: "moon.jpg", content_type: "image/jpeg", byte_size: message.attachment.byteSize, path: expect.stringMatching(botFilePath(room.id, bot, message.attachment.url)) },
       path: `/rooms/${room.id}/@${message.id}`,
     });
     expect(body.indexOf('"attachment"')).toBeGreaterThan(body.indexOf('"body"'));
 
-    // Its path opens the file for the bot, which has no session, and needs no key.
-    const file = await api(payloadOf(delivered[0]!).message.attachment!.path);
+    // Its path opens the file for the bot, which has no session, with a key for that file alone in place
+    // of its webhook's, where the address people open it at sends whoever has no session to sign in.
+    const { path } = payloadOf(delivered[0]!).message.attachment!;
+    expect(path).not.toContain(await webhookKeyIn(room.id, bot));
+    const file = await api(path);
     expect(file.status).toBe(200);
     expect(new Uint8Array(await file.arrayBuffer())).toEqual(recordedImage("moon-thumb.jpg"));
+    expect((await api(message.attachment.url, { redirect: "manual" })).status).toBe(302);
   });
 
   it("delivers to none but the active bots with webhooks that a message mentions in its room: never a person, a bot without one, a deleted bot or one outside the room", async () => {
@@ -335,34 +349,34 @@ describe("Webhooks", () => {
     client.close();
   });
 
-  it("takes only the bot's own @mentions out of the plain text, case for case, then whitespace at either end", () => {
+  it("takes only the bot's own @mentions out of the plain text, case for case, then whitespace at either end", async () => {
     const space = String.fromCodePoint(0xa0, 0x2003, 0x3000);
     const delivery: MessageWebhook = { messageId: "m1", author: { id: "u1", name: "Ada" }, roomName: "general", botId: "b1" };
     const webhook = { bot: { id: "b1", name: "Build Bot" }, key: "b1-AbC123" };
-    const plain = (plainText: string, mentions: User[] = []) =>
-      (JSON.parse(webhookPayload("r1", delivery, webhook, { id: "m1", body: "", plainText, mentions })) as { message: { body: { plain: string } } }).message.body.plain;
+    const plain = async (plainText: string, mentions: User[] = []) =>
+      (JSON.parse(await webhookPayload(SECRET, "r1", delivery, webhook, { id: "m1", body: "", plainText, mentions })) as { message: { body: { plain: string } } }).message.body.plain;
 
-    expect(plain(`${space}@Build Bot deploy @build bot and @Build Botty${space}`)).toBe("deploy @build bot and ty");
-    expect(plain("@Build Bot")).toBe("");
+    expect(await plain(`${space}@Build Bot deploy @build bot and @Build Botty${space}`)).toBe("deploy @build bot and ty");
+    expect(await plain("@Build Bot")).toBe("");
     // Its mentions go by the name the message gives it, which is newer where it was renamed then the message edited.
-    expect(plain("@Deploy Bot ship it", [{ id: "b1", name: "Deploy Bot" }])).toBe("ship it");
+    expect(await plain("@Deploy Bot ship it", [{ id: "b1", name: "Deploy Bot" }])).toBe("ship it");
   });
 
-  it("trims the plain text in a moment, however long a run of whitespace it holds", () => {
+  it("trims the plain text in a moment, however long a run of whitespace it holds", async () => {
     const delivery: MessageWebhook = { messageId: "m1", author: { id: "u1", name: "Ada" }, roomName: "general", botId: "b1" };
     const webhook = { bot: { id: "b1", name: "Build Bot" }, key: "b1-AbC123" };
     const plainText = `a${" ".repeat(300_000)}b`;
     const started = Date.now();
-    const payload = JSON.parse(webhookPayload("r1", delivery, webhook, { id: "m1", body: "", plainText, mentions: [] })) as { message: { body: { plain: string } } };
+    const payload = JSON.parse(await webhookPayload(SECRET, "r1", delivery, webhook, { id: "m1", body: "", plainText, mentions: [] })) as { message: { body: { plain: string } } };
     expect(payload.message.body.plain).toBe(plainText);
     // A pattern for the whitespace at the text's end would try to end each run inside it there: some 18 seconds for this.
     expect(Date.now() - started).toBeLessThan(2_000);
   });
 
-  it("writes the payload as Campfire does, with HTML's characters escaped, and a DM's name null", () => {
+  it("writes the payload as Campfire does, with HTML's characters escaped, and a DM's name null", async () => {
     const delivery: MessageWebhook = { messageId: "m1", author: { id: "u1", name: "Ada <3" }, roomName: null, botId: "b1" };
     const webhook = { bot: { id: "b1", name: "Build Bot" }, key: "b1-AbC123" };
-    const payload = webhookPayload("r1", delivery, webhook, { id: "m1", body: "<p>A &amp; B</p>", plainText: "A & B", mentions: [] });
+    const payload = await webhookPayload(SECRET, "r1", delivery, webhook, { id: "m1", body: "<p>A &amp; B</p>", plainText: "A & B", mentions: [] });
 
     expect(payload).toBe(
       escaped('{"user":{"id":"u1","name":"Ada <3"},"room":{"id":"r1","name":null,"path":"/rooms/r1/b1-AbC123/messages"},"message":{"id":"m1","body":{"html":"<p>A &amp; B</p>","plain":"A & B"},"path":"/rooms/r1/@m1"}}'),
@@ -541,7 +555,7 @@ describe("Webhook replies", () => {
     await post(client, `<p>Hey ${mention(bot)}</p>`);
     const { attachment } = (await client.next("message.created")).message;
     expect(attachment).toMatchObject({ name: "attachment.png", contentType: "image/png", width: 1600, height: 1200, previewUrl: expect.stringMatching(/^\/previews\//) });
-    const preview = await api(attachment!.previewUrl!);
+    const preview = await api(attachment!.previewUrl!, { headers: { Cookie: ada.cookie } });
     expect(preview.headers.get("Content-Type")).toBe("image/webp");
     expect(imageSize(new Uint8Array(await preview.arrayBuffer()), "image/webp")).toEqual({ width: 1067, height: 800 });
     client.close();
