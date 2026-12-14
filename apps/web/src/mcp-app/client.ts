@@ -15,8 +15,8 @@ import { OUTSIDE_APP_PREFIX, OUTSIDE_APP_PROTOCOL, OUTSIDE_APP_TOKEN_PREFIX, typ
 import { useEffect, useState } from "react";
 import type { McpAppHost } from "./host";
 
-// Authenticated API, WebSocket URL/subprotocol helpers, avatar blob caching, and tool-polling
-// fallback helpers for Ember's sandboxed MCP App view.
+// Authenticated API, WebSocket URL/subprotocol helpers, avatar blob caching, file links, and
+// tool-polling fallback helpers for Ember's sandboxed MCP App view.
 
 /** Refresh the 15-minute embed token 3 minutes before expiry. */
 export const TOKEN_REFRESH_LEAD_MS = 3 * 60_000;
@@ -197,4 +197,64 @@ export function useOutsideAvatar(
   }, [cacheKey, fallback, realtimeEnabled, session, token]);
 
   return src;
+}
+
+/** Ember's own addresses of a room's files and previews, which open only for a session's cookie. */
+const FILE_ADDRESS = /^\/(?:files|previews)\//;
+
+/** Links made for this connection's files, keyed by `${apiOrigin}${address}`, and those being made. */
+const fileLinks = new Map<string, string>();
+const fileLinksInflight = new Map<string, Promise<string | null>>();
+
+/** Forgets the links made for files (on teardown or tests). */
+export function clearFileLinks(): void {
+  fileLinks.clear();
+  fileLinksInflight.clear();
+}
+
+/**
+ * The link the sandbox's `<img>`, `<video>` or `<audio>` loads the file at Ember's `address` from: Ember
+ * opens a room's files only for a session's cookie, which the sandbox hasn't got, so the view asks over
+ * the Bearer API for a link made for this connection, which opens that file alone while the connection
+ * reaches its room. Undefined while it's being made, and null when it can't be, as in the tool-polling
+ * fallback, so that the view shows the file as a link to open in Ember.
+ */
+export function useOutsideFileLink(address: string | null, session: OutsideAppSession | null, realtimeEnabled: boolean): string | null | undefined {
+  const linkable = address !== null && FILE_ADDRESS.test(address) ? address : null;
+  const cacheKey = session && linkable ? `${session.apiOrigin}${linkable}` : null;
+  const [link, setLink] = useState<string | null | undefined>(() => (realtimeEnabled && cacheKey ? fileLinks.get(cacheKey) : null));
+
+  useEffect(() => {
+    if (!realtimeEnabled || !session || !linkable || !cacheKey) {
+      setLink(null);
+      return;
+    }
+    const made = fileLinks.get(cacheKey);
+    if (made) {
+      setLink(made);
+      return;
+    }
+    setLink(undefined);
+    let cancelled = false;
+    let loading = fileLinksInflight.get(cacheKey);
+    if (!loading) {
+      loading = outsideFetchJson<{ url: string }>(session, `/file-links${linkable}`)
+        .then(({ url }) => {
+          const absolute = `${session.apiOrigin}${url}`;
+          fileLinks.set(cacheKey, absolute);
+          return absolute;
+        })
+        .catch(() => null)
+        .finally(() => fileLinksInflight.delete(cacheKey));
+      fileLinksInflight.set(cacheKey, loading);
+    }
+    void loading.then((resolved) => {
+      if (!cancelled) setLink(resolved);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [cacheKey, linkable, realtimeEnabled, session]);
+
+  return link;
 }

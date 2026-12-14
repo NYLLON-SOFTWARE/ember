@@ -1,6 +1,7 @@
-import type { UserId } from "@ember/protocol";
+import type { RoomId, UserId } from "@ember/protocol";
 import { OUTSIDE_APP_PROTOCOL, OUTSIDE_APP_TOKEN_PREFIX, OUTSIDE_SCOPES, type OutsideScope } from "@ember/protocol/outside";
-import { toBase64url, urlsafeDecode64 } from "../encoding";
+import { toBase64url, toHex, urlsafeDecode64 } from "../encoding";
+import { timingSafeEqual } from "../runtime";
 
 // Short-lived, stateless embed session tokens for Ember's MCP App view: minted by the app-only
 // `ember_app_session` tool over `/mcp`, sent by the sandboxed view in `Authorization: Bearer` for
@@ -12,6 +13,9 @@ export const OUTSIDE_APP_TOKEN_TTL_MS = 15 * 60_000;
 
 /** Domain separator so embed tokens can never be confused with other HMAC signatures under SESSION_SECRET. */
 const TOKEN_DOMAIN = "outside-app:";
+
+/** How many bytes of its HMAC a file link's token keeps. */
+const FILE_TOKEN_BYTES = 16;
 
 const VALID_SCOPES = new Set<string>(OUTSIDE_SCOPES);
 
@@ -107,4 +111,21 @@ export function outsideAppTokenFromProtocols(header: string | null): string | nu
   if (tokens.length !== 1) return null;
   const token = tokens[0]!.slice(OUTSIDE_APP_TOKEN_PREFIX.length);
   return token.length > 0 ? token : null;
+}
+
+/**
+ * The token in the link an MCP App view loads room `roomId`'s file `key` from for connection
+ * `connectionId` (`/api/outside-app/links/<connection>/<token>/files/…`), since the sandbox's `<img>`,
+ * `<video>` and `<audio>` send no Bearer token and files open only for the people in their room: the
+ * first 16 bytes of its HMAC, as hex. It opens that file alone, and only while the connection still
+ * reaches the room, which the Workspace checks on every request.
+ */
+export async function outsideFileTokenOf(secret: string, connectionId: string, roomId: RoomId, key: string): Promise<string> {
+  const signed = await crypto.subtle.sign("HMAC", await hmacKey(secret), encoder.encode(JSON.stringify(["file", connectionId, roomId, key])));
+  return toHex(new Uint8Array(signed, 0, FILE_TOKEN_BYTES));
+}
+
+/** Whether `given` is connection `connectionId`'s token for room `roomId`'s file `key` under `secret`. */
+export async function isOutsideFileToken(secret: string, connectionId: string, roomId: RoomId, key: string, given: string): Promise<boolean> {
+  return timingSafeEqual(encoder.encode(given), encoder.encode(await outsideFileTokenOf(secret, connectionId, roomId, key)));
 }

@@ -33,6 +33,7 @@ import {
 } from "../chat-room";
 import { sharedDb } from "../db";
 import type { Env } from "../env";
+import { fileAddressOf, isSignedAddress, servedFile, type FileAddress } from "../files/serving";
 import { urlOf } from "../request-url";
 import { taggedAddress } from "../revocations";
 import { searchIndex } from "../search-index";
@@ -41,7 +42,7 @@ import { closedAtOnce } from "../sockets";
 import { MessageStore } from "../store";
 import { CREDENTIALS_HEADER, workspace, WORKSPACE_OUTSIDE_CONNECTION_HEADER } from "../workspace";
 import { claudeSandboxOrigin } from "./app-meta";
-import { outsideAppTokenFromProtocols, verifyOutsideAppToken, type OutsideAppClaims } from "./app-tokens";
+import { isOutsideFileToken, outsideAppTokenFromProtocols, outsideFileTokenOf, verifyOutsideAppToken, type OutsideAppClaims } from "./app-tokens";
 
 // Origin-pinned, zero-cookie HTTP and WebSocket routes for Ember's interactive Claude MCP App
 // (`/api/outside-app/*`). Every request must carry the exact deterministic `*.claudemcpcontent.com`
@@ -285,6 +286,48 @@ async function outsideAvatar(request: Request, env: Env, origin: string, allowed
   return withSandboxCors(await avatarResponse(request, env, userId, owner), allowedOrigin, false);
 }
 
+/** A link's connection and token, then the address of the file it opens: `/links/<connection>/<token>/files/…` or `/previews/…`. */
+const FILE_LINK = /^\/links\/([^/]+)\/([0-9a-f]{32})(\/(?:files|previews)\/.+)$/s;
+
+/** The signed file address `path` names, or null for an address Ember didn't make. */
+async function signedAddressOf(env: Env, path: string): Promise<FileAddress | null> {
+  const address = fileAddressOf(path);
+  return address && (await isSignedAddress(env.SESSION_SECRET, address)) ? address : null;
+}
+
+/**
+ * `GET /api/outside-app/file-links/files/…` (or `/previews/…`): the link this connection's view loads the
+ * file at that address from, into an `<img>`, `<video>` or `<audio>`, which send no Bearer token.
+ */
+async function outsideFileLink(request: Request, env: Env, origin: string, allowedOrigin: string, path: string): Promise<Response> {
+  const claims = await verifiedBearer(request, env, origin);
+  if (!claims) return problem(401, "Invalid or expired session token", allowedOrigin);
+  const address = await signedAddressOf(env, path);
+  if (!address) return problem(404, "Not found", allowedOrigin);
+  const access = await workspace(env).outsideAppRoomAccess(claims.cid, address.roomId, clientOf(request, env).ip);
+  if (access === "off") return problem(404, "Not found", allowedOrigin);
+  if (!access) return problem(401, "Connection ended", allowedOrigin);
+  if (!access.member) return problem(404, "Not found", allowedOrigin);
+  const token = await outsideFileTokenOf(env.SESSION_SECRET, claims.cid, address.roomId, address.key);
+  return withSandboxCors(Response.json({ url: `${OUTSIDE_APP_PREFIX}/links/${encodeURIComponent(claims.cid)}/${token}${path}` }, { headers: NO_STORE }), allowedOrigin);
+}
+
+/**
+ * `GET|HEAD /api/outside-app/links/<connection>/<token>/files/…`: the file a link from `outsideFileLink`
+ * opens, or its preview, while the connection still reaches the file's room. A link that's ended, or
+ * that Ember didn't make, answers 404.
+ */
+async function outsideLinkedFile(request: Request, env: Env, allowedOrigin: string, connectionId: string, token: string, path: string): Promise<Response> {
+  const address = await signedAddressOf(env, path);
+  if (!address || !(await isOutsideFileToken(env.SESSION_SECRET, connectionId, address.roomId, address.key, token))) return problem(404, "Not found", allowedOrigin);
+  const access = await workspace(env).outsideAppRoomAccess(connectionId, address.roomId, clientOf(request, env).ip);
+  if (!access || access === "off" || !access.member) return problem(404, "Not found", allowedOrigin);
+  const served = withSandboxCors(await servedFile(request, env, address), allowedOrigin, false);
+  // A <video> or <audio> loading with crossorigin reads the ranges it's sent.
+  served.headers.set("Access-Control-Expose-Headers", "Accept-Ranges, Content-Length, Content-Range");
+  return served;
+}
+
 /**
  * Matches and handles `/api/outside-app/*` requests with strict sandbox `Origin` validation.
  * Invoked inside `outsideAction` (`outside/api.ts`) so it is automatically gated by the workspace's
@@ -331,6 +374,13 @@ export function outsideAppAction(request: Request, env: Env, pathname: string): 
     const avatar = sub.match(/^\/avatars\/([^/]+)$/);
     if (avatar && (request.method === "GET" || request.method === "HEAD")) {
       return outsideAvatar(request, env, origin, allowedOrigin, segmentText(avatar[1]!));
+    }
+
+    if (sub.startsWith("/file-links/") && request.method === "GET") return outsideFileLink(request, env, origin, allowedOrigin, sub.slice("/file-links".length));
+
+    const link = FILE_LINK.exec(sub);
+    if (link && (request.method === "GET" || request.method === "HEAD")) {
+      return outsideLinkedFile(request, env, allowedOrigin, segmentText(link[1]!), link[2]!, link[3]!);
     }
 
     return problem(404, "Not found", allowedOrigin);

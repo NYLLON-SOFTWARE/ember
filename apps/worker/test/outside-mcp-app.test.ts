@@ -4,7 +4,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import { toBase64url } from "../src/encoding";
 import { claudeSandboxHost, claudeSandboxOrigin, EMBER_SERVER_ICONS, mcpAppResourceMeta } from "../src/outside/app-meta";
 import { outsideAppTokenFromProtocols, signOutsideAppToken, verifyOutsideAppToken } from "../src/outside/app-tokens";
-import { api, apiWith, builtPages, connect, cookieOf, createRoom, direct, freshDeploy, origin, post, shown, workspaceSql, type Session } from "./support";
+import { api, apiWith, builtPages, connect, cookieOf, createRoom, direct, freshDeploy, origin, post, recordedImage, shown, upload, workspaceSql, type Session } from "./support";
 
 // Interactive Claude MCP App tests (Option 2): verifies embed token signing, deterministic sandbox
 // origin CORS, MCP Apps resource & global entry-point metadata, real-time Workspace and ChatRoom
@@ -293,6 +293,57 @@ describe("MCP App protocol integration", () => {
     const avatarRes = await api(`/api/outside-app/avatars/${adaAvatarToken}`, { headers: { Origin: sandboxOrigin, Authorization: `Bearer ${embed.token}` } });
     expect(avatarRes.status).toBe(200);
     expect(avatarRes.headers.get("Access-Control-Allow-Origin")).toBe(sandboxOrigin);
+  });
+
+  it("shows a room's files in the sandbox from links made for the connection, each opening its file alone while the connection reaches the room", async () => {
+    const { administrator, member, general } = await setUpOn();
+    const { tokens } = await connectOAuth(member, "read");
+    const embed = await mintEmbedSession(tokens.access_token);
+    const sandbox = { Origin: sandboxOrigin, Authorization: `Bearer ${embed.token}` };
+    const moon = recordedImage("moon-thumb.jpg");
+    const { attachment: file } = await upload(member, general, "moon.jpg", moon, "image/jpeg");
+    const linkTo = async (address: string) => api(`/api/outside-app/file-links${address}`, { headers: sandbox });
+
+    // The file's own address opens for a session's cookie, which the sandbox hasn't got.
+    expect((await api(file.url, { headers: { Origin: sandboxOrigin }, redirect: "manual" })).status).toBe(302);
+
+    const made = await linkTo(file.url);
+    expect([made.status, made.headers.get("Access-Control-Allow-Origin"), made.headers.get("Cache-Control")]).toEqual([200, sandboxOrigin, "no-store"]);
+    const { url: link } = (await made.json()) as { url: string };
+    expect([link.startsWith("/api/outside-app/links/"), link.endsWith(file.url)]).toEqual([true, true]);
+    expect(link.slice("/api/outside-app/links/".length, -file.url.length)).toMatch(/^[^/]+\/[0-9a-f]{32}$/);
+    expect(link).not.toContain(embed.token);
+
+    // An <img>, <video> or <audio> with crossorigin sends the sandbox's Origin and no token.
+    const opened = await api(link, { headers: { Origin: sandboxOrigin } });
+    expect([opened.status, opened.headers.get("Access-Control-Allow-Origin"), opened.headers.get("Cache-Control")]).toEqual([200, sandboxOrigin, "max-age=3600, private"]);
+    expect(new Uint8Array(await opened.arrayBuffer())).toEqual(moon);
+    const part = await api(link, { headers: { Origin: sandboxOrigin, Range: "bytes=0-9" } });
+    expect([part.status, part.headers.get("Access-Control-Expose-Headers"), (await part.arrayBuffer()).byteLength]).toEqual([206, "Accept-Ranges, Content-Length, Content-Range", 10]);
+    expect((await api(link, { method: "HEAD", headers: { Origin: sandboxOrigin } })).status).toBe(200);
+    expect((await api(link)).status).toBe(403);
+
+    // A link opens its own file alone, under the token it was made with.
+    const { attachment: other } = await upload(member, general, "other.jpg", moon, "image/jpeg");
+    const otherFile = link.slice(0, -file.url.length) + other.url;
+    const tampered = link.replace(/\/[0-9a-f]{32}\//, `/${"0".repeat(32)}/`);
+    for (const tried of [otherFile, tampered]) {
+      const refused = await api(tried, { headers: { Origin: sandboxOrigin } });
+      expect([refused.status, refused.headers.get("Access-Control-Allow-Origin")], tried).toEqual([404, sandboxOrigin]);
+    }
+
+    // No link without a Bearer token, for an address Ember didn't make, or for a room the connection doesn't reach.
+    expect((await api(`/api/outside-app/file-links${file.url}`, { headers: { Origin: sandboxOrigin } })).status).toBe(401);
+    expect((await linkTo(`/files/${general}/${"0".repeat(28)}/signature/moon.jpg`)).status).toBe(404);
+    const closed = await createRoom("design", { closedTo: [administrator.user.id, member.user.id], as: administrator });
+    const { attachment: secret } = await upload(member, closed.id, "secret.jpg", moon, "image/jpeg");
+    expect((await linkTo(secret.url)).status).toBe(404);
+
+    // Once the person ends the connection, its links open nothing.
+    const [{ id: connectionId }] = (await workspaceSql("SELECT id FROM outside_connections ORDER BY rowid DESC LIMIT 1")) as [{ id: string }];
+    expect((await api(`/api/users/me/outside/${connectionId}`, { method: "DELETE", headers: as(member) })).status).toBe(200);
+    expect((await api(link, { headers: { Origin: sandboxOrigin } })).status).toBe(404);
+    expect((await linkTo(file.url)).status).toBe(401);
   });
 
   it("filters private/DM room broadcasts from open-only Workspace WS and closes ChatRoom WS when a room turns private", async () => {

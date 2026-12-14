@@ -4,8 +4,8 @@ import { EMBER_MCP_ICON_DATA_URI } from "./app-icon";
 
 // Claude MCP Apps (`io.modelcontextprotocol/ui`) metadata helpers: dynamically computes the
 // deterministic `.claudemcpcontent.com` sandbox host for any self-hosted Ember origin, declares
-// the CSP domains required for real-time WebSockets and signed media, and supplies Ember's inline
-// PNG icon for Claude's Artifacts page and sidebar.
+// the CSP domains required for real-time WebSockets and the links files load from, and supplies
+// Ember's inline PNG icon for Claude's Artifacts page and sidebar.
 
 const encoder = new TextEncoder();
 

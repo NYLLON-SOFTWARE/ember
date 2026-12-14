@@ -1,15 +1,19 @@
 import { createElement, useMemo, type ReactNode } from "react";
 import { isWebImage, MAX_PREVIEW_SIZE, type Card, type DirectoryUser, type Message, type Room, type RoomId, type StoredFile, type User, type UserId } from "@ember/protocol";
+import type { OutsideAppSession } from "@ember/protocol/outside";
 import { displayBody, PRIVATE_ROOM_NAME, type DisplayElement, type DisplayNode, type DisplayPreview } from "@ember/richtext/dom";
 import { Attachment as AttachmentIcon, Download, Lock } from "@/components/icons/iconoir";
 import { cn } from "@/lib/utils";
+import { useOutsideFileLink } from "./client";
 
 const PROP_NAMES: Record<string, string> = { datetime: "dateTime", "xml:lang": "xmlLang" };
 const TABLE_PARTS = new Set(["table", "thead", "tbody", "tfoot", "tr"]);
 
 interface MessageContentProps {
   message: Message;
-  apiOrigin: string;
+  session: OutsideAppSession;
+  /** Whether the view reaches Ember directly, rather than through the tool-polling fallback. */
+  realtime: boolean;
   peopleById: Map<UserId, DirectoryUser>;
   roomsById: Map<RoomId, Room>;
   onOpenLink: (url: string) => void;
@@ -40,7 +44,8 @@ export function plainTextToMessageHtml(text: string): string {
  * Safely renders a stored Ember message body (via `@ember/richtext/dom`'s `displayBody` AST, never
  * `dangerouslySetInnerHTML`), plus signed attachments and bot cards inside Claude's sandbox.
  */
-export function McpMessageContent({ message, apiOrigin, peopleById, roomsById, onOpenLink, onSelectRoom }: MessageContentProps) {
+export function McpMessageContent({ message, session, realtime, peopleById, roomsById, onOpenLink, onSelectRoom }: MessageContentProps) {
+  const { apiOrigin } = session;
   const apiHost = useMemo(() => {
     try {
       return new URL(apiOrigin).hostname;
@@ -82,7 +87,7 @@ export function McpMessageContent({ message, apiOrigin, peopleById, roomsById, o
           ))}
         </div>
       )}
-      {message.attachment && <McpAttachment file={message.attachment} apiOrigin={apiOrigin} onOpenLink={onOpenLink} />}
+      {message.attachment && <McpAttachment file={message.attachment} session={session} realtime={realtime} onOpenLink={onOpenLink} />}
       {message.cards && message.cards.length > 0 && (
         <div className="flex flex-col gap-1.5 pt-0.5">
           {message.cards.map((card, index) => (
@@ -198,20 +203,32 @@ function McpLinkPreview({ preview, onOpenLink }: { preview: DisplayPreview; onOp
   );
 }
 
-function McpAttachment({ file, apiOrigin, onOpenLink }: { file: StoredFile; apiOrigin: string; onOpenLink: (url: string) => void }) {
-  const url = resolveEmberUrl(file.url, apiOrigin);
-  const downloadUrl = resolveEmberUrl(file.downloadUrl, apiOrigin);
-  const previewUrl = file.previewUrl ? resolveEmberUrl(file.previewUrl, apiOrigin) : null;
-  const canShowImage = previewUrl !== null || (isWebImage(file.contentType) && file.byteSize <= MAX_PREVIEW_SIZE);
+/**
+ * Ember's address of what shows `file` in its message: the file itself for a video, a sound or a GIF
+ * small enough to play, its preview for another picture that has one, the file for a small picture
+ * that hasn't, or null for a file shown as a link.
+ */
+function shownAddressOf(file: StoredFile): string | null {
+  const small = file.byteSize <= MAX_PREVIEW_SIZE;
+  if (file.contentType.startsWith("video/") || file.contentType.startsWith("audio/") || (file.contentType === "image/gif" && small)) return file.url;
+  return file.previewUrl ?? (isWebImage(file.contentType) && small ? file.url : null);
+}
 
-  if (file.contentType.startsWith("video/")) {
-    return <video src={url} controls preload="metadata" className="max-h-72 max-w-full rounded-lg border border-border bg-surface" />;
-  }
-  if (file.contentType.startsWith("audio/")) {
-    return <audio src={url} controls preload="metadata" className="w-full max-w-sm" />;
-  }
-  if (canShowImage) {
-    const src = file.contentType === "image/gif" && file.byteSize <= MAX_PREVIEW_SIZE ? url : (previewUrl ?? url);
+function McpAttachment({ file, session, realtime, onOpenLink }: { file: StoredFile; session: OutsideAppSession; realtime: boolean; onOpenLink: (url: string) => void }) {
+  const url = resolveEmberUrl(file.url, session.apiOrigin);
+  const downloadUrl = resolveEmberUrl(file.downloadUrl, session.apiOrigin);
+  const shown = shownAddressOf(file);
+  // Ember opens a file for a session's cookie, which the sandbox hasn't got, so it's shown from a link
+  // made for this connection, while opening it hands its address to the person's browser.
+  const src = useOutsideFileLink(shown, session, realtime);
+
+  if (shown !== null && src !== null) {
+    if (file.contentType.startsWith("video/")) {
+      return <video src={src} crossOrigin="anonymous" controls preload="metadata" className="max-h-72 max-w-full rounded-lg border border-border bg-surface" />;
+    }
+    if (file.contentType.startsWith("audio/")) {
+      return <audio src={src} crossOrigin="anonymous" controls preload="metadata" className="w-full max-w-sm" />;
+    }
     return (
       <button
         type="button"
@@ -219,7 +236,7 @@ function McpAttachment({ file, apiOrigin, onOpenLink }: { file: StoredFile; apiO
         className="block w-fit max-w-full cursor-pointer overflow-hidden rounded-lg border border-border bg-surface"
         title={`Open ${file.name}`}
       >
-        <img src={src} alt={file.name} loading="lazy" className="max-h-64 max-w-full object-contain" />
+        <img src={src} crossOrigin="anonymous" alt={file.name} loading="lazy" className="max-h-64 max-w-full object-contain" />
       </button>
     );
   }

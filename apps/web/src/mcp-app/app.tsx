@@ -41,6 +41,7 @@ import { initialRoomState, isPending, roomReducer, type PendingMessage } from "@
 import { cn } from "@/lib/utils";
 import {
   clearAvatarCache,
+  clearFileLinks,
   fallbackBootstrap,
   fallbackMarkRead,
   fallbackPollRoom,
@@ -490,6 +491,7 @@ export function EmberMcpApp({ host: injectedHost, forcePolling = false }: EmberM
       roomSocketRef.current?.close();
       workspaceSocketRef.current?.close();
       clearAvatarCache();
+      clearFileLinks();
     });
 
     const boot = async () => {
@@ -514,6 +516,7 @@ export function EmberMcpApp({ host: injectedHost, forcePolling = false }: EmberM
       roomSocketRef.current?.close();
       workspaceSocketRef.current?.close();
       clearAvatarCache();
+      clearFileLinks();
     };
   }, [applyLaunchHint, bootstrapEmber, host]);
 
@@ -1591,7 +1594,8 @@ export function EmberMcpApp({ host: injectedHost, forcePolling = false }: EmberM
                       </div>
                       <McpMessageContent
                         message={threadParent}
-                        apiOrigin={session.apiOrigin}
+                        session={session}
+                        realtime={mode === "realtime"}
                         peopleById={peopleById}
                         roomsById={roomsById}
                         onOpenLink={(url) => void host.openLink(url)}
@@ -1838,7 +1842,8 @@ function TimelineMessage({
         ) : (
           <McpMessageContent
             message={message}
-            apiOrigin={session.apiOrigin}
+            session={session}
+            realtime={realtime}
             peopleById={peopleById}
             roomsById={roomsById}
             onOpenLink={onOpenLink}
