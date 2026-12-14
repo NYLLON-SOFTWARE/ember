@@ -51,9 +51,12 @@ const ACTION =
 /** The bar and the tray of more reactions. */
 const PANEL = "rounded-[11px] border border-message-border bg-background shadow-[0_1px_3px_#0000001a]";
 
-/** An item of More actions: its icon, as the bar draws it, then its name, the panel's whole width. */
+/**
+ * An item of More actions: its icon, as the bar draws it, then its name, the panel's whole width. For
+ * fingers, a name too long for a narrow phone takes two lines.
+ */
 const ITEM =
-  "flex h-8 w-full cursor-pointer items-center gap-2.5 rounded-[6px] px-2 text-left text-sm whitespace-nowrap text-message-ink transition-colors duration-150 hover:bg-hover focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-foreground touch:h-11 [&_svg]:size-4 [&_svg]:shrink-0";
+  "flex h-8 w-full cursor-pointer items-center gap-2.5 rounded-[6px] px-2 text-left text-sm whitespace-nowrap text-message-ink transition-colors duration-150 hover:bg-hover focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-foreground touch:h-11 touch:leading-tight touch:whitespace-normal [&_svg]:size-4 [&_svg]:shrink-0";
 
 interface Props {
   message: Message;
@@ -94,24 +97,29 @@ export interface MessageActionsHandle {
    * Clicking `from` again leaves the bar open, and Escape hands focus back to it.
    */
   openReactions: (from: HTMLElement) => void;
+  /**
+   * Opens the bar with More actions showing under it, as a finger holding the message does, as Slack's
+   * apps open a message's menu with its reactions on top, and focuses More actions' first item.
+   */
+  openActions: () => void;
   /** Focuses Message options, as sending a reaction does. */
   focus: () => void;
 }
 
 /**
  * The message actions: Message options, which opens a bar of three quick reactions, More reactions, whose
- * tray holds the other reactions and New boost, Reply in thread, a file message's Download, and Edit, in the
- * order Slack's bar has them. With a mouse, hovering the message opens the bar too, laid over the message's
- * top edge at the timeline's right, with Message options pinned as its last button, and each button names
- * itself in a tooltip as the pointer reaches it. On touch screens it opens beside Message options, with
- * Quote after Reply in thread, Copy link after that, then Block or Unblock its author and Report message
- * on someone else's message. Once opened, the bar stays in the page while it's shut, so Copy link keeps
- * its color.
+ * tray holds the other reactions and New boost, Reply in thread, a file message's Download, Edit, and More
+ * actions, in the order Slack's bar has them. With a mouse, hovering the message opens the bar too, laid
+ * over the message's top edge at the timeline's right, with Message options pinned as its last button,
+ * which opens More actions there, and each button names itself in a tooltip as the pointer reaches it.
+ * On touch screens it opens beside Message options, with a More actions button of its own last, and a
+ * finger holding the message opens it with More actions showing, as Slack's apps open a message's menu.
+ * Once opened, the bar stays in the page while it's shut, so Copy link keeps its color.
  *
- * With a mouse, Message options then opens More actions under the bar, as Slack's does: Quote, Copy text,
- * Copy link, Get notified about new replies / Turn off notifications for replies on top-level messages,
- * Block or Unblock its author and Report message on someone else's message, and on messages you can
- * change, Edit message and Delete message.
+ * More actions opens under the bar, as Slack's does: Quote, Copy text, Copy link, Get notified about new
+ * replies / Turn off notifications for replies on top-level messages, Block or Unblock its author and
+ * Report message on someone else's message, and on messages you can change, Edit message and Delete
+ * message.
  */
 export function MessageActionsMenu({ message, nodes, row, threaded, editable, threadPath, onReact, onQuote, onEdit, onDelete, onNewBoost, block, onReport, ref }: Props) {
   const [open, setOpen] = useState(false);
@@ -154,10 +162,13 @@ export function MessageActionsMenu({ message, nodes, row, threaded, editable, th
   const bar = useRef<HTMLDivElement>(null);
   const tray = useRef<HTMLDivElement>(null);
   const more = useRef<HTMLButtonElement>(null);
+  // More actions' own button on touch screens, where Message options isn't the bar's.
+  const moreActions = useRef<HTMLButtonElement>(null);
   const actionsPanel = useRef<HTMLDivElement>(null);
   const overlapping = useMediaQuery(OVERLAPPING);
   const menuId = useId();
   const trayId = useId();
+  const actionsId = useId();
   // What Copy text copies: the message's plain text, which holds a bot's cards' too. A file message has none
   // but its file's name, and a hang's message and a join line none that they show.
   const text = message.attachment || message.huddle || message.joined ? null : message.plainText;
@@ -277,6 +288,18 @@ export function MessageActionsMenu({ message, nodes, row, threaded, editable, th
       // An open bar with its tray showing doesn't render again, so its reaction is focused here.
       if (open && trayOpen) focusFirstReaction();
     },
+    openActions: () => {
+      clearTimeout(leaveTimer.current);
+      hoverOpened.current = false;
+      boostTrigger.current = null;
+      focusingActions.current = true;
+      setRendered(true);
+      setOpen(true);
+      setTrayOpen(false);
+      setActionsOpen(true);
+      // As with the tray, an open bar with More actions showing doesn't render again.
+      if (open && actionsOpen) focusFirstAction();
+    },
     focus: () => trigger.current?.focus({ preventScroll: true }),
   }));
 
@@ -294,7 +317,7 @@ export function MessageActionsMenu({ message, nodes, row, threaded, editable, th
     // Add a boost goes if the message's last reaction does while the bar is open.
     const anchor = boostTrigger.current?.isConnected ? boostTrigger.current : trigger.current!;
     const panel = actionsOpen ? actionsPanel.current! : tray.current!;
-    if (!placeMenu({ row: row.current!, container: container.current, trigger: trigger.current!, anchor, menu: menu.current!, bar: bar.current!, panel, overlapping })) close();
+    if (!placeMenu({ row: row.current!, container: container.current, trigger: trigger.current!, anchor, menu: menu.current!, bar: bar.current!, panel, actions: actionsOpen, overlapping })) close();
   };
 
   const hovered = useEffectEvent((event: PointerEvent) => {
@@ -342,9 +365,9 @@ export function MessageActionsMenu({ message, nodes, row, threaded, editable, th
   });
 
   // Escape closes a bar Add a boost opened, handing focus back to it. Otherwise it closes the tray first,
-  // handing focus to More reactions, or More actions, handing it to Message options, then the bar, handing
-  // it to Message options. While you're elsewhere, as in the composer under a bar the pointer opened, it
-  // only closes the bar.
+  // handing focus to More reactions, or More actions, handing it to the button that opened it, then the
+  // bar, handing it to Message options. While you're elsewhere, as in the composer under a bar the pointer
+  // opened, it only closes the bar.
   const keyDown = useEffectEvent((event: KeyboardEvent) => {
     if (event.key !== "Escape" || event.defaultPrevented) return;
     const from = boostTrigger.current;
@@ -360,7 +383,7 @@ export function MessageActionsMenu({ message, nodes, row, threaded, editable, th
       more.current?.focus({ preventScroll: true });
     } else if (actionsOpen) {
       setActionsOpen(false);
-      trigger.current?.focus({ preventScroll: true });
+      (overlapping ? trigger : moreActions).current?.focus({ preventScroll: true });
     } else {
       close();
       trigger.current?.focus({ preventScroll: true });
@@ -381,7 +404,11 @@ export function MessageActionsMenu({ message, nodes, row, threaded, editable, th
     document.addEventListener("click", (event) => clickedElsewhere(event), options);
     container.current!.addEventListener("focusout", (event) => focusLeft(event), options);
     document.addEventListener("keydown", (event) => keyDown(event), options);
-    document.addEventListener("scroll", () => moved(), { ...options, capture: true, passive: true });
+    // The tray or More actions scrolling, where the timeline hasn't room for all of it, doesn't move the bar.
+    const scrolled = (event: Event) => {
+      if (!menu.current?.contains(event.target as Node)) moved();
+    };
+    document.addEventListener("scroll", scrolled, { ...options, capture: true, passive: true });
     window.addEventListener("resize", () => moved(), options);
     window.visualViewport?.addEventListener("resize", () => moved(), options);
     const resized = new ResizeObserver(() => moved());
@@ -417,9 +444,9 @@ export function MessageActionsMenu({ message, nodes, row, threaded, editable, th
       onClick={toggle}
       className={cn(
         "flex size-8 cursor-pointer items-center justify-center rounded-[9px] text-[0.8rem] font-medium text-message-muted hover:bg-hover focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-foreground touch:size-11 [&_svg]:size-4",
-        // Campfire's messages.css: hidden until the message is hovered or holds focus, fading in after a
-        // moment with a mouse, and half shown for fingers.
-        "opacity-0 touch:opacity-50 group-hover/message:opacity-100! group-focus-within/message:opacity-100! aria-expanded:opacity-100!",
+        // Fade in on mouse hover or focus. Keep the entry point visible whenever touch is available,
+        // including on tablets that also have a mouse or trackpad.
+        "opacity-0 touch:opacity-50 [@media(any-pointer:coarse)]:opacity-100! group-hover/message:opacity-100! group-focus-within/message:opacity-100! aria-expanded:opacity-100!",
         "[@media(hover:hover)_and_(pointer:fine)]:transition-opacity [@media(hover:hover)_and_(pointer:fine)]:delay-150 [@media(hover:hover)_and_(pointer:fine)]:duration-150 [@media(hover:hover)_and_(pointer:fine)]:ease-in-out",
         // Message options: at the top right of the message's text, 6px further out for fingers, so 4px
         // lower on a run's first message, whose text starts 4px lower in its row. With a mouse, the open bar
@@ -446,10 +473,11 @@ export function MessageActionsMenu({ message, nodes, row, threaded, editable, th
           id={menuId}
           role="group"
           aria-label="Message actions"
+          data-slot="message-actions"
           hidden={!open}
           onPointerEnter={() => clearTimeout(leaveTimer.current)}
           onPointerLeave={() => left()}
-          className="group/menu fixed z-30 grid w-max min-w-0 gap-[7px]"
+          className="group/menu fixed z-30 grid w-max min-w-0 grid-cols-1 gap-[7px]"
         >
           <div
             ref={bar}
@@ -484,38 +512,28 @@ export function MessageActionsMenu({ message, nodes, row, threaded, editable, th
                 </PageLink>
               </ActionTooltip>
             )}
-            {/* More actions holds Quote and Copy link with a mouse. A hang's message and a join line have nothing of their authors' to quote. */}
-            {message.attachment ? (
-              <FileActions file={message.attachment} />
-            ) : (
-              !overlapping &&
-              !message.huddle &&
-              !message.joined && (
-                <ActionTooltip label="Quote">
-                  <QuoteButton message={message} nodes={nodes} aria-label="Quote" className={ACTION} onQuote={quote}>
-                    <QuoteMessage />
-                  </QuoteButton>
-                </ActionTooltip>
-              )
-            )}
-            {!overlapping && (
-              <ActionTooltip label="Copy link">
-                <button type="button" aria-label="Copy link" className={ACTION} onClick={(event) => void copyLink(event, message)}>
-                  <Copy />
-                </button>
-              </ActionTooltip>
-            )}
-            {!overlapping && block && <BlockButton message={message} blocked={block.blocked} onClick={changeBlock} />}
-            {!overlapping && onReport && (
-              <button type="button" aria-label="Report message" className={ACTION} onClick={report}>
-                <TriangleFlag />
-              </button>
-            )}
+            {message.attachment && <FileActions file={message.attachment} />}
             {/* As Campfire's `.message__edit-btn` shows (messages.css). */}
             {editable && (
               <ActionTooltip label="Edit">
                 <button type="button" aria-label="Edit" className={ACTION} onClick={edit}>
                   <Edit />
+                </button>
+              </ActionTooltip>
+            )}
+            {/* With a mouse, Message options is the bar's last button, and opens More actions. */}
+            {!overlapping && (
+              <ActionTooltip label="More actions">
+                <button
+                  ref={moreActions}
+                  type="button"
+                  aria-label="More actions"
+                  aria-expanded={actionsOpen}
+                  aria-controls={actionsId}
+                  className={cn(ACTION, "aria-expanded:bg-hover")}
+                  onClick={toggleActions}
+                >
+                  <MoreHoriz />
                 </button>
               </ActionTooltip>
             )}
@@ -543,6 +561,7 @@ export function MessageActionsMenu({ message, nodes, row, threaded, editable, th
           </div>
           <div
             ref={actionsPanel}
+            id={actionsId}
             role="group"
             aria-label="More actions"
             hidden={!actionsOpen}
@@ -572,7 +591,7 @@ export function MessageActionsMenu({ message, nodes, row, threaded, editable, th
               </button>
             )}
             {(block || onReport) && <hr className="my-1 border-message-border" />}
-            {block && <BlockButton message={message} blocked={block.blocked} onClick={changeBlock} item />}
+            {block && <BlockButton message={message} blocked={block.blocked} onClick={changeBlock} />}
             {onReport && (
               <button type="button" className={ITEM} onClick={report}>
                 <TriangleFlag />
@@ -634,7 +653,7 @@ function Reaction({ emoji, title, onClick }: { emoji: string; title: string; onC
 }
 
 /**
- * A file message's Download and Share, in Quote's place.
+ * A file message's Download and Share, after Reply in thread.
  * Download is hidden in Ember added to an iPhone's or iPad's home screen, as the file's card hides it, and
  * Share shows where the browser can share, sharing the file titled with its name.
  */
@@ -658,21 +677,15 @@ function FileActions({ file }: { file: StoredFile }) {
 }
 
 /**
- * Block or Unblock, naming the message's author as the people directory lists them, which it reads only
- * while the bar's in the page, as Quote does: More actions' `item`, or the bar's button on touch screens,
- * which names itself only to screen readers, as the bar's others do.
+ * More actions' Block or Unblock, naming the message's author as the people directory lists them, which
+ * it reads only while the bar's in the page, as Quote does.
  */
-function BlockButton({ message, blocked, onClick, item = false }: { message: Message; blocked: boolean; onClick: () => void; item?: boolean }) {
+function BlockButton({ message, blocked, onClick }: { message: Message; blocked: boolean; onClick: () => void }) {
   const nameOf = useNameOf();
-  const label = `${blocked ? "Unblock" : "Block"} ${nameOf(message.creator)}`;
-  return item ? (
+  return (
     <button type="button" className={ITEM} onClick={onClick}>
       <UserXmark />
-      <span className="min-w-0 truncate">{label}</span>
-    </button>
-  ) : (
-    <button type="button" aria-label={label} className={ACTION} onClick={onClick}>
-      <UserXmark />
+      <span className="min-w-0 truncate">{`${blocked ? "Unblock" : "Block"} ${nameOf(message.creator)}`}</span>
     </button>
   );
 }
@@ -726,6 +739,8 @@ interface Placed {
   bar: HTMLElement;
   /** What opens under the bar, or over it: More actions while it's open, or else the tray of more reactions. */
   panel: HTMLElement;
+  /** Whether More actions is open. */
+  actions: boolean;
   overlapping: boolean;
 }
 
@@ -767,11 +782,14 @@ function contentLeft(row: HTMLElement): number {
  * with Message options pinned as its last button, and the tray or More actions opens below it, or above
  * when there's more room there. For fingers, it opens 6px below its anchor, lined up with its right
  * edge, or above when it doesn't fit, or beside it when it fits neither, so it doesn't cover what opened
- * it, nor Message options. Its buttons then go in rows, the reactions over the rest (`layOutRows`),
- * where a row of them would wrap, reach over the message's avatar or not fit beside its anchor. Answers
- * false, placing nothing, once the row is out of the timeline's sight, when the bar should close.
+ * it, nor Message options, and the tray or More actions opens under it, scrolling where the two would be
+ * taller than the timeline, More actions clear of the avatars' column. Its buttons then go in rows, the
+ * reactions over the rest (`layOutRows`), where a row of them would wrap, reach over the message's avatar
+ * or not fit beside its anchor. It stays in sight where its anchor isn't, as when a finger holds a tall
+ * message whose top has scrolled away.
+ * Answers false, placing nothing, once the row is out of the timeline's sight, when the bar should close.
  */
-function placeMenu({ row, container, trigger, anchor, menu, bar, panel, overlapping }: Placed): boolean {
+function placeMenu({ row, container, trigger, anchor, menu, bar, panel, actions, overlapping }: Placed): boolean {
   const viewport = window.visualViewport;
   const top = viewport?.offsetTop || 0;
   const left = viewport?.offsetLeft || 0;
@@ -832,17 +850,32 @@ function placeMenu({ row, container, trigger, anchor, menu, bar, panel, overlapp
         fits: roomLeft || roomRight,
       };
     };
-    let spot = spotFor(menuBox);
+    // Where it opens with its right edge at `right`, More actions keeps clear of the avatars' column, as the
+    // bar's rows do, rather than covering part of one, so its longest items wrap on a narrow phone. The
+    // tray, as wide as fits, may cover them.
+    const reachesAvatar = (right: number) => Math.min(right, bounds.right) - menuBox.width < contentLeft(row);
+    const fit = (right: number) => {
+      if (actions) menu.style.maxWidth = `${Math.max(0, Math.min(bounds.right - bounds.left, Math.min(right, bounds.right) - contentLeft(row)))}px`;
+      if (!panel.hidden) panel.style.maxHeight = `${Math.max(0, bounds.bottom - bounds.top - bar.getBoundingClientRect().height - 7)}px`;
+      menuBox = menu.getBoundingClientRect();
+      return spotFor(menuBox);
+    };
+    let spot = fit(bounds.right);
     const [first, last] = [bar.firstElementChild as HTMLElement, bar.lastElementChild as HTMLElement];
-    const reachesAvatar = Math.min(spot.right, bounds.right) - menuBox.width < contentLeft(row);
-    if (!spot.fits || last.offsetTop > first.offsetTop || reachesAvatar) {
+    if (!spot.fits || last.offsetTop > first.offsetTop || reachesAvatar(spot.right)) {
       // As wide as fits right of the avatars' column, so lined up with Message options it keeps clear of them.
       layOutRows(bar, bounds.right - contentLeft(row));
       menu.setAttribute("data-two-rows", "");
-      menuBox = menu.getBoundingClientRect();
-      spot = spotFor(menuBox);
+      spot = fit(bounds.right);
     }
-    ({ y, right } = spot);
+    // Beside its anchor, as on a short phone with More actions open, it narrows to keep clear of them there too.
+    if (actions && reachesAvatar(spot.right)) {
+      layOutRows(bar, spot.right - contentLeft(row));
+      menu.setAttribute("data-two-rows", "");
+      spot = fit(spot.right);
+    }
+    y = Math.max(bounds.top, Math.min(spot.y, bounds.bottom - menuBox.height));
+    right = spot.right;
   }
   const x = Math.max(bounds.left, Math.min(right - menuBox.width, bounds.right - menuBox.width));
   menu.style.left = `${x}px`;

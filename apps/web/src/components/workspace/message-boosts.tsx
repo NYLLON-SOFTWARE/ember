@@ -1,9 +1,10 @@
-import { useEffect, useId, useImperativeHandle, useLayoutEffect, useRef, useState, type MouseEvent, type PointerEvent, type Ref } from "react";
+import { useId, useImperativeHandle, useLayoutEffect, useRef, useState, type Ref } from "react";
 import { MAX_BOOST_LENGTH, type Boost, type Me, type Message } from "@ember/protocol";
 import { isAllEmoji } from "@ember/richtext/dom";
 import { ArrowUp, Emoji, Xmark } from "@/components/icons/iconoir";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useNameOf } from "@/hooks/use-directory";
+import { useHold } from "@/hooks/use-hold";
 import { useScrollIntoView } from "@/hooks/use-scroll-into-view";
 import { pressedAlone } from "@/lib/keyboard";
 import { cn } from "@/lib/utils";
@@ -49,12 +50,6 @@ export function whoReacted(names: readonly string[]): string {
 
 /** How long a mouse rests on a reaction before its tooltip shows who added it, so one passing over a row of them doesn't flash each. */
 const WHO_DELAY_MS = 300;
-
-/** How long a finger holds a reaction before its tooltip shows who added it, as Slack's apps show them. */
-export const HOLD_MS = 500;
-
-/** How far a finger can drift while it holds a reaction before the hold is taken for a scroll. */
-const STILL_PX = 8;
 
 interface Props {
   message: Message;
@@ -152,6 +147,8 @@ export function MessageBoosts({ message, me, threaded, actions, customizing, cus
 function BoostChip({ group, me, onToggle }: { group: BoostGroup; me: Me; onToggle: (() => boolean) | null }) {
   const nameOf = useNameOf();
   const [showingWho, setShowingWho] = useState(false);
+  // A finger holding it shows who added it, as a mouse resting on it does, which a tooltip can't do on
+  // its own on a touch screen.
   const hold = useHold(() => setShowingWho(true));
   const mine = group.boosts.some((boost) => boost.booster.id === me.id);
   // Each booster once, though a bot may have added the reaction more than once.
@@ -174,6 +171,10 @@ function BoostChip({ group, me, onToggle }: { group: BoostGroup; me: Me; onToggl
             // Still focusable where nothing can be done, so who reacted can be read there too.
             aria-disabled={!onToggle || undefined}
             {...hold.handlers}
+            // A finger leaves the button as it lifts, which would close the tooltip its hold opened.
+            onPointerLeave={(event) => {
+              if (event.pointerType === "touch") event.preventDefault();
+            }}
             onClick={(event) => {
               // Where a phone ends a hold with a click, it leaves the reaction be, and the tooltip showing.
               if (hold.endedBy(event)) {
@@ -207,51 +208,6 @@ function BoostChip({ group, me, onToggle }: { group: BoostGroup; me: Me; onToggl
       </Tooltip>
     </li>
   );
-}
-
-/**
- * Opens a tooltip as a finger holds its button still, as one resting under a mouse does, which a tooltip
- * can't on its own on a touch screen. `endedBy` says whether a click is the one a phone may end a hold
- * with: a pointer's, after a hold, and never the keyboard's, whose detail is 0, since a phone that ends a
- * hold with no click leaves it noted until the next press.
- */
-function useHold(onHold: () => void) {
-  const press = useRef<{ x: number; y: number; timer: ReturnType<typeof setTimeout> } | null>(null);
-  const held = useRef(false);
-  const letGo = () => {
-    clearTimeout(press.current?.timer);
-    press.current = null;
-  };
-  useEffect(() => letGo, []);
-
-  const handlers = {
-    onPointerDown: (event: PointerEvent) => {
-      held.current = false;
-      letGo();
-      if (event.pointerType !== "touch") return;
-      const timer = setTimeout(() => {
-        press.current = null;
-        held.current = true;
-        onHold();
-      }, HOLD_MS);
-      press.current = { x: event.clientX, y: event.clientY, timer };
-    },
-    onPointerMove: (event: PointerEvent) => {
-      const pressed = press.current;
-      if (pressed && Math.hypot(event.clientX - pressed.x, event.clientY - pressed.y) > STILL_PX) letGo();
-    },
-    onPointerUp: letGo,
-    onPointerCancel: letGo,
-    // A finger leaves the button as it lifts, which would close the tooltip its hold opened.
-    onPointerLeave: (event: PointerEvent) => {
-      if (event.pointerType === "touch") event.preventDefault();
-    },
-    // A phone would otherwise answer a long press with a menu of its own.
-    onContextMenu: (event: MouseEvent) => {
-      if (press.current || held.current) event.preventDefault();
-    },
-  };
-  return { handlers, endedBy: (click: MouseEvent) => held.current && click.detail > 0 };
 }
 
 /**
@@ -309,7 +265,8 @@ function CustomReaction({ me, fieldRef, onAdd, onCancel }: { me: Me; fieldRef?: 
           placeholder={content === "" ? "Emoji or a word" : ""}
           value={content}
           onChange={(event) => setContent(event.currentTarget.value)}
-          className="block min-w-[5ch] field-sizing-content bg-transparent text-[0.8rem] text-foreground outline-none placeholder:text-muted-foreground touch:text-base"
+          // Safari would take on the message's unselectable text where there's no mouse, and type nothing.
+          className="block min-w-[5ch] field-sizing-content bg-transparent text-[0.8rem] text-foreground outline-none select-text placeholder:text-muted-foreground touch:text-base"
         />
       </label>
       <span id={hint} hidden>

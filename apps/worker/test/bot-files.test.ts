@@ -183,7 +183,7 @@ describe("Bots post messages", () => {
     await postedFile(bot.key, general, new File([storedPng(1600, 1200)], "screenshot.png", { type: "image/png" }));
     const { attachment } = (await inRoom.next("message.created")).message;
     expect(attachment).toMatchObject({ contentType: "image/png", width: 1600, height: 1200, previewUrl: expect.stringMatching(/^\/previews\//) });
-    const preview = await api(attachment!.previewUrl!);
+    const preview = await api(attachment!.previewUrl!, { headers: { Cookie: administrator.cookie } });
     expect(preview.headers.get("Content-Type")).toBe("image/webp");
     expect(imageSize(new Uint8Array(await preview.arrayBuffer()), "image/webp")).toEqual({ width: 1067, height: 800 });
     expect(await roomSql(general, "SELECT preview FROM blobs WHERE id = ?", attachment!.id)).toEqual([{ preview: JSON.stringify({ width: 1067, height: 800 }) }]);

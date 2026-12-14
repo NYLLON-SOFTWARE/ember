@@ -282,12 +282,14 @@ describe("What can be done to a hang's message", () => {
   it("offers reactions, Reply in thread and Copy link, with nothing to quote, copy or report, and Edit only to whoever can delete it", async () => {
     const { article, user } = show(hangMessage(), { live: going("ada") });
     await user.click(options(article));
-    expect(barNames()).toEqual(["👍Thumbs up", "👏Clapping", "👋Waving hand", "More reactions", "Reply in thread", "Copy link"]);
+    expect(barNames()).toEqual(["👍Thumbs up", "👏Clapping", "👋Waving hand", "More reactions", "Reply in thread", "More actions"]);
+    await user.click(within(screen.getByRole("group", { name: "Message actions" })).getByRole("button", { name: "More actions" }));
+    expect(within(screen.getByRole("group", { name: "More actions" })).getAllByRole("button").map((item) => item.textContent)).toEqual(["Copy link"]);
     cleanup();
 
     const starter = show(hangMessage(), { me: ada!, live: going("ada") });
     await starter.user.click(options(starter.article));
-    expect(barNames()).toEqual(["👍Thumbs up", "👏Clapping", "👋Waving hand", "More reactions", "Reply in thread", "Copy link", "Edit"]);
+    expect(barNames()).toEqual(["👍Thumbs up", "👏Clapping", "👋Waving hand", "More reactions", "Reply in thread", "Edit", "More actions"]);
     cleanup();
 
     withMouse();

@@ -1,5 +1,6 @@
 import { MAX_MESSAGE_HTML_LENGTH, threadPath, type Message, type RoomId, type StoredFile, type User } from "@ember/protocol";
 import { botMessagesPath } from "@ember/protocol/bots";
+import { botFileUrl } from "../files/addresses";
 import type { ArrivingFile } from "../files/streamed";
 import { trimmed } from "../trim";
 import type { WebhookAccess } from "../workspace";
@@ -49,17 +50,31 @@ const HEADERS = { "Content-Type": "application/json", Accept: "*/*", "User-Agent
  * does. The message's is its permalink, both without an origin, as Rails' path helpers
  * write them. A file message has no rich text, so its `html` is null, as Campfire's `message.body.body`
  * is, and its plain text is its file's name. A message's file, which Campfire leaves out, follows its
- * body, with the path that opens it, signed as the room's links are, so the bot fetches it without its key.
+ * body, with the path that opens it for the bot, which has a key for that file alone, made under
+ * `secret`, in place of the room's address's (`botFileUrl`), since a file opens only for someone in
+ * its room.
  */
-export function webhookPayload(roomId: RoomId, delivery: Pick<MessageWebhook, "author" | "roomName">, webhook: Pick<WebhookAccess, "bot" | "key">, message: DeliveredMessage): string {
-  return railsJson(deliveryOf(roomId, delivery, webhook, message));
+export async function webhookPayload(
+  secret: string,
+  roomId: RoomId,
+  delivery: Pick<MessageWebhook, "author" | "roomName">,
+  webhook: Pick<WebhookAccess, "bot" | "key">,
+  message: DeliveredMessage,
+): Promise<string> {
+  return railsJson(await deliveryOf(secret, roomId, delivery, webhook, message));
 }
 
 /** What a delivery says of a message. */
 export type DeliveredMessage = Pick<Message, "id" | "body" | "plainText" | "mentions" | "parentId" | "attachment">;
 
 /** What `webhookPayload` writes, which a click's delivery says too (clicks.ts), of whoever clicked and the message clicked. */
-export function deliveryOf(roomId: RoomId, { author, roomName }: Pick<MessageWebhook, "author" | "roomName">, { bot, key }: Pick<WebhookAccess, "bot" | "key">, message: DeliveredMessage) {
+export async function deliveryOf(
+  secret: string,
+  roomId: RoomId,
+  { author, roomName }: Pick<MessageWebhook, "author" | "roomName">,
+  { bot, key }: Pick<WebhookAccess, "bot" | "key">,
+  message: DeliveredMessage,
+) {
   const plain = withoutMentionsOf(nameIn(message, bot), message.plainText);
   // A reply in a thread's permalink opens its thread at it.
   const path = message.parentId === undefined ? `/rooms/${roomId}/@${message.id}` : threadPath(roomId, message.parentId, message.id);
@@ -69,14 +84,19 @@ export function deliveryOf(roomId: RoomId, { author, roomName }: Pick<MessageWeb
     message: {
       id: message.id,
       body: { html: message.body === "" ? null : message.body, plain },
-      ...(message.attachment && { attachment: attachmentJson(message.attachment) }),
+      ...(message.attachment && { attachment: await attachmentJson(secret, key, message.attachment) }),
       path,
     },
   };
 }
 
-/** A message's file as Active Storage names a blob's columns, with the path that opens it. */
-const attachmentJson = ({ name, contentType, byteSize, url }: StoredFile) => ({ filename: name, content_type: contentType, byte_size: byteSize, path: url });
+/** A message's file as Active Storage names a blob's columns, with the path that opens it for the bot whose key in the room is `key`. */
+const attachmentJson = async (secret: string, key: string, { name, contentType, byteSize, url }: StoredFile) => ({
+  filename: name,
+  content_type: contentType,
+  byte_size: byteSize,
+  path: await botFileUrl(secret, url, key),
+});
 
 /**
  * The name `message`'s plain text gives `bot`: the one its mentions of it have, from when the text was

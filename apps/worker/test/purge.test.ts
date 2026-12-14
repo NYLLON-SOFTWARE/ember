@@ -106,6 +106,7 @@ describe("Files leave with their messages", () => {
     const moon = await picture(ada.session, room);
     const notes = await upload(ada.session, room, "notes.txt", new TextEncoder().encode("Still here"));
     const hello = await post(ada, "Hello");
+    const asAda = { headers: { Cookie: ada.session.cookie } };
     expect(await storedFileOf(moon)).toEqual([true, true]);
     // The room looks for files to delete a moment after its first socket opens, as it has by now, so only
     // the deletion has it look again.
@@ -116,14 +117,14 @@ describe("Files leave with their messages", () => {
     await purged(room);
     expect(await blobOf(room, moon.attachment.id)).toBeUndefined();
     expect(await storedFileOf(moon)).toEqual([false, false]);
-    expect((await api(moon.attachment.url)).status).toBe(404);
-    expect((await api(moon.attachment.previewUrl!)).status).toBe(404);
+    expect((await api(moon.attachment.url, asAda)).status).toBe(404);
+    expect((await api(moon.attachment.previewUrl!, asAda)).status).toBe(404);
 
     // A text message has no file to delete, and every other file stays.
     ada.send({ type: "message.delete", messageId: hello.id });
     await ada.next("message.deleted");
     expect(await blobOf(room, notes.attachment.id)).toMatchObject({ deleted_at: null, message_id: notes.id });
-    expect(await (await api(notes.attachment.url)).text()).toBe("Still here");
+    expect(await (await api(notes.attachment.url, asAda)).text()).toBe("Still here");
   });
 
   it("has R2 delete the files of a banned person's messages as the room removes them, and no one else's", async () => {

@@ -23,7 +23,11 @@ calls of apps' tools that wait to be allowed and the messages people have schedu
 `workspace` for the workspace-wide tables (the account, people, sessions and the addresses their sockets come from, linked accounts, push
 subscriptions, webhooks, bans, recent searches, rooms, memberships, stars, pending revocations,
 purges and reindexes, the rooms deleted, the apps connected, the tools picked for each agent, and the AI apps people connect to Ember). On DO SQLite, an object applies only its own scope's
-files, so a room's storage never holds workspace tables. Wrangler applies every file to D1, where
+files, so a room's storage never holds workspace tables. It records each one it applies in
+`d1_migrations`, as wrangler does in D1, and then its version, the names of its scope's files, in
+`migration_versions`, so an object that's up to date reads that one row as it opens rather than the
+name of every file it applied. Any other version, a later release's after a rollback or a branch's
+with other files, has it read every name again, so no file it lacks is skipped. Wrangler applies every file to D1, where
 all the tables share one database and each room's rows carry its `room_id`. The search index's
 schema is in `apps/worker/search-migrations/`, which only the index applies, listed in
 `SEARCH_MIGRATIONS`.
@@ -757,9 +761,10 @@ Objects, D1 or speed call for something else.
   file in Active Storage's `active_storage_blobs`, numbered, with its key under a unique index and
   an MD5 checksum, and finds a blob by its signed id to serve it. Ours keeps the room's files in its
   own `blobs` (room migration 0028), keyed by Active Storage's 28-character key, which R2 names the
-  file by too (`files/<key>`). R2 keeps the file's type and name with it, and its address is signed
-  with its key, so serving a file reads nothing but R2. `metadata` is the JSON Active Storage
-  writes, and R2's ETags stand in for the checksum. A file goes up in parts
+  file by too (`files/<key>`). R2 keeps the file's type and name with it, and its address names its
+  room and is signed with the room and the key, so serving a file reads nothing but R2 and whether
+  the person signed in is in that room, which the Workspace's memberships say. `metadata` is the JSON
+  Active Storage writes, and R2's ETags stand in for the checksum. A file goes up in parts
   (`apps/worker/src/files/uploads.ts`), so the row also keeps R2's multipart upload and the parts it
   has, as JSON, until `completed_at` says R2 has put them together. Deleting a room deletes its
   rows; its files in R2 go with plan 7.6.
