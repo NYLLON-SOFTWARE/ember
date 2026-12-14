@@ -175,7 +175,7 @@ describe("Direct-to-storage uploads", () => {
     });
 
     // Served file uses finalized verified content-type and filename.
-    const served = await api(message.attachment.url);
+    const served = await api(message.attachment.url, { headers: { Cookie: ada.cookie } });
     expect(served.status).toBe(200);
     expect(served.headers.get("Content-Type")).toBe("image/png");
     expect(served.headers.get("Content-Disposition")).toContain("photo.png");

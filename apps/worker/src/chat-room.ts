@@ -2129,7 +2129,7 @@ export class ChatRoom extends DurableObject<Env> {
         const webhook = await workspace(this.env).botWebhook(roomId, delivery.botId);
         if (!webhook) throw new WebhookError(NO_WEBHOOK);
         const keep = (file: ArrivingFile) => this.keepReplyFile(roomId, webhook.bot, file);
-        const { status, reply } = await postWebhook(webhook.url, webhookPayload(roomId, delivery, webhook, message), keep);
+        const { status, reply } = await postWebhook(webhook.url, await webhookPayload(this.env.SESSION_SECRET, roomId, delivery, webhook, message), keep);
         const refused = reply && (await this.postReply(roomId, webhook, reply, message.parentId));
         if (refused) throw new WebhookError(`its reply wasn't posted: ${refused}`);
         console.log(`${job} performed: ${status ?? "no answer in time"}`);
@@ -2198,7 +2198,7 @@ export class ChatRoom extends DurableObject<Env> {
     const webhook = await workspace(this.env).clickWebhook(roomId, message.creator.id, user.id);
     if (!webhook) throw new ClickError(`${name} isn't taking clicks here`, `${NO_WEBHOOK}, or whoever clicked has left the room`);
     const keep = (file: ArrivingFile) => this.keepReplyFile(roomId, webhook.bot, file);
-    const { status, answer } = await postClick(webhook.url, clickPayload(roomId, webhook, webhook, message, button, Date.now()), keep);
+    const { status, answer } = await postClick(webhook.url, await clickPayload(this.env.SESSION_SECRET, roomId, webhook, webhook, message, button, Date.now()), keep);
     if (status === null) throw new ClickError(`${name} didn't answer in time`, "no answer in time");
     if (status < 200 || status > 299) throw new ClickError(`${name} couldn't take that click`, `its webhook answered ${status}`);
     const refused = answer && (await this.postClickAnswer(roomId, webhook, message, answer));

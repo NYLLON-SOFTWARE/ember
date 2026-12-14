@@ -761,9 +761,10 @@ Objects, D1 or speed call for something else.
   file in Active Storage's `active_storage_blobs`, numbered, with its key under a unique index and
   an MD5 checksum, and finds a blob by its signed id to serve it. Ours keeps the room's files in its
   own `blobs` (room migration 0028), keyed by Active Storage's 28-character key, which R2 names the
-  file by too (`files/<key>`). R2 keeps the file's type and name with it, and its address is signed
-  with its key, so serving a file reads nothing but R2. `metadata` is the JSON Active Storage
-  writes, and R2's ETags stand in for the checksum. A file goes up in parts
+  file by too (`files/<key>`). R2 keeps the file's type and name with it, and its address names its
+  room and is signed with the room and the key, so serving a file reads nothing but R2 and whether
+  the person signed in is in that room, which the Workspace's memberships say. `metadata` is the JSON
+  Active Storage writes, and R2's ETags stand in for the checksum. A file goes up in parts
   (`apps/worker/src/files/uploads.ts`), so the row also keeps R2's multipart upload and the parts it
   has, as JSON, until `completed_at` says R2 has put them together. Deleting a room deletes its
   rows; its files in R2 go with plan 7.6.

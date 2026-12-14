@@ -167,9 +167,9 @@ test.describe("Image, video and file previews", () => {
 
     for (const member of [ada, grace]) {
       const link = member.page.getByRole("link", { name: "mural.png" });
-      await expect(link).toHaveAttribute("href", /^\/files\/[0-9a-z]+\/[\w-]+\/mural\.png$/);
+      await expect(link).toHaveAttribute("href", /^\/files\/[0-9a-z-]+\/[0-9a-z]+\/[\w-]+\/mural\.png$/);
       const thumbnail = link.getByRole("img", { name: "mural.png" });
-      await expect(thumbnail).toHaveAttribute("src", /^\/previews\/[0-9a-z]+\/[\w-]+\/mural\.png$/);
+      await expect(thumbnail).toHaveAttribute("src", /^\/previews\/[0-9a-z-]+\/[0-9a-z]+\/[\w-]+\/mural\.png$/);
       // Scaled down to fit 1200×800, and shown at half that, 480px wide at most.
       await expect.poll(() => thumbnail.evaluate((image: HTMLImageElement) => [image.naturalWidth, image.naturalHeight])).toEqual([1200, 800]);
       expect(await sizeOf(link)).toEqual([480, 320]);
@@ -179,7 +179,7 @@ test.describe("Image, video and file previews", () => {
     expect(preview.headers()["content-type"]).toBe(await variantType(ada.page));
   });
 
-  test("plays a video in place, in a card of its own, behind the poster its uploader's browser makes, saying how long it is but loading nothing until it's played", async ({ members, request }) => {
+  test("plays a video in place, in a card of its own, behind the poster its uploader's browser makes, saying how long it is but loading nothing until it's played", async ({ members }) => {
     const ada = await members.signIn("Ada");
     const grace = await members.signIn("Grace");
     await attachFiles(ada, clip);
@@ -192,8 +192,8 @@ test.describe("Image, video and file previews", () => {
       await expect(player.getByRole("slider", { name: "Position" })).toHaveAttribute("aria-valuetext", "0:00 of 0:01");
       const video = player.locator("video");
       await expect(video).toHaveAccessibleName("clip.webm");
-      await expect(video).toHaveAttribute("src", /^\/files\/[0-9a-z]+\/[\w-]+\/clip\.webm$/);
-      await expect(video).toHaveAttribute("poster", /^\/previews\/[0-9a-z]+\/[\w-]+\/clip\.webm$/);
+      await expect(video).toHaveAttribute("src", /^\/files\/[0-9a-z-]+\/[0-9a-z]+\/[\w-]+\/clip\.webm$/);
+      await expect(video).toHaveAttribute("poster", /^\/previews\/[0-9a-z-]+\/[0-9a-z]+\/[\w-]+\/clip\.webm$/);
       await expect(video).toHaveAttribute("preload", "none");
       // Across its 440px card, inside its border, in the video's shape.
       expect((await player.boundingBox())!.width).toBe(440);
@@ -203,7 +203,7 @@ test.describe("Image, video and file previews", () => {
       // HAVE_NOTHING: none of it has loaded.
       expect(await video.evaluate((element: HTMLVideoElement) => element.readyState)).toBe(0);
     }
-    const poster = await request.get((await ada.page.locator("video").getAttribute("poster"))!);
+    const poster = await ada.page.request.get((await ada.page.locator("video").getAttribute("poster"))!);
     expect(poster.headers()["content-type"]).toBe(await variantType(ada.page, { seeThrough: false }));
 
     // It plays where it is, loading it then.
@@ -233,13 +233,13 @@ test.describe("Image, video and file previews", () => {
     await ada.page.getByRole("button", { name: "Send Message" }).click();
 
     const gif = ada.page.getByRole("img", { name: "blink.gif" });
-    await expect(gif).toHaveAttribute("src", /^\/files\/[0-9a-z]+\/[\w-]+\/blink\.gif$/);
+    await expect(gif).toHaveAttribute("src", /^\/files\/[0-9a-z-]+\/[0-9a-z]+\/[\w-]+\/blink\.gif$/);
     expect(await shownPicture(gif)).toEqual({ type: "image/gif", width: 40, height: 20 });
     expect(await sizeOf(ada.page.getByRole("link", { name: "blink.gif" }))).toEqual([20, 10]);
 
     const still = grace.page.getByRole("img", { name: "blink.gif" });
     expect(await shownPicture(still)).toEqual({ type: await variantType(grace.page), width: 40, height: 20 });
-    expect(await still.evaluate((image: HTMLImageElement) => image.currentSrc)).toMatch(/\/previews\/[0-9a-z]+\/[\w-]+\/blink\.\w+$/);
+    expect(await still.evaluate((image: HTMLImageElement) => image.currentSrc)).toMatch(/\/previews\/[0-9a-z-]+\/[0-9a-z]+\/[\w-]+\/blink\.\w+$/);
   });
 
   test("shows a picture without a thumbnail, as a bot's, as itself, and a file the browser couldn't make one of as its card", async ({ members, request, rooms }) => {
@@ -260,7 +260,7 @@ test.describe("Image, video and file previews", () => {
 });
 
 test.describe("Safe SVG previews", () => {
-  test("shows an SVG above its card from a data URL, where its scripts don't run and what it links to doesn't load, and downloads it", async ({ members, request }) => {
+  test("shows an SVG above its card from a data URL, where its scripts don't run and what it links to doesn't load, and downloads it", async ({ members }) => {
     const ada = await members.signIn("Ada");
     const grace = await members.signIn("Grace");
     const requested: string[] = [];
@@ -284,7 +284,7 @@ test.describe("Safe SVG previews", () => {
     expect(requested.filter((path) => path.startsWith("/svg/"))).toEqual([]);
 
     // Shown, it's still a download, which no browser runs as a page.
-    const shown = await request.get((await downloadLink(grace, "badge.svg").getAttribute("href"))!.replace(/\?.*/, ""));
+    const shown = await grace.page.request.get((await downloadLink(grace, "badge.svg").getAttribute("href"))!.replace(/\?.*/, ""));
     expect(shown.headers()["content-type"]).toBe("application/octet-stream");
     expect(shown.headers()["content-disposition"]).toMatch(/^attachment; /);
   });

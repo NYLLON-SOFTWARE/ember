@@ -36,17 +36,18 @@ function buttonsOf({ parts }: Card): CardButton[] {
  * names it, clicked at `at`, and in `response_path` where the bot posts a payload to take the message's
  * place later, with the key `room.path` has.
  */
-export function clickPayload(
+export async function clickPayload(
+  secret: string,
   roomId: RoomId,
   { clicker, roomName }: { clicker: User; roomName: string | null },
   webhook: Pick<WebhookAccess, "bot" | "key">,
   message: DeliveredMessage,
   { text, action }: ActingButton,
   at: number,
-): string {
+): Promise<string> {
   return railsJson({
     type: "block_actions",
-    ...deliveryOf(roomId, { author: clicker, roomName }, webhook, message),
+    ...(await deliveryOf(secret, roomId, { author: clicker, roomName }, webhook, message)),
     actions: [
       {
         type: "button",
