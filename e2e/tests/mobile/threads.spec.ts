@@ -34,7 +34,9 @@ test("Reply in thread and Quote fit the phone in a message's actions", async ({ 
   const message = page.getByRole("article").filter({ hasText: "Reply to me in a thread" });
   await message.getByRole("button", { name: "Message options" }).tap();
   const actions = page.getByRole("group", { name: "Message actions" });
-  await expect(actions.getByRole("button", { name: "Quote" })).toBeVisible();
+  // Quote is in More actions, under the bar, as with a mouse.
+  await actions.getByRole("button", { name: "More actions" }).tap();
+  await expect(actions.getByRole("group", { name: "More actions" }).getByRole("button", { name: "Quote" })).toBeVisible();
   await screenIsFine();
 
   await actions.getByRole("link", { name: "Reply in thread" }).tap();
