@@ -571,51 +571,55 @@ test.describe("Message action bar", () => {
   test("lays the bar out in two rows of four on touch screens where a row of its buttons doesn't fit", async ({ members }) => {
     const ada = await members.signIn("Ada", { context: { ...phone, viewport: { width: 320, height: 620 } } });
     // On a phone, Enter starts a new line, so Send Message sends it.
-    await ada.composer().fill("Eight actions on a narrow phone");
+    await ada.composer().fill("Seven actions on a narrow phone");
     await ada.page.getByRole("button", { name: "Send Message" }).tap();
-    const message = ada.message("Eight actions on a narrow phone");
+    const message = ada.message("Seven actions on a narrow phone");
     await expect(message).not.toHaveAttribute("aria-busy");
     const options = message.getByRole("button", { name: "Message options" });
     await options.tap();
-    // The reactions go in the first row, and Reply in thread starts the second, which Edit ends.
+    // The reactions go in the first row, and the rest in the second, which ends with More actions under
+    // More reactions, at the bar's right edge.
     const first = await box(bar(message).getByRole("button", { name: "Thumbs up" }));
     const more = await box(bar(message).getByRole("button", { name: "More reactions" }));
     const thread = await box(bar(message).getByRole("link", { name: "Reply in thread" }));
     const edit = await box(bar(message).getByRole("button", { name: "Edit" }));
+    const actions = await box(bar(message).getByRole("button", { name: "More actions" }));
     expect(more).toMatchObject({ x: first.x + 3 * 44, y: first.y });
-    expect(thread).toMatchObject({ x: first.x, y: first.y + 44 });
-    expect(edit).toMatchObject({ x: more.x, y: thread.y });
+    expect(thread).toMatchObject({ x: first.x + 44, y: first.y + 44 });
+    expect(edit).toMatchObject({ x: first.x + 2 * 44, y: thread.y });
+    expect(actions).toMatchObject({ x: more.x, y: thread.y });
     // Lined up with Message options' right edge, as far as the timeline lets it.
     const trigger = await box(options);
     expect(more.x + more.width + 5).toBe(Math.min(trigger.x + trigger.width, 320 - 8));
   });
 
   test("keeps the bar's rows clear of the avatars on a narrow phone, each ending at its right edge", async ({ members, participant }) => {
-    await (await participant("Grace")).say("Ten actions on a narrow phone");
-    const ada = await members.signIn("Ada", { administrator: true, context: { ...phone, viewport: { width: 320, height: 620 } } });
-    const message = ada.message("Ten actions on a narrow phone");
+    await (await participant("Grace")).say("Six actions on a narrow phone");
+    const ada = await members.signIn("Ada", { context: { ...phone, viewport: { width: 320, height: 620 } } });
+    const message = ada.message("Six actions on a narrow phone");
     await message.getByRole("button", { name: "Message options" }).tap();
-    // An administrator has six buttons after the reactions on someone else's message, of which five fit
-    // right of the avatars' column, so Edit starts a third row, under Report.
+    // A row of six buttons would reach over the avatars' column, so Reply in thread and More actions go
+    // under the reactions, ending under More reactions.
     const more = await box(bar(message).getByRole("button", { name: "More reactions" }));
     const thread = await box(bar(message).getByRole("link", { name: "Reply in thread" }));
-    const report = await box(bar(message).getByRole("button", { name: "Report message" }));
-    const edit = await box(bar(message).getByRole("button", { name: "Edit" }));
-    expect(thread).toMatchObject({ x: more.x - 4 * 44, y: more.y + 44 });
-    expect(report).toMatchObject({ x: more.x, y: thread.y });
-    expect(edit).toMatchObject({ x: more.x, y: thread.y + 44 });
+    const actions = await box(bar(message).getByRole("button", { name: "More actions" }));
+    expect(thread).toMatchObject({ x: more.x - 44, y: more.y + 44 });
+    expect(actions).toMatchObject({ x: more.x, y: thread.y });
     expect((await box(bar(message))).x).toBeGreaterThanOrEqual((await box(message.getByText("Grace", { exact: true }))).x);
   });
 
-  test("opens the bar below Message options on touch screens where there's room", async ({ members, participant }) => {
+  test("opens the bar below Message options on touch screens where there's room, in one row where it fits", async ({ members, participant }) => {
     await (await participant("Grace")).say("Room below me");
     const ada = await members.signIn("Ada", { context: phone });
-    const options = ada.message("Room below me").getByRole("button", { name: "Message options" });
+    const message = ada.message("Room below me");
+    const options = message.getByRole("button", { name: "Message options" });
     await options.tap();
     const trigger = await box(options);
-    const bounds = await box(bar(ada.message("Room below me")));
+    const bounds = await box(bar(message));
     expect(bounds.y).toBe(trigger.y + trigger.height + 6);
     expect(bounds.x + bounds.width).toBe(Math.min(trigger.x + trigger.width, 390 - 8));
+    const ys = await bar(message).locator("button, a").evaluateAll((controls) => controls.filter((control) => control.checkVisibility()).map((control) => control.getBoundingClientRect().y));
+    expect(new Set(ys).size).toBe(1);
   });
 
   test("opens the bar to the left of Message options on a phone held sideways, with room neither below nor above", async ({ members, participant }) => {
@@ -752,6 +756,43 @@ test.describe("More actions on a message", () => {
     await expect(ada.message("Delete me from the menu")).toHaveCount(0);
     await expect(ada.composer()).toBeFocused();
   });
+
+  test("opens on touch screens from the bar's own last button, under the bar and inside the timeline", async ({ members, participant }) => {
+    const grace = await participant("Grace");
+    for (let i = 1; i <= 12; i++) await grace.say(`Earlier message ${i}`);
+    await grace.say("More by touch");
+    const ada = await members.signIn("Ada", { context: { ...phone, viewport: { width: 320, height: 620 } } });
+    const message = ada.message("More by touch");
+    await ada.timeline().evaluate((log) => (log.scrollTop = log.scrollHeight));
+    await message.getByRole("button", { name: "Message options" }).tap();
+    const actions = message.getByRole("group", { name: "Message actions" });
+    const button = actions.getByRole("button", { name: "More actions" });
+    await button.tap();
+    const panel = moreActions(message);
+    await expect(panel.getByRole("button")).toHaveText([
+      "Quote",
+      "Copy text",
+      "Copy link",
+      "Get notified about new replies",
+      `Block ${grace.session.user.name}`,
+      "Report message",
+    ]);
+    await expect(button).toHaveAttribute("aria-expanded", "true");
+    await expect(panel.getByRole("button", { name: "Quote" })).toBeFocused();
+    // Under the bar, ending at its right edge, the two inside the timeline though Message options is at its end.
+    const menu = await box(actions);
+    const panelBox = await box(panel);
+    const timeline = await box(ada.timeline());
+    expect(panelBox.y).toBeGreaterThan((await box(button)).y + 44);
+    expect(Math.abs(panelBox.x + panelBox.width - (menu.x + menu.width))).toBeLessThan(1);
+    expect(menu.y).toBeGreaterThanOrEqual(timeline.y);
+    expect(menu.y + menu.height).toBeLessThanOrEqual(timeline.y + timeline.height);
+    for (const item of await panel.getByRole("button").all()) expect((await box(item)).height).toBe(44);
+
+    await button.tap();
+    await expect(panel).toBeHidden();
+    await expect(actions).toBeVisible();
+  });
 });
 
 test.describe("Quote a message", () => {
@@ -786,7 +827,7 @@ test.describe("Quote a message", () => {
     await expect(ada.message("Third time's a charm.").first()).toBeVisible();
   });
 
-  test("quotes from the bar on touch screens, where Quote follows Reply in thread", async ({ members, participant }) => {
+  test("quotes from More actions on touch screens too, which the bar's last button opens", async ({ members, participant }) => {
     await (await participant("Grace")).say("Quote me by touch");
     const ada = await members.signIn("Ada", { context: phone });
     // The room shows its messages before it builds the composer's editor, and a quote tapped in between is lost.
@@ -794,10 +835,9 @@ test.describe("Quote a message", () => {
     const message = ada.message("Quote me by touch");
     await message.getByRole("button", { name: "Message options" }).tap();
     const actions = message.getByRole("group", { name: "Message actions" });
-    const thread = await box(actions.getByRole("link", { name: "Reply in thread" }));
-    const quote = actions.getByRole("button", { name: "Quote" });
-    expect((await box(quote)).x).toBe(thread.x + thread.width);
-    await quote.tap();
+    await expect(actions.getByRole("button", { name: "Quote" })).toHaveCount(0);
+    await actions.getByRole("button", { name: "More actions" }).tap();
+    await moreActions(message).getByRole("button", { name: "Quote" }).tap();
     await expect(ada.composer().locator("blockquote")).toHaveText("Quote me by touch");
     await expect(ada.composer().locator("cite")).toHaveText("Grace #");
     await expect(actions).toBeHidden();
