@@ -135,6 +135,7 @@ describe("Tier 4 Scenario 5: Static Web Assets, run_worker_first Routing, Host/I
       assetsDir: distDir,
       hostInfo,
       directUploads: planner,
+      trustProxy: ["loopback", "10.0.0.0/8"],
       env: {
         CLIENT_IP_HEADER: "X-Forwarded-For",
         APP_VERSION: "2.5.0-node",
@@ -215,7 +216,7 @@ describe("Tier 4 Scenario 5: Static Web Assets, run_worker_first Routing, Host/I
     expect(boot.data.host).toEqual(hostInfo);
     expect(boot.data.version).toBe("2.5.0-node");
 
-    // 6. CLIENT_IP_HEADER (X-Forwarded-For) takes precedence over CF-Connecting-IP.
+    // 6. CLIENT_IP_HEADER (X-Forwarded-For, read past trusted proxy hop 10.0.0.5) takes precedence over CF-Connecting-IP.
     const forwardedHeaders = {
       "X-Forwarded-For": "203.0.113.88, 10.0.0.5",
       "CF-Connecting-IP": "9.9.9.9",

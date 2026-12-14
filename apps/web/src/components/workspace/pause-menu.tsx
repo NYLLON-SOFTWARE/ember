@@ -33,7 +33,7 @@ export function usePauseOf({ meId, askForPause, onFailed }: Props) {
 /**
  * The rail's Pause notifications, as Slack's: a menu of how long to pause them for, 30 minutes, 1 hour,
  * 2 hours or until tomorrow, and while they're paused, until when, with Resume notifications. A pause
- * holds wherever you're signed in: nothing is pushed to you and no invitation into a huddle rings until
+ * holds wherever you're signed in: nothing is pushed to you and no invitation into a hang rings until
  * it ends, and a half-moon on your picture says so to everyone. Its icon is the one an administrator
  * chose in Community settings, or Iconoir's bell with a line through it, which the project's owner chose.
  */

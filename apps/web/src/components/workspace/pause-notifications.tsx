@@ -26,8 +26,8 @@ export function PauseNotifications(props: Props) {
         </h2>
         <p className={NOTE}>
           {until
-            ? `Paused until ${until}. Nothing is pushed to you and huddle invitations don't ring until then.`
-            : "Stop pushes and huddle rings for a while, everywhere you're signed in. Others see a half-moon on your picture until it ends."}
+            ? `Paused until ${until}. Nothing is pushed to you and hang invitations don't ring until then.`
+            : "Stop pushes and hang rings for a while, everywhere you're signed in. Others see a half-moon on your picture until it ends."}
         </p>
       </div>
       <div role="group" aria-labelledby="pause-notifications-heading" className="flex flex-wrap gap-2">

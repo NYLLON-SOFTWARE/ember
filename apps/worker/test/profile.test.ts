@@ -2,6 +2,7 @@ import {
   CloseCode,
   CURRENT_PASSWORD_NEEDED,
   CURRENT_PASSWORD_WRONG,
+  EMAIL_ADDRESS_NEEDED,
   MAX_BIO_LENGTH,
   MAX_USERNAME_LENGTH,
   PASSWORD_TOO_SHORT,
@@ -332,6 +333,71 @@ describe("Edit your profile", () => {
     for (const close of await Promise.all(closes)) expect(close).toMatchObject({ code: CloseCode.Reconnect });
     expect((await api(`/api/rooms/${lobby}/socket`, upgrade(laptop.cookie))).status).toBe(401);
     expect(await yourWorkspace.answers()).toBe(true);
+  });
+
+  it("reports passwordResetCodes on the profile and emails a security alert when changing password (including both old and new addresses if email changes together)", async () => {
+    const { withWorkspaceEnv } = await import("./support");
+    const administrator = await setUp();
+    expect((await profileOf(administrator)).passwordResetCodes).toBeUndefined();
+
+    expect(
+      (
+        await api("/api/account", {
+          method: "PATCH",
+          headers: as(administrator),
+          body: JSON.stringify({ emailFrom: "Ember <ember@example.com>" }),
+        })
+      ).status,
+    ).toBe(200);
+    expect((await profileOf(administrator)).passwordResetCodes).toBe(true);
+
+    const sent: EmailMessageBuilder[] = [];
+    const binding = {
+      send: async (message: EmailMessageBuilder) => {
+        sent.push(message);
+        return { messageId: `<${crypto.randomUUID()}@example.com>` };
+      },
+    } as unknown as SendEmail;
+    const drain = () =>
+      runInDurableObject(workspaceStub(), async (instance: Workspace) => {
+        const { emailsOnTheirWay } = instance as unknown as { emailsOnTheirWay: Map<string, { last: Promise<unknown> }> };
+        await Promise.all(Array.from(emailsOnTheirWay.values(), ({ last }) => last));
+      });
+
+    await withWorkspaceEnv({ EMAIL: binding }, async () => {
+      // Name-only change sends no password-change alert.
+      expect((await save(administrator, { name: "Ada King" })).status).toBe(200);
+      await drain();
+      expect(sent).toEqual([]);
+
+      // Password-only change emails the current address once.
+      expect((await save(administrator, { password: "difference engine", currentPassword: ada.password })).status).toBe(200);
+      await drain();
+      expect(sent).toHaveLength(1);
+      expect(sent[0]).toMatchObject({
+        to: ada.emailAddress,
+        subject: "Your password at Ember was changed",
+        headers: { "Auto-Submitted": "auto-generated", "X-Entity-Ref-ID": expect.any(String) as unknown },
+      });
+
+      // Changing both email and password in one save alerts both previous and new addresses.
+      sent.length = 0;
+      expect((await save(administrator, { emailAddress: "countess@example.com", password: "analytical engine", currentPassword: "difference engine" })).status).toBe(200);
+      await drain();
+      expect(sent.map((email) => email.to).sort()).toEqual(["ada@example.com", "countess@example.com"]);
+
+      // Malformed email addresses are refused on save.
+      const malformed = await save(administrator, { emailAddress: '"Your account is locked" <victim@example.net>', currentPassword: "analytical engine" });
+      expect(malformed.status).toBe(422);
+      expect(await malformed.json()).toEqual({ error: EMAIL_ADDRESS_NEEDED });
+
+      // A legacy malformed address already in storage is never emailed on password change.
+      sent.length = 0;
+      await workspaceSql("UPDATE users SET email_address = ? WHERE id = ?", '"Your account is locked" <victim@example.net>', administrator.user.id);
+      expect((await save(administrator, { password: "difference engine", currentPassword: "analytical engine" })).status).toBe(200);
+      await drain();
+      expect(sent).toEqual([]);
+    });
   });
 
   it("saves nothing once a password reset ahead of it has ended the session, keeping the reset's password", async () => {

@@ -98,7 +98,7 @@ describe("Community settings page", () => {
       ["/account/edit#domain-settings", "domain-settings"],
       ["/account/edit#email-settings", "email-settings"],
       ["/account/edit#assistant-settings", "assistant-settings"],
-      ["/account/edit#huddles-settings", "huddles-settings"],
+      ["/account/edit#hangs-settings", "hangs-settings"],
       ["/account/edit#nowhere", "community-settings"],
       ["/rooms/opens/new", "channel-settings"],
       ["/rooms/closeds/new", "channel-settings"],
@@ -147,7 +147,7 @@ describe("Chat bots page", () => {
       "Email",
       "Chat bots",
       "AI assistant",
-      "Huddles",
+      "Hangs",
       "Custom styles",
     ]);
     rerender(<SettingsNavigation section="community-settings" administrator={false} />);
@@ -168,18 +168,20 @@ describe("Ember AI", () => {
   });
 });
 
-describe("Set up huddles", () => {
-  it("links administrators to Huddles, after AI assistant, under the huddle's headset, and members not at all", () => {
-    const { rerender } = render(<SettingsNavigation section="huddles-settings" administrator />);
-    const huddles = screen.getByRole("link", { name: "Huddles" });
-    expect(huddles).toHaveAttribute("href", "/account/edit#huddles-settings");
-    expect(huddles.querySelector("svg")).toHaveClass("iconoir-headset");
-    expect(huddles.querySelector("svg")).toHaveAttribute("aria-hidden", "true");
-    expect(links()[links().indexOf(screen.getByRole("link", { name: "AI assistant" })) + 1]).toBe(huddles);
-    expect(current()).toBe(huddles);
-    expect(workspaceSectionOf("#huddles-settings")).toBe("huddles-settings");
+describe("Set up hangs", () => {
+  it("links administrators to Hangs, after AI assistant, under the hang's headset, and members not at all", () => {
+    const { rerender } = render(<SettingsNavigation section="hangs-settings" administrator />);
+    const hangs = screen.getByRole("link", { name: "Hangs" });
+    expect(hangs).toHaveAttribute("href", "/account/edit#hangs-settings");
+    expect(hangs.querySelector("svg")).toHaveClass("iconoir-headset");
+    expect(hangs.querySelector("svg")).toHaveAttribute("aria-hidden", "true");
+    expect(links()[links().indexOf(screen.getByRole("link", { name: "AI assistant" })) + 1]).toBe(hangs);
+    expect(current()).toBe(hangs);
+    expect(workspaceSectionOf("#hangs-settings")).toBe("hangs-settings");
+    // Its fragment from when hangs were called huddles.
+    expect(workspaceSectionOf("#huddles-settings")).toBe("hangs-settings");
     rerender(<SettingsNavigation section="community-settings" administrator={false} />);
-    expect(screen.queryByRole("link", { name: "Huddles" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Hangs" })).not.toBeInTheDocument();
   });
 });
 

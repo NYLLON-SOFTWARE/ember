@@ -1,4 +1,5 @@
 import {
+  EMAIL_ADDRESS_NEEDED,
   EMAIL_ADDRESS_TOO_LONG,
   MAX_EMAIL_ADDRESS_LENGTH,
   MAX_PASSWORD_LENGTH,
@@ -54,7 +55,7 @@ describe("Set up the workspace", () => {
       turnstileSiteKey: null,
       passwordResetCodes: false,
       account: { name: "Ember", tagline: "", hideTranslationButtons: true, customStyles: "", restrictRoomCreation: false, restrictChannelMentions: false, restrictEveryoneMention: false, warnBeforeNotifying: true, joinMessages: true, logo: null, customDomain: null, joinLink: true, openSignUp: false, memberfulJoin: false, memberfulSignIn: false, ssoJoin: false, ssoSignIn: false, emailDomainSignUp: false, emailDomains: [], navigationIcons: {}, huddles: false, huddleCameras: true, huddleScreens: true, huddleVideo: "hd", theme: "ember" },
-      version: "0.8 beta 3",
+      version: "0.8 beta 6",
       // The suite's key pair's public key, uncompressed, without padding.
       vapidPublicKey: "BEYXTBB5_jNhNzXDmx5KEU55Vbbd-u--Lk9rM5OFQvUkPIBwZJ9QzAq0zdEzFw6yTV8cTriz_qYBVicY02_VxTQ",
       // What the useragent gem reads without a user agent, which it takes as "Mozilla/4.0 (compatible)".
@@ -144,9 +145,11 @@ describe("Set up the workspace", () => {
   });
 
   it.each([
-    ["a name", { ...ada, name: "x".repeat(MAX_USER_NAME_LENGTH + 1) }, { error: NAME_TOO_LONG, field: "name" }],
-    ["an email address", { ...ada, emailAddress: `${"x".repeat(MAX_EMAIL_ADDRESS_LENGTH - 11)}@example.com` }, { error: EMAIL_ADDRESS_TOO_LONG, field: "emailAddress" }],
-  ])("answers 422 to %s longer than Ember keeps, and creates nothing", async (_, form, body) => {
+    ["a name longer than Ember keeps", { ...ada, name: "x".repeat(MAX_USER_NAME_LENGTH + 1) }, { error: NAME_TOO_LONG, field: "name" }],
+    ["an email address longer than Ember keeps", { ...ada, emailAddress: `${"x".repeat(MAX_EMAIL_ADDRESS_LENGTH - 11)}@example.com` }, { error: EMAIL_ADDRESS_TOO_LONG, field: "emailAddress" }],
+    ["an email address with a display name", { ...ada, emailAddress: '"Your account is locked" <victim@example.net>' }, { error: EMAIL_ADDRESS_NEEDED, field: "emailAddress" }],
+    ["what isn't an email address", { ...ada, emailAddress: "ada" }, { error: EMAIL_ADDRESS_NEEDED, field: "emailAddress" }],
+  ])("answers 422 to %s, and creates nothing", async (_, form, body) => {
     const response = await setUp(form);
     expect(response.status).toBe(422);
     expect(await response.json()).toEqual(body);
@@ -321,16 +324,17 @@ describe("Installer-protected setup link", () => {
     await nothingCreated();
   });
 
-  it("is open over loopback without either, where `wrangler dev` serves, and still asks for them there with one", async () => {
+  it("allows credential-free loopback setup in Worker development and requires a credential on Node", async () => {
     const local = "http://localhost:8787";
-    expect(await setupAccessAt(local, undefined)).toBe("open");
+    const open = (env as unknown as Env).REQUIRE_SETUP_CREDENTIAL !== true;
+    expect(await setupAccessAt(local, undefined)).toBe(open ? "open" : "closed");
     expect(await setupAccessAt(local, SETUP_TOKEN)).toBe("link");
     expect(await setupAccessAt(local, undefined, SETUP_PASSWORD)).toBe("password");
     expect((await firstRunAt(`${local}/api/first_run`, { secret: SETUP_TOKEN })).status).toBe(403);
     expect((await firstRunAt(`${local}/api/first_run`, { secret: undefined, password: SETUP_PASSWORD })).status).toBe(403);
-    const created = await firstRunAt(`${local}/api/first_run`, { secret: undefined });
-    expect(created.status).toBe(201);
-    expect(await workspaceSql("SELECT name FROM users")).toEqual([{ name: "Ada Lovelace" }]);
+    const result = await firstRunAt(`${local}/api/first_run`, { secret: undefined });
+    expect(result.status).toBe(open ? 201 : 403);
+    expect(await workspaceSql("SELECT name FROM users")).toEqual(open ? [{ name: "Ada Lovelace" }] : []);
   });
 });
 
@@ -365,8 +369,8 @@ describe("Setup password from the deploy form", () => {
     expect([none.status, await none.json()]).toEqual([403, { error: SETUP_PASSWORD_NEEDED }]);
     await nothingCreated();
 
-    // Open over loopback, with nothing to check.
-    expect((await firstRunAt("http://localhost:8787/api/first_run/check", { secret: undefined })).status).toBe(204);
+    const loopback = await firstRunAt("http://localhost:8787/api/first_run/check", { secret: undefined });
+    expect(loopback.status).toBe((env as unknown as Env).REQUIRE_SETUP_CREDENTIAL === true ? 403 : 204);
     // A setup link opens it as the form would.
     expect((await firstRunAt(`${origin}/api/first_run/check`, { secret: SETUP_TOKEN, token: SETUP_TOKEN })).status).toBe(204);
     expect((await firstRunAt(`${origin}/api/first_run/check`, { secret: SETUP_TOKEN, token: "0".repeat(64) })).status).toBe(403);

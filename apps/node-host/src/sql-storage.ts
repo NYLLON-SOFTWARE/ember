@@ -40,6 +40,10 @@ interface SqliteTarget {
   isMemory: boolean;
 }
 
+// SQLite reserves names beginning "sqlite_", in any case. LIKE's `_` matches any character, which
+// would pass over a table of the user's such as sqliteCache, so it's escaped.
+const NOT_RESERVED_NAME = "name NOT LIKE 'sqlite\\_%' ESCAPE '\\'";
+
 function hasMemoryModeQueryParam(url: string): boolean {
   const withoutHash = url.split("#", 1)[0] ?? url;
   const queryStart = withoutHash.indexOf("?");
@@ -340,24 +344,37 @@ function queryArrays(db: DatabaseSync, sql: string): SQLOutputValue[][] {
   return stmt.all() as unknown as SQLOutputValue[][];
 }
 
+/**
+ * Runs one statement. `params` is undefined for a statement before the last of several, which
+ * Cloudflare runs unbound and refuses if it has parameters: only those make its expanded SQL, with
+ * the values put in (NULL when unbound), differ from its source.
+ */
 function executeSingleStatement(
   db: DatabaseSync,
   sql: string,
-  params: readonly SQLInputValue[],
+  params?: readonly SQLInputValue[],
 ): { columnNames: string[]; rawRows: SqlStorageValue[][] } {
   const stmt = db.prepare(sql);
+  if (params === undefined && stmt.expandedSQL !== stmt.sourceSQL) {
+    throw new Error(
+      "When executing multiple SQL statements in a single call, only the last statement " +
+        "can have parameters.",
+    );
+  }
   const columnNames = stmt.columns().map((col) => col.name);
   if (columnNames.length > 0) {
     // Always call setReturnArrays(true) on the StatementSync directly: Node v22.23.5
     // silently ignores `{ returnArrays: true }` passed as a 2nd argument to `db.prepare()`.
     stmt.setReturnArrays(true);
-    stmt.setReadBigInts(false);
-    const rows = stmt.all(...params) as unknown as SQLOutputValue[][];
+    // node:sqlite throws on an integer past Number's safe range unless it reads BigInts; Cloudflare
+    // returns it as a number, possibly imprecise, which normalizeOutputCell() makes it.
+    stmt.setReadBigInts(true);
+    const rows = stmt.all(...(params ?? [])) as unknown as SQLOutputValue[][];
     const rawRows = rows.map((row) => row.map(normalizeOutputCell));
     return { columnNames, rawRows };
   }
 
-  stmt.run(...params);
+  stmt.run(...(params ?? []));
   return { columnNames: [], rawRows: [] };
 }
 
@@ -429,10 +446,6 @@ export function createSyncSqlStorage(options?: SyncSqlStorageOptions): NodeSyncS
     if (statements.length === 0) {
       return new NodeSqlStorageCursor<T>([], [], 0);
     }
-    if (statements.length > 1 && params.length > 0) {
-      throw new Error("Cannot bind parameters to a multi-statement SQL query.");
-    }
-
     const bound = params.map(normalizeInputParam);
     const before = getTotalChanges();
 
@@ -441,13 +454,14 @@ export function createSyncSqlStorage(options?: SyncSqlStorageOptions): NodeSyncS
     if (statements.length === 1) {
       ({ columnNames, rawRows } = executeSingleStatement(db, statements[0]!, bound));
     } else {
+      // Cloudflare applies a multi-statement query's bindings to its last statement.
       for (let i = 0; i < statements.length - 1; i++) {
-        executeSingleStatement(db, statements[i]!, []);
+        executeSingleStatement(db, statements[i]!);
       }
       ({ columnNames, rawRows } = executeSingleStatement(
         db,
         statements[statements.length - 1]!,
-        [],
+        bound,
       ));
     }
 
@@ -537,7 +551,7 @@ export function createSyncSqlStorage(options?: SyncSqlStorageOptions): NodeSyncS
       db.exec("PRAGMA foreign_keys = OFF;");
       const objects = queryArrays(
         db,
-        "SELECT type, name, sql FROM main.sqlite_master WHERE name NOT LIKE 'sqlite_%'",
+        `SELECT type, name, sql FROM main.sqlite_master WHERE ${NOT_RESERVED_NAME}`,
       );
 
       const views: string[] = [];
@@ -570,7 +584,7 @@ export function createSyncSqlStorage(options?: SyncSqlStorageOptions): NodeSyncS
 
       const remainingTables = queryArrays(
         db,
-        "SELECT name FROM main.sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
+        `SELECT name FROM main.sqlite_master WHERE type = 'table' AND ${NOT_RESERVED_NAME}`,
       );
       for (const row of remainingTables) {
         db.exec(`DROP TABLE IF EXISTS main.${quoteSqlIdentifier(String(row[0] ?? ""))};`);
@@ -578,7 +592,7 @@ export function createSyncSqlStorage(options?: SyncSqlStorageOptions): NodeSyncS
 
       const remainingIndexes = queryArrays(
         db,
-        "SELECT name FROM main.sqlite_master WHERE type = 'index' AND name NOT LIKE 'sqlite_%' AND sql IS NOT NULL",
+        `SELECT name FROM main.sqlite_master WHERE type = 'index' AND ${NOT_RESERVED_NAME} AND sql IS NOT NULL`,
       );
       for (const row of remainingIndexes) {
         db.exec(`DROP INDEX IF EXISTS main.${quoteSqlIdentifier(String(row[0] ?? ""))};`);

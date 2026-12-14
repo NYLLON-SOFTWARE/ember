@@ -1,4 +1,4 @@
-import { huddlePath, searchPath, type Account, type DirectoryUser, type DirectRoom, type Involvement, type Me, type Room, type RoomSettings, type SharedRoom, type SidebarRoom } from "@ember/protocol";
+import { hangPath, searchPath, type Account, type DirectoryUser, type DirectRoom, type Involvement, type Me, type Room, type RoomSettings, type SharedRoom, type SidebarRoom } from "@ember/protocol";
 import { bodyFromPlainText, mentionContent, roomMentionContent } from "@ember/richtext/dom";
 import { renderHook } from "@testing-library/react";
 import type { ReactNode } from "react";
@@ -30,7 +30,7 @@ const withGrace: DirectRoom = { id: "dm-grace", kind: "direct", members: [ada, g
 const listed = (room: Room, involvement: Involvement): SidebarRoom => ({ ...room, unread: false, involvement });
 const rooms = [listed(general, "mentions"), listed(design, "everything"), listed(withGrace, "everything")];
 
-/** A workspace with huddles turned on. */
+/** A workspace with hangs turned on. */
 const account: Account = {
   name: "Ember",
   tagline: "",
@@ -85,13 +85,13 @@ function serve(answers: Record<string, unknown>) {
   );
 }
 
-function runIn(room: Room, { involvement = "mentions" as Involvement, huddles = true, sidebar = rooms } = {}) {
+function runIn(room: Room, { involvement = "mentions" as Involvement, hangs = true, sidebar = rooms } = {}) {
   const answers: RoomAnswer[] = [];
   const callbacks = { onFailed: vi.fn(), onOpenDirects: vi.fn(), onOpenShortcuts: vi.fn(), onSend: vi.fn(() => true), openSearch: vi.fn() };
   // The composer's ask before a message notifies a room of six or more, which here says to send it.
   const askToNotify = vi.fn<AskToNotify>(async () => true);
   const wrapper = ({ children }: { children: ReactNode }) => (
-    <AccountContext value={{ ...account, huddles }}>
+    <AccountContext value={{ ...account, huddles: hangs }}>
       <PeopleContext value={new Map([ada, grace, linus].map((p) => [p.id, p]))}>
         <OpenSearchContext value={callbacks.openSearch}>{children}</OpenSearchContext>
       </PeopleContext>
@@ -134,9 +134,9 @@ afterEach(() => {
 });
 
 describe("/ commands", () => {
-  it("lists /huddle where the room has huddles, and those about who's in a room in a private one", () => {
-    expect(runIn(design).commands()).toEqual(["darkmode", "dm", "huddle", "invite", "leave", "msg", "mute", "remove", "rename", "search", "shortcuts", "shrug", "snippet"]);
-    expect(runIn(general, { huddles: false }).commands()).toEqual(["darkmode", "dm", "msg", "mute", "rename", "search", "shortcuts", "shrug", "snippet"]);
+  it("lists /hang where the room has hangs, and those about who's in a room in a private one", () => {
+    expect(runIn(design).commands()).toEqual(["darkmode", "dm", "hang", "invite", "leave", "msg", "mute", "remove", "rename", "search", "shortcuts", "shrug", "snippet"]);
+    expect(runIn(general, { hangs: false }).commands()).toEqual(["darkmode", "dm", "msg", "mute", "rename", "search", "shortcuts", "shrug", "snippet"]);
   });
 
   it("turns dark mode on or off, opens the DMs and the keyboard shortcuts", async () => {
@@ -153,10 +153,13 @@ describe("/ commands", () => {
     expect(onOpenShortcuts).toHaveBeenCalledOnce();
   });
 
-  it("offers the room's huddle as its link does, and searches for what follows /search, or opens the search box", async () => {
+  it("offers the room's hang as its link does, by /hang or Slack's /huddle, and searches for what follows /search, or opens the search box", async () => {
     const { run, openSearch } = runIn(general);
-    await run(written("/huddle"));
-    expect(navigate).toHaveBeenLastCalledWith(huddlePath(general.id));
+    await run(written("/hang"));
+    expect(navigate).toHaveBeenLastCalledWith(hangPath(general.id));
+    vi.mocked(navigate).mockClear();
+    expect(await run(written("/huddle"))).toBe(true);
+    expect(navigate).toHaveBeenCalledExactlyOnceWith(hangPath(general.id));
     await run(written("/search launch plans"));
     expect(navigate).toHaveBeenLastCalledWith(searchPath({ q: "launch plans" }));
     await run(written("/search"));

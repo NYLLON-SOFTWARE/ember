@@ -103,7 +103,8 @@ async function main(args: string[], env: NodeJS.ProcessEnv): Promise<string> {
     throw new UsageError(`${ember.origin} is set up already, and the seed fills only an Ember nobody has set up.${startOver}`);
   }
   // Said before anyone is made, since a seed that fails after that can't be run again to say it.
-  console.log(`Seeding ${ember.origin}, with the password ${password} for everyone.`);
+  if (env.EMBER_SEED_PASSWORD === undefined) console.log(`Seeding ${ember.origin}, with the password ${password} for everyone.`);
+  else console.log(`Seeding ${ember.origin} with the supplied password.`);
   await seed(ember, password);
   const width = Math.max(...Object.values(PEOPLE).map(({ name }) => name.length));
   const accounts = Object.values(PEOPLE).map(({ name, emailAddress }, index) => `  ${name.padEnd(width)}  ${emailAddress}${index === 0 ? "  (administrator)" : ""}`);

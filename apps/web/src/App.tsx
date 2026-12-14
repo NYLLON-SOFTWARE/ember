@@ -218,6 +218,13 @@ export function App() {
     setMe(user);
     setWorkspace((workspace) => workspace && { ...workspace, setup: "complete" });
   }, []);
+  const emailConfiguredChanged = useCallback(
+    (emailConfigured: boolean) =>
+      setWorkspace((workspace) =>
+        workspace && workspace.passwordResetCodes !== emailConfigured ? { ...workspace, passwordResetCodes: emailConfigured } : workspace,
+      ),
+    [],
+  );
   // Every page shows the workspace as its settings last loaded or saved it, or the workspace socket last
   // said it is, which it says again each time it connects.
   const accountChanged = useCallback(
@@ -230,7 +237,15 @@ export function App() {
   // A sign-in link signs in whoever opens it, even someone signed in as someone else.
   const showsWorkspace = workspace.setup === "complete" && me !== null && !atSignIn && !atPasswordReset && !atTransfer && !atOutsideConnect && !atWelcome;
   const page = () => {
-    if (workspace.setup === "pending") return <SetupPage placeholders={workspace.setupPlaceholders} access={workspace.setupAccess} onSetUp={setUp} />;
+    if (workspace.setup === "pending")
+      return (
+        <SetupPage
+          placeholders={workspace.setupPlaceholders}
+          access={workspace.setupAccess}
+          onSetUp={setUp}
+          onEmailConfigured={() => emailConfiguredChanged(true)}
+        />
+      );
     if (atTransfer) return <TransferPage />;
     // An AI app's request to connect is answered on a page of its own, by someone signed in: anyone else signs in first, and comes back to it.
     if (atOutsideConnect && me !== null) return <OutsideConnectPage me={me} workspace={workspace} />;
@@ -243,6 +258,8 @@ export function App() {
           <Workspace
             me={me}
             workspaceName={workspace.account.name}
+            emailConfigured={workspace.passwordResetCodes}
+            onEmailConfiguredChanged={emailConfiguredChanged}
             onAccountChanged={accountChanged}
             onSignOut={signOutHere}
             onDeleteAccount={deleteAccountHere}

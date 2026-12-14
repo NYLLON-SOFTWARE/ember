@@ -837,34 +837,117 @@ async function readJsonFile<T>(filePath: string): Promise<T | null> {
   }
 }
 
-async function readFileSlice(
-  filePath: string,
-  offset: number,
-  length: number,
-): Promise<Uint8Array> {
-  if (length <= 0) {
-    return new Uint8Array(0);
-  }
-  const buffer = new Uint8Array(length);
-  const fh = await fs.open(filePath, "r");
-  try {
-    let totalRead = 0;
-    while (totalRead < length) {
-      const { bytesRead } = await fh.read(
-        buffer,
-        totalRead,
-        length - totalRead,
-        offset + totalRead,
-      );
-      if (bytesRead === 0) {
-        return buffer.subarray(0, totalRead).slice();
-      }
-      totalRead += bytesRead;
+function buildDiskStoredObjectBody(
+  meta: StoredObjectMetadata,
+  fh: fs.FileHandle,
+  start: number,
+  end: number,
+): StoredObjectBody {
+  let pos = start;
+  let bodyUsed = false;
+  let closed = false;
+  let activeRead: Promise<unknown> | null = null;
+  let closePromise: Promise<void> | null = null;
+
+  const closeHandle = (): Promise<void> => {
+    closed = true;
+    if (closePromise === null) {
+      closePromise = (async () => {
+        if (activeRead !== null) {
+          await activeRead.catch(() => {});
+        }
+        await fh.close().catch(() => {});
+      })();
     }
-    return buffer;
-  } finally {
-    await fh.close();
-  }
+    return closePromise;
+  };
+
+  const body = new ReadableStream<Uint8Array>(
+    {
+      async pull(controller) {
+        bodyUsed = true;
+        if (closed) {
+          await closeHandle();
+          return;
+        }
+        if (pos >= end) {
+          await closeHandle();
+          controller.close();
+          return;
+        }
+
+        const toRead = Math.min(STREAM_CHUNK_SIZE, end - pos);
+        const chunk = new Uint8Array(toRead);
+        const readPromise = fh.read(chunk, 0, toRead, pos);
+        activeRead = readPromise;
+        try {
+          const { bytesRead } = await readPromise;
+          if (activeRead === readPromise) {
+            activeRead = null;
+          }
+          if (closed) {
+            await closeHandle();
+            return;
+          }
+          if (bytesRead === 0) {
+            await closeHandle();
+            controller.close();
+            return;
+          }
+          pos += bytesRead;
+          controller.enqueue(bytesRead === toRead ? chunk : chunk.subarray(0, bytesRead));
+          if (pos >= end) {
+            await closeHandle();
+            controller.close();
+          }
+        } catch (error) {
+          if (activeRead === readPromise) {
+            activeRead = null;
+          }
+          const wasCancelled = closed;
+          await closeHandle();
+          if (!wasCancelled) {
+            controller.error(error);
+          }
+        }
+      },
+      async cancel() {
+        bodyUsed = true;
+        await closeHandle();
+      },
+    },
+    { highWaterMark: 0 },
+  );
+
+  return {
+    ...buildStoredObject(meta),
+    body,
+    async arrayBuffer(): Promise<ArrayBuffer> {
+      if (bodyUsed || body.locked) {
+        throw new TypeError("Body has already been used.");
+      }
+      bodyUsed = true;
+      const reader = body.getReader();
+      const length = end - start;
+      const buffer = new Uint8Array(length);
+      let totalRead = 0;
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) {
+            break;
+          }
+          buffer.set(value, totalRead);
+          totalRead += value.byteLength;
+        }
+        return totalRead === length ? buffer.buffer : buffer.subarray(0, totalRead).slice().buffer;
+      } finally {
+        await reader.cancel().catch(() => {});
+        reader.releaseLock();
+        await closeHandle();
+      }
+    },
+  };
 }
 
 async function writeAllToHandle(fh: fs.FileHandle, data: Uint8Array): Promise<void> {
@@ -1001,6 +1084,13 @@ export function createDiskFileStore(rootDir: string): DiskFileStore {
         return barrier.runShared(() =>
           withKeyedLock(uploadLocks, uploadId, async () => {
             await readUploadRecord(key, uploadId);
+            // Drop a replaced part's receipt first, so bytes whose own receipt fails to land
+            // can't be completed under the old one's ETag.
+            await fs.unlink(partMetaPath(uploadId, partNumber)).catch((error) => {
+              if (errorCodeOf(error) !== "ENOENT") {
+                throw error;
+              }
+            });
             await atomicWriteFile(partDataPath(uploadId, partNumber), bytes);
             const partRecord: DiskPartRecord = {
               version: 1,
@@ -1105,8 +1195,11 @@ export function createDiskFileStore(rootDir: string): DiskFileStore {
             return null;
           }
           const { start, end } = resolveRange(record.size, range);
-          const slice = await readFileSlice(blobFilePath(record.blobId), start, end - start);
-          return buildStoredObjectBody(record, slice);
+          if (end <= start) {
+            return buildStoredObjectBody(record, new Uint8Array(0));
+          }
+          const fh = await fs.open(blobFilePath(record.blobId), "r");
+          return buildDiskStoredObjectBody(record, fh, start, end);
         }),
       );
     },
@@ -1244,11 +1337,19 @@ export function createDiskFileStore(rootDir: string): DiskFileStore {
 
     async clear(): Promise<void> {
       await barrier.runExclusive(async () => {
-        await Promise.all(
+        // Let every removal settle before the barrier lets other operations in: one that failed
+        // fast mustn't let a write land in a directory another removal is still taking away.
+        const removals = await Promise.allSettled(
           MANAGED_DISK_DIRS.map((dir) =>
             fs.rm(path.join(resolvedRoot, dir), { recursive: true, force: true }),
           ),
         );
+        const failed = removals.find(
+          (removal): removal is PromiseRejectedResult => removal.status === "rejected",
+        );
+        if (failed !== undefined) {
+          throw failed.reason;
+        }
       });
     },
   };

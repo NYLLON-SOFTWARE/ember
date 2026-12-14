@@ -27,10 +27,9 @@ import { workspace } from "./workspace";
 // address's fragment. The page sends either as the form's bearer token, so the first stranger to find a
 // new deployment can't make themselves its administrator. A setup password of any length opens setup,
 // since the deploy form can't ask for a longer one, and tries at one count against a limit for the whole
-// deployment, so nobody can guess it quickly. There's no cookie, lock or expiry: setup closes once an
-// administrator exists, which is all a setup password or link needs. Over loopback, where
-// `wrangler dev` serves and nobody on the Internet can reach, a deployment with neither is open, as
-// Campfire is.
+// deployment, so nobody can guess it quickly. Setup closes once an administrator exists.
+// `wrangler dev` allows credential-free setup over loopback. The standalone Node host always
+// requires an installation credential.
 
 /** What `POST /api/first_run` answers without the setup password, where the deployment has one. */
 export const SETUP_PASSWORD_NEEDED = "Type the setup password you gave Ember when you deployed it";
@@ -75,16 +74,19 @@ function setupSecretsOf(env: Env): SetupSecrets {
   };
 }
 
+function allowsOpenSetup(request: Request, env: Env): boolean {
+  return env.REQUIRE_SETUP_CREDENTIAL !== true && isLoopbackHost(request);
+}
+
 /**
  * How setup can be reached from `request`, as `/api/bootstrap` tells the app: with the deployment's setup
- * password, with its setup link, open to whoever is here (over loopback, with neither set), or by nobody,
- * while it has neither.
+ * password, with its setup link, open in local Worker development, or closed until a credential is set.
  */
 export function setupAccessOf(request: Request, env: Env): SetupAccess {
   const { passwords, token } = setupSecretsOf(env);
   if (passwords.length > 0) return "password";
   if (token !== null) return "link";
-  return isLoopbackHost(request) ? "open" : "closed";
+  return allowsOpenSetup(request, env) ? "open" : "closed";
 }
 
 /**
@@ -118,7 +120,7 @@ async function isOneOf(given: string[], secrets: string[]): Promise<boolean> {
  */
 async function setupRefusal(request: Request, env: Env): Promise<Response | null> {
   const { passwords, token } = setupSecretsOf(env);
-  if (passwords.length === 0 && token === null) return isLoopbackHost(request) ? null : formAnswer({ error: NO_SETUP_PASSWORD }, 403);
+  if (passwords.length === 0 && token === null) return allowsOpenSetup(request, env) ? null : formAnswer({ error: NO_SETUP_PASSWORD }, 403);
   const given = setupSecretsGivenBy(request);
   if (given.length === 0) return formAnswer({ error: passwords.length > 0 ? SETUP_PASSWORD_NEEDED : SETUP_LINK_NEEDED }, 403);
   if (token !== null && (await isOneOf(given, [token]))) return null;

@@ -41,7 +41,7 @@ export const isBot = (user: User, listed: DirectoryUser | undefined) => listed?.
 
 interface Props {
   /** Someone, with their avatar's address where it's known, as the directory lists it. */
-  user: User & Partial<Pick<DirectoryUser, "avatarUrl">>;
+  user: User & Partial<Pick<DirectoryUser, "avatarUrl" | "avatarInvertDark">>;
   className?: string;
   /** Whether a person's avatar is a square with rounded corners, as messages show people. A bot's is a circle all the same. */
   square?: boolean;
@@ -68,9 +68,11 @@ export function UserAvatar({ user, className, square = false, lazy = false, labe
   const [loaded, setLoaded] = useState(false);
   // The initials of the name they have now, which may be newer than the one copied into `user`.
   const placeholder = drawn(listed ?? user);
+  const showingServed = Boolean(served && served !== failed);
+  const invertDark = showingServed && (listed ? listed.avatarInvertDark : user.avatarInvertDark) === true;
   return (
     <img
-      src={served && served !== failed ? served : placeholder}
+      src={showingServed ? served : placeholder}
       alt={label ?? ""}
       aria-hidden={label === undefined || undefined}
       loading={lazy ? "lazy" : undefined}
@@ -79,6 +81,7 @@ export function UserAvatar({ user, className, square = false, lazy = false, labe
       className={cn(
         "inline-block size-9 shrink-0 select-none bg-cover object-cover",
         square ? "rounded-[6px]" : "rounded-full",
+        invertDark && "dark:invert",
         className,
         // Last, so a bot's stays a circle whatever corners the place gives people's.
         isBot(user, listed) && "rounded-full",

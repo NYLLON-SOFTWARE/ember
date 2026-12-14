@@ -1,5 +1,5 @@
 import { test as base, expect, type APIRequestContext, type APIResponse, type Browser, type BrowserContext, type Download, type Locator, type Page, type Route, type WebSocketRoute } from "@playwright/test";
-import { roomSocketQuery, type Account, type Bootstrap, type ClientFrame, type Invitation, type LiveHuddle, type Message, type ServerFrame, type Sidebar, type User, type WorkspaceServerFrame, type WorkspaceSettings } from "@ember/protocol";
+import { roomSocketQuery, type Account, type Bootstrap, type ClientFrame, type Invitation, type LiveHang, type Message, type ServerFrame, type Sidebar, type User, type WorkspaceServerFrame, type WorkspaceSettings } from "@ember/protocol";
 import { bodyFromPlainText } from "@ember/richtext";
 
 // Helpers every browser suite can share. They drive the real Worker and ChatRoom Durable Object
@@ -32,7 +32,22 @@ export interface TestRoom {
 
 /** Signs someone in through the API, as the sign-in form does. */
 export async function createSession(request: APIRequestContext, name: string): Promise<Session> {
-  return sessionOf(await request.post("/api/session", { data: { name } }));
+  return sessionOf(await signIn(request, { data: { name } }));
+}
+
+/** What `wrangler dev` answers a request its proxy lost on the way to the Worker. */
+const LOST_BY_DEV_SERVER = /^Error: Network connection lost\./;
+
+/**
+ * Posts a sign-in, and posts it again, once, should the test server lose it. Under a CI run's load,
+ * `wrangler dev`'s proxy can lose its connection to the Worker, which it tries again for a GET but never
+ * for a POST, answering 500 with its error, where Ember's own failures say "Something went wrong". A
+ * person a lost sign-in made, if it made one, goes unused.
+ */
+async function signIn(request: APIRequestContext, options: Parameters<APIRequestContext["post"]>[1]): Promise<APIResponse> {
+  const response = await request.post("/api/session", options);
+  if (response.status() === 500 && LOST_BY_DEV_SERVER.test(await response.text())) return request.post("/api/session", options);
+  return response;
 }
 
 /** The session a sign-in through the API began. */
@@ -55,7 +70,7 @@ export const ADMINISTRATOR = { name: "Ada Lovelace", emailAddress: "ada@example.
 export async function administratorSession(request: APIRequestContext): Promise<Session> {
   const { emailAddress, password } = ADMINISTRATOR;
   const headers = { "CF-Connecting-IP": newAddress(), ...SAME_ORIGIN };
-  return sessionOf(await request.post("/api/session", { data: { emailAddress, password }, headers }));
+  return sessionOf(await signIn(request, { data: { emailAddress, password }, headers }));
 }
 
 /** What a browser says of a request from the app's own pages, which a server over HTTPS asks of every change. */
@@ -263,13 +278,13 @@ export async function keepOtherRoomsOut(target: Page | BrowserContext, roomIds: 
 /**
  * Makes `room` the only room in this page's sidebar, with nobody suggested for DMs, so the test starts
  * in an empty room of its own instead of among every other test's open rooms and oldest people. Given a `joinCode`, it's the room with the
- * welcome card too, inviting people with that code, and given a `huddle`, that's going on in it.
+ * welcome card too, inviting people with that code, and given a `hang`, that's going on in it.
  */
-export async function isolateRoom(page: Page, room: TestRoom, { joinCode, huddle }: { joinCode?: string; huddle?: LiveHuddle } = {}): Promise<void> {
+export async function isolateRoom(page: Page, room: TestRoom, { joinCode, hang }: { joinCode?: string; hang?: LiveHang } = {}): Promise<void> {
   const invitation = joinCode === undefined ? null : { roomId: room.id, joinCode };
-  const huddles = huddle ? { [room.id]: huddle } : {};
+  const hangs = hang ? { [room.id]: hang } : {};
   await page.route("**/api/sidebar", (route) =>
-    route.fulfill({ json: { rooms: [{ ...room, kind: "open", icon: null, unread: false, involvement: "mentions" }], favorites: { rooms: [], version: 0 }, sharedOrder: [], invitation, huddles, blocks: { userIds: [], version: 0 } } satisfies Sidebar }),
+    route.fulfill({ json: { rooms: [{ ...room, kind: "open", icon: null, unread: false, involvement: "mentions" }], favorites: { rooms: [], version: 0 }, sharedOrder: [], invitation, huddles: hangs, blocks: { userIds: [], version: 0 } } satisfies Sidebar }),
   );
   await keepOtherRoomsOut(page, [room.id]);
 }
@@ -414,10 +429,10 @@ export async function shownPicture(image: Locator): Promise<{ type: string | nul
 }
 
 /**
- * Whether an opened huddle's tiles, the items of `list`, keep clear of one another, with each one's
+ * Whether an opened hang's tiles, the items of `list`, keep clear of one another, with each one's
  * avatar inside it and clear of the name under it, which only a browser's own layout says.
  */
-export function huddleTilesKeepClear(list: Locator): Promise<boolean> {
+export function hangTilesKeepClear(list: Locator): Promise<boolean> {
   return list.evaluate((list) => {
     const apart = (a: DOMRect, b: DOMRect) => a.right <= b.left + 0.5 || b.right <= a.left + 0.5 || a.bottom <= b.top + 0.5 || b.bottom <= a.top + 0.5;
     const tiles = [...list.children].map((tile) => ({ box: tile.getBoundingClientRect(), avatar: tile.querySelector("img")?.getBoundingClientRect(), name: tile.querySelector(":scope > span")!.getBoundingClientRect() }));

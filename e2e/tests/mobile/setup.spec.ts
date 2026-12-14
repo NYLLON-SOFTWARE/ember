@@ -1,5 +1,5 @@
 import type { Bootstrap, NewWorkspace } from "@ember/protocol";
-import { APP_ID_REFUSED, type HuddlesSaved } from "@ember/protocol/huddles";
+import { APP_ID_REFUSED, type HangsSaved } from "@ember/protocol/hangs";
 import { expect, test } from "./fixtures";
 
 const PENDING: Bootstrap = {
@@ -70,27 +70,56 @@ test("a password that's too short keeps the screen in shape", async ({ page, scr
   await screenIsFine();
 });
 
-test("setup's question about huddles, its two steps with a key refused, and Huddles are on fit the phone", async ({ page, screenIsFine }) => {
+test("setup's questions about email and hangs, their configuration steps with refusals, and confirmation cards fit the phone", async ({ page, screenIsFine }) => {
   // As the Worker answers the form, and then the administrator it made, without making anything of either.
   const made: NewWorkspace = { user: { id: "u1", name: "Pat on a phone", administrator: true }, room: { id: "r1", name: "general", kind: "open", icon: null } };
   const app = { appId: "ca11".repeat(8), appSecret: "5ec7".repeat(16) };
   await page.route("**/api/first_run", (route) => route.fulfill({ status: 201, json: made }));
-  await page.route("**/api/account", (route) => route.fulfill({ json: { cloudflareAccountId: null } }));
-  await page.route("**/api/account/huddles", (route) => route.fulfill({ json: { huddles: { appId: app.appId, relayKeyId: null } } satisfies HuddlesSaved }));
+  await page.route("**/api/account", (route) => {
+    if (route.request().method() === "PATCH") return route.fulfill({ json: { account: PENDING.account } });
+    return route.fulfill({
+      json: { cloudflareAccountId: null, email: { provider: "cloudflare", resendKey: null, cloudflare: true, from: null } },
+    });
+  });
+  await page.route("**/api/account/resend_api_key", (route) =>
+    route.fulfill({ json: { provider: "resend", resendKey: "saved", cloudflare: true, from: null } }),
+  );
+  await page.route("**/api/account/huddles", (route) => route.fulfill({ json: { huddles: { appId: app.appId, relayKeyId: null } } satisfies HangsSaved }));
   await page.goto("/first_run");
   await page.getByLabel("Name").fill("Pat on a phone");
   await page.getByLabel("Email address").fill("pat@example.com");
   await page.getByLabel("Password", { exact: true }).fill("correct horse battery");
   await page.getByRole("button", { name: "Continue" }).tap();
+  await expect(page.getByRole("heading", { level: 1, name: "Would you like to set up email?" })).toBeFocused();
+  await screenIsFine();
+
+  await page.getByRole("button", { name: "Set up email" }).tap();
+  await expect(page.getByRole("heading", { level: 1, name: "Set up email" })).toBeFocused();
+  await screenIsFine();
+
+  await page.getByRole("radio", { name: "Resend" }).tap();
+  await page.getByLabel("API key").fill("not-a-key");
+  await page.getByLabel("From").fill("Acme");
+  await page.getByRole("button", { name: "Save and continue" }).tap();
+  await expect(page.getByRole("alert").first()).toBeVisible();
+  await screenIsFine();
+
+  await page.getByLabel("API key").fill("re_123456789_abcdefghijklmnop");
+  await page.getByLabel("From").fill("Ember <chat@acme.example>");
+  await page.getByRole("button", { name: "Save and continue" }).tap();
+  await expect(page.getByRole("heading", { level: 1, name: "Email is on" })).toBeFocused();
+  await screenIsFine();
+
+  await page.getByRole("button", { name: "Continue" }).tap();
   await expect(page.getByRole("heading", { level: 1, name: "Would you like to enable audio and video chat?" })).toBeFocused();
   await screenIsFine();
 
-  await page.getByRole("button", { name: "Set up huddles" }).tap();
-  await expect(page.getByRole("list", { name: "Steps to set up huddles" })).toBeVisible();
+  await page.getByRole("button", { name: "Set up hangs" }).tap();
+  await expect(page.getByRole("list", { name: "Steps to set up hangs" })).toBeVisible();
   await screenIsFine();
 
   // Keys that can't be an app's are refused on their field, in the longest words a refusal has.
-  await page.getByRole("textbox", { name: "App ID" }).fill("my huddles app");
+  await page.getByRole("textbox", { name: "App ID" }).fill("my hangs app");
   await page.getByRole("textbox", { name: "App Secret" }).fill(app.appSecret);
   await page.getByRole("button", { name: "Save and continue" }).tap();
   await expect(page.getByRole("alert")).toHaveText(APP_ID_REFUSED);
@@ -98,6 +127,6 @@ test("setup's question about huddles, its two steps with a key refused, and Hudd
 
   await page.getByRole("textbox", { name: "App ID" }).fill(app.appId);
   await page.getByRole("button", { name: "Save and continue" }).tap();
-  await expect(page.getByRole("heading", { level: 1, name: "Huddles are on" })).toBeFocused();
+  await expect(page.getByRole("heading", { level: 1, name: "Hangs are on" })).toBeFocused();
   await screenIsFine();
 });

@@ -46,7 +46,7 @@ describe("hostDashboardUrl", () => {
 });
 
 describe("Host-aware copy on non-Cloudflare deployments", () => {
-  it("uses custom secretsLocation and skips Huddles onboarding in SetupPage", async () => {
+  it("uses custom secretsLocation and skips Hangs onboarding in SetupPage", async () => {
     const user = userEvent.setup();
     render(
       <HostContext value={CUSTOM_HOST}>
@@ -62,6 +62,9 @@ describe("Host-aware copy on non-Cloudflare deployments", () => {
       room: { id: "r1", kind: "open", name: "general", icon: null },
     };
     vi.mocked(setUpWorkspace).mockResolvedValueOnce(created);
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      Response.json({ email: { provider: null, from: null, cloudflare: false, resendKey: null } }),
+    );
     const onSetUp = vi.fn();
 
     render(
@@ -74,8 +77,12 @@ describe("Host-aware copy on non-Cloudflare deployments", () => {
     await user.type(screen.getByLabelText("Password"), "analytical engine");
     await user.click(screen.getByRole("button", { name: /Continue/i }));
 
+    expect(await screen.findByRole("heading", { level: 1, name: "Would you like to set up email?" })).toBeInTheDocument();
+    expect(screen.queryByText(/Cloudflare/i)).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Not now" }));
+
     await waitFor(() => expect(onSetUp).toHaveBeenCalledWith(created));
-    expect(screen.queryByText(/Set up huddles/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Set up hangs/i)).not.toBeInTheDocument();
   });
 
   it("hides the Cloudflare Email Service chooser in EmailSettings when nativeEmail is false", () => {
@@ -103,7 +110,7 @@ describe("Host-aware copy on non-Cloudflare deployments", () => {
         release: "0.8.0",
         version: "0.8.0",
         newer: true,
-        notes: "https://github.com/NYLLON-SOFTWARE/ember-cloudflare/releases/tag/v0.8.0",
+        notes: "https://github.com/NYLLON-SOFTWARE/ember/releases/tag/v0.8.0",
       },
       newestBeta: null,
       copy: null,

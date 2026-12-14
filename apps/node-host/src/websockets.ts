@@ -1,4 +1,5 @@
 import { types } from "node:util";
+import { catchPromiseRejection } from "./runtime-shim.ts";
 import type {
   NodeCloseEventInit,
   NodeWebSocketEventMap,
@@ -77,6 +78,57 @@ const linkWebSocketPair: { link: (a: NodeWebSocket, b: NodeWebSocket) => void } 
     throw new Error("NodeWebSocket pair linker not initialized.");
   },
 };
+
+/**
+ * Node's EventTarget rethrows a listener's error, or its promise's rejection, on process.nextTick,
+ * which takes Node down, where workerd only logs it. So each listener is called through this.
+ */
+function callListener(
+  listener: EventListener | EventListenerObject,
+  thisArg: unknown,
+  event: Event,
+): void {
+  try {
+    const result: unknown =
+      typeof listener === "function" ? listener.call(thisArg, event) : listener.handleEvent(event);
+    if (result !== null && (typeof result === "object" || typeof result === "function")) {
+      catchPromiseRejection(result, reportListenerError);
+    }
+  } catch (error) {
+    reportListenerError(error);
+  }
+}
+
+function reportListenerError(error: unknown): void {
+  console.error("Uncaught exception in a WebSocket event listener:", error);
+}
+
+// The guard standing in for each listener added, by its type and capture, so removing it finds it.
+const listenerGuards = new WeakMap<object, Map<string, EventListener>>();
+
+function listenerKey(
+  type: string,
+  options: AddEventListenerOptions | EventListenerOptions | boolean | undefined,
+): string {
+  const capture = typeof options === "boolean" ? options : Boolean(options?.capture);
+  return `${capture ? "capture" : "bubble"}:${type}`;
+}
+
+function guardListener(listener: EventListener | EventListenerObject, key: string): EventListener {
+  let guards = listenerGuards.get(listener);
+  if (guards === undefined) {
+    guards = new Map();
+    listenerGuards.set(listener, guards);
+  }
+  let guard = guards.get(key);
+  if (guard === undefined) {
+    guard = function (this: unknown, event: Event): void {
+      callListener(listener, this, event);
+    };
+    guards.set(key, guard);
+  }
+  return guard;
+}
 
 export class NodeCloseEvent extends Event {
   readonly #code: number;
@@ -323,7 +375,11 @@ export class NodeWebSocket extends EventTarget implements NodeWebSocketLike {
     if (!listener) {
       return;
     }
-    super.addEventListener(type, listener as EventListener | EventListenerObject, options);
+    const guard = guardListener(
+      listener as EventListener | EventListenerObject,
+      listenerKey(type, options),
+    );
+    super.addEventListener(type, guard, options);
   }
 
   override removeEventListener<K extends keyof NodeWebSocketEventMap>(
@@ -344,7 +400,13 @@ export class NodeWebSocket extends EventTarget implements NodeWebSocketLike {
     if (!listener) {
       return;
     }
-    super.removeEventListener(type, listener as EventListener | EventListenerObject, options);
+    // An aborted `signal` removes what was added, which is the guard itself.
+    const guard = listenerGuards.get(listener)?.get(listenerKey(type, options));
+    super.removeEventListener(
+      type,
+      guard ?? (listener as EventListener | EventListenerObject),
+      options,
+    );
   }
 
   accept(options?: WebSocketAcceptOptions): void {
@@ -431,7 +493,10 @@ export class NodeWebSocket extends EventTarget implements NodeWebSocketLike {
       slot.listener = listener;
       if (slot.wrapper === null) {
         const wrapper: EventListener = (ev) => {
-          slot.listener?.call(this, ev as E);
+          const handler = slot.listener;
+          if (handler !== null) {
+            callListener(handler as EventListener, this, ev);
+          }
         };
         slot.wrapper = wrapper;
         super.addEventListener(type, wrapper);

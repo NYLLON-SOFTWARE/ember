@@ -7,7 +7,7 @@ pull request: everyone can read those, and every Ember that's running would be o
 owner updates.
 
 Instead, use
-[Report a vulnerability](https://github.com/NYLLON-SOFTWARE/ember-cloudflare/security/advisories/new),
+[Report a vulnerability](https://github.com/NYLLON-SOFTWARE/ember/security/advisories/new),
 GitHub's form for private reports, which only you and Ember's maintainers can read. Say what you
 found, which release or commit it's in, how to reproduce it, and what someone could do with it.
 
@@ -19,10 +19,10 @@ keep it between us.
 
 - Test on an Ember of your own, never on someone else's: deploy one with Deploy to Cloudflare, or
   run one on your computer, as
-  [Try it on your computer](https://github.com/NYLLON-SOFTWARE/ember-cloudflare#try-it-on-your-computer)
+  [Try it on your computer](https://github.com/NYLLON-SOFTWARE/ember#try-it-on-your-computer)
   says.
 - The self-hosting guide's
-  [security notes](https://github.com/NYLLON-SOFTWARE/ember-cloudflare/blob/main/docs/self-hosting.md#security-notes)
+  [security notes](https://github.com/NYLLON-SOFTWARE/ember/blob/main/docs/self-hosting.md#security-notes)
   describe what Ember does on purpose, such as file addresses that never expire and the sign-in links
   administrators can make for anyone. What they describe isn't a vulnerability, though a way around
   it is.
@@ -33,6 +33,6 @@ keep it between us.
 
 Fixes come in a new release of Ember, which a copy takes with the pull request its Update Ember
 workflow opens
-([Updating](https://github.com/NYLLON-SOFTWARE/ember-cloudflare/blob/main/docs/self-hosting.md#updating)),
+([Updating](https://github.com/NYLLON-SOFTWARE/ember/blob/main/docs/self-hosting.md#updating)),
 so keep yours on the newest release. A copy that runs a beta gets the fix with the next beta or
 release.

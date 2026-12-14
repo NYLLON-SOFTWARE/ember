@@ -22,11 +22,14 @@ concurrency:
 jobs:
   release:
     # Releases come from Ember's own repository, not from the copies Deploy to Cloudflare makes of it.
-    if: github.repository == 'NYLLON-SOFTWARE/ember-cloudflare'
+    if: github.repository == 'NYLLON-SOFTWARE/ember' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
       # Pinned to a commit, not a tag, because this job can write to the repository. It's the commit v5 pointed at.
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
       - name: Release the version, if it's new
         env:
           GH_TOKEN: ${{ github.token }}
@@ -41,6 +44,12 @@ jobs:
             echo "Ember $version is out already."
             exit 0
           fi
+          # A manual retry can run after main has advanced. Release the commit that introduced the version.
+          release_commit=$GITHUB_SHA
+          while parent=$(git rev-parse --verify --quiet "$release_commit^1") &&
+            [ "$(git show "$parent:apps/worker/package.json" 2>/dev/null | jq -r '.version // empty')" = "$version" ]; do
+            release_commit=$parent
+          done
           # The notes list what's changed since the release before, which copies come from, or for a beta,
           # since the release or beta before, newest first with a beta before its release. Apart from a
           # pipe, so a failed lookup fails the step rather than reading as no releases.
@@ -54,19 +63,19 @@ jobs:
           if [ -n "$previous" ]; then from=(--notes-start-tag "${previous#refs/tags/}"); fi
           if [[ "$version" == *-beta.* ]]; then
             title="Ember ${version/-beta./ beta }"
-            deploy="https://deploy.workers.cloudflare.com/?url=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/tree/v$version"
+            deploy="https://deploy.workers.cloudflare.com/?url=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/tree/$release_commit"
             intro=$(cat <<EOF
           **This is a beta of Ember ${version%%-*}**, for trying what's coming before it's released. Copies of Ember aren't offered it unless they ask for a beta or run one already, and Admin tells nobody on a release that it's out. To try it, deploy it as a new Ember with the button below, run it on your computer, or bring a copy you have up to it, as [Betas]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/main/docs/self-hosting.md#betas) says.
 
           [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)]($deploy)
           EOF
             )
-            gh release create "v$version" --target "$GITHUB_SHA" --title "$title" --prerelease --notes "$intro" --generate-notes "${from[@]}"
+            gh release create "v$version" --target "$release_commit" --title "$title" --prerelease --notes "$intro" --generate-notes "${from[@]}"
           else
             title="Ember $version"
             # What's new in the release, in words, which gh puts ahead of the list of pull requests.
             words=()
             if [ -f "docs/releases/$version.md" ]; then words=(--notes-file "docs/releases/$version.md"); fi
-            gh release create "v$version" --target "$GITHUB_SHA" --title "$title" "${words[@]}" --generate-notes "${from[@]}"
+            gh release create "v$version" --target "$release_commit" --title "$title" "${words[@]}" --generate-notes "${from[@]}"
           fi
           echo "Released [$title]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/v$version)." >> "$GITHUB_STEP_SUMMARY"

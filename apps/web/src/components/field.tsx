@@ -1,5 +1,6 @@
 import type { TranslationKey } from "@ember/protocol";
 import type { ReactNode } from "react";
+import { Eye } from "@/components/icons/iconoir";
 import { TranslationButton } from "@/components/translation-button";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -35,5 +36,21 @@ export function SubmitButton({ disabled, className, children }: { disabled: bool
     <Button type="submit" disabled={disabled} className={cn(PRIMARY_BUTTON, className)}>
       {children}
     </Button>
+  );
+}
+
+/** A password field's show and hide toggle, over the field's right end. */
+export function PasswordToggle({ controls, visible, onToggle }: { controls: string; visible: boolean; onToggle: () => void }) {
+  return (
+    <button
+      type="button"
+      aria-controls={controls}
+      aria-label={visible ? "Hide password" : "Show password"}
+      aria-pressed={visible}
+      onClick={onToggle}
+      className="absolute top-1/2 right-[0.2rem] grid size-9 -translate-y-1/2 touch:size-11 cursor-pointer place-items-center rounded-lg text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring aria-pressed:text-foreground"
+    >
+      <Eye className="size-[1.125rem]" />
+    </button>
   );
 }

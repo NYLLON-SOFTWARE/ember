@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomBytes } from "node:crypto";
 import { types } from "node:util";
+import { serializeDoKvValue, type DurableObjectStateStore } from "./do-state-store.ts";
 import { NodeRequest, NodeResponse, NodeWebSocketRequestResponsePair } from "./globals.ts";
 import { WaitUntilTracker, suppressPromiseRejection } from "./runtime-shim.ts";
 import type {
@@ -83,14 +84,17 @@ interface DoIdEntry {
 
 interface DoStorageHooks {
   readonly hasAlarm: () => boolean;
-  readonly claimAlarm: (requireDue: boolean) => boolean;
+  readonly claimAlarm: (requireDue: boolean) => number | null;
+  readonly completeClaimedAlarm: (generation: number) => void;
   readonly rearmDueAlarmIfUnarmed: (useMinFloor?: boolean) => void;
+  readonly armRestoredAlarm: () => void;
   readonly dispose: () => void;
 }
 
 interface DoStateHooks {
   readonly isInputGateBlocked: () => boolean;
   readonly waitForInputGate: () => Promise<void>;
+  readonly holdGateForStorage: () => void;
   readonly resetGate: () => void;
   readonly getSocketsSnapshot: () => ReadonlySet<NodeWebSocketLike>;
   readonly closeSocketsWithoutWake: (code: number, reason: string) => void;
@@ -245,6 +249,15 @@ function unrefTimer(timer: ReturnType<typeof setTimeout>): void {
     typeof timer.unref === "function"
   ) {
     timer.unref();
+  }
+}
+
+/** An error's message for a log line or an abort's reason, even from a hostile thrown value. */
+function describeError(error: unknown): string {
+  try {
+    return String(error instanceof Error ? error.message : error);
+  } catch {
+    return "unknown error";
   }
 }
 
@@ -519,9 +532,88 @@ function cloneRpcContainerDeep(value: unknown, seen: WeakMap<object, unknown>): 
     return out;
   }
 
+  // A copy of a growable SharedArrayBuffer shares its memory, so growing one to learn whether a
+  // view tracks its length would grow the caller's: structured clone keeps that, and the memory
+  // stays shared with the view's other copies.
+  if (ArrayBuffer.isView(obj) && !(types.isSharedArrayBuffer(obj.buffer) && obj.buffer.growable)) {
+    return cloneArrayBufferView(obj, seen);
+  }
+
   const cloned = structuredClone(obj);
   seen.set(obj, cloned);
   return cloned;
+}
+
+// %TypedArray%.prototype's own Symbol.toStringTag names a view's kind: "Uint8Array" for a Buffer too.
+const typedArrayKind = Object.getOwnPropertyDescriptor(
+  Object.getPrototypeOf(Uint8Array.prototype) as object,
+  Symbol.toStringTag,
+)?.get as (this: ArrayBufferView) => string;
+
+type TypedArrayConstructor = new (
+  buffer: ArrayBufferLike,
+  byteOffset: number,
+  length?: number,
+) => ArrayBufferView;
+
+/**
+ * Clones a typed array or DataView over the clone of its buffer kept in `seen`, so views that share
+ * a buffer, or a buffer sent beside a view of it, still share one after the call, as structured
+ * clone keeps them. One that tracks a resizable buffer's length, made without a length, still does.
+ */
+function cloneArrayBufferView(view: ArrayBufferView, seen: WeakMap<object, unknown>): ArrayBufferView {
+  const resizable = !types.isSharedArrayBuffer(view.buffer) && view.buffer.resizable;
+  const tracks = resizable && tracksLength(view);
+  const buffer = cloneRpcContainerDeep(view.buffer, seen) as ArrayBufferLike;
+  let cloned: ArrayBufferView;
+  if (types.isDataView(view)) {
+    cloned = new DataView(buffer, view.byteOffset, tracks ? undefined : view.byteLength);
+  } else {
+    const TypedArray = (globalThis as unknown as Record<string, TypedArrayConstructor>)[
+      typedArrayKind.call(view)
+    ] as TypedArrayConstructor;
+    const length = tracks ? undefined : (view as Uint8Array).length;
+    cloned = new TypedArray(buffer, view.byteOffset, length);
+  }
+  seen.set(view, cloned);
+  return cloned;
+}
+
+/**
+ * Whether a view over a resizable ArrayBuffer tracks its length. A view doesn't say, so a copy of
+ * it is grown by one element, which a tracking view takes in, or, with no room for one, shrunk by
+ * one, which leaves a fixed view outside its buffer. Views that neither tells apart behave alike.
+ * Copying one already outside its buffer throws DataCloneError, as structured clone does.
+ */
+function tracksLength(view: ArrayBufferView): boolean {
+  const probe = structuredClone(view);
+  const buffer = probe.buffer as ArrayBuffer;
+  const step = types.isDataView(probe) ? 1 : (probe as Uint8Array).BYTES_PER_ELEMENT;
+  const before = probe.byteLength;
+  const room = Math.min(step, buffer.maxByteLength - buffer.byteLength);
+  buffer.resize(buffer.byteLength + room);
+  if (probe.byteLength !== before) {
+    return true;
+  }
+  if (room === step || before === 0) {
+    return false;
+  }
+  buffer.resize(probe.byteOffset + before - step);
+  return !isOutOfBounds(probe);
+}
+
+/** Reading the bounds of a view outside its buffer throws a TypeError. */
+function isOutOfBounds(view: ArrayBufferView): boolean {
+  try {
+    if (types.isDataView(view)) {
+      void view.byteLength;
+    } else {
+      (view as Uint8Array).slice(0, 0);
+    }
+    return false;
+  } catch {
+    return true;
+  }
 }
 
 function cloneRpcValue<T>(value: T): T {
@@ -640,7 +732,10 @@ Object.defineProperty(NodeDurableObjectIdImpl.prototype, kDoIdBrand, {
 interface StorageInternalOptions {
   namespaceName: string;
   idHex: string;
+  idName?: string;
+  stateStore?: DurableObjectStateStore;
   createSqlStorage?: (id: string) => NodeSyncSqlStorage | undefined;
+  onOperation: () => void;
   onMutate: () => void;
   onDeleteAll: () => void;
   onAlarmDue: () => void;
@@ -649,13 +744,17 @@ interface StorageInternalOptions {
 export class NodeDurableObjectStorageImpl implements NodeDurableObjectStorage {
   readonly #namespaceName: string;
   readonly #idHex: string;
+  readonly #idName: string | undefined;
+  readonly #stateStore: DurableObjectStateStore | undefined;
   readonly #createSqlStorage: ((id: string) => NodeSyncSqlStorage | undefined) | undefined;
+  readonly #onOperation: () => void;
   readonly #onMutate: () => void;
   readonly #onDeleteAll: () => void;
   readonly #onAlarmDue: () => void;
 
   readonly #kv = new Map<string, unknown>();
   #alarmTime: number | null = null;
+  #alarmGeneration = 0;
   #alarmTimer: ReturnType<typeof setTimeout> | null = null;
   #alarmClearTimer: typeof clearTimeout | null = null;
   #alarmScheduledAtNow = 0;
@@ -666,14 +765,31 @@ export class NodeDurableObjectStorageImpl implements NodeDurableObjectStorage {
   constructor(options: StorageInternalOptions) {
     this.#namespaceName = options.namespaceName;
     this.#idHex = options.idHex;
+    this.#idName = options.idName;
+    this.#stateStore = options.stateStore;
     this.#createSqlStorage = options.createSqlStorage;
+    this.#onOperation = options.onOperation;
     this.#onMutate = options.onMutate;
     this.#onDeleteAll = options.onDeleteAll;
     this.#onAlarmDue = options.onAlarmDue;
+
+    if (this.#stateStore !== undefined) {
+      const persisted = this.#stateStore.loadObject(this.#namespaceName, this.#idHex);
+      for (const [key, value] of persisted.entries) {
+        this.#kv.set(key, value);
+      }
+      this.#alarmTime = persisted.alarmTime;
+      if (persisted.exists) {
+        this.#onMutate();
+      }
+    }
+
     doStorageHooks.set(this, {
       hasAlarm: () => this.#hasAlarm(),
       claimAlarm: (requireDue) => this.#claimAlarm(requireDue),
+      completeClaimedAlarm: (generation) => this.#completeClaimedAlarm(generation),
       rearmDueAlarmIfUnarmed: (useMinFloor) => this.#rearmDueAlarmIfUnarmed(useMinFloor),
+      armRestoredAlarm: () => this.#armRestoredAlarm(),
       dispose: () => this.#dispose(),
     });
   }
@@ -684,6 +800,7 @@ export class NodeDurableObjectStorageImpl implements NodeDurableObjectStorage {
     keyOrKeys: string | string[],
     _options?: DurableObjectStorageOptions,
   ): Promise<T | undefined | Map<string, T>> {
+    this.#onOperation();
     if (typeof keyOrKeys === "string") {
       if (!this.#kv.has(keyOrKeys)) {
         return undefined;
@@ -723,8 +840,15 @@ export class NodeDurableObjectStorageImpl implements NodeDurableObjectStorage {
     valueOrOptions?: T | DurableObjectStorageOptions,
     _options?: DurableObjectStorageOptions,
   ): Promise<void> {
+    this.#onOperation();
     if (typeof keyOrEntries === "string") {
       const cloned = structuredClone(valueOrOptions);
+      if (this.#stateStore !== undefined && !this.#disposed) {
+        const encoded = serializeDoKvValue(cloned);
+        this.#stateStore.putEntries(this.#namespaceName, this.#idHex, this.#idName, [
+          [keyOrEntries, encoded],
+        ]);
+      }
       this.#kv.set(keyOrEntries, cloned);
       this.#onMutate();
       return;
@@ -734,6 +858,13 @@ export class NodeDurableObjectStorageImpl implements NodeDurableObjectStorage {
       const pairs: Array<[string, unknown]> = [];
       for (const [key, value] of Object.entries(keyOrEntries)) {
         pairs.push([key, structuredClone(value)]);
+      }
+      if (pairs.length > 0 && this.#stateStore !== undefined && !this.#disposed) {
+        const encodedPairs: Array<readonly [string, Uint8Array]> = pairs.map(([key, value]) => [
+          key,
+          serializeDoKvValue(value),
+        ]);
+        this.#stateStore.putEntries(this.#namespaceName, this.#idHex, this.#idName, encodedPairs);
       }
       for (const [key, value] of pairs) {
         this.#kv.set(key, value);
@@ -753,7 +884,12 @@ export class NodeDurableObjectStorageImpl implements NodeDurableObjectStorage {
     keyOrKeys: string | string[],
     _options?: DurableObjectStorageOptions,
   ): Promise<boolean | number> {
+    this.#onOperation();
     if (typeof keyOrKeys === "string") {
+      const existed = this.#kv.has(keyOrKeys);
+      if (existed && this.#stateStore !== undefined && !this.#disposed) {
+        this.#stateStore.deleteKeys(this.#namespaceName, this.#idHex, [keyOrKeys]);
+      }
       return this.#kv.delete(keyOrKeys);
     }
 
@@ -763,19 +899,28 @@ export class NodeDurableObjectStorageImpl implements NodeDurableObjectStorage {
           throw new TypeError("storage.delete() keys must be strings.");
         }
       }
-      let deleted = 0;
+      const seen = new Set<string>();
+      const keysToDelete: string[] = [];
       for (const key of keyOrKeys) {
-        if (this.#kv.delete(key)) {
-          deleted += 1;
+        if (!seen.has(key) && this.#kv.has(key)) {
+          seen.add(key);
+          keysToDelete.push(key);
         }
       }
-      return deleted;
+      if (keysToDelete.length > 0 && this.#stateStore !== undefined && !this.#disposed) {
+        this.#stateStore.deleteKeys(this.#namespaceName, this.#idHex, keysToDelete);
+      }
+      for (const key of keysToDelete) {
+        this.#kv.delete(key);
+      }
+      return keysToDelete.length;
     }
 
     throw new TypeError("storage.delete() expects a string key or an array of string keys.");
   }
 
   async list<T = unknown>(options?: DurableObjectListOptions): Promise<Map<string, T>> {
+    this.#onOperation();
     if (options !== undefined && (typeof options !== "object" || options === null)) {
       throw new TypeError("storage.list() options must be an object when specified.");
     }
@@ -842,14 +987,22 @@ export class NodeDurableObjectStorageImpl implements NodeDurableObjectStorage {
   }
 
   async deleteAll(_options?: DurableObjectStorageOptions): Promise<void> {
+    this.#onOperation();
+    if (this.#stateStore !== undefined && !this.#disposed) {
+      this.#stateStore.deleteObject(this.#namespaceName, this.#idHex);
+    }
+    this.#alarmGeneration += 1;
     this.#kv.clear();
     this.#clearAlarmInternal();
 
-    if (this.#sqlStorage !== undefined && this.#sqlStorage !== null) {
-      if (typeof this.#sqlStorage.reset === "function") {
-        this.#sqlStorage.reset();
+    // Open SQL storage the object hasn't touched yet too: a database on disk keeps an earlier
+    // run's rows.
+    const sqlStorage = this.#getOptionalSqlStorage();
+    if (sqlStorage !== null) {
+      if (typeof sqlStorage.reset === "function") {
+        sqlStorage.reset();
       } else {
-        this.#sqlStorage.close?.();
+        sqlStorage.close?.();
         this.#sqlStorage = undefined;
       }
     }
@@ -858,6 +1011,7 @@ export class NodeDurableObjectStorageImpl implements NodeDurableObjectStorage {
   }
 
   async getAlarm(_options?: DurableObjectStorageOptions): Promise<number | null> {
+    this.#onOperation();
     return this.#alarmTime;
   }
 
@@ -865,6 +1019,7 @@ export class NodeDurableObjectStorageImpl implements NodeDurableObjectStorage {
     scheduledTime: number | Date,
     _options?: DurableObjectStorageOptions,
   ): Promise<void> {
+    this.#onOperation();
     let ms: number;
     if (types.isDate(scheduledTime)) {
       ms = Date.prototype.getTime.call(scheduledTime);
@@ -887,6 +1042,10 @@ export class NodeDurableObjectStorageImpl implements NodeDurableObjectStorage {
       );
     }
 
+    if (this.#stateStore !== undefined && !this.#disposed) {
+      this.#stateStore.setAlarm(this.#namespaceName, this.#idHex, this.#idName, targetMs);
+    }
+    this.#alarmGeneration += 1;
     this.#cancelAlarmTimer();
     this.#alarmTime = targetMs;
     this.#onMutate();
@@ -897,6 +1056,11 @@ export class NodeDurableObjectStorageImpl implements NodeDurableObjectStorage {
   }
 
   async deleteAlarm(_options?: DurableObjectStorageOptions): Promise<void> {
+    this.#onOperation();
+    if (this.#stateStore !== undefined && !this.#disposed) {
+      this.#stateStore.setAlarm(this.#namespaceName, this.#idHex, this.#idName, null);
+    }
+    this.#alarmGeneration += 1;
     this.#clearAlarmInternal();
   }
 
@@ -934,9 +1098,9 @@ export class NodeDurableObjectStorageImpl implements NodeDurableObjectStorage {
     return !this.#disposed && this.#alarmTime !== null;
   }
 
-  #claimAlarm(requireDue: boolean): boolean {
+  #claimAlarm(requireDue: boolean): number | null {
     if (this.#disposed || this.#alarmTime === null) {
-      return false;
+      return null;
     }
     if (requireDue && this.#alarmTime > alarmClockNow()) {
       if (this.#alarmTimer === null) {
@@ -944,11 +1108,23 @@ export class NodeDurableObjectStorageImpl implements NodeDurableObjectStorage {
           Math.max(MIN_ALARM_DELAY_MS, this.#alarmTime - alarmClockNow()),
         );
       }
-      return false;
+      return null;
     }
     this.#cancelAlarmTimer();
     this.#alarmTime = null;
-    return true;
+    // Keep the alarm persisted until alarm() completes cleanly so a process stop
+    // or failure mid-execution retries on the next restart.
+    return this.#alarmGeneration;
+  }
+
+  #completeClaimedAlarm(claimedGeneration: number): void {
+    if (
+      !this.#disposed &&
+      this.#stateStore !== undefined &&
+      this.#alarmGeneration === claimedGeneration
+    ) {
+      this.#stateStore.setAlarm(this.#namespaceName, this.#idHex, this.#idName, null);
+    }
   }
 
   #rearmDueAlarmIfUnarmed(useMinFloor = false): void {
@@ -960,6 +1136,13 @@ export class NodeDurableObjectStorageImpl implements NodeDurableObjectStorage {
       ? Math.max(FROZEN_CLOCK_REARM_MS, remaining)
       : Math.max(1, remaining);
     this.#scheduleAlarmTimer(delay);
+  }
+
+  #armRestoredAlarm(): void {
+    if (this.#disposed || this.#alarmTime === null || this.#alarmTimer !== null) {
+      return;
+    }
+    this.#scheduleAlarmTimer(Math.max(MIN_ALARM_DELAY_MS, this.#alarmTime - alarmClockNow()));
   }
 
   #dispose(): void {
@@ -1084,6 +1267,7 @@ export class NodeDurableObjectStateImpl implements NodeDurableObjectState {
   #gateTail: Promise<void> = Promise.resolve();
   #gatePending = 0;
   #gateGen = 0;
+  #storageGateHeld = false;
   readonly #gateWaiters: Array<() => void> = [];
   readonly #gateChainReleases = new Set<() => void>();
 
@@ -1109,6 +1293,7 @@ export class NodeDurableObjectStateImpl implements NodeDurableObjectState {
     doStateHooks.set(this, {
       isInputGateBlocked: () => this.#isInputGateBlocked(),
       waitForInputGate: () => this.#waitForInputGate(),
+      holdGateForStorage: () => this.#holdGateForStorage(),
       resetGate: () => this.#resetGate(),
       getSocketsSnapshot: () =>
         this.#sockets.size === 0 ? EMPTY_SOCKET_SET : new Set(this.#sockets.keys()),
@@ -1150,21 +1335,26 @@ export class NodeDurableObjectStateImpl implements NodeDurableObjectState {
       const nestedToken: HeldGateToken = { gen, active: true, slot: held.slot };
       nestedHeld.set(this, nestedToken);
 
-      return (async () => {
-        try {
-          return await heldInputGates.run(nestedHeld, () => callback());
-        } finally {
-          nestedToken.active = false;
-          held.slot.pendingCount -= 1;
-          if (held.slot.pendingCount === 0) {
-            held.slot.releaseChain();
+      return this.#markHandled(
+        (async () => {
+          try {
+            return await heldInputGates.run(nestedHeld, () => callback());
+          } catch (error) {
+            this.#resetAfterFailedBlock(gen, error);
+            throw error;
+          } finally {
+            nestedToken.active = false;
+            held.slot.pendingCount -= 1;
+            if (held.slot.pendingCount === 0) {
+              held.slot.releaseChain();
+            }
+            if (this.#gateGen === gen) {
+              this.#gatePending -= 1;
+              this.#releaseGateWaiters();
+            }
           }
-          if (this.#gateGen === gen) {
-            this.#gatePending -= 1;
-            this.#releaseGateWaiters();
-          }
-        }
-      })();
+        })(),
+      );
     }
 
     // Increment synchronously so external calls arriving right after return wait.
@@ -1198,25 +1388,51 @@ export class NodeDurableObjectStateImpl implements NodeDurableObjectState {
     const token: HeldGateToken = { gen, active: false, slot };
     nextHeld.set(this, token);
 
-    return prev.then(async () => {
-      try {
-        if (this.#gateGen !== gen || this.#disposed) {
-          return undefined as T;
+    return this.#markHandled(
+      prev.then(async () => {
+        try {
+          if (this.#gateGen !== gen || this.#disposed) {
+            return undefined as T;
+          }
+          token.active = true;
+          return await heldInputGates.run(nextHeld, () => callback());
+        } catch (error) {
+          this.#resetAfterFailedBlock(gen, error);
+          throw error;
+        } finally {
+          token.active = false;
+          slot.pendingCount -= 1;
+          if (slot.pendingCount === 0) {
+            slot.releaseChain();
+          }
+          if (this.#gateGen === gen) {
+            this.#gatePending -= 1;
+            this.#releaseGateWaiters();
+          }
         }
-        token.active = true;
-        return await heldInputGates.run(nextHeld, () => callback());
-      } finally {
-        token.active = false;
-        slot.pendingCount -= 1;
-        if (slot.pendingCount === 0) {
-          slot.releaseChain();
-        }
-        if (this.#gateGen === gen) {
-          this.#gatePending -= 1;
-          this.#releaseGateWaiters();
-        }
-      }
-    });
+      }),
+    );
+  }
+
+  /**
+   * Cloudflare terminates and resets an object whose blockConcurrencyWhile() callback throws, so
+   * the calls it held fail rather than enter an instance that never finished starting, and the
+   * next call constructs it afresh.
+   */
+  #resetAfterFailedBlock(gen: number, error: unknown): void {
+    if (this.#gateGen === gen && !this.#disposed) {
+      this.#onAbort(`blockConcurrencyWhile() callback threw: ${describeError(error)}`);
+    }
+  }
+
+  /**
+   * A caller that awaits the block still sees its rejection, but one that doesn't, like a
+   * constructor's `void ctx.blockConcurrencyWhile(...)`, mustn't take Node down with an unhandled
+   * rejection: workerd only logs it, and the reset above already failed the calls it held.
+   */
+  #markHandled<T>(promise: Promise<T>): Promise<T> {
+    suppressPromiseRejection(promise);
+    return promise;
   }
 
   acceptWebSocket(ws: NodeWebSocketLike, tags?: string[]): void {
@@ -1322,7 +1538,24 @@ export class NodeDurableObjectStateImpl implements NodeDurableObjectState {
     if (held !== undefined && held.active && held.gen === this.#gateGen) {
       return false;
     }
-    return this.#gatePending > 0 && !this.#disposed;
+    return (this.#gatePending > 0 || this.#storageGateHeld) && !this.#disposed;
+  }
+
+  /**
+   * Cloudflare's input gate keeps other calls out of an object while it awaits storage, so a
+   * read-modify-write across `await storage.get()` and `storage.put()` can't interleave with
+   * another call. Storage here answers at once, so an operation closes the gate until the
+   * JavaScript it lets continue has run: the event loop's next turn.
+   */
+  #holdGateForStorage(): void {
+    if (this.#storageGateHeld || this.#disposed) {
+      return;
+    }
+    this.#storageGateHeld = true;
+    nativeClock.setImmediate(() => {
+      this.#storageGateHeld = false;
+      this.#releaseGateWaiters();
+    });
   }
 
   async #waitForInputGate(): Promise<void> {
@@ -1417,7 +1650,10 @@ export class NodeDurableObjectStateImpl implements NodeDurableObjectState {
   }
 
   #releaseGateWaiters(): void {
-    if ((this.#gatePending !== 0 && !this.#disposed) || this.#gateWaiters.length === 0) {
+    if (
+      ((this.#gatePending !== 0 || this.#storageGateHeld) && !this.#disposed) ||
+      this.#gateWaiters.length === 0
+    ) {
       return;
     }
     const waiters = this.#gateWaiters.splice(0);
@@ -1608,6 +1844,7 @@ interface NamespaceState {
   readonly isShuttingDown: (() => boolean) | undefined;
   readonly waitUntilTracker: WaitUntilTracker;
   readonly records: Map<string, DurableObjectRecord>;
+  stateStore: DurableObjectStateStore | undefined;
   wrapExecution: NamespaceExecutionWrapper | undefined;
   disposed: boolean;
 }
@@ -1647,6 +1884,12 @@ class DurableObjectRecord {
     return this.#storageHooks.hasAlarm();
   }
 
+  armRestoredAlarm(): void {
+    if (!this.disposed && !this.namespace.disposed) {
+      this.#storageHooks.armRestoredAlarm();
+    }
+  }
+
   get #isAlarmRunning(): boolean {
     return this.#activeAlarmToken !== null;
   }
@@ -1658,7 +1901,12 @@ class DurableObjectRecord {
     const storage = new NodeDurableObjectStorageImpl({
       namespaceName: namespace.name,
       idHex: this.idHex,
+      ...(id.name !== undefined ? { idName: id.name } : {}),
+      ...(namespace.stateStore !== undefined ? { stateStore: namespace.stateStore } : {}),
       createSqlStorage: namespace.createSqlStorage,
+      onOperation: () => {
+        this.#stateHooks.holdGateForStorage();
+      },
       onMutate: () => {
         if (!this.disposed) {
           this.listed = true;
@@ -1894,20 +2142,22 @@ class DurableObjectRecord {
   async #runAlarmInternal(requireDue: boolean): Promise<boolean> {
     const entry = await this.enterInstance<{
       readonly token: symbol;
+      readonly claimedGeneration: number;
       readonly raw: void | Promise<void>;
     } | null>(
       (rawInstance) => {
         if (this.disposed || this.namespace.disposed || this.#isAlarmRunning) {
           return null;
         }
-        if (!this.#storageHooks.claimAlarm(requireDue)) {
+        const claimedGeneration = this.#storageHooks.claimAlarm(requireDue);
+        if (claimedGeneration === null) {
           return null;
         }
         const token = Symbol("alarm-run");
         this.#activeAlarmToken = token;
         try {
           const raw = (rawInstance as NodeDurableObjectInstance).alarm?.();
-          return { token, raw };
+          return { token, claimedGeneration, raw };
         } catch (error) {
           if (this.#activeAlarmToken === token) {
             this.#activeAlarmToken = null;
@@ -1929,9 +2179,12 @@ class DurableObjectRecord {
       return false;
     }
 
-    const { token, raw } = entry.value;
+    const { token, claimedGeneration, raw } = entry.value;
     try {
       await raw;
+      if (!this.disposed && !this.namespace.disposed && this.#activeAlarmToken === token) {
+        this.#storageHooks.completeClaimedAlarm(claimedGeneration);
+      }
     } finally {
       if (this.#activeAlarmToken === token) {
         this.#activeAlarmToken = null;
@@ -2207,6 +2460,7 @@ export class NodeDurableObjectNamespace<
       isShuttingDown: options.isShuttingDown,
       waitUntilTracker: new WaitUntilTracker({ isShuttingDown: options.isShuttingDown }),
       records: new Map(),
+      stateStore: undefined,
       wrapExecution: undefined,
       disposed: false,
     });
@@ -2281,6 +2535,7 @@ export class NodeDurableObjectNamespace<
     for (const record of records) {
       record.dispose();
     }
+    state.stateStore?.clearNamespace(state.name);
     state.waitUntilTracker.reset();
   }
 
@@ -2381,4 +2636,36 @@ export function setNamespaceExecutionWrapper(
 ): void {
   const state = getNamespaceState(namespace);
   state.wrapExecution = wrapper;
+}
+
+/**
+ * Internal host hook to attach a persistent SQLite KV/alarm store to a namespace.
+ */
+export function setNamespaceStateStore(
+  namespace: NodeDurableObjectNamespace<object, unknown>,
+  store: DurableObjectStateStore | undefined,
+): void {
+  const state = getNamespaceState(namespace);
+  state.stateStore = store;
+}
+
+/**
+ * Internal host hook invoked at startup to hydrate persisted Durable Object records
+ * (KV, listed state, and pending alarms) and arm timers for pending alarms without
+ * eagerly constructing DO class instances.
+ */
+export function restoreNamespacePersistedState(
+  namespace: NodeDurableObjectNamespace<object, unknown>,
+): void {
+  const state = getNamespaceState(namespace);
+  if (state.disposed || state.stateStore === undefined) {
+    return;
+  }
+  const persistedObjects = state.stateStore.listObjects(state.name);
+  for (const persisted of persistedObjects) {
+    const record = getOrCreateRecord(state, persisted.idHex, persisted.idName);
+    if (record.hasAlarm) {
+      record.armRestoredAlarm();
+    }
+  }
 }

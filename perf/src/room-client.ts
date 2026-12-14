@@ -49,10 +49,10 @@ export async function signIn(baseUrl: string, name: string): Promise<Session> {
   return sessionIn(response);
 }
 
-/** Turns huddles on as `administrator`, through the SFU app whose keys `app` has, as Set up huddles does. */
-export async function turnHuddlesOn(baseUrl: string, administrator: Session, app: { appId: string; appSecret: string }): Promise<void> {
+/** Turns hangs on as `administrator`, through the SFU app whose keys `app` has, as Set up hangs does. */
+export async function turnHangsOn(baseUrl: string, administrator: Session, app: { appId: string; appSecret: string }): Promise<void> {
   const response = await fetch(new URL("/api/account/huddles", baseUrl), { ...write(baseUrl, app, administrator.cookie), method: "PUT" });
-  if (!response.ok) throw new Error(`Turning huddles on failed (${response.status}): ${await response.text()}`);
+  if (!response.ok) throw new Error(`Turning hangs on failed (${response.status}): ${await response.text()}`);
 }
 
 /** Creates an open room as `session`'s person and answers its id. Everyone who signs in afterwards is in it. */

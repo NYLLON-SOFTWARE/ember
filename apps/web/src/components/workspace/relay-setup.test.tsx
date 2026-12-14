@@ -1,17 +1,17 @@
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { HUDDLES_FORBIDDEN, RELAY_API_TOKEN_REFUSED, RELAY_API_TOKEN_UNKNOWN, RELAY_KEY_ID_REFUSED, RELAY_KEY_ID_UNKNOWN, RELAY_UNCHECKED, RELAY_WITHOUT_HUDDLES } from "@ember/protocol/huddles";
+import { HANGS_FORBIDDEN, RELAY_API_TOKEN_REFUSED, RELAY_API_TOKEN_UNKNOWN, RELAY_KEY_ID_REFUSED, RELAY_KEY_ID_UNKNOWN, RELAY_UNCHECKED, RELAY_WITHOUT_HANGS } from "@ember/protocol/hangs";
 import { ApiError } from "@/lib/api";
 import { RELAY_ON, RELAY_SETUP_EXPLAINED, RelaySetup } from "./relay-setup";
 
-/** The SFU app huddles run through, by its ID. */
+/** The SFU app hangs run through, by its ID. */
 const APP_ID = "2a95132c15732412d22c1476fa83f27a";
 /** A TURN key's ID and its API token, as an administrator copies them from Cloudflare's dashboard. */
 const KEY = { keyId: "5b1e9a0c7d3f4e2a8b6c1d0e9f7a3b5c", apiToken: "9f3c5a7e1b2d4f6a8c0e2b4d6f8a1c3e5b7d9f0a2c4e6b8d0f1a3c5e7b9d2f4a" };
 /** The Cloudflare account Ember is deployed to. */
 const ACCOUNT_ID = "0123456789abcdef0123456789abcdef";
-/** Huddles as they are once their relay goes by the TURN key `keyId`. */
+/** Hangs as they are once their relay goes by the TURN key `keyId`. */
 const relayedBy = (keyId = KEY.keyId) => ({ appId: APP_ID, relayKeyId: keyId });
 
 /** Answers giving Ember the TURN key as the server would, or as `saved` says. */
@@ -159,7 +159,7 @@ describe("Set up the relay", () => {
     const done = await dialog("The relay is on");
     expect(within(done).getByRole("heading", { name: "The relay is on" })).toHaveFocus();
     expect(done).toHaveAccessibleDescription(RELAY_ON);
-    expect(RELAY_ON).toContain("Whoever joins a huddle from now on connects through the relay where their network blocks the way.");
+    expect(RELAY_ON).toContain("Whoever joins a hang from now on connects through the relay where their network blocks the way.");
     expect(onSaved).toHaveBeenCalledExactlyOnceWith(relayedBy());
     expect(asked()).toEqual([["PUT /api/account/huddles/relay", KEY]]);
     expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
@@ -221,8 +221,8 @@ describe("Set up the relay", () => {
   });
 
   it.each([
-    ["anyone but an administrator", 403, HUDDLES_FORBIDDEN],
-    ["huddles turned off meanwhile", 409, RELAY_WITHOUT_HUDDLES],
+    ["anyone but an administrator", 403, HANGS_FORBIDDEN],
+    ["hangs turned off meanwhile", 409, RELAY_WITHOUT_HANGS],
   ])("leaves a failure that's neither the key's nor Cloudflare's to the page's alerts, the key still there: %s", async (_, status, error) => {
     serve(() => Response.json({ error }, { status }));
     const { user, onSaved, onFailed, onClose } = showSetup();

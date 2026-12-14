@@ -65,7 +65,7 @@ export function MessageEditor({ message, onSave, onDelete, onClose, ref }: Props
       message.body,
       (userId) => {
         const person = mentionedPerson(people, message.mentions, userId);
-        return person && { id: person.id, name: person.name, avatarUrl: avatarUrlOf(people, person) };
+        return person && { id: person.id, name: person.name, avatarUrl: avatarUrlOf(people, person), avatarInvertDark: people.get(person.id)?.avatarInvertDark };
       },
       location.hostname,
       (roomId) => rooms?.get(roomId),

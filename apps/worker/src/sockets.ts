@@ -1,5 +1,5 @@
 import { CloseCode } from "@ember/protocol";
-import { HuddleCloseCode } from "@ember/protocol/huddles";
+import { HangCloseCode } from "@ember/protocol/hangs";
 
 // What rooms and the Workspace, the Durable Objects that keep sockets, share about closing them.
 
@@ -7,13 +7,13 @@ import { HuddleCloseCode } from "@ember/protocol/huddles";
 export const TOO_LARGE = 1009;
 
 /** What a socket closed with each code says, for anyone reading the close. */
-export const CLOSE_REASONS: Record<CloseCode | HuddleCloseCode | typeof TOO_LARGE, string> = {
+export const CLOSE_REASONS: Record<CloseCode | HangCloseCode | typeof TOO_LARGE, string> = {
   [CloseCode.Reconnect]: "Reconnect",
   [CloseCode.Revoked]: "Revoked",
   [CloseCode.NotFound]: "NotFound",
-  [HuddleCloseCode.Full]: "Full",
-  [HuddleCloseCode.Off]: "Off",
-  [HuddleCloseCode.Moved]: "Moved",
+  [HangCloseCode.Full]: "Full",
+  [HangCloseCode.Off]: "Off",
+  [HangCloseCode.Moved]: "Moved",
   [TOO_LARGE]: "Message too big",
 };
 
@@ -23,7 +23,7 @@ export const CLOSE_REASONS: Record<CloseCode | HuddleCloseCode | typeof TOO_LARG
  * a clean close handshake: the runtime raises it once the close event has fired, where nothing here can
  * catch it, and the Worker's tests, which have no network between them and the Worker, never see it.
  */
-export function closedAtOnce(code: CloseCode | HuddleCloseCode): Response {
+export function closedAtOnce(code: CloseCode | HangCloseCode): Response {
   const { 0: client, 1: server } = new WebSocketPair();
   server.accept();
   server.close(code, CLOSE_REASONS[code]);

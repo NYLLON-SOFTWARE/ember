@@ -8,15 +8,15 @@ import { Popover, PopoverAnchor, PopoverContent } from "@/components/ui/popover"
 import { useAccount } from "@/hooks/use-account";
 import { BlockingContext } from "@/hooks/use-blocking";
 import { PeopleContext, useNameOf, usePausedUntil, usePresenceOf } from "@/hooks/use-directory";
-import { useHuddle } from "@/hooks/use-huddle";
+import { useHang } from "@/hooks/use-hang";
 import { PersonCardsContext, type PersonCards } from "@/hooks/use-person-card";
 import { leave, pageMark, personPath, PROFILE_PATH, useVisit } from "@/hooks/use-route";
 import { adminsOnlyAsk, canAsk } from "@/lib/agents";
-import { leaveHuddle } from "@/lib/huddle-store";
+import { leaveHang } from "@/lib/hang-store";
 import { safeAreaBoundary } from "@/lib/safe-area";
 import { cn } from "@/lib/utils";
 import { AgentBadge, isAgent } from "./agent-badge";
-import { HuddlesContext, joinsNoHuddle, type Huddles } from "./huddle-button";
+import { HangsContext, joinsNoHang, type Hangs } from "./hang-button";
 import { presenceWordsOf } from "./sidebar";
 import { UserAvatar } from "./user-avatar";
 
@@ -30,7 +30,7 @@ interface Shown {
   user: User;
   /** What it opened from, which it's placed under. */
   anchor: HTMLElement;
-  /** Whether it stays until it's closed: once it's tapped open, or pressed in, as its Huddle menu is opened. */
+  /** Whether it stays until it's closed: once it's tapped open, or pressed in, as its Hang menu is opened. */
   pinned: boolean;
   /** Whether a tap opened it, which moves focus into it, and back once it closes. */
   tapped: boolean;
@@ -147,12 +147,12 @@ function opener(current: RefObject<Shown | null>, setShown: (shown: Shown | null
 
 interface Props {
   me: Me;
-  /** The rooms the sidebar lists, among them the DM with someone, whose huddle their card joins. */
+  /** The rooms the sidebar lists, among them the DM with someone, whose hang their card joins. */
   rooms: readonly Room[] | null;
   /** Starts a DM with someone, or opens the one you have, and goes there, settling with whether it did. */
   onMessage: (person: User) => Promise<boolean>;
-  /** Opens the preview of the huddle in the DM with someone, which starts it or joins it, starting the DM where there's none. */
-  onHuddle: (person: User) => void;
+  /** Opens the preview of the hang in the DM with someone, which starts it or joins it, starting the DM where there's none. */
+  onHang: (person: User) => void;
   children: ReactNode;
 }
 
@@ -164,7 +164,7 @@ interface Props {
  * It closes too as the page changes, as what it opened from goes out of sight, and on Escape, or a press
  * or focus outside it.
  */
-export function PersonCardProvider({ me, rooms, onMessage, onHuddle, children }: Props) {
+export function PersonCardProvider({ me, rooms, onMessage, onHang, children }: Props) {
   const [shown, setShown] = useState<Shown | null>(null);
   const current = useRef<Shown | null>(null);
   const [cards] = useState(() => opener(current, setShown));
@@ -223,13 +223,13 @@ export function PersonCardProvider({ me, rooms, onMessage, onHuddle, children }:
                   cards.close();
                   leave(() => onMessage(open.user));
                 }}
-                onHuddle={() => {
+                onHang={() => {
                   cards.close();
-                  onHuddle(open.user);
+                  onHang(open.user);
                 }}
-                onLeaveHuddle={() => {
+                onLeaveHang={() => {
                   cards.close();
-                  leaveHuddle();
+                  leaveHang();
                 }}
               />
             </PopoverContent>
@@ -262,10 +262,10 @@ interface CardProps {
   me: Me;
   rooms: readonly Room[] | null;
   onMessage: () => void;
-  /** Opens the preview of the huddle in the DM with them, to start it or join it. */
-  onHuddle: () => void;
-  /** Leaves the huddle in the DM with them, which this tab is in. */
-  onLeaveHuddle: () => void;
+  /** Opens the preview of the hang in the DM with them, to start it or join it. */
+  onHang: () => void;
+  /** Leaves the hang in the DM with them, which this tab is in. */
+  onLeaveHang: () => void;
 }
 
 /**
@@ -274,16 +274,16 @@ interface CardProps {
  * their presence, then whether they're an administrator, their bio, their website, which opens in a new
  * tab, and what keeps you from writing to them, where something does. Ember has one workspace, so the
  * card doesn't name it, as Slack's does. Under a rule are Message, which starts the DM with them or
- * opens the one you have, and Huddle, whose menu starts the huddle in it, joins the one going on or
- * leaves it, where huddles are on and they join them, as the room's header does, or, on your own, Edit
+ * opens the one you have, and Hang, whose menu starts the hang in it, joins the one going on or
+ * leaves it, where hangs are on and they join them, as the room's header does, or, on your own, Edit
  * profile. Ember has no VIPs, so it has no VIP. Anyone who can't be written to, as their page offers no
  * DM, has none.
  */
-function PersonCard({ user, me, rooms, onMessage, onHuddle, onLeaveHuddle }: CardProps) {
+function PersonCard({ user, me, rooms, onMessage, onHang, onLeaveHang }: CardProps) {
   const listed = useContext(PeopleContext).get(user.id);
   const person = listed ?? user;
-  const { huddles: huddlesOn } = useAccount();
-  const { live } = useContext(HuddlesContext);
+  const { huddles: hangsOn } = useAccount();
+  const { live } = useContext(HangsContext);
   const blocked = useContext(BlockingContext).blocked.has(user.id);
   const mine = user.id === me.id;
   const note = mine ? null : noteOf(person, me, blocked);
@@ -291,7 +291,7 @@ function PersonCard({ user, me, rooms, onMessage, onHuddle, onLeaveHuddle }: Car
   const website = listed?.website;
   const page = personPath(user.id);
   const direct = rooms?.find((room): room is DirectRoom => isDirectWith(room, me.id, user.id));
-  const huddleHere = useHuddle()?.roomId;
+  const hangHere = useHang()?.roomId;
   return (
     <>
       <div className="flex gap-3 p-4">
@@ -336,8 +336,8 @@ function PersonCard({ user, me, rooms, onMessage, onHuddle, onLeaveHuddle }: Car
                   <ChatLines className="size-4 shrink-0" />
                   Message
                 </button>
-                {huddlesOn && !joinsNoHuddle(user, listed) && (
-                  <HuddleMenu name={person.name} action={huddleActionIn(direct, huddleHere, live)} onPreview={onHuddle} onLeave={onLeaveHuddle} />
+                {hangsOn && !joinsNoHang(user, listed) && (
+                  <HangMenu name={person.name} action={hangActionIn(direct, hangHere, live)} onPreview={onHang} onLeave={onLeaveHang} />
                 )}
               </>
             )}
@@ -349,14 +349,14 @@ function PersonCard({ user, me, rooms, onMessage, onHuddle, onLeaveHuddle }: Car
 }
 
 /**
- * What the huddle in the DM with someone offers, as the room's headphones do: leaving it once this tab
+ * What the hang in the DM with someone offers, as the room's headphones do: leaving it once this tab
  * is in it, joining it while others are, and otherwise starting it, in the DM there is or one started
  * for it.
  */
-function huddleActionIn(direct: DirectRoom | undefined, huddleHere: RoomId | undefined, live: Huddles["live"]): HuddleAction {
-  if (!direct) return "Start huddle";
-  if (huddleHere === direct.id) return "Leave huddle";
-  return (live[direct.id]?.userIds.length ?? 0) > 0 ? "Join huddle" : "Start huddle";
+function hangActionIn(direct: DirectRoom | undefined, hangHere: RoomId | undefined, live: Hangs["live"]): HangAction {
+  if (!direct) return "Start hang";
+  if (hangHere === direct.id) return "Leave hang";
+  return (live[direct.id]?.userIds.length ?? 0) > 0 ? "Join hang" : "Start hang";
 }
 
 /** Whether a room is the DM between two people alone. */
@@ -401,22 +401,22 @@ function PresenceMark({ user }: { user: User }) {
   );
 }
 
-type HuddleAction = "Start huddle" | "Join huddle" | "Leave huddle";
+type HangAction = "Start hang" | "Join hang" | "Leave hang";
 
 /**
- * Huddle, with Slack's arrow, whose menu starts the huddle in the DM with someone, or joins the one
+ * Hang, with Slack's arrow, whose menu starts the hang in the DM with someone, or joins the one
  * going on there, by its preview, or leaves it, as the room's headphones do.
  */
-function HuddleMenu({ name, action, onPreview, onLeave }: { name: string; action: HuddleAction; onPreview: () => void; onLeave: () => void }) {
+function HangMenu({ name, action, onPreview, onLeave }: { name: string; action: HangAction; onPreview: () => void; onLeave: () => void }) {
   return (
     <DropdownMenu>
-      <DropdownMenuTrigger aria-label={`Huddle with ${name}`} className={ACTION}>
+      <DropdownMenuTrigger aria-label={`Hang with ${name}`} className={ACTION}>
         <Headset className="size-4 shrink-0" />
-        Huddle
+        Hang
         <NavArrowDown className="size-3.5 shrink-0" />
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" sideOffset={6} className="w-[210px] rounded-[12px] bg-background p-2 shadow-[0_8px_24px_var(--color-menu-shadow)]">
-        <DropdownMenuItem onSelect={action === "Leave huddle" ? onLeave : onPreview} className="min-h-10 gap-2.5 rounded-[7px] p-2 text-[14px] text-foreground focus:bg-hover">
+        <DropdownMenuItem onSelect={action === "Leave hang" ? onLeave : onPreview} className="min-h-10 gap-2.5 rounded-[7px] p-2 text-[14px] text-foreground focus:bg-hover">
           <Headset className="size-[18px]" />
           {action}
         </DropdownMenuItem>

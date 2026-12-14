@@ -5,7 +5,7 @@
     <!-- Electron's JavaScript engine compiles as it runs. -->
     <key>com.apple.security.cs.allow-jit</key>
     <true/>
-    <!-- Huddles' camera and microphone, which macOS asks the person about too. -->
+    <!-- Hangs' camera and microphone, which macOS asks the person about too. -->
     <key>com.apple.security.device.camera</key>
     <true/>
     <key>com.apple.security.device.audio-input</key>

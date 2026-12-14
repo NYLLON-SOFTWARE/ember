@@ -115,11 +115,11 @@ describe("Workspace layout", () => {
     expect(searchHeading()).toBeInTheDocument();
   });
 
-  it("loads the Huddles page ahead at its address too", async () => {
+  it("loads the Hangs page ahead at its address too", async () => {
     const { show, loadPageAhead } = await freshWorkspace();
-    await loadPageAhead("/huddles");
-    show("/huddles");
-    expect(screen.getByRole("heading", { level: 1, name: "Huddles" })).toBeInTheDocument();
+    await loadPageAhead("/hangs");
+    show("/hangs");
+    expect(screen.getByRole("heading", { level: 1, name: "Hangs" })).toBeInTheDocument();
     expect(screen.queryByText("Loading…")).not.toBeInTheDocument();
   });
 

@@ -92,6 +92,7 @@ interface StationeryParts {
   footnoteText: string;
   theme: EmailTheme;
   origin?: string;
+  headers?: Record<string, string>;
 }
 
 /** Clean Stationery layout rendered in Soft Modern Card's cool-neutral light and dark palette. */
@@ -224,7 +225,7 @@ function stationeryEmail(parts: StationeryParts): Email {
 </body>
 </html>`;
 
-  return { to: parts.to, subject: parts.subject, text: `${textLines.join("\n")}\n`, html };
+  return { to: parts.to, subject: parts.subject, text: `${textLines.join("\n")}\n`, html, ...(parts.headers && { headers: parts.headers }) };
 }
 
 /** The crisp code plaque with spaced tabular monospace digits and a soft metadata bar beneath. */
@@ -306,6 +307,24 @@ function addressPanelHtml(label: string, url: string): string {
               </table>`;
 }
 
+/** A soft, link-free summary panel for security alerts and account notices. */
+function infoPanelHtml(label: string, value: string): string {
+  return `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="#F8F9FB" class="cs-panel" style="width:100%;background-color:#F8F9FB;border:1px solid #E5E7EB;border-radius:8px;border-collapse:separate;border-spacing:0;">
+                <tr>
+                  <td style="padding:16px 18px;text-align:left;">
+                    <div class="cs-muted" style="font-family:${SANS};font-size:11px;font-weight:600;line-height:1.4;letter-spacing:0.12em;text-transform:uppercase;color:#52525B;margin:0 0 6px 0;">${escapeHtml(label)}</div>
+                    <div class="cs-ink" style="font-family:${MONO};font-size:13px;line-height:1.5;color:#111827;word-break:break-all;overflow-wrap:anywhere;">${escapeHtml(value)}</div>
+                  </td>
+                </tr>
+              </table>`;
+}
+
+/** Headers marking an automated security/code email and preventing mail clients like Gmail from threading repeat sends together. */
+const automatedHeaders = (): Record<string, string> => ({
+  "Auto-Submitted": "auto-generated",
+  "X-Entity-Ref-ID": crypto.randomUUID(),
+});
+
 interface CodeEmailOptions {
   to: string;
   workspace: string;
@@ -341,6 +360,7 @@ function codeEmail(email: CodeEmailOptions): Email {
     footnoteText: email.footnoteText,
     theme: themeOf(email.branding?.theme),
     origin: email.branding?.origin,
+    headers: automatedHeaders(),
   });
 }
 
@@ -433,6 +453,7 @@ export function emailDomainLinkEmail(to: string, workspace: string, link: string
  */
 export function passwordResetCodeEmail(to: string, workspace: string, code: string, options?: EmailBranding): Email {
   const name = oneLine(workspace) || "Ember";
+  const safeTo = oneLine(to);
   return codeEmail({
     to,
     workspace: name,
@@ -442,11 +463,75 @@ export function passwordResetCodeEmail(to: string, workspace: string, code: stri
     subtitle: "Password reset",
     headingHtml: "Reset your password",
     headingText: "Reset your password",
-    introHtml: `Enter this one-time code where you asked to reset your password at ${strongInk(name)}, along with a new password.`,
-    introText: `Enter this one-time code where you asked to reset your password at ${name}, along with a new password:`,
+    introHtml: `Enter this one-time code where you asked to reset the password for ${strongInk(safeTo)} at ${strongInk(name)}, along with a new password.`,
+    introText: `Enter this one-time code where you asked to reset the password for ${safeTo} at ${name}, along with a new password:`,
     footnoteHtml: `Didn&#8217;t ask to reset your password? You can safely ignore this email &mdash; your password at ${mutedInk(name)} stays as it is, and please don&#8217;t share this code with anyone.`,
     footnoteText: `Didn't ask to reset your password? You can safely ignore this email — your password at ${name} stays as it is, and please don't share this code with anyone.`,
     branding: options,
+  });
+}
+
+/**
+ * The link-free security confirmation email sent once someone's password at `workspace` has changed
+ * (by reset code, recovery CLI, or profile save), letting them know other sessions were signed out.
+ */
+export function passwordChangedEmail(to: string, workspace: string, options?: EmailBranding): Email {
+  const name = oneLine(workspace) || "Ember";
+  const safeTo = oneLine(to);
+  return stationeryEmail({
+    to,
+    workspace: name,
+    subject: `Your password at ${name} was changed`,
+    preheader: `The password for your ${name} account was changed and your other sessions were signed out.`,
+    subtitle: "Security alert",
+    headingHtml: "Your password was changed",
+    headingText: "Your password was changed",
+    introHtml: `The password for ${strongInk(safeTo)} at ${strongInk(name)} was just changed, and your other sessions were signed out.`,
+    introText: `The password for ${safeTo} at ${name} was just changed, and your other sessions were signed out.`,
+    bodyHtml: infoPanelHtml("Account", safeTo),
+    bodyText: `Account: ${safeTo}`,
+    footnoteHtml: `Didn&#8217;t change your password? Reset it right away on the sign-in page at ${mutedInk(name)}, or contact a workspace administrator.`,
+    footnoteText: `Didn't change your password? Reset it right away on the sign-in page at ${name}, or contact a workspace administrator.`,
+    theme: themeOf(options?.theme),
+    origin: options?.origin,
+    headers: automatedHeaders(),
+  });
+}
+
+/** Joins one or more external sign-in provider names in plain English (e.g. `"Memberful or Okta"`). */
+function providersInWords(providers: readonly string[]): string {
+  const names = providers.map(oneLine).filter(Boolean);
+  if (names.length === 0) return "single sign-on";
+  if (names.length === 1) return names[0]!;
+  if (names.length === 2) return `${names[0]} or ${names[1]}`;
+  return `${names.slice(0, -1).join(", ")}, or ${names.at(-1)}`;
+}
+
+/**
+ * The link-free clarity email sent when someone requests a password reset for an active account that
+ * has no password and signs in through configured external `providers` (Memberful and/or SSO).
+ */
+export function noPasswordSignInEmail(to: string, workspace: string, providers: readonly string[], options?: EmailBranding): Email {
+  const name = oneLine(workspace) || "Ember";
+  const safeTo = oneLine(to);
+  const ways = providersInWords(providers);
+  return stationeryEmail({
+    to,
+    workspace: name,
+    subject: `How to sign in to ${name}`,
+    preheader: `Your ${name} account signs in with ${ways} rather than a password.`,
+    subtitle: "Password reset",
+    headingHtml: "Your account doesn&#8217;t use a password",
+    headingText: "Your account doesn't use a password",
+    introHtml: `We received a request to reset the password for ${strongInk(safeTo)} at ${strongInk(name)}, but this account signs in with ${strongInk(ways)} rather than a password.`,
+    introText: `We received a request to reset the password for ${safeTo} at ${name}, but this account signs in with ${ways} rather than a password.`,
+    bodyHtml: infoPanelHtml("Sign in with", ways),
+    bodyText: `Sign in with: ${ways}`,
+    footnoteHtml: `Open ${mutedInk(name)} and choose Sign in with ${mutedInk(ways)}. Didn&#8217;t ask to reset your password? You can safely ignore this email &mdash; your account hasn&#8217;t changed.`,
+    footnoteText: `Open ${name} and choose Sign in with ${ways}. Didn't ask to reset your password? You can safely ignore this email — your account hasn't changed.`,
+    theme: themeOf(options?.theme),
+    origin: options?.origin,
+    headers: automatedHeaders(),
   });
 }
 

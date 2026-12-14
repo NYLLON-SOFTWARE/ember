@@ -215,7 +215,7 @@ describe("Notifications of new messages", () => {
   });
 });
 
-describe("Notifications of invitations into huddles", () => {
+describe("Notifications of invitations into hangs", () => {
   it("sends an invitation to the apps of those invited who have Ember in view nowhere, whether or not Web Push is on, and rings in the others' windows as ever", async () => {
     const { id: room } = await createRoom("Designers");
     const [ada, grace, lin] = await people("Ada", "Grace", "Lin");
@@ -227,9 +227,9 @@ describe("Notifications of invitations into huddles", () => {
     });
     expect(await nextNotification(gracesApp)).toEqual({
       type: "notification",
-      id: expect.stringMatching(/^huddle:/) as string,
+      id: expect.stringMatching(/^hang:/) as string,
       title: "Ada",
-      body: "Invites you to a huddle in Designers",
+      body: "Invites you to a hang in Designers",
       path: `/rooms/${room}`,
     });
     expect(await nextOf(linsApp, "huddle.invited")).toEqual({ type: "huddle.invited", roomId: room, by: ada.user.id });

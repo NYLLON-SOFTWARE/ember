@@ -42,6 +42,8 @@ export function userIdFromSgid(sgid: string): string | undefined {
 export interface MentionCard extends MentionUser {
   /** Their avatar's address. */
   avatarUrl: string;
+  /** Whether their avatar inverts its colors in dark mode. */
+  avatarInvertDark?: boolean;
 }
 
 /**
@@ -49,8 +51,8 @@ export interface MentionCard extends MentionUser {
  * Unlike Campfire's, its avatar doesn't link to the person's page, which would leave what's being
  * written: a click on it picks the mention, to move or delete it, as a click on the name does.
  */
-export function mentionContent({ id, name, avatarUrl }: MentionCard): string {
-  return `<span class="mention" sgid="${htmlEscape(mentionSgid(id))}">${avatarTag(avatarUrl)} ${htmlEscape(name)}</span>`;
+export function mentionContent({ id, name, avatarUrl, avatarInvertDark }: MentionCard): string {
+  return `<span class="mention" sgid="${htmlEscape(mentionSgid(id))}">${avatarTag(avatarUrl, avatarInvertDark)} ${htmlEscape(name)}</span>`;
 }
 
 /**
@@ -89,7 +91,7 @@ export function mentionPromptItem(person: PromptCard): string {
   const username = person.username ? ` <span class="autocompletable__username">@${htmlEscape(person.username)}</span>` : "";
   const badge = person.agent ? ` <span class="autocompletable__badge">Agent</span>` : "";
   return `<lexxy-prompt-item search="${name}" sgid="${htmlEscape(mentionSgid(person.id))}">
-  <template type="menu"><span class="autocomplete__item">${avatarTag(person.avatarUrl)}<span class="autocompletable__name">${name}</span>${username}${badge}</span></template>
+  <template type="menu"><span class="autocomplete__item">${avatarTag(person.avatarUrl, person.avatarInvertDark)}<span class="autocompletable__name">${name}</span>${username}${badge}</span></template>
   <template type="editor">${mentionContent(person)}</template>
 </lexxy-prompt-item>
 `;
@@ -174,7 +176,8 @@ export function writtenMentions(parse: HtmlParser, markup: string): MentionUser[
 }
 
 /** Campfire's `avatar_tag` (users/avatars_helper.rb), without its link: an image screen readers skip. */
-const avatarTag = (url: string) => `<img class="avatar" aria-hidden="true" src="${htmlEscape(url)}" width="48" height="48">`;
+const avatarTag = (url: string, invertDark?: boolean) =>
+  `<img class="${invertDark ? "avatar avatar--invert-dark" : "avatar"}" aria-hidden="true" src="${htmlEscape(url)}" width="48" height="48">`;
 
 /** Whom a body's attachments mention, as their sgids say before anyone is looked up. */
 export interface Mentions {

@@ -2,7 +2,7 @@ import { EmojiPicker as EmojiPickerPrimitive, useSkinTone, type SkinTone } from 
 import { useEffect, useState } from "react";
 import { EmojiPicker, EmojiPickerContent, EmojiPickerFooter, EmojiPickerSearch } from "@/components/ui/emoji-picker";
 
-// The emoji picker, the composer's and a huddle's reactions', a chunk of its own that loads as either first opens it.
+// The emoji picker, the composer's and a hang's reactions', a chunk of its own that loads as either first opens it.
 
 /**
  * Where Emojibase's emoji data is served from Ember itself (vite.config.ts), rather than from a CDN, which

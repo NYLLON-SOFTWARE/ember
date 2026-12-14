@@ -117,9 +117,22 @@ describe("Reset a forgotten password with an emailed code", () => {
     expect(passwordField()).toHaveAttribute("autocomplete", "new-password");
     expect(passwordField()).toHaveAttribute("minlength", String(MIN_PASSWORD_LENGTH));
     expect(passwordField()).toHaveAttribute("maxlength", String(MAX_PASSWORD_LENGTH));
+    expect(passwordField()).toHaveAccessibleDescription(`At least ${MIN_PASSWORD_LENGTH} characters.`);
     // So that a password manager saves the new password for the address.
     expect(document.querySelector("input[autocomplete='username']")).toHaveValue("ada@example.com");
     expect(screen.getByRole("button", { name: "Reset password" })).toBeEnabled();
+    expect(screen.getByRole("link", { name: "Sign in" })).toHaveAttribute("href", "/session/new?email_address=ada%40example.com");
+
+    // Password visibility toggle keeps the input uncontrolled (no value attribute for custom CSS).
+    await userEvent.type(passwordField(), "difference engine");
+    expect(passwordField()).not.toHaveAttribute("value");
+    const toggle = screen.getByRole("button", { name: "Show password" });
+    expect(toggle).toHaveAttribute("aria-controls", "password");
+    await userEvent.click(toggle);
+    expect(passwordField()).toHaveAttribute("type", "text");
+    expect(passwordField()).toHaveValue("difference engine");
+    expect(passwordField()).not.toHaveAttribute("value");
+    expect(screen.getByRole("button", { name: "Hide password" })).toHaveAttribute("aria-pressed", "true");
 
     await userEvent.click(screen.getByRole("button", { name: "Send another code" }));
     expect(emailField()).toHaveValue("ada@example.com");
@@ -168,6 +181,8 @@ describe("Reset a forgotten password with an emailed code", () => {
   it("fills in the email address its link gives, for the link back to sign in too", () => {
     open("/passwords/new?email_address=ada%40example.com");
     expect(emailField()).toHaveValue("ada@example.com");
+    expect(emailField()).toHaveAttribute("autocapitalize", "none");
+    expect(emailField()).toHaveAttribute("spellcheck", "false");
     expect(screen.getByRole("link", { name: "Sign in" })).toHaveAttribute("href", "/session/new?email_address=ada%40example.com");
   });
 
@@ -194,14 +209,17 @@ describe("Reset a forgotten password with an emailed code", () => {
   });
 
   it.each([
-    { status: 429, error: PASSWORD_RESETS_LIMITED },
-    { status: 503, error: CANT_EMAIL_CODES },
-  ])("says why Ember emailed no code, keeping the address typed: $error", async ({ status, error }) => {
+    { status: 429, error: PASSWORD_RESETS_LIMITED, expected: PASSWORD_RESETS_LIMITED, inline: true },
+    { status: 503, error: CANT_EMAIL_CODES, expected: CANT_EMAIL_CODES, inline: false },
+    { status: 500, error: "Internal Server Error", expected: "Ember couldn't email you a code just now. Please try again.", inline: false },
+  ])("says why Ember emailed no code, keeping the address typed: $status", async ({ status, error, expected, inline }) => {
     serve(refused(error, undefined, status));
     open();
     await userEvent.type(emailField(), "ada@example.com");
     await userEvent.click(emailMe());
-    expect(await screen.findByRole("alert")).toHaveTextContent(error);
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(expected);
+    expect(Boolean(alert.closest("form"))).toBe(inline);
     expect(emailField()).toHaveValue("ada@example.com");
     expect(emailMe()).toBeEnabled();
   });
@@ -246,10 +264,10 @@ describe("Reset a forgotten password with an emailed code", () => {
     await waitFor(() => expect(loadPage).toHaveBeenCalledExactlyOnceWith("/", { kind: "notice", text: PASSWORD_RESET_DONE }));
   });
 
-  it("goes to sign in with the address, saying so, when the person signs in themselves", async () => {
-    serve(asked, () => Response.json({ user: null }));
+  it("goes to sign in with the canonical address, saying so, when the person signs in themselves", async () => {
+    serve(asked, () => Response.json({ user: null, emailAddress: "ada@example.com" }));
     open();
-    await ask();
+    await ask("Ada@Example.com");
     await reset();
     await waitFor(() => expect(loadPage).toHaveBeenCalledExactlyOnceWith("/session/new?email_address=ada%40example.com", { kind: "notice", text: PASSWORD_RESET_SIGN_IN }));
   });
@@ -274,6 +292,19 @@ describe("Reset a forgotten password with an emailed code", () => {
 
     await userEvent.click(screen.getByRole("button", { name: "Reset password" }));
     await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent(PASSWORD_RESET_LIMITED));
+    expect(screen.getByRole("button", { name: "Reset password" })).toBeEnabled();
+  });
+
+  it("shows a friendly banner over the card on server failures without stealing focus to the code field", async () => {
+    serve(asked, refused("Internal Server Error", undefined, 500));
+    open();
+    await ask();
+    await reset();
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("Ember couldn't reset your password just now. Please try again.");
+    expect(alert.closest("form")).toBeNull();
+    expect(codeField()).not.toHaveFocus();
+    expect(codeField()).toHaveValue("12345678");
     expect(screen.getByRole("button", { name: "Reset password" })).toBeEnabled();
   });
 

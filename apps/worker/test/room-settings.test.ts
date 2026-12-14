@@ -220,21 +220,21 @@ describe("Who can change a room", () => {
   });
 });
 
-describe("Allow huddles in a room", () => {
+describe("Allow hangs in a room", () => {
   /** A room as `session`'s sidebar lists it. */
   const listed = async (roomId: RoomId, session: Session) => ((await (await api("/api/sidebar", as(session))).json()) as Sidebar).rooms.find((room) => room.id === roomId);
 
-  /** What the Workspace keeps of whether a room's settings allow huddles in it. */
+  /** What the Workspace keeps of whether a room's settings allow hangs in it. */
   const kept = (roomId: RoomId) => workspaceSql("SELECT huddles_allowed FROM rooms WHERE id = ?", roomId);
 
-  /** Someone signed in who's an administrator, as whoever turns a room's huddles on or off is. */
+  /** Someone signed in who's an administrator, as whoever turns a room's hangs on or off is. */
   const administrator = async (name: string) => {
     const session = await signIn(name);
     await promote(session);
     return session;
   };
 
-  it("allows huddles in a room until its settings turn them off, which its settings and its people's sidebars then say", async () => {
+  it("allows hangs in a room until its settings turn them off, which its settings and its people's sidebars then say", async () => {
     const [ada, grace] = [await administrator("Ada"), await signIn("Grace")];
     const [room, other] = [await createRoom("Announcements", { as: ada }), await createRoom("Design", { as: ada })];
     expect(room).not.toHaveProperty("huddles");
@@ -249,7 +249,7 @@ describe("Allow huddles in a room", () => {
     expect(await kept(other.id)).toEqual([{ huddles_allowed: 1 }]);
   });
 
-  it("keeps huddles off through the room's other changes, and allows them again once its settings say so", async () => {
+  it("keeps hangs off through the room's other changes, and allows them again once its settings say so", async () => {
     const ada = await administrator("Ada");
     const room = await createRoom("Announcements", { as: ada });
     expect((await change(room.id, ada, { huddles: false })).status).toBe(200);
@@ -268,10 +268,10 @@ describe("Allow huddles in a room", () => {
   it("takes only true or false, and otherwise keeps the room as it is", async () => {
     const ada = await administrator("Ada");
     const room = await createRoom("Design", { as: ada });
-    for (const huddles of [null, 0, "false", "off"]) {
-      const response = await change(room.id, ada, { name: "Renamed", huddles });
-      expect(response.status, JSON.stringify(huddles)).toBe(422);
-      expect(await response.json()).toEqual({ error: "Huddles must be true or false" });
+    for (const hangs of [null, 0, "false", "off"]) {
+      const response = await change(room.id, ada, { name: "Renamed", huddles: hangs });
+      expect(response.status, JSON.stringify(hangs)).toBe(422);
+      expect(await response.json()).toEqual({ error: "Hangs must be true or false" });
     }
     expect(await nameOf(room.id)).toBe("Design");
     expect(await kept(room.id)).toEqual([{ huddles_allowed: 1 }]);
@@ -282,13 +282,13 @@ describe("Allow huddles in a room", () => {
     const room = await createRoom("Design", { as: ada });
     await promote(grace);
 
-    // Linus can't change the room, and Ada, who made it, hears whose its huddles are, and changes nothing sent with them.
+    // Linus can't change the room, and Ada, who made it, hears whose its hangs are, and changes nothing sent with them.
     const asLinus = await change(room.id, linus, { huddles: false });
     expect(asLinus.status).toBe(403);
     expect(await asLinus.json()).toEqual({ error: "Only administrators and the room's creator can change it" });
     const asAda = await change(room.id, ada, { name: "Renamed", huddles: false });
     expect(asAda.status).toBe(403);
-    expect(await asAda.json()).toEqual({ error: "Only administrators can turn huddles on or off in a room" });
+    expect(await asAda.json()).toEqual({ error: "Only administrators can turn hangs on or off in a room" });
     expect(await nameOf(room.id)).toBe("Design");
     expect(await kept(room.id)).toEqual([{ huddles_allowed: 1 }]);
 
@@ -301,7 +301,7 @@ describe("Allow huddles in a room", () => {
     expect(await kept(room.id)).toEqual([{ huddles_allowed: 1 }]);
   });
 
-  it("takes huddles sent as they are from the room's creator, with the room's other changes, as it turns nothing on or off", async () => {
+  it("takes hangs sent as they are from the room's creator, with the room's other changes, as it turns nothing on or off", async () => {
     const [ada, grace] = [await signIn("Ada"), await signIn("Grace")];
     const room = await createRoom("Design", { as: ada });
     await promote(grace);
@@ -312,7 +312,7 @@ describe("Allow huddles in a room", () => {
     expect(await kept(room.id)).toEqual([{ huddles_allowed: 0 }]);
   });
 
-  it("tells a room's settings that an administrator can turn its huddles on or off, and that its creator and everyone else in it can't", async () => {
+  it("tells a room's settings that an administrator can turn its hangs on or off, and that its creator and everyone else in it can't", async () => {
     const [ada, grace, linus] = [await signIn("Ada"), await signIn("Grace"), await signIn("Linus")];
     const room = await createRoom("Design", { as: ada });
     await promote(grace);
@@ -326,7 +326,7 @@ describe("Allow huddles in a room", () => {
     expect(await can(linus)).toEqual({ canAdminister: false, canChangeHuddles: false });
   });
 
-  it("records no change when huddles are already as the room's settings say", async () => {
+  it("records no change when hangs are already as the room's settings say", async () => {
     const ada = await administrator("Ada");
     const room = await createRoom("Design", { as: ada });
     const changedAt = () => workspaceSql("SELECT updated_at FROM rooms WHERE id = ?", room.id);
@@ -343,7 +343,7 @@ describe("Allow huddles in a room", () => {
     expect(await changedAt()).toEqual([{ updated_at: "then" }]);
   });
 
-  it("starts a new room with huddles allowed, whatever New room is sent of them", async () => {
+  it("starts a new room with hangs allowed, whatever New room is sent of them", async () => {
     const ada = await signIn("Ada");
     const response = await api("/api/rooms", { method: "POST", headers: { Cookie: ada.cookie }, body: JSON.stringify({ kind: "open", name: "Design", huddles: false }) });
     expect(response.status).toBe(201);
@@ -376,7 +376,7 @@ describe("Allow @channel, @here and @everyone in a room", () => {
     expect(await listed(other.id, grace)).not.toHaveProperty("channelMentions");
     expect(await kept(other.id)).toEqual([{ channel_mentions_allowed: 1 }]);
 
-    // They stay off through the room's other changes, huddles' too, until it allows them again.
+    // They stay off through the room's other changes, hangs' too, until it allows them again.
     const news: SharedRoom = { ...room, name: "News", channelMentions: false, huddles: false };
     expect(await (await change(room.id, ada, { name: "News", huddles: false })).json()).toEqual({ room: news });
     const { room: allowing } = (await (await change(room.id, ada, { channelMentions: true })).json()) as { room: SharedRoom };

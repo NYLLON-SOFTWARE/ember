@@ -1,11 +1,14 @@
 import vm from "node:vm";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { createSqliteDoStateStore, type DurableObjectStateStore } from "./do-state-store.ts";
 import {
   NodeDurableObjectNamespace,
   evictDurableObject,
   listDurableObjectIds,
+  restoreNamespacePersistedState,
   runDurableObjectAlarm,
   runInDurableObject,
+  setNamespaceStateStore,
 } from "./durable-object.ts";
 import {
   NodeWebSocketRequestResponsePair,
@@ -849,6 +852,24 @@ describe("KV storage, list() boundaries, deleteAll() & local sql", () => {
     });
   });
 
+  it("clears SQL storage that deleteAll() finds before the object has opened it", async () => {
+    // Rows from an earlier run, as a database file on disk keeps them.
+    const kept = createMockSyncSqlStorage("kept");
+    kept.rows.push("kept:from-last-run");
+    const ns = createTrackedNamespace({
+      name: "SQL_UNOPENED_NS",
+      ctor: StorageDO,
+      getEnv: () => ({}),
+      createSqlStorage: () => kept,
+    });
+
+    await runInDurableObject(ns.getByName("room"), async (_inst, state) => {
+      await state.storage.deleteAll();
+      expect(state.storage.sql.exec("SELECT * FROM t").toArray()).toEqual([]);
+    });
+    expect(kept.resetCount).toBe(1);
+  });
+
   it("scopes deleteAll() to a single DO and keeps local sql usable via reset() without touching shared state", async () => {
     const sharedRows = ["shared-must-survive"];
     const sqlById = new Map<string, ReturnType<typeof createMockSyncSqlStorage>>();
@@ -1417,7 +1438,7 @@ describe("blockConcurrencyWhile & ctx.waitUntil", () => {
     ]);
   });
 
-  it("recovers from blockConcurrencyWhile rejections and isolates gate generations across eviction", async () => {
+  it("isolates blockConcurrencyWhile gate generations across eviction", async () => {
     const inst1Gate = createDeferred<void>();
     const inst2Gate = createDeferred<void>();
     let ctorCount = 0;
@@ -1466,21 +1487,110 @@ describe("blockConcurrencyWhile & ctx.waitUntil", () => {
     // Releasing inst2Gate unblocks call1 cleanly
     inst2Gate.resolve();
     expect(await call1).toBe(2);
+  });
 
-    // Rejection in blockConcurrencyWhile propagates without wedging subsequent work
-    await runInDurableObject(stub, async (_inst, state) => {
-      await expect(
-        state.blockConcurrencyWhile(async () => {
-          throw new Error("gate-fail");
-        }),
-      ).rejects.toThrow("gate-fail");
-      await expect(
-        state.blockConcurrencyWhile(() => {
-          throw new Error("sync-gate-fail");
-        }),
-      ).rejects.toThrow("sync-gate-fail");
+  it("resets the object when a blockConcurrencyWhile callback throws, without an unhandled rejection", async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown): void => {
+      unhandled.push(reason);
+    };
+    process.on("unhandledRejection", onUnhandled);
+    const startup = createDeferred<void>();
+    let constructed = 0;
+
+    class FailingStartupDO extends DurableObject<unknown> {
+      constructor(ctx: NodeDurableObjectState, env: unknown) {
+        super(ctx, env);
+        constructed += 1;
+        if (constructed === 1) {
+          // Like SearchIndex's constructor, nothing awaits this block.
+          void ctx.blockConcurrencyWhile(async () => {
+            await startup.promise;
+            throw new Error("startup failed");
+          });
+        }
+      }
+
+      generation(): number {
+        return constructed;
+      }
+    }
+
+    try {
+      const ns = createTrackedNamespace({
+        name: "FAILED_GATE_NS",
+        ctor: FailingStartupDO,
+        getEnv: () => ({}),
+      });
+      const stub = ns.getByName("f1");
+
+      // A call held at the gate fails with the startup error rather than entering the
+      // half-started instance, and the next call constructs the object afresh.
+      const held = stub.generation();
+      await flushMicrotasks();
+      expect(constructed).toBe(1);
+      startup.resolve();
+      await expect(held).rejects.toThrow("startup failed");
+      expect(await stub.generation()).toBe(2);
+
+      // A block that throws once the object is running resets it too, sync or async,
+      // while the caller awaiting it still sees the error.
+      await runInDurableObject(stub, async (_inst, state) => {
+        await expect(
+          state.blockConcurrencyWhile(async () => {
+            throw new Error("gate-fail");
+          }),
+        ).rejects.toThrow("gate-fail");
+      });
+      expect(await stub.generation()).toBe(3);
+      await runInDurableObject(stub, async (_inst, state) => {
+        await expect(
+          state.blockConcurrencyWhile(() => {
+            throw new Error("sync-gate-fail");
+          }),
+        ).rejects.toThrow("sync-gate-fail");
+      });
+      expect(await stub.generation()).toBe(4);
+
+      // So does an error whose message can't be made text by a template string.
+      const textless = Object.defineProperty(new Error(), "message", { value: Symbol("textless") });
+      await runInDurableObject(stub, async (_inst, state) => {
+        await expect(
+          state.blockConcurrencyWhile(() => {
+            throw textless;
+          }),
+        ).rejects.toBe(textless);
+      });
+      expect(await stub.generation()).toBe(5);
+
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+    }
+  });
+
+  it("holds other calls at the input gate through a storage read-modify-write", async () => {
+    class CounterDO extends DurableObject<unknown> {
+      async bump(): Promise<number> {
+        const count = (await this.ctx.storage.get<number>("count")) ?? 0;
+        await this.ctx.storage.put("count", count + 1);
+        return count + 1;
+      }
+    }
+
+    const ns = createTrackedNamespace({
+      name: "STORAGE_GATE_NS",
+      ctor: CounterDO,
+      getEnv: () => ({}),
     });
-    expect(await stub.value()).toBe(2);
+    const stub = ns.getByName("c1");
+
+    // Cloudflare holds a call back while another awaits storage, so no bump reads a count
+    // that another has read but not yet written.
+    const counts = await Promise.all([stub.bump(), stub.bump(), stub.bump()]);
+    expect(counts.sort()).toEqual([1, 2, 3]);
+    expect(await runInDurableObject(stub, (_inst, state) => state.storage.get("count"))).toBe(3);
   });
 
   it("forwards ctx.waitUntil to options.onWaitUntil, drains cleanly, and absorbs teardown rejections", async () => {
@@ -2098,6 +2208,94 @@ describe("Proxy stub, fetch, RPC serialization & runInDurableObject", () => {
     ).toThrow(TypeError);
   });
 
+  it("keeps a buffer and the views over it sharing memory across RPC, as structured clone does", async () => {
+    class BufferEchoDO extends DurableObject<unknown> {
+      echo(value: unknown): unknown {
+        return value;
+      }
+    }
+
+    const ns = createTrackedNamespace({
+      name: "BUFFER_ALIAS_NS",
+      ctor: BufferEchoDO,
+      getEnv: () => ({}),
+    });
+    const buffer = new ArrayBuffer(8);
+    const sent = {
+      buffer,
+      bytes: new Uint8Array(buffer, 2, 4),
+      words: new Uint16Array(buffer),
+      view: new DataView(buffer, 4),
+      // A Buffer arrives as the Uint8Array it is.
+      node: Buffer.from("hi"),
+    };
+    const got = (await ns.getByName("echo").echo(sent)) as typeof sent;
+
+    expect(got.buffer).not.toBe(buffer);
+    expect(got.bytes.buffer).toBe(got.buffer);
+    expect(got.words.buffer).toBe(got.buffer);
+    expect(got.view).toBeInstanceOf(DataView);
+    expect(got.view.buffer).toBe(got.buffer);
+    expect([got.bytes.byteOffset, got.bytes.length]).toEqual([2, 4]);
+    expect([got.view.byteOffset, got.view.byteLength]).toEqual([4, 4]);
+    got.view.setUint8(0, 9);
+    expect(got.bytes[2]).toBe(9);
+    expect(new Uint8Array(buffer)[4]).toBe(0);
+    expect(Buffer.isBuffer(got.node)).toBe(false);
+    expect(got.node).toBeInstanceOf(Uint8Array);
+    expect(new TextDecoder().decode(got.node)).toBe("hi");
+  });
+
+  it("sends views over a resizable buffer as structured clone does: sharing it, and tracking its length if they did", async () => {
+    class BufferEchoDO extends DurableObject<unknown> {
+      echo(value: unknown): unknown {
+        return value;
+      }
+    }
+
+    const stub = createTrackedNamespace({
+      name: "RESIZABLE_BUFFER_NS",
+      ctor: BufferEchoDO,
+      getEnv: () => ({}),
+    }).getByName("echo");
+    const buffer = new ArrayBuffer(4, { maxByteLength: 8 });
+    const sent = {
+      buffer,
+      tracking: new Uint8Array(buffer),
+      // Reaches the buffer's end, as a tracking view does, but keeps its length.
+      fixed: new Uint8Array(buffer, 0, 4),
+      words: new Uint16Array(buffer, 2),
+      view: new DataView(buffer, 1),
+    };
+    const got = (await stub.echo(sent)) as typeof sent;
+    expect(got.buffer).not.toBe(buffer);
+    for (const view of [got.tracking, got.fixed, got.words, got.view]) {
+      expect(view.buffer).toBe(got.buffer);
+    }
+    got.fixed[3] = 9;
+    expect([got.tracking[3], got.words[0], got.view.getUint8(2)]).toEqual([9, 9 << 8, 9]);
+    expect(new Uint8Array(buffer)[3]).toBe(0);
+    got.buffer.resize(8);
+    expect([got.tracking.length, got.fixed.length, got.words.length, got.view.byteLength]).toEqual([
+      8, 4, 3, 7,
+    ]);
+
+    // With no room to grow, a fixed view still differs: shrinking leaves it outside its buffer.
+    const full = new ArrayBuffer(4, { maxByteLength: 4 });
+    const [tracksFull, fixedFull] = (await stub.echo([
+      new Uint8Array(full, 1),
+      new Uint8Array(full, 1, 3),
+    ])) as Uint8Array[];
+    (tracksFull!.buffer as ArrayBuffer).resize(2);
+    expect([tracksFull!.length, fixedFull!.length]).toEqual([1, 0]);
+
+    // and refusing one that the buffer has shrunk out from under
+    const shrunk = new ArrayBuffer(8, { maxByteLength: 8 });
+    const outside = new Uint8Array(shrunk, 4, 4);
+    shrunk.resize(2);
+    await expect(stub.echo(outside)).rejects.toMatchObject({ name: "DataCloneError" });
+  });
+
   it("preserves own __proto__ keys without prototype mutation, shared Headers/URL identity, and returned Error custom properties across RPC", async () => {
     class CustomAppError extends Error {
       code: string;
@@ -2596,7 +2794,7 @@ describe("WebSocket hibernation, auto-response, FIFO delivery & eviction", () =>
     const cameraHold = createDeferred<void>();
     const log: string[] = [];
 
-    class HuddleLikeDO extends DurableObject<unknown> {
+    class HangLikeDO extends DurableObject<unknown> {
       override async webSocketMessage(_ws: NodeWebSocketLike, message: string | ArrayBuffer): Promise<void> {
         const text = String(message);
         log.push(`enter:${text}`);
@@ -2612,8 +2810,8 @@ describe("WebSocket hibernation, auto-response, FIFO delivery & eviction", () =>
       }
     }
 
-    const ns = createTrackedNamespace({ name: "HUDDLE_NS", ctor: HuddleLikeDO, getEnv: () => ({}) });
-    const stub = ns.getByName("huddle");
+    const ns = createTrackedNamespace({ name: "HANG_NS", ctor: HangLikeDO, getEnv: () => ({}) });
+    const stub = ns.getByName("hang");
     const pair = new WebSocketPair();
     pair[0].accept();
     await runInDurableObject(stub, (_i, s) => s.acceptWebSocket(pair[1]));
@@ -4093,6 +4291,69 @@ describe("outliving nested gates, constructor abort/evict cleanup, alarm tokens 
     expect(reported).toEqual([speciesError, resolveError]);
   });
 
+  it("handles a rejection whose promise's constructor getter throws rather than leave it to crash Node", async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown): void => {
+      unhandled.push(reason);
+    };
+    process.on("unhandledRejection", onUnhandled);
+    const reported: unknown[] = [];
+    const tracker = new WaitUntilTracker({
+      onError: (error) => {
+        reported.push(error);
+      },
+    });
+
+    // then() reads `constructor` before it attaches anything.
+    const failure = new Error("background failure");
+    const hostile = Promise.reject(failure);
+    Object.defineProperty(hostile, "constructor", {
+      get() {
+        throw new Error("constructor getter");
+      },
+      configurable: true,
+    });
+    try {
+      tracker.track(hostile);
+      await tracker.drain();
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(reported).toEqual([failure]);
+      expect(unhandled).toEqual([]);
+      expect(() => hostile.constructor).toThrow("constructor getter");
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+    }
+  });
+
+  it("reports a background error whose name getter throws as an ordinary failure", async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown): void => {
+      unhandled.push(reason);
+    };
+    process.on("unhandledRejection", onUnhandled);
+    const hostile = Object.defineProperty(new Error("boom"), "name", {
+      get() {
+        throw new Error("name lookup failed");
+      },
+    });
+    const reported: unknown[] = [];
+    try {
+      expect(isTeardownError(hostile)).toBe(false);
+      for (const tracker of [
+        new WaitUntilTracker(),
+        new WaitUntilTracker({ onError: (error) => reported.push(error) }),
+      ]) {
+        tracker.track(Promise.reject(hostile));
+        await tracker.drain();
+      }
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(reported).toEqual([hostile]);
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+    }
+  });
+
   it("enforces reconstructed constructor blockConcurrencyWhile across all entry points after eviction (RPC, fetch, runInDurableObject, alarm, self-stub, hibernated WebSockets, and aborting ctor2)", async () => {
     // 1. Two RPC waiters parked on inst1's constructor gate + evict -> both wait for inst2's constructor gate
     let rpcCtors = 0;
@@ -5475,6 +5736,92 @@ describe("outliving nested gates, constructor abort/evict cleanup, alarm tokens 
       ctorAcceptedPair = null;
       await ns.disposeAll();
       await reloadedNs.disposeAll();
+    }
+  });
+
+  it("keeps live KV intact when persisted deleteKeys throws so retrying delete() removes rows from disk", async () => {
+    const backing = createSqliteDoStateStore(":memory:");
+    let failDelete = false;
+    const flakyStore: DurableObjectStateStore = {
+      loadObject: (ns, idHex) => backing.loadObject(ns, idHex),
+      listObjects: (ns) => backing.listObjects(ns),
+      putEntries: (ns, idHex, idName, entries) => backing.putEntries(ns, idHex, idName, entries),
+      deleteKeys(ns, idHex, keys) {
+        if (failDelete) {
+          throw new Error("SQLITE_BUSY: database is locked");
+        }
+        backing.deleteKeys(ns, idHex, keys);
+      },
+      setAlarm: (ns, idHex, idName, alarmTime) => backing.setAlarm(ns, idHex, idName, alarmTime),
+      deleteObject: (ns, idHex) => backing.deleteObject(ns, idHex),
+      clearNamespace: (ns) => backing.clearNamespace(ns),
+      clearAll: () => backing.clearAll(),
+      close: () => backing.close(),
+    };
+
+    class KvDo extends DurableObject {}
+    const ns1 = new NodeDurableObjectNamespace({
+      name: "KV_DELETE_RETRY",
+      ctor: KvDo,
+      getEnv: () => ({}),
+    });
+    setNamespaceStateStore(ns1, flakyStore);
+
+    try {
+      const stub1 = ns1.getByName("doc");
+      await runInDurableObject(stub1, async (_inst, state) => {
+        await state.storage.put({ k1: "v1", k2: "v2", k3: "v3" });
+      });
+
+      // Single-key delete failure leaves live key intact so retry removes it from disk too.
+      failDelete = true;
+      await runInDurableObject(stub1, async (_inst, state) => {
+        await expect(state.storage.delete("k1")).rejects.toThrow(/SQLITE_BUSY/);
+        expect(await state.storage.get("k1")).toBe("v1");
+      });
+
+      failDelete = false;
+      await runInDurableObject(stub1, async (_inst, state) => {
+        expect(await state.storage.delete("k1")).toBe(true);
+        expect(await state.storage.get("k1")).toBeUndefined();
+      });
+
+      // Multi-key delete failure leaves all live keys intact so retry removes them from disk too.
+      failDelete = true;
+      await runInDurableObject(stub1, async (_inst, state) => {
+        await expect(state.storage.delete(["k2", "k3", "missing"])).rejects.toThrow(/SQLITE_BUSY/);
+        expect(await state.storage.get("k2")).toBe("v2");
+        expect(await state.storage.get("k3")).toBe("v3");
+      });
+
+      failDelete = false;
+      await runInDurableObject(stub1, async (_inst, state) => {
+        expect(await state.storage.delete(["k2", "k3", "k2", "missing"])).toBe(2);
+        expect(await state.storage.get("k2")).toBeUndefined();
+        expect(await state.storage.get("k3")).toBeUndefined();
+      });
+
+      await ns1.disposeAll();
+
+      // Reload from the same stateStore: none of the deleted keys return after restart.
+      const ns2 = new NodeDurableObjectNamespace({
+        name: "KV_DELETE_RETRY",
+        ctor: KvDo,
+        getEnv: () => ({}),
+      });
+      setNamespaceStateStore(ns2, backing);
+      restoreNamespacePersistedState(ns2);
+      try {
+        const stub2 = ns2.getByName("doc");
+        await runInDurableObject(stub2, async (_inst, state) => {
+          expect(await state.storage.list()).toEqual(new Map());
+        });
+      } finally {
+        await ns2.disposeAll();
+      }
+    } finally {
+      await ns1.disposeAll();
+      backing.close();
     }
   });
 });

@@ -105,6 +105,8 @@ test.describe("/ commands", () => {
     await listSettled(ada);
     await clear(field);
     await field.pressSequentially("/sea");
+    // The list shows a frame after the /, which a busy page can take longer to come to than the rest of the typing.
+    await expect(listed(ada)).toHaveText(["/search"]);
     await field.press("Tab");
     expect(await text(field)).toBe("/search ");
     await expect(usage(ada)).toHaveText("/search [your search terms] Search messages");

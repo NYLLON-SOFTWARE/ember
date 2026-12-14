@@ -11,6 +11,8 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
+import http from "node:http";
+import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -199,6 +201,78 @@ function makeTempDir(label = "db"): string {
   return dir;
 }
 
+interface CannedHranaStmt {
+  readonly sql?: string;
+  readonly sql_id?: number;
+}
+
+/**
+ * A remote libSQL database as @libsql/client reaches one over HTTP (Hrana 2's JSON pipeline). A
+ * write with RETURNING reports the changes and row id the server counted for it, 1 and 7, and any
+ * other statement an empty result. `queries` lists the SQL it was sent.
+ */
+async function startCannedHranaServer(): Promise<{
+  url: string;
+  queries: string[];
+  close(): Promise<void>;
+}> {
+  const queries: string[] = [];
+  const storedSql = new Map<number, string>();
+  const answer = (stmt: CannedHranaStmt) => {
+    const sql = stmt.sql ?? storedSql.get(stmt.sql_id!) ?? "";
+    queries.push(sql);
+    return /\breturning\b/i.test(sql)
+      ? {
+          cols: [{ name: "id" }],
+          rows: [[{ type: "integer", value: "7" }]],
+          affected_row_count: 1,
+          last_insert_rowid: "7",
+        }
+      : { cols: [], rows: [], affected_row_count: 0, last_insert_rowid: null };
+  };
+  const respond = (request: {
+    type: string;
+    stmt?: CannedHranaStmt;
+    batch?: { steps: Array<{ stmt: CannedHranaStmt }> };
+    sql_id?: number;
+    sql?: string;
+  }) => {
+    if (request.type === "execute") return { type: "execute", result: answer(request.stmt!) };
+    if (request.type === "batch") {
+      const stepResults = request.batch!.steps.map((step) => answer(step.stmt));
+      return {
+        type: "batch",
+        result: { step_results: stepResults, step_errors: stepResults.map(() => null) },
+      };
+    }
+    if (request.type === "store_sql") storedSql.set(request.sql_id!, request.sql!);
+    return { type: request.type };
+  };
+  const server = http.createServer(async (req, res) => {
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    const { requests } = JSON.parse(body) as { requests: Parameters<typeof respond>[0][] };
+    res.setHeader("content-type", "application/json");
+    res.end(
+      JSON.stringify({
+        baton: null,
+        base_url: null,
+        results: requests.map((request) => ({ type: "ok", response: respond(request) })),
+      }),
+    );
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address() as AddressInfo;
+  return {
+    url: `http://127.0.0.1:${port}`,
+    queries,
+    close: () =>
+      new Promise((resolve, reject) => {
+        server.close((error) => (error ? reject(error) : resolve()));
+      }),
+  };
+}
+
 beforeAll(async () => {
   realMainMigrations = await readMigrationsFromDir(MAIN_MIGRATIONS_DIR);
   realSearchMigrations = await readMigrationsFromDir(SEARCH_MIGRATIONS_DIR);
@@ -371,6 +445,14 @@ describe("URL classification & path extraction", () => {
     expect(isInMemoryLibsqlUrl("file::memory:?cache=shared")).toBe(true);
     expect(isInMemoryLibsqlUrl("file:memdb1?mode=memory&cache=shared")).toBe(true);
     expect(isInMemoryLibsqlUrl("file:memdb1?cache=shared&mode=memory#frag")).toBe(true);
+    // @libsql/client decodes the path, so these are in memory too.
+    expect(isInMemoryLibsqlUrl("file:%3Amemory%3A")).toBe(true);
+    expect(isInMemoryLibsqlUrl("file:%3amemory%3a?cache=shared")).toBe(true);
+    // libsql matches the decoded path against ":memory:" exactly, so these name files.
+    expect(isInMemoryLibsqlUrl("file::MEMORY:")).toBe(false);
+    expect(isInMemoryLibsqlUrl("file:%3AMEMORY%3A")).toBe(false);
+    expect(extractLocalFilePath("file:%3AMEMORY%3A")).toBe(path.resolve(":MEMORY:"));
+    expect(isInMemoryLibsqlUrl("file:%E0%A4%A")).toBe(false);
     expect(isInMemoryLibsqlUrl("file:///tmp/test.db")).toBe(false);
     expect(isInMemoryLibsqlUrl("file:///tmp/a.db#?mode=memory")).toBe(false);
     expect(isInMemoryLibsqlUrl("file:./a.db#?mode=memory")).toBe(false);
@@ -384,6 +466,7 @@ describe("URL classification & path extraction", () => {
     expect(extractLocalFilePath("file::memory:")).toBeUndefined();
     expect(extractLocalFilePath("file::memory:?cache=shared")).toBeUndefined();
     expect(extractLocalFilePath("file:memdb1?mode=memory")).toBeUndefined();
+    expect(extractLocalFilePath("file:%3Amemory%3A")).toBeUndefined();
     expect(extractLocalFilePath("file:")).toBeUndefined();
     expect(extractLocalFilePath("file:?tls=0")).toBeUndefined();
     expect(extractLocalFilePath("file:?cache=shared")).toBeUndefined();
@@ -2245,6 +2328,62 @@ describe("createD1Shim parity (LibsqlDb & generic NodeDb)", () => {
     await expect(d1.batch([otherD1.prepare("SELECT 1")])).rejects.toThrow(TypeError);
   });
 
+  it("reports the changes and row id of a write with RETURNING, alone and in a batch", async () => {
+    const db = trackClosable(await LibsqlDb.open(":memory:"));
+    const d1 = createD1Shim(db);
+    await d1.exec("CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT)");
+
+    const inserted = await d1
+      .prepare("INSERT INTO t (v) VALUES (?), (?) RETURNING id")
+      .bind("a", "b")
+      .all<{ id: number }>();
+    expect(inserted.results).toEqual([{ id: 1 }, { id: 2 }]);
+    expect(inserted.meta).toMatchObject({ changes: 2, rows_written: 2, last_row_id: 2, changed_db: true });
+
+    const [updated, untouched, selected] = await d1.batch([
+      d1.prepare("UPDATE t SET v = 'c' WHERE id = 1 RETURNING id"),
+      d1.prepare("UPDATE t SET v = 'd' WHERE id = 9 RETURNING id"),
+      d1.prepare("SELECT 'returning' AS word"),
+    ]);
+    expect(updated!.results).toEqual([{ id: 1 }]);
+    expect(updated!.meta).toMatchObject({ changes: 1, changed_db: true });
+    expect(untouched!.meta).toMatchObject({ changes: 0, changed_db: false });
+    expect(selected!.results).toEqual([{ word: "returning" }]);
+    expect(selected!.meta).toMatchObject({ changes: 0, changed_db: false });
+  });
+
+  it("reports a RETURNING write's row id past Number's safe range rather than failing the write", async () => {
+    const db = trackClosable(await LibsqlDb.open(":memory:"));
+    const d1 = createD1Shim(db);
+    await d1.exec("CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT)");
+    await d1.exec("INSERT INTO t VALUES (9007199254740993, 'a')");
+
+    const alone = await d1.prepare("INSERT INTO t (v) VALUES ('b') RETURNING v").run();
+    expect(alone.meta).toMatchObject({ changes: 1, last_row_id: 9007199254740994 });
+    const [batched] = await d1.batch([d1.prepare("INSERT INTO t (v) VALUES ('c') RETURNING v")]);
+    expect(batched!.results).toEqual([{ v: "c" }]);
+    expect(batched!.meta.changes).toBe(1);
+    expect(await d1.prepare("SELECT count(*) AS n FROM t").first("n")).toBe(3);
+  });
+
+  it("takes a remote database's own write counts for RETURNING, whose next query may reach another connection", async () => {
+    const remote = await startCannedHranaServer();
+    let db: LibsqlDb | undefined;
+    try {
+      db = await LibsqlDb.open(remote.url);
+      const d1 = createD1Shim(db);
+
+      const alone = await d1.prepare("INSERT INTO t (v) VALUES ('a') RETURNING id").run();
+      expect(alone.meta).toMatchObject({ changes: 1, last_row_id: 7, changed_db: true });
+      const [batched] = await d1.batch([d1.prepare("INSERT INTO t (v) VALUES ('b') RETURNING id")]);
+      expect(batched!.meta).toMatchObject({ changes: 1, last_row_id: 7, changed_db: true });
+      expect(remote.queries.filter((sql) => /changes\(\)/i.test(sql))).toEqual([]);
+    } finally {
+      await db?.close();
+      await remote.close();
+    }
+  });
+
   it("falls back seamlessly on any generic NodeDb without DetailedSqlOps", async () => {
     const backing = trackClosable(await LibsqlDb.open(":memory:"));
     const runSpy = vi.fn((query: string, ...params: SqlValue[]) => backing.run(query, ...params));
@@ -2553,6 +2692,24 @@ describe("createD1Shim parity (LibsqlDb & generic NodeDb)", () => {
     ).toEqual([["m5"]]);
   });
 
+  it("runs a multi-statement prepare() all or nothing, as batch() does, so a failing statement undoes those before it", async () => {
+    const db = trackClosable(await LibsqlDb.open(":memory:"));
+    const d1 = createD1Shim(db);
+    await d1.exec("CREATE TABLE t (v TEXT NOT NULL)");
+
+    const failing = (label: string) =>
+      d1.prepare(`INSERT INTO t VALUES ('${label}'); INSERT INTO t VALUES (NULL)`);
+    await expect(failing("run").run()).rejects.toThrow(/NOT NULL/);
+    await expect(failing("all").all()).rejects.toThrow(/NOT NULL/);
+    await expect(failing("first").first()).rejects.toThrow(/NOT NULL/);
+    await expect(failing("raw").raw()).rejects.toThrow(/NOT NULL/);
+    expect((await d1.prepare("SELECT v FROM t").all()).results).toEqual([]);
+
+    const made = await d1.prepare("INSERT INTO t VALUES ('a'); INSERT INTO t VALUES ('b')").run();
+    expect(made.meta.last_row_id).toBe(2);
+    expect((await d1.prepare("SELECT v FROM t ORDER BY v").raw()).flat()).toEqual(["a", "b"]);
+  });
+
   it("excludes only true SQLite shadow tables via PRAGMA table_list so <vtable>_* regular tables wipe and restore seeds cleanly", async () => {
     // (a) Regular table prefixed with virtual table name (`docs_meta` alongside FTS5 `docs`) must be wiped on fast-path reset.
     const handle = trackClosable(
@@ -2615,6 +2772,52 @@ describe("createD1Shim parity (LibsqlDb & generic NodeDb)", () => {
     expect(await seeded.mainDb.all("SELECT id, note FROM docs_meta ORDER BY id")).toEqual([
       { id: 1, note: "seed-note" },
     ]);
+  });
+
+  it("wipes user tables whose names only look like SQLite's own (sqliteCache) on reset()", async () => {
+    const handle = trackClosable(
+      await createLibsqlDbDriver({
+        url: ":memory:",
+        migrations: [
+          { name: "0001_cache.sql", queries: ["CREATE TABLE sqliteCache (id INTEGER PRIMARY KEY)"] },
+        ],
+        autoMigrate: true,
+      }),
+    );
+
+    // The fast path empties the migration's own table.
+    await handle.mainDb.run("INSERT INTO sqliteCache (id) VALUES (1)");
+    await handle.reset();
+    expect(await handle.mainDb.all("SELECT * FROM sqliteCache")).toEqual([]);
+
+    // The full rebuild drops a table made since, and makes the migration's afresh.
+    await handle.mainDb.run("CREATE TABLE sqliteLater (id INTEGER PRIMARY KEY)");
+    await handle.mainDb.run("INSERT INTO sqliteCache (id) VALUES (2)");
+    await handle.reset();
+    expect(
+      await handle.mainDb.all("SELECT name FROM sqlite_master WHERE name = 'sqliteLater'"),
+    ).toEqual([]);
+    expect(await handle.mainDb.all("SELECT * FROM sqliteCache")).toEqual([]);
+  });
+
+  it("rebuilds a database that held more than its migrations make on its first reset()", async () => {
+    const url = pathToFileURL(path.join(makeTempDir("preexisting"), "main.db")).href;
+    const migrations = [{ name: "0001_t.sql", queries: ["CREATE TABLE t (id INTEGER PRIMARY KEY)"] }];
+    const first = await createLibsqlDbDriver({ url, migrations, autoMigrate: true });
+    await first.mainDb.run("CREATE TABLE untracked (id INTEGER PRIMARY KEY)");
+    await first.mainDb.run("ALTER TABLE t ADD COLUMN extra TEXT");
+    await first.close();
+
+    // Every migration is recorded already, so none runs, and the database is empty.
+    const handle = trackClosable(await createLibsqlDbDriver({ url, migrations, autoMigrate: true }));
+    await handle.reset();
+
+    expect(
+      await handle.mainDb.all("SELECT name FROM sqlite_master WHERE name = 'untracked'"),
+    ).toEqual([]);
+    expect(
+      (await handle.mainDb.all<{ name: string }>("PRAGMA table_info(t)")).map((column) => column.name),
+    ).toEqual(["id"]);
   });
 
   it("detects d1_migrations id and sqlite_sequence.seq drift and restores exact migration ids on reset()", async () => {

@@ -8,7 +8,7 @@ export interface MenuActions {
   removeSite(site: Site): void;
 }
 
-const HELP = "https://github.com/NYLLON-SOFTWARE/ember-cloudflare/tree/main/apps/desktop#readme";
+const HELP = "https://github.com/NYLLON-SOFTWARE/ember/tree/main/apps/desktop#readme";
 
 const isMac = process.platform === "darwin";
 

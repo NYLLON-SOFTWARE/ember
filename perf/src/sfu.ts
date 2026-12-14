@@ -3,13 +3,13 @@ import { once } from "node:events";
 import { createServer, type IncomingMessage } from "node:http";
 import type { AddressInfo } from "node:net";
 
-// Cloudflare's Realtime SFU for the huddle scenario, as far as a huddle of voices asks it
-// (apps/worker/src/huddles/sfu.ts): a server on this machine, which the scenario's `wrangler dev` is
+// Cloudflare's Realtime SFU for the hang scenario, as far as a hang of voices asks it
+// (apps/worker/src/hangs/sfu.ts): a server on this machine, which the scenario's `wrangler dev` is
 // told of as REALTIME_SFU_URL, that starts sessions for the one app it knows, takes the voice a
 // session publishes, offers a session the voices it pulls, takes its answer, and closes tracks.
 //
 // Nothing is heard through it. What people say goes between their browsers and the SFU, and never
-// through Ember, so the scenario times what a huddle has the room do, and this counts what the room
+// through Ember, so the scenario times what a hang has the room do, and this counts what the room
 // asks of the SFU for it. It answers at once, so those timings are the room's own: Cloudflare's SFU
 // adds however long it takes to answer.
 

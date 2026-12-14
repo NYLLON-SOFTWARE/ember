@@ -94,7 +94,7 @@ describe("feedOf", () => {
   });
 
   it("finds no feed in an app that updates itself from elsewhere", () => {
-    expect(feedOf("owner: NYLLON-SOFTWARE\nrepo: ember-cloudflare\nprovider: github\n")).toBeUndefined();
+    expect(feedOf("owner: NYLLON-SOFTWARE\nrepo: ember\nprovider: github\n")).toBeUndefined();
   });
 });
 

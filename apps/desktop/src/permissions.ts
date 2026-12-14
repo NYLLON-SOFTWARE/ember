@@ -1,10 +1,10 @@
-// What a site's pages may use beyond what any page may: what Ember's huddles and notifications need,
+// What a site's pages may use beyond what any page may: what Ember's hangs and notifications need,
 // and copying, for the site's own pages and nothing else. Electron grants everything a page asks for
 // unless the app says otherwise.
 
 /** The permissions a site's own pages have, by the names Electron gives them. */
 const SITES_USE = new Set([
-  // Camera and microphone, for huddles.
+  // Camera and microphone, for hangs.
   "media",
   "speaker-selection",
   "screen-wake-lock",

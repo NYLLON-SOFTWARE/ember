@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   ACCESS_REFUSED,
   AGENT_ACCESS,
+  AGENT_AVATAR_INVERT_DARK_REFUSED,
   agentsName,
   DESCRIPTION_REFUSED,
   INSTRUCTIONS_NEEDED,
@@ -42,7 +43,7 @@ describe("New agent", () => {
       ...RECAP,
       instructions: "Sum up.",
     });
-    expect(parseNewAgent({ ...RECAP, webSearch: true, rooms: ROOMS, other: true })).toEqual({ ...RECAP, webSearch: true, rooms: ROOMS });
+    expect(parseNewAgent({ ...RECAP, webSearch: true, rooms: ROOMS, avatarInvertDark: true, other: true })).toEqual({ ...RECAP, webSearch: true, rooms: ROOMS, avatarInvertDark: true });
   });
 
   it("keeps instructions of more than one line, as long as Ember takes", () => {
@@ -97,6 +98,8 @@ describe("An agent's page", () => {
     expect(parseAgentChanges({ thinking: "high" })).toEqual({ thinking: "high" });
     expect(parseAgentChanges({ webSearch: true, rooms: ROOMS })).toEqual({ webSearch: true, rooms: ROOMS });
     expect(parseAgentChanges({ rooms: null })).toEqual({ rooms: null });
+    expect(parseAgentChanges({ avatarInvertDark: true })).toEqual({ avatarInvertDark: true });
+    expect(parseAgentChanges({ avatarInvertDark: false })).toEqual({ avatarInvertDark: false });
     for (const access of AGENT_ACCESS) expect(parseAgentChanges({ access })).toEqual({ access });
     // Without a name, as Ember names the models it offers.
     expect(parseAgentChanges({ model: "openai/gpt-6.1-sol", modelName: "GPT-6.1 Sol" })).toEqual({ model: "openai/gpt-6.1-sol" });
@@ -135,6 +138,7 @@ describe("An agent's page", () => {
     ["a room twice", { rooms: [ROOMS[0], ROOMS[0]] }, ROOMS_REFUSED, "rooms"],
     ["something that can't be a room", { rooms: [ROOMS[0], "Launch!"] }, ROOMS_REFUSED, "rooms"],
     ["more rooms than there can be", { rooms: Array.from({ length: MAX_SHARED_ORDER + 1 }, (_, n) => `room-${n}`) }, ROOMS_REFUSED, "rooms"],
+    ["dark-mode inversion that isn't true or false", { avatarInvertDark: "yes" }, AGENT_AVATAR_INVERT_DARK_REFUSED, "avatarInvertDark"],
   ])("refuses %s, on its field", (_, data, error, field) => {
     expect(parseAgentChanges(data)).toEqual({ error, field });
   });
@@ -161,8 +165,8 @@ describe("Try it", () => {
     expect(parseAgentTrial(TRIAL)).toEqual(TRIAL);
     expect(parseAgentTrial({ ...TRIAL, modelName: "Claude Haiku 5.5", question: "\n Sum up this week. \n" })).toEqual(TRIAL);
     // What it does, who can ask it and its rooms may be anything while they're unsaved.
-    expect(parseAgentTrial({ ...TRIAL, description: "", access: "members", rooms: "Launch!" })).toEqual(TRIAL);
-    expect(parseAgentTrial({ ...TRIAL, access: "admin-dms" })).toEqual(TRIAL);
+    expect(parseAgentTrial({ ...TRIAL, description: "", access: "members", rooms: "Launch!", avatarInvertDark: "yes" })).toEqual(TRIAL);
+    expect(parseAgentTrial({ ...TRIAL, access: "admin-dms", avatarInvertDark: true })).toEqual(TRIAL);
     const longest = "x".repeat(MAX_MESSAGE_LENGTH);
     expect(parseAgentTrial({ ...TRIAL, question: longest })).toEqual({ ...TRIAL, question: longest });
     // What Ember adds around the instructions as the page has it, unsaved too, or else Ember's own.

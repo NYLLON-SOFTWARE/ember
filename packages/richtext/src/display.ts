@@ -73,7 +73,7 @@ export interface DisplayPreview {
   description: DisplayNode[];
   /** Its image's address. */
   image?: string;
-  /** Whether the image is someone's X avatar, which shows small and round. */
+  /** Whether the image is someone's X avatar, which Campfire's partial shows small and round. */
   avatar: boolean;
 }
 

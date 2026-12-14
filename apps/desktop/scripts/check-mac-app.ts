@@ -1,14 +1,12 @@
-// Checks the Mac app that `pnpm package` made in release/: that each chip's app has a signature that
-// holds, and that the one for this Mac's chip starts and shows Add Site, as it would on a first start.
-// With --signed, also that each, and the one in each disk image and zip, is signed with a Developer ID,
-// with the hardened runtime, and notarized, its ticket stapled to it, so that macOS opens it as any app
-// from the internet, and installs it as an update. The disk images themselves aren't signed, as
-// electron-builder advises. With --feed and an address, also that each updates itself from there.
+// Check cookie encryption and signing in the apps and in the archives people install, then start the
+// native app. Developer ID packages also require the hardened runtime, notarization and stapling.
+import fuses from "@electron/fuses";
+import { FuseState } from "@electron/fuses/dist/constants.js";
 import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { CHIPS, feedOf } from "./mac-feed.ts";
+import { CHIPS, feedOf, filesOfVersion } from "./mac-feed.ts";
 
 const RELEASE = path.join(import.meta.dirname, "..", "release");
 /** Each chip's app, by electron-builder's name for the chip. */
@@ -21,21 +19,32 @@ const START_TIME = 90_000;
 const signed = process.argv.includes("--signed");
 const feed = process.argv.includes("--feed") ? process.argv[process.argv.indexOf("--feed") + 1] : undefined;
 for (const app of Object.values(APPS)) {
-  checkSignature(app, signed);
+  await checkApp(app);
   if (feed !== undefined) checkFeed(app, feed);
 }
-if (signed) {
-  for (const image of releaseFiles(".dmg")) checkDiskImage(image);
-  for (const zip of releaseFiles(".zip")) checkZip(zip);
+const { version } = JSON.parse(fs.readFileSync(path.join(RELEASE, "..", "package.json"), "utf8")) as { version: string };
+const expected = filesOfVersion(version);
+const packages = fs.readdirSync(RELEASE).filter((name) => /\.(?:zip|dmg)$/.test(name));
+if (packages.length !== expected.length || packages.some((name) => !expected.includes(name))) {
+  throw new Error(`Expected ${expected.join(", ")} in the release directory, found ${packages.join(", ")}`);
+}
+for (const name of expected) {
+  const archive = path.join(RELEASE, name);
+  if (name.endsWith(".dmg")) await checkDiskImage(archive);
+  else await checkZip(archive);
 }
 const ours = APPS[process.arch];
 if (ours === undefined) throw new Error(`No Mac app is made for ${process.arch}`);
 await checkStarts(ours);
 
-/** Checks `app`'s signature holds, and with `developerId`, that it's a Developer ID's, with the hardened runtime, and notarized. */
-function checkSignature(app: string, developerId: boolean): void {
+/** Verify the fuse in the packaged Electron framework and the signature covering that framework. */
+async function checkApp(app: string): Promise<void> {
+  const wire = await fuses.getCurrentFuseWire(app);
+  if (wire.version !== fuses.FuseVersion.V1 || wire[fuses.FuseV1Options.EnableCookieEncryption] !== FuseState.ENABLE) {
+    throw new Error(`Cookie encryption is disabled or unavailable in ${app}`);
+  }
   run("codesign", ["--verify", "--deep", "--strict", "--verbose=2", app]);
-  if (developerId) {
+  if (signed) {
     const signature = run("codesign", ["--display", "--verbose=2", app]);
     expect(signature, /^Authority=Developer ID Application: /m, `${app} isn't signed with a Developer ID`);
     expect(signature, /flags=0x[0-9a-f]+\([^)]*\bruntime\b/, `${app} isn't signed with the hardened runtime`);
@@ -47,24 +56,24 @@ function checkSignature(app: string, developerId: boolean): void {
   }
 }
 
-/** Checks the app in the disk image at `image` is signed, notarized and stapled. */
-function checkDiskImage(image: string): void {
+/** Checks the app inside the mounted disk image. */
+async function checkDiskImage(image: string): Promise<void> {
   const mounted = fs.mkdtempSync(path.join(os.tmpdir(), "ember-dmg-"));
   run("hdiutil", ["attach", image, "-nobrowse", "-readonly", "-mountpoint", mounted]);
   try {
-    checkSignature(path.join(mounted, "Ember.app"), true);
+    await checkApp(path.join(mounted, "Ember.app"));
   } finally {
     run("hdiutil", ["detach", mounted]);
   }
 }
 
-/** Checks the app in the zip at `zip`, which is what an update installs, is signed, notarized and stapled. */
-function checkZip(zip: string): void {
+/** Checks the app inside the zip that an update installs. */
+async function checkZip(zip: string): Promise<void> {
   const unzipped = fs.mkdtempSync(path.join(os.tmpdir(), "ember-zip-"));
   try {
     // As macOS's own Archive Utility does, ditto keeps what the signature covers, such as files' attributes.
     run("ditto", ["-x", "-k", zip, unzipped]);
-    checkSignature(path.join(unzipped, "Ember.app"), true);
+    await checkApp(path.join(unzipped, "Ember.app"));
   } finally {
     fs.rmSync(unzipped, { recursive: true, force: true });
   }
@@ -130,14 +139,6 @@ async function showsAddSite(userData: string): Promise<boolean> {
   } catch {
     return false;
   }
-}
-
-/** The files in release/ whose names end with `ending`. */
-function releaseFiles(ending: string): string[] {
-  return fs
-    .readdirSync(RELEASE)
-    .filter((name) => name.endsWith(ending))
-    .map((name) => path.join(RELEASE, name));
 }
 
 /** Runs `command`, returning what it printed, or failing with it. codesign and spctl print to stderr. */

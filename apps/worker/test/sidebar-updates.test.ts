@@ -41,9 +41,9 @@ describe("Live sidebar updates", () => {
     await heardNothing(gracesTab);
   });
 
-  it("shows everyone in a room that its settings no longer allow huddles there, whoever a change puts in it too, and that they do again, and nobody else", async () => {
+  it("shows everyone in a room that its settings no longer allow hangs there, whoever a change puts in it too, and that they do again, and nobody else", async () => {
     const [ada, grace, linus] = [await signIn("Ada"), await signIn("Grace"), await signIn("Linus")];
-    // An administrator, as whoever turns a room's huddles on or off is.
+    // An administrator, as whoever turns a room's hangs on or off is.
     await workspaceSql("UPDATE users SET role = 1 WHERE id = ?", ada.user.id);
     const room = await createRoom("Plans", { closedTo: [ada.user.id], as: ada });
     const [adasTab, gracesTab, linussTab] = [await openWorkspaceSocket(ada), await openWorkspaceSocket(grace), await openWorkspaceSocket(linus)];
@@ -54,7 +54,7 @@ describe("Live sidebar updates", () => {
     expect((await change(room.id, ada, { huddles: false })).status).toBe(200);
     await heardNothing(adasTab);
 
-    // Grace, put in the room, is shown it without huddles.
+    // Grace, put in the room, is shown it without hangs.
     expect((await change(room.id, ada, { kind: "closed", memberIds: [ada.user.id, grace.user.id] })).status).toBe(200);
     expect(await gracesTab.next()).toEqual({ type: "room.saved", room: { ...room, huddles: false } });
     await heardNothing(adasTab);

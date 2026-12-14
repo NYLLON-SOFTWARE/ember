@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { api, freshDeploy, openWorkspaceSocket, signIn, workspaceSql, type Session, type WorkspaceSocket } from "./support";
 
 // Pausing notifications, as Slack's Do Not Disturb pauses them: someone pauses theirs until a time, and
-// the people directory lists them paused until then. pushes.test.ts and huddle-invitations.test.ts check
+// the people directory lists them paused until then. pushes.test.ts and hang-invitations.test.ts check
 // that nothing is pushed to them meanwhile.
 
 /** Pauses `session`'s notifications until `until`, or resumes them with null, as the rail's Pause notifications does. */

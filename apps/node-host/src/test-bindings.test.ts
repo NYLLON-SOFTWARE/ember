@@ -238,6 +238,39 @@ function createMinimalValidGif(width: number, height: number): Uint8Array {
   ]);
 }
 
+/** An APP1 segment's EXIF: a TIFF structure whose first directory holds `orientation` as one SHORT. */
+function exifWithOrientation(orientation: number, byteOrder: "II" | "MM"): Uint8Array {
+  const little = byteOrder === "II";
+  const tiff = new Uint8Array(26);
+  const view = new DataView(tiff.buffer);
+  tiff.set([byteOrder.charCodeAt(0), byteOrder.charCodeAt(1)], 0);
+  view.setUint16(2, 42, little);
+  view.setUint32(4, 8, little); // First directory right after the header
+  view.setUint16(8, 1, little); // One entry
+  view.setUint16(10, 0x0112, little); // Orientation
+  view.setUint16(12, 3, little); // SHORT
+  view.setUint32(14, 1, little);
+  view.setUint16(18, orientation, little);
+  view.setUint32(22, 0, little); // No next directory
+  return concatBytes([Uint8Array.from([0x45, 0x78, 0x69, 0x66, 0x00, 0x00]), tiff]); // "Exif\0\0"
+}
+
+/** A baseline JPEG's markers around a stand-in scan, with `exif` in an APP1 segment before its frame. */
+function createJpeg(width: number, height: number, exif?: Uint8Array): Uint8Array {
+  const segment = (marker: number, data: Uint8Array): Uint8Array =>
+    concatBytes([Uint8Array.from([0xff, marker, (data.length + 2) >>> 8, (data.length + 2) & 0xff]), data]);
+  return concatBytes([
+    Uint8Array.from([0xff, 0xd8]),
+    ...(exif ? [segment(0xe1, exif)] : []),
+    segment(
+      0xc0,
+      Uint8Array.from([8, height >>> 8, height & 0xff, width >>> 8, width & 0xff, 1, 1, 0x11, 0]),
+    ),
+    segment(0xda, Uint8Array.from([1, 1, 0, 0, 63, 0])),
+    Uint8Array.from([0x12, 0x34, 0xff, 0x00, 0x56, 0xff, 0xd9]),
+  ]);
+}
+
 function bytesToStream(bytes: Uint8Array, chunkSize = bytes.byteLength || 1): ReadableStream<Uint8Array> {
   let offset = 0;
   return new ReadableStream<Uint8Array>({
@@ -780,6 +813,68 @@ describe("createTestImageTransformer", () => {
         images.input(bytesToStream(vp8xNoImage)).output({ format: "image/webp" }),
       ).rejects.toThrow();
     });
+
+    it("turns a JPEG as its EXIF orientation says before scaling it, as Cloudflare Images does", async () => {
+      const images = createTestImageTransformer();
+      const previewOf = async (jpeg: Uint8Array) => {
+        const out = await images
+          .input(bytesToStream(jpeg))
+          .transform({ width: 1200, height: 800, fit: "scale-down" })
+          .output({ format: "image/webp" });
+        return decodeWebpVp8lDimensions(await readOutputBytes(out.image()));
+      };
+
+      // A phone's 4000x3000 photo, taken upright, shows 3000 wide and 4000 tall.
+      for (const orientation of [5, 6, 7, 8]) {
+        for (const byteOrder of ["II", "MM"] as const) {
+          const photo = createJpeg(4000, 3000, exifWithOrientation(orientation, byteOrder));
+          expect(await previewOf(photo), `orientation ${orientation} (${byteOrder})`).toEqual({
+            width: 600,
+            height: 800,
+          });
+        }
+      }
+      // Orientations 1 to 4 mirror it or turn it half round, which keeps its shape.
+      for (const orientation of [1, 2, 3, 4]) {
+        const photo = createJpeg(4000, 3000, exifWithOrientation(orientation, "MM"));
+        expect(await previewOf(photo), `orientation ${orientation}`).toEqual({
+          width: 1067,
+          height: 800,
+        });
+      }
+      expect(await previewOf(createJpeg(4000, 3000))).toEqual({ width: 1067, height: 800 });
+    });
+
+    it("rejects a lossless WebP whose header has no image stream after it", async () => {
+      const images = createTestImageTransformer();
+      const made = await images
+        .input(bytesToStream(createMinimalValidGif(10, 10)))
+        .output({ format: "image/webp" });
+      const valid = await readOutputBytes(made.image());
+      const withStream = (stream: Uint8Array): Uint8Array => {
+        const padding = (5 + stream.length) % 2 === 1 ? Uint8Array.of(0) : new Uint8Array(0);
+        const webp = concatBytes([valid.subarray(0, 25), stream, padding]);
+        const view = new DataView(webp.buffer);
+        view.setUint32(4, webp.length - 8, true);
+        view.setUint32(16, 5 + stream.length, true);
+        return webp;
+      };
+
+      // The encoder's own stream still reads, and the same file without it, or with too little of it, doesn't.
+      const whole = await images
+        .input(bytesToStream(withStream(valid.subarray(25))))
+        .output({ format: "image/webp" });
+      expect(decodeWebpVp8lDimensions(await readOutputBytes(whole.image()))).toEqual({
+        width: 10,
+        height: 10,
+      });
+      for (const stream of [new Uint8Array(0), Uint8Array.of(0x88), Uint8Array.of(0x88, 0x88)]) {
+        await expect(
+          images.input(bytesToStream(withStream(stream))).output({ format: "image/webp" }),
+          `${stream.length} bytes of image stream`,
+        ).rejects.toThrow(/image stream/);
+      }
+    });
   });
 });
 
@@ -831,21 +926,24 @@ describe("createTestEmailSender", () => {
     const { send, clear, sent } = email;
 
     const fromObj = { name: "Ember", email: "hello@ember.test" };
+    const headersObj: Record<string, string> = { "Auto-Submitted": "auto-generated", "X-Entity-Ref-ID": "ref-1" };
     const message: EmailMessage = {
       from: fromObj,
       to: "carol@example.com",
       subject: "Original Subject",
       text: "Original text",
       html: "<p>Original</p>",
+      headers: headersObj,
     };
 
     await send(message);
 
-    // Mutate caller message & nested from object
+    // Mutate caller message & nested objects
     message.subject = "Mutated";
     message.to = "mutated@example.com";
     fromObj.name = "Mutated Name";
     fromObj.email = "mutated@ember.test";
+    headersObj["X-Entity-Ref-ID"] = "mutated";
 
     expect(sent).toHaveLength(1);
     expect(sent[0]).toEqual({
@@ -854,6 +952,7 @@ describe("createTestEmailSender", () => {
       subject: "Original Subject",
       text: "Original text",
       html: "<p>Original</p>",
+      headers: { "Auto-Submitted": "auto-generated", "X-Entity-Ref-ID": "ref-1" },
     });
 
     // clear() mutates sent array in place so previously captured references stay synchronized

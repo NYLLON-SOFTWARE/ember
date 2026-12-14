@@ -89,8 +89,8 @@ test("shows a site's notifications once however many of its windows hand them ov
   await notify(page, lunch);
   await notify(opened, lunch);
   await notify(opened, { id: "message:2", title: "Grace in #general", body: "On my way", path: "/rooms/1" });
-  await notify(page, { id: "huddle:2:1", title: "Linus invited you to a huddle", body: "In #random", path: "/rooms/2" });
-  await expect.poll(async () => (await shown(app)).map(({ title }) => title).sort()).toEqual(["Ada in #general", "Grace in #general", "Linus invited you to a huddle"]);
+  await notify(page, { id: "hang:2:1", title: "Linus invited you to a hang", body: "In #random", path: "/rooms/2" });
+  await expect.poll(async () => (await shown(app)).map(({ title }) => title).sort()).toEqual(["Ada in #general", "Grace in #general", "Linus invited you to a hang"]);
 
   // Clicking one shows the site's window, out of sight as it was, and has Ember open its page there.
   await page.evaluate(() => {

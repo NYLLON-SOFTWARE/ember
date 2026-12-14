@@ -33,7 +33,7 @@ describe("Tier 3 Pairwise 6: Multi-Session Auth Revocation WS Close Codes (4001/
   });
 
   it("T3-6.1: signing out Session A closes ONLY Session A's sockets with 4001, preserves Session B, and cascades Session A's session_addresses", async () => {
-    const server = await tracker.startServer({ persistent: true });
+    const server = await tracker.startServer({ persistent: true, trustProxy: "loopback" });
     const ada = await setupWorkspace(server, {
       headers: { "CF-Connecting-IP": "198.51.100.1" },
     });
@@ -156,7 +156,7 @@ describe("Tier 3 Pairwise 6: Multi-Session Auth Revocation WS Close Codes (4001/
   });
 
   it("T3-6.3: admin user removal and IP ban both close live sockets with 4003 (Revoked), cascade session_addresses, and block banned IP sign-in with 429", async () => {
-    const server = await tracker.startServer({ persistent: true });
+    const server = await tracker.startServer({ persistent: true, trustProxy: "loopback" });
     const adminIp = "198.51.100.1";
     const bobIp = "198.51.100.20";
     const carolIp = "198.51.100.99";

@@ -1,4 +1,4 @@
-import type { Account, DirectoryUser, Favorites, LiveHuddle, SidebarRoom, User, UserId } from "@ember/protocol";
+import type { Account, DirectoryUser, Favorites, LiveHang, SidebarRoom, User, UserId } from "@ember/protocol";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ComponentProps } from "react";
@@ -39,8 +39,8 @@ function renderSidebar(props: Partial<Props> = {}, account = EMBER, people: read
     favorites: unstarred,
     sharedOrder: [],
     sections: [],
-    huddles: {},
-    onHuddles: false,
+    hangs: {},
+    onHangs: false,
     loaded: true,
     currentRoomId: null,
     unreadOnly: false,
@@ -393,18 +393,18 @@ describe("Star rooms", () => {
   });
 });
 
-describe("Rooms with a huddle", () => {
+describe("Rooms with a hang", () => {
   /** Someone as the people directory lists them. */
   const inDirectory = (user: User): DirectoryUser => ({ ...user, bio: null, role: "member", status: "active", avatarUrl: `/users/${user.id}/avatar` });
   const everyone = [ada!, grace!, linus!, alan!].map(inDirectory);
-  /** A huddle with those people in it, in the order they joined. */
-  const huddleOf = (...people: User[]): LiveHuddle => ({ startedAt: at(0), userIds: people.map(({ id }) => id) });
-  /** What a room's row ends with while a huddle is going on in it. */
+  /** A hang with those people in it, in the order they joined. */
+  const hangOf = (...people: User[]): LiveHang => ({ startedAt: at(0), userIds: people.map(({ id }) => id) });
+  /** What a room's row ends with while a hang is going on in it. */
   const mark = (row: HTMLElement) => row.querySelector<HTMLElement>("[title]");
   const faces = (row: HTMLElement) => [...mark(row)!.querySelectorAll("img")].map((face) => face.getAttribute("src"));
 
   it("ends the row with the faces of the first two people in it, the headphones and how many are in it, in green", () => {
-    renderSidebar({ huddles: { general: huddleOf(grace!, linus!, alan!) } }, EMBER, everyone);
+    renderSidebar({ hangs: { general: hangOf(grace!, linus!, alan!) } }, EMBER, everyone);
     const [general, random] = rows();
     // Nothing shows after it: the words that follow it are hidden.
     expect(mark(general!)!.nextElementSibling).toBe(general!.lastElementChild);
@@ -420,41 +420,41 @@ describe("Rooms with a huddle", () => {
   });
 
   it("says who's in it under a pointer, and to screen readers as the row's description, calling you you", () => {
-    const { rerender } = renderSidebar({ huddles: { general: huddleOf(grace!, linus!) } }, EMBER, everyone);
+    const { rerender } = renderSidebar({ hangs: { general: hangOf(grace!, linus!) } }, EMBER, everyone);
     const general = () => rows()[0]!;
-    expect(mark(general())).toHaveAttribute("title", "Grace and Linus are in the huddle");
+    expect(mark(general())).toHaveAttribute("title", "Grace and Linus are in the hang");
     // The mark is the eye's, and the row keeps its room's name.
     expect(mark(general())).toHaveAttribute("aria-hidden", "true");
     expect(general()).toHaveAccessibleName("general");
-    expect(general()).toHaveAccessibleDescription(`Grace and Linus are in the huddle ${HELP}`);
+    expect(general()).toHaveAccessibleDescription(`Grace and Linus are in the hang ${HELP}`);
     expect(rows()[1]).toHaveAccessibleDescription(HELP);
 
-    rerender({ huddles: { general: huddleOf(grace!, ada!) } });
-    expect(mark(general())).toHaveAttribute("title", "Grace and you are in the huddle");
-    expect(general()).toHaveAccessibleDescription(`Grace and you are in the huddle ${HELP}`);
+    rerender({ hangs: { general: hangOf(grace!, ada!) } });
+    expect(mark(general())).toHaveAttribute("title", "Grace and you are in the hang");
+    expect(general()).toHaveAccessibleDescription(`Grace and you are in the hang ${HELP}`);
     expect(faces(general())).toEqual(["/users/u2/avatar", "/users/u1/avatar"]);
 
-    rerender({ huddles: { general: huddleOf(ada!) } });
-    expect(mark(general())).toHaveAttribute("title", "Just you in the huddle");
+    rerender({ hangs: { general: hangOf(ada!) } });
+    expect(mark(general())).toHaveAttribute("title", "Just you in the hang");
     expect(within(mark(general())!).getByText("1")).toBeInTheDocument();
   });
 
   it("counts the people the directory doesn't list, whose faces it can't show", () => {
-    const { rerender } = renderSidebar({ huddles: { general: huddleOf(linus!, grace!, alan!) } }, EMBER, [inDirectory(grace!)]);
+    const { rerender } = renderSidebar({ hangs: { general: hangOf(linus!, grace!, alan!) } }, EMBER, [inDirectory(grace!)]);
     const general = () => rows()[0]!;
-    expect(mark(general())).toHaveAttribute("title", "Grace and 2 others are in the huddle");
+    expect(mark(general())).toHaveAttribute("title", "Grace and 2 others are in the hang");
     expect(faces(general())).toEqual(["/users/u2/avatar"]);
     expect(within(mark(general())!).getByText("3")).toBeInTheDocument();
 
     // With you in it, everyone is counted.
-    rerender({ huddles: { general: huddleOf(linus!, ada!) } });
-    expect(mark(general())).toHaveAttribute("title", "2 people are in the huddle");
+    rerender({ hangs: { general: hangOf(linus!, ada!) } });
+    expect(mark(general())).toHaveAttribute("title", "2 people are in the hang");
     expect(faces(general())).toEqual([]);
   });
 
   it("comes before the row's unread dot and its star, and takes the space before them", () => {
     const starred: Favorites = { rooms: ["general", "random"], version: 2 };
-    renderSidebar({ rooms: [{ ...rooms[0]!, unread: true }, rooms[1]!], favorites: starred, huddles: { general: huddleOf(grace!), random: huddleOf(linus!) } }, EMBER, everyone);
+    renderSidebar({ rooms: [{ ...rooms[0]!, unread: true }, rooms[1]!], favorites: starred, hangs: { general: hangOf(grace!), random: hangOf(linus!) } }, EMBER, everyone);
     const [general, random] = rows();
     const [first, words, dot, star] = Array.from(general!.children).slice(-4);
     expect(first).toBe(mark(general!));
@@ -464,7 +464,7 @@ describe("Rooms with a huddle", () => {
     expect(dot).not.toHaveClass("ml-auto");
     expect(star).toHaveAccessibleName("Favorite");
     expect(star).not.toHaveClass("ml-auto");
-    expect(general).toHaveAccessibleDescription(`Grace is in the huddle Unread ${HELP}`);
+    expect(general).toHaveAccessibleDescription(`Grace is in the hang Unread ${HELP}`);
 
     const [its, , itsStar] = Array.from(random!.children).slice(-3);
     expect(its).toBe(mark(random!));
@@ -473,60 +473,60 @@ describe("Rooms with a huddle", () => {
     expect(itsStar).not.toHaveClass("ml-auto");
   });
 
-  it("follows the huddle as people join and leave it, and goes when it ends", () => {
-    const { rerender } = renderSidebar({ huddles: { random: huddleOf(grace!) } }, EMBER, everyone);
+  it("follows the hang as people join and leave it, and goes when it ends", () => {
+    const { rerender } = renderSidebar({ hangs: { random: hangOf(grace!) } }, EMBER, everyone);
     const random = () => rows()[1]!;
     /** How many it says are in it, and who under a pointer. */
     const says = () => [mark(random())!.textContent, mark(random())!.title];
-    expect(says()).toEqual(["1", "Grace is in the huddle"]);
+    expect(says()).toEqual(["1", "Grace is in the hang"]);
 
-    rerender({ huddles: { random: huddleOf(grace!, linus!, alan!) } });
-    expect(says()).toEqual(["3", "Grace, Linus, and Alan are in the huddle"]);
-    rerender({ huddles: { random: huddleOf(linus!) } });
-    expect(says()).toEqual(["1", "Linus is in the huddle"]);
+    rerender({ hangs: { random: hangOf(grace!, linus!, alan!) } });
+    expect(says()).toEqual(["3", "Grace, Linus, and Alan are in the hang"]);
+    rerender({ hangs: { random: hangOf(linus!) } });
+    expect(says()).toEqual(["1", "Linus is in the hang"]);
     expect(faces(random())).toEqual(["/users/u3/avatar"]);
 
     // The row is as it was, its words gone with its mark.
-    rerender({ huddles: {} });
+    rerender({ hangs: {} });
     expect(mark(random())).toBeNull();
     expect(random()).toHaveAccessibleDescription(HELP);
     expect(listed()).toEqual(["#general", "#random"]);
   });
 
-  it("ends a DM's row with it too, before its unread dot, and says who's in its huddle", () => {
+  it("ends a DM's row with it too, before its unread dot, and says who's in its hang", () => {
     const withGrace = direct("d1", [ada!, grace!], true);
-    const { rerender } = renderSidebar({ rooms: [...rooms, withGrace], huddles: { d1: huddleOf(grace!, ada!) } }, EMBER, everyone);
+    const { rerender } = renderSidebar({ rooms: [...rooms, withGrace], hangs: { d1: hangOf(grace!, ada!) } }, EMBER, everyone);
     const row = () => directRows()[0]!;
     const [its, words, dot] = Array.from(row().children).slice(-3);
     expect(its).toBe(mark(row()));
-    expect(its).toHaveAttribute("title", "Grace and you are in the huddle");
+    expect(its).toHaveAttribute("title", "Grace and you are in the hang");
     expect(its).toHaveClass("shrink-0", "text-positive");
     expect(faces(row())).toEqual(["/users/u2/avatar", "/users/u1/avatar"]);
     expect(its!.querySelector("svg")).toHaveClass("iconoir-headset", "size-3.5");
     expect(within(its as HTMLElement).getByText("2")).toHaveClass("tabular-nums");
     expect(words).not.toBeVisible();
     expect(dot).toHaveClass("size-[7px]", "rounded-full");
-    expect(row()).toHaveAccessibleDescription("Grace and you are in the huddle Unread");
+    expect(row()).toHaveAccessibleDescription("Grace and you are in the hang Unread");
 
-    // The row is as it was once the huddle has ended.
-    rerender({ rooms: [...rooms, withGrace], huddles: {} });
+    // The row is as it was once the hang has ended.
+    rerender({ rooms: [...rooms, withGrace], hangs: {} });
     expect(mark(row())).toBeNull();
     expect(row()).toHaveAccessibleDescription("Unread");
-    rerender({ rooms: [...rooms, { ...withGrace, unread: false }], huddles: {} });
+    rerender({ rooms: [...rooms, { ...withGrace, unread: false }], hangs: {} });
     expect(row()).not.toHaveAttribute("aria-describedby");
   });
 });
 
 describe("Threads, over the rooms", () => {
-  const WITH_HUDDLES: Account = { ...EMBER, huddles: true };
+  const WITH_HANGS: Account = { ...EMBER, huddles: true };
   const threadsRow = () => screen.queryByRole("link", { name: /^Threads/ });
 
   afterEach(() => history.replaceState(null, "", "/"));
 
-  it("sits flush above Huddles with data-item, MessageText icon, and goes to /threads", async () => {
-    renderSidebar({}, WITH_HUDDLES);
+  it("sits flush above Hangs with data-item, MessageText icon, and goes to /threads", async () => {
+    renderSidebar({}, WITH_HANGS);
     const row = threadsRow()!;
-    const huddles = screen.getByRole("link", { name: /^Huddles/ });
+    const hangs = screen.getByRole("link", { name: /^Hangs/ });
     expect(row).toHaveAttribute("href", "/threads");
     expect(row).toHaveAttribute("data-item");
     expect(row).toHaveAccessibleName("Threads");
@@ -534,9 +534,9 @@ describe("Threads, over the rooms", () => {
     expect(row).not.toHaveAttribute("aria-current");
     expect(row).not.toHaveClass("font-[650]");
     expect(row).toHaveClass("min-h-7", "text-[15px]", "touch:min-h-11");
-    // Grouped flush above Huddles in a flex-col container between Search and Rooms.
+    // Grouped flush above Hangs in a flex-col container between Search and Rooms.
     expect(row.parentElement).toHaveClass("flex", "flex-col");
-    expect(row.nextElementSibling).toBe(huddles);
+    expect(row.nextElementSibling).toBe(hangs);
     expect(row.parentElement?.previousElementSibling).toBe(screen.getByRole("button", { name: "Search Ember" }));
     expect(row.parentElement?.nextElementSibling).toBe(screen.getByRole("region", { name: "Rooms" }));
 
@@ -582,19 +582,19 @@ describe("Threads, over the rooms", () => {
   });
 });
 
-describe("Huddles, over the rooms", () => {
-  const WITH_HUDDLES: Account = { ...EMBER, huddles: true };
-  /** A huddle with Grace in it. */
-  const huddle: LiveHuddle = { startedAt: at(0), userIds: ["u2"] };
-  const huddlesRow = () => screen.queryByRole("link", { name: /^Huddles/ });
+describe("Hangs, over the rooms", () => {
+  const WITH_HANGS: Account = { ...EMBER, huddles: true };
+  /** A hang with Grace in it. */
+  const hang: LiveHang = { startedAt: at(0), userIds: ["u2"] };
+  const hangsRow = () => screen.queryByRole("link", { name: /^Hangs/ });
 
   afterEach(() => history.replaceState(null, "", "/"));
 
-  it("is a row between the workspace's name and the rooms, where huddles are on, with the headphones, which goes to the Huddles page", async () => {
-    renderSidebar({}, WITH_HUDDLES);
-    const row = huddlesRow()!;
-    expect(row).toHaveAttribute("href", "/huddles");
-    expect(row).toHaveAccessibleName("Huddles");
+  it("is a row between the workspace's name and the rooms, where hangs are on, with the headphones, which goes to the Hangs page", async () => {
+    renderSidebar({}, WITH_HANGS);
+    const row = hangsRow()!;
+    expect(row).toHaveAttribute("href", "/hangs");
+    expect(row).toHaveAccessibleName("Hangs");
     expect(row.querySelector("svg")).toHaveClass("iconoir-headset", "text-muted-foreground");
     expect(row).not.toHaveAttribute("aria-current");
     // Flush under Threads, in the top nav group between the drawer's search field and Rooms.
@@ -606,61 +606,61 @@ describe("Huddles, over the rooms", () => {
     expect(row).toHaveClass("min-h-7", "text-[15px]", "touch:min-h-11");
 
     await userEvent.click(row);
-    expect(location.pathname).toBe("/huddles");
+    expect(location.pathname).toBe("/hangs");
   });
 
-  it("isn't there where huddles are off, whatever huddles the sidebar has heard of, nor while Activity lists only what's unread", () => {
-    const { rerender } = renderSidebar({ huddles: { general: huddle } });
-    expect(huddlesRow()).toBeNull();
-    rerender({ huddles: { general: huddle } }, WITH_HUDDLES);
-    expect(huddlesRow()).toBeInTheDocument();
-    rerender({ huddles: { general: huddle }, unreadOnly: true }, WITH_HUDDLES);
-    expect(huddlesRow()).toBeNull();
+  it("isn't there where hangs are off, whatever hangs the sidebar has heard of, nor while Activity lists only what's unread", () => {
+    const { rerender } = renderSidebar({ hangs: { general: hang } });
+    expect(hangsRow()).toBeNull();
+    rerender({ hangs: { general: hang } }, WITH_HANGS);
+    expect(hangsRow()).toBeInTheDocument();
+    rerender({ hangs: { general: hang }, unreadOnly: true }, WITH_HANGS);
+    expect(hangsRow()).toBeNull();
   });
 
-  it("is marked as the page that's open while the Huddles page is", () => {
-    const { rerender } = renderSidebar({ onHuddles: true }, WITH_HUDDLES);
-    expect(huddlesRow()).toHaveAttribute("aria-current", "page");
-    expect(huddlesRow()).toHaveClass("aria-[current=page]:bg-hover", "aria-[current=page]:font-semibold");
-    rerender({ onHuddles: false });
-    expect(huddlesRow()).not.toHaveAttribute("aria-current");
+  it("is marked as the page that's open while the Hangs page is", () => {
+    const { rerender } = renderSidebar({ onHangs: true }, WITH_HANGS);
+    expect(hangsRow()).toHaveAttribute("aria-current", "page");
+    expect(hangsRow()).toHaveClass("aria-[current=page]:bg-hover", "aria-[current=page]:font-semibold");
+    rerender({ onHangs: false });
+    expect(hangsRow()).not.toHaveAttribute("aria-current");
   });
 
-  it("ends with how many huddles are going on in your rooms and DMs, on green, which its name says too, and with nothing while none is", () => {
+  it("ends with how many hangs are going on in your rooms and DMs, on green, which its name says too, and with nothing while none is", () => {
     const withGrace = direct("d1", [ada!, grace!]);
-    const { rerender } = renderSidebar({ rooms: [...rooms, withGrace], huddles: { general: huddle, d1: huddle } }, WITH_HUDDLES);
-    expect(huddlesRow()).toHaveAccessibleName("Huddles, 2 happening now");
-    const count = huddlesRow()!.lastElementChild!;
+    const { rerender } = renderSidebar({ rooms: [...rooms, withGrace], hangs: { general: hang, d1: hang } }, WITH_HANGS);
+    expect(hangsRow()).toHaveAccessibleName("Hangs, 2 happening now");
+    const count = hangsRow()!.lastElementChild!;
     expect(count).toHaveTextContent(/^2$/);
     expect(count).toHaveClass("ml-auto", "rounded-full", "bg-positive", "text-white", "tabular-nums");
     // The name says what the number counts, so the number itself is the eye's.
     expect(count).toHaveAttribute("aria-hidden", "true");
 
-    rerender({ rooms: [...rooms, withGrace], huddles: { d1: huddle } });
-    expect(huddlesRow()).toHaveAccessibleName("Huddles, 1 happening now");
-    expect(huddlesRow()!.lastElementChild).toHaveTextContent(/^1$/);
+    rerender({ rooms: [...rooms, withGrace], hangs: { d1: hang } });
+    expect(hangsRow()).toHaveAccessibleName("Hangs, 1 happening now");
+    expect(hangsRow()!.lastElementChild).toHaveTextContent(/^1$/);
 
-    rerender({ rooms: [...rooms, withGrace], huddles: {} });
-    expect(huddlesRow()).toHaveAccessibleName("Huddles");
-    expect(huddlesRow()).not.toHaveAttribute("aria-label");
-    expect(Array.from(huddlesRow()!.children).map((child) => child.textContent)).toEqual(["", "Huddles"]);
+    rerender({ rooms: [...rooms, withGrace], hangs: {} });
+    expect(hangsRow()).toHaveAccessibleName("Hangs");
+    expect(hangsRow()).not.toHaveAttribute("aria-label");
+    expect(Array.from(hangsRow()!.children).map((child) => child.textContent)).toEqual(["", "Hangs"]);
   });
 
-  it("counts neither the huddle of a room you've hidden nor one of a room the sidebar doesn't list", () => {
+  it("counts neither the hang of a room you've hidden nor one of a room the sidebar doesn't list", () => {
     const hidden = { ...rooms[1]!, involvement: "invisible" as const };
-    renderSidebar({ rooms: [rooms[0]!, hidden], huddles: { general: huddle, random: huddle, elsewhere: huddle } }, WITH_HUDDLES);
-    expect(huddlesRow()).toHaveAccessibleName("Huddles, 1 happening now");
-    expect(huddlesRow()!.lastElementChild).toHaveTextContent(/^1$/);
+    renderSidebar({ rooms: [rooms[0]!, hidden], hangs: { general: hang, random: hang, elsewhere: hang } }, WITH_HANGS);
+    expect(hangsRow()).toHaveAccessibleName("Hangs, 1 happening now");
+    expect(hangsRow()!.lastElementChild).toHaveTextContent(/^1$/);
   });
 
-  it("counts as far as 99 huddles, shows 99+ past that, and still says how many there are", () => {
+  it("counts as far as 99 hangs, shows 99+ past that, and still says how many there are", () => {
     const many = Array.from({ length: 100 }, (_, i) => ({ ...rooms[0]!, id: `room-${i}`, name: `room ${i}` }));
-    const goingOnIn = (listed: SidebarRoom[]) => Object.fromEntries(listed.map((room) => [room.id, huddle]));
-    const { rerender } = renderSidebar({ rooms: many, huddles: goingOnIn(many.slice(0, 99)) }, WITH_HUDDLES);
-    expect(huddlesRow()!.lastElementChild).toHaveTextContent(/^99$/);
-    rerender({ rooms: many, huddles: goingOnIn(many) });
-    expect(huddlesRow()!.lastElementChild).toHaveTextContent(/^99\+$/);
-    expect(huddlesRow()).toHaveAccessibleName("Huddles, 100 happening now");
+    const goingOnIn = (listed: SidebarRoom[]) => Object.fromEntries(listed.map((room) => [room.id, hang]));
+    const { rerender } = renderSidebar({ rooms: many, hangs: goingOnIn(many.slice(0, 99)) }, WITH_HANGS);
+    expect(hangsRow()!.lastElementChild).toHaveTextContent(/^99$/);
+    rerender({ rooms: many, hangs: goingOnIn(many) });
+    expect(hangsRow()!.lastElementChild).toHaveTextContent(/^99\+$/);
+    expect(hangsRow()).toHaveAccessibleName("Hangs, 100 happening now");
   });
 });
 
@@ -936,7 +936,7 @@ describe("Group DMs and DM names", () => {
     render(
       <PeopleContext value={new Map([[renamed.id, renamed]])}>
         <Sidebar
-          {...{ workspaceName: "Ember", meId: ada!.id, loaded: true, favorites: unstarred, sharedOrder: [], sections: [], huddles: {}, onHuddles: false, currentRoomId: null, unreadOnly: false }}
+          {...{ workspaceName: "Ember", meId: ada!.id, loaded: true, favorites: unstarred, sharedOrder: [], sections: [], hangs: {}, onHangs: false, currentRoomId: null, unreadOnly: false }}
           {...{ agents: 0, agentsOpen: false, onSelect: vi.fn(), onNewDirect: vi.fn(), onOpenAgents: vi.fn(), onStarred: vi.fn(), onSessionChanged: vi.fn() }}
           rooms={[direct("d1", [ada!, grace!])]}
         />
@@ -1121,10 +1121,10 @@ describe("Welcome someone who joins", () => {
     expect(directRows().map((row) => row.getAttribute("href"))).toEqual(["/rooms/d1", "/rooms/d2"]);
   });
 
-  it("lists the DM that welcomed you while a huddle is going on in it, as someone in it invites you into the huddle", () => {
-    const { rerender } = renderSidebar({ rooms: [welcome("d1", [ada!, grace!], ada!)], huddles: { d1: { startedAt: at(0), userIds: [grace!.id] } } });
+  it("lists the DM that welcomed you while a hang is going on in it, as someone in it invites you into the hang", () => {
+    const { rerender } = renderSidebar({ rooms: [welcome("d1", [ada!, grace!], ada!)], hangs: { d1: { startedAt: at(0), userIds: [grace!.id] } } });
     expect(directRows().map((row) => row.getAttribute("href"))).toEqual(["/rooms/d1"]);
-    rerender({ huddles: {} });
+    rerender({ hangs: {} });
     expect(directRows()).toEqual([]);
   });
 });

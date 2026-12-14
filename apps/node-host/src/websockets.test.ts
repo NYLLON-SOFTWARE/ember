@@ -616,6 +616,12 @@ describe("EventTarget listeners and on* handler properties", () => {
     const onMsg = (ev: MessageEvent) => removableSeen.push(String(ev.data));
     client.addEventListener("message", onMsg);
 
+    const signalled = new AbortController();
+    const signalledSeen: string[] = [];
+    client.addEventListener("message", (ev) => signalledSeen.push(String(ev.data)), {
+      signal: signalled.signal,
+    });
+
     const propSeen: string[] = [];
     const handler1 = (ev: MessageEvent) => propSeen.push(`h1:${String(ev.data)}`);
     const handler2 = (ev: MessageEvent) => propSeen.push(`h2:${String(ev.data)}`);
@@ -626,6 +632,7 @@ describe("EventTarget listeners and on* handler properties", () => {
     await flushMicrotasks();
 
     client.removeEventListener("message", onMsg);
+    signalled.abort();
     client.onmessage = handler2;
     expect(client.onmessage).toBe(handler2);
 
@@ -640,6 +647,7 @@ describe("EventTarget listeners and on* handler properties", () => {
 
     expect(onceSeen).toEqual(["m1"]);
     expect(removableSeen).toEqual(["m1"]);
+    expect(signalledSeen).toEqual(["m1"]);
     expect(propSeen).toEqual(["h1:m1", "h2:m2"]);
 
     const errors: unknown[] = [];
@@ -654,6 +662,54 @@ describe("EventTarget listeners and on* handler properties", () => {
     server.close(4001, "bye");
     await flushMicrotasks();
     expect(closes).toEqual([4001]);
+  });
+
+  it("logs a listener's error, thrown or rejected, without crashing Node or skipping the other listeners", async () => {
+    const crashes: unknown[] = [];
+    const onCrash = (error: unknown): void => {
+      crashes.push(error);
+    };
+    process.on("uncaughtException", onCrash);
+    process.on("unhandledRejection", onCrash);
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const { 0: client, 1: server } = new WebSocketPair();
+      client.accept();
+      server.accept();
+      const thrown = new Error("thrown");
+      const rejected = new Error("rejected");
+      const fromHandler = new Error("from onmessage");
+      const seen: string[] = [];
+      const throwing = (): void => {
+        throw thrown;
+      };
+      client.addEventListener("message", throwing);
+      client.addEventListener("message", async () => {
+        throw rejected;
+      });
+      client.addEventListener("message", {
+        handleEvent: (ev: Event) => seen.push(String((ev as MessageEvent).data)),
+      });
+      client.onmessage = () => {
+        throw fromHandler;
+      };
+
+      server.send("m1");
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      client.removeEventListener("message", throwing);
+      server.send("m2");
+      await new Promise<void>((resolve) => setImmediate(resolve));
+
+      expect(seen).toEqual(["m1", "m2"]);
+      expect(crashes).toEqual([]);
+      const reported = logged.mock.calls.map((call) => call.at(-1));
+      expect(reported.filter((error) => error === thrown)).toHaveLength(1);
+      expect(reported.filter((error) => error === rejected)).toHaveLength(2);
+      expect(reported.filter((error) => error === fromHandler)).toHaveLength(2);
+    } finally {
+      process.off("uncaughtException", onCrash);
+      process.off("unhandledRejection", onCrash);
+    }
   });
 
   it("preserves WHATWG EventHandler listener slot ordering on reassignment across onmessage/onclose/onerror/onopen", async () => {

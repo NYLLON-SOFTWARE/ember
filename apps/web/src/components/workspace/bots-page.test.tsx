@@ -1,7 +1,7 @@
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Account, Bot, Bots, DirectoryUser, UserId } from "@ember/protocol";
+import type { Account, Bot, Bots, DirectoryUser, RoomIconName, RoomId, SidebarRoom, UserId } from "@ember/protocol";
 import { FlashProvider } from "@/components/flash";
 import { Sheet } from "@/components/ui/sheet";
 import { AccountContext } from "@/hooks/use-account";
@@ -26,6 +26,19 @@ const BUILD_BOT: Bot = {
 const DEPLOY_BOT: Bot = { ...BUILD_BOT, id: "0mgk3x2a9b4c5f", name: "Deploy Bot", avatarUrl: "/users/d3p/avatar?v=1", key: "0mgk3x2a9b4c5f-Zy9xWv7uTs5r", rooms: [] };
 const UPTIME_BOT: Bot = { ...BUILD_BOT, id: "0mgk3x2a9b4c5g", name: "Uptime", avatarUrl: "/users/up7/avatar?v=1", key: "0mgk3x2a9b4c5g-Qp8oNm6lKj4h", rooms: [BUILD_BOT.rooms[1]!] };
 
+/** A shared room in the sidebar, with `icon`. */
+const inSidebar = ({ id, name }: { id: string; name: string }, icon: RoomIconName | null = null): SidebarRoom => ({
+  id: id as RoomId,
+  kind: "open",
+  name,
+  icon,
+  unread: false,
+  involvement: "mentions",
+});
+
+/** The administrator's sidebar: general, with the default `#`, and random, with a rocket. */
+const SIDEBAR = [inSidebar(BUILD_BOT.rooms[0]!), inSidebar(BUILD_BOT.rooms[1]!, "rocket")];
+
 /** Answers loading the bots as the server does for an administrator, or as `loaded` says. */
 function serve(loaded = () => Response.json({ bots: [BUILD_BOT, DEPLOY_BOT] } satisfies Bots)) {
   return vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
@@ -35,8 +48,8 @@ function serve(loaded = () => Response.json({ bots: [BUILD_BOT, DEPLOY_BOT] } sa
   });
 }
 
-/** Shows the page, whose people directory `showPeople` changes. */
-function showPage(shown = account) {
+/** Shows the page, with `rooms` in the sidebar, whose people directory `showPeople` changes. */
+function showPage(shown = account, rooms: SidebarRoom[] | null = SIDEBAR) {
   const onFailed = vi.fn();
   history.replaceState(null, "", "/account/bots");
   const page = (people: People) => (
@@ -44,7 +57,7 @@ function showPage(shown = account) {
       <PeopleContext value={people}>
         <FlashProvider workspace>
           <Sheet>
-            <BotsPage onFailed={onFailed} />
+            <BotsPage rooms={rooms} onFailed={onFailed} />
           </Sheet>
         </FlashProvider>
       </PeopleContext>
@@ -93,7 +106,7 @@ describe("Chat bots page", () => {
     expect(
       screen.getByText(
         "Chat bots let other apps and services post in your rooms, and reply when people talk to them. " +
-          "Each of a bot's rooms gets two addresses, one for posting text or a file and one that takes a Slack incoming webhook's payload. " +
+          "Each room a bot is in has its own addresses: curl commands for posting a message or a file, and a URL that takes a Slack incoming webhook's payload. " +
           "Give a bot a webhook URL, and Ember sends it every message that @mentions it or is sent to it in a DM, then posts whatever it answers within 30 seconds.",
       ),
     ).toBeInTheDocument();
@@ -101,7 +114,7 @@ describe("Chat bots page", () => {
     expect(screen.getByRole("link", { name: "Go Back" })).toHaveAttribute("href", "/account/edit");
   });
 
-  it("lists each bot as the server does, with its avatar linking to its page, its name, the rooms it's in, and a link to its settings", async () => {
+  it("lists each bot as the server does, with its avatar linking to its page, its name, how many rooms it's in and which, and a link to its settings", async () => {
     showPage();
     const panel = screen.getByRole("heading", { level: 1 }).closest("section")!;
     expect(panel).toHaveAttribute("aria-busy", "true");
@@ -109,7 +122,7 @@ describe("Chat bots page", () => {
     expect(panel).toHaveAttribute("aria-busy", "false");
 
     expect(within(build!).getByText("Build Bot").tagName).toBe("STRONG");
-    expect(within(build!).getByText("general, random")).toBeInTheDocument();
+    expect(within(build!).getByText("In 2 rooms: general, random")).toBeInTheDocument();
     expect(within(deploy!).getByText(NO_ROOMS)).toBeInTheDocument();
     const avatar = within(build!).getByTitle("Build Bot");
     expect(avatar).toHaveAttribute("href", `/users/${BUILD_BOT.id}`);
@@ -124,17 +137,16 @@ describe("Chat bots page", () => {
     const [build, deploy] = await listed(2);
     expect(screen.queryAllByRole("textbox")).toEqual([]);
 
-    const bot = within(build!).getByRole("button", { name: "Build Bot", description: "general, random" });
+    const bot = within(build!).getByRole("button", { name: "Build Bot", description: "In 2 rooms: general, random" });
     expect(bot).toHaveAttribute("aria-expanded", "false");
     await userEvent.click(bot);
     expect(bot).toHaveAttribute("aria-expanded", "true");
     const rooms = within(build!).getByRole("list", { name: "Rooms for Build Bot" });
     expect(bot).toHaveAttribute("aria-controls", rooms.id);
     const [general, random] = within(rooms).getAllByRole("button");
-    expect([general, random].map((room) => [room!.textContent, room!.getAttribute("aria-expanded")])).toEqual([
-      ["general", "false"],
-      ["random", "false"],
-    ]);
+    expect(general).toHaveAccessibleName("general");
+    expect(random).toHaveAccessibleName("random");
+    expect([general, random].map((room) => room!.getAttribute("aria-expanded"))).toEqual(["false", "false"]);
     // Until a room's opened, it has no commands.
     expect(screen.queryAllByRole("textbox")).toEqual([]);
 
@@ -158,7 +170,42 @@ describe("Chat bots page", () => {
     const [uptime] = await listed(1);
     await userEvent.click(within(uptime!).getByRole("button", { name: "Uptime" }));
     expect(within(uptime!).getByRole("button", { name: "random" })).toHaveAttribute("aria-expanded", "true");
-    expect(within(uptime!).getByRole("group", { name: "random" })).toContainElement(within(uptime!).getByRole("textbox", { name: "curl command for posting messages" }));
+    expect(within(uptime!).getByRole("group", { name: "random" })).toContainElement(within(uptime!).getByRole("textbox", { name: "Post a message" }));
+  });
+
+  it("shows each of a bot's rooms with its icon from the sidebar, or # for one without, or one the sidebar doesn't have", async () => {
+    serve(() => Response.json({ bots: [{ ...BUILD_BOT, rooms: [...BUILD_BOT.rooms, { id: "0mgk3x2a9b4c5c", name: "Leadership" }] }] } satisfies Bots));
+    showPage();
+    const [build] = await listed(1);
+    await userEvent.click(within(build!).getByRole("button", { name: "Build Bot" }));
+    const icons = within(within(build!).getByRole("list", { name: "Rooms for Build Bot" }))
+      .getAllByRole("button")
+      .map((room) => {
+        const icon = room.querySelector("[aria-hidden]")!;
+        return [room.textContent, icon.querySelector("[data-icon]")?.getAttribute("data-icon") ?? icon.textContent];
+      });
+    expect(icons).toEqual([
+      ["#general", "#"],
+      ["random", "rocket"],
+      ["#Leadership", "#"],
+    ]);
+  });
+
+  it("names each of a room's addresses, saying what it's for, where it posts and as whom", async () => {
+    showPage();
+    const [build] = await listed(2);
+    const [general] = await openRooms(build!, "Build Bot");
+    expect(within(general!).getByRole("textbox", { name: "Post a message" })).toHaveAccessibleDescription(
+      "Send text to #general as Build Bot from a script or terminal. Swap Hello! for your words.",
+    );
+    expect(within(general!).getByRole("textbox", { name: "Post a file" })).toHaveAccessibleDescription(
+      "Drop a screenshot, log or report into #general. Swap /path/to/file for yours.",
+    );
+    expect(within(general!).getByRole("textbox", { name: "Slack-compatible webhook" })).toHaveAccessibleDescription(
+      "Paste this wherever a tool asks for a Slack webhook URL, and it posts to #general instead.",
+    );
+    // What to change before running a command shows as code.
+    expect([...general!.querySelectorAll("code")].map((code) => code.textContent)).toEqual(["Hello!", "/path/to/file"]);
   });
 
   it("gives the commands that post to each of a bot's rooms as it, at the bot's address there on this host", async () => {
@@ -172,10 +219,10 @@ describe("Chat bots page", () => {
       [rooms[1]!, BUILD_BOT.rooms[1]!],
     ] as const) {
       const url = `http://localhost:3000/rooms/${id}/${BUILD_BOT.key}/messages`;
-      const message = within(room).getByRole("textbox", { name: "curl command for posting messages" });
+      const message = within(room).getByRole("textbox", { name: "Post a message" });
       expect(message).toHaveValue(`curl -d 'Hello!' ${url}`);
       expect(message).toHaveAttribute("readonly");
-      const attachment = within(room).getByRole("textbox", { name: "curl command for posting attachments" });
+      const attachment = within(room).getByRole("textbox", { name: "Post a file" });
       expect(attachment).toHaveValue(`curl -F "attachment=@/path/to/file" ${url}`);
       expect(attachment).toHaveAttribute("readonly");
     }
@@ -242,7 +289,7 @@ describe("Slack-compatible webhooks", () => {
       [rooms[0]!, BUILD_BOT.rooms[0]!],
       [rooms[1]!, BUILD_BOT.rooms[1]!],
     ] as const) {
-      const webhook = within(room).getByRole("textbox", { name: "Slack-compatible webhook URL" });
+      const webhook = within(room).getByRole("textbox", { name: "Slack-compatible webhook" });
       expect(webhook).toHaveValue(`http://localhost:3000/rooms/${id}/${BUILD_BOT.key}/slack`);
       expect(webhook).toHaveAttribute("readonly");
     }

@@ -336,7 +336,7 @@ describe("Whom a reply reaches", () => {
     expect(await lastMessageAt(room)).toBe(sent.createdAt);
   });
 
-  it("neither reads the room through a socket that shows a thread apart from its timeline, as a huddle shows its own, nor counts its person as there for what's said in the room", async () => {
+  it("neither reads the room through a socket that shows a thread apart from its timeline, as a hang shows its own, nor counts its person as there for what's said in the room", async () => {
     const room = await freshRoom("apart");
     const ada = await connect(room, "Ada", { visible: true });
     const grace = await signIn("Grace");

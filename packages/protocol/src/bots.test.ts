@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { BOT_ROOMS_REFUSED, botMessagesPath, botSlackPath, MAX_WEBHOOK_URL_LENGTH, parseBotChanges, parseNewBot } from "./bots";
+import { AVATAR_INVERT_DARK_REFUSED, BOT_ROOMS_REFUSED, botMessagesPath, botSlackPath, MAX_WEBHOOK_URL_LENGTH, parseBotChanges, parseNewBot } from "./bots";
 import { MAX_SHARED_ORDER, MAX_USER_NAME_LENGTH, NAME_RESERVED } from "./index";
 
 /** Two rooms' IDs, as the Workspace makes them. */
@@ -10,12 +10,15 @@ describe("Add and edit a bot", () => {
     expect(parseBotChanges({ name: " Build Bot ", webhookUrl: " https://ci.example.com/hook\n" })).toEqual({ name: " Build Bot ", webhookUrl: "https://ci.example.com/hook" });
     expect(parseBotChanges({ webhookUrl: "  " })).toEqual({ webhookUrl: "" });
     expect(parseBotChanges({ name: "Build Bot", avatar: "" })).toEqual({ name: "Build Bot" });
+    expect(parseBotChanges({ avatarInvertDark: true })).toEqual({ avatarInvertDark: true });
+    expect(parseBotChanges({ avatarInvertDark: false })).toEqual({ avatarInvertDark: false });
     expect(parseBotChanges({})).toEqual({});
   });
 
   it("takes a new bot with a name, with or without a webhook URL", () => {
     expect(parseNewBot({ name: "Build Bot" })).toEqual({ name: "Build Bot" });
     expect(parseNewBot({ name: "Build Bot", webhookUrl: "" })).toEqual({ name: "Build Bot", webhookUrl: "" });
+    expect(parseNewBot({ name: "Build Bot", avatarInvertDark: true })).toEqual({ name: "Build Bot", avatarInvertDark: true });
   });
 
   it("takes the open rooms a bot's kept to, none among them, or null for every open room", () => {
@@ -42,6 +45,7 @@ describe("Add and edit a bot", () => {
     ["a room twice", { name: "Build Bot", rooms: [ROOMS[0], ROOMS[0]] }, BOT_ROOMS_REFUSED],
     ["something that can't be a room", { name: "Build Bot", rooms: [ROOMS[0], "Launch!"] }, BOT_ROOMS_REFUSED],
     ["more rooms than there can be", { name: "Build Bot", rooms: Array.from({ length: MAX_SHARED_ORDER + 1 }, (_, n) => `room-${n}`) }, BOT_ROOMS_REFUSED],
+    ["dark-mode inversion that isn't a boolean", { name: "Build Bot", avatarInvertDark: "yes" }, AVATAR_INVERT_DARK_REFUSED],
   ])("refuses %s and says why", (_, body, error) => {
     expect(parseBotChanges(body)).toBe(error);
     expect(parseNewBot(body)).toBe(error);

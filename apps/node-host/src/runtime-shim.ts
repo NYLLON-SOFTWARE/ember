@@ -55,7 +55,12 @@ export interface DrainWaitUntilOptions {
 }
 
 export function isTeardownError(error: unknown): boolean {
-  return error instanceof Error && error.name === "EnvironmentTeardownError";
+  try {
+    return error instanceof Error && error.name === "EnvironmentTeardownError";
+  } catch {
+    // A `name` getter that throws marks no teardown, and mustn't fail the rejection's handling.
+    return false;
+  }
 }
 
 const MAX_TIMEOUT_MS = 0x7fffffff;
@@ -68,7 +73,7 @@ function attachSafePromiseHandlers(
 ): void {
   try {
     if (types.isPromise(promise)) {
-      Promise.prototype.then.call(promise, onFulfilled, onRejected);
+      thenPastHostileConstructor(promise, onFulfilled, onRejected);
       return;
     }
     Promise.prototype.then.call(Promise.resolve(promise), onFulfilled, onRejected);
@@ -84,11 +89,52 @@ function attachSafePromiseHandlers(
 }
 
 /**
+ * then() reads a promise's `constructor` before it attaches anything, so a getter there that throws
+ * would leave a rejection unhandled, which takes Node down. When it does, `constructor` is shadowed
+ * with Promise for the call and put back after.
+ */
+function thenPastHostileConstructor(
+  promise: Promise<unknown>,
+  onFulfilled: () => void,
+  onRejected: (error: unknown) => void,
+): void {
+  try {
+    Promise.prototype.then.call(promise, onFulfilled, onRejected);
+    return;
+  } catch (error) {
+    const own = Object.getOwnPropertyDescriptor(promise, "constructor");
+    try {
+      Object.defineProperty(promise, "constructor", {
+        value: Promise,
+        writable: true,
+        configurable: true,
+      });
+    } catch {
+      throw error;
+    }
+    try {
+      Promise.prototype.then.call(promise, onFulfilled, onRejected);
+    } finally {
+      if (own === undefined) {
+        delete (promise as { constructor?: unknown }).constructor;
+      } else {
+        Object.defineProperty(promise, "constructor", own);
+      }
+    }
+  }
+}
+
+/**
  * Safely attaches no-op fulfillment/rejection handlers without throwing
  * synchronously or leaking unhandled rejections even on hostile Promises.
  */
 export function suppressPromiseRejection(promise: unknown): void {
   attachSafePromiseHandlers(promise, noop, noop);
+}
+
+/** Hands a rejection of `promise` to `onRejected`, as safely as suppressPromiseRejection() drops it. */
+export function catchPromiseRejection(promise: unknown, onRejected: (error: unknown) => void): void {
+  attachSafePromiseHandlers(promise, noop, onRejected);
 }
 
 export class WaitUntilTracker {

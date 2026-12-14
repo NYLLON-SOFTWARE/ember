@@ -12,7 +12,7 @@ import { SectionField, type SectionFieldProps } from "./section-field";
 import { AvatarLink } from "./user-avatar";
 
 // The room forms, which New room and a room's settings share: the room's name, icon and sidebar section,
-// who it's for, and Save. A room's settings have whether huddles are allowed in it too, where huddles are on,
+// who it's for, and Save. A room's settings have whether hangs are allowed in it too, where hangs are on,
 // whether @channel, @here and @everyone notify it, and the AI agent in its conversation.
 
 /** How many people a form lists before it gets a filter. */
@@ -20,11 +20,11 @@ const FILTER_ABOVE = 20;
 /** How long the filter waits for typing to stop, as Campfire's filter_controller.js does. */
 const FILTER_DELAY_MS = 300;
 
-/** What the Huddles row says of a room whose settings allow huddles in it, and of one whose settings don't. */
-export const HUDDLES_ALLOWED = "Members can start and join huddles in this room.";
-export const HUDDLES_NOT_ALLOWED = "Members can't start or join huddles in this room.";
-/** What it adds for whoever is turning them off while a huddle goes on there. */
-export const HUDDLE_ENDS = "Saving ends the huddle that's going on.";
+/** What the Hangs row says of a room whose settings allow hangs in it, and of one whose settings don't. */
+export const HANGS_ALLOWED = "Members can start and join hangs in this room.";
+export const HANGS_NOT_ALLOWED = "Members can't start or join hangs in this room.";
+/** What it adds for whoever is turning them off while a hang goes on there. */
+export const HANG_ENDS = "Saving ends the hang that's going on.";
 /** What the Room-wide mentions row says of a room whose settings let them notify it, and of one whose settings don't. */
 export const CHANNEL_MENTIONS_ALLOWED = "@channel, @here and @everyone notify the people in this room.";
 export const CHANNEL_MENTIONS_NOT_ALLOWED = "@channel, @here and @everyone notify nobody in this room.";
@@ -49,11 +49,11 @@ interface Props<Person extends User> {
   /** What follows someone's name: a check mark, a switch, or nothing. */
   mark: (person: Person) => ReactNode;
   /**
-   * The Huddles row, which says whether the room's settings allow huddles in it, with a switch if
-   * `onChange` is given, and that turning them off ends the room's huddle while `live` says one is going
+   * The Hangs row, which says whether the room's settings allow hangs in it, with a switch if
+   * `onChange` is given, and that turning them off ends the room's hang while `live` says one is going
    * on; none without it.
    */
-  huddles?: { allowed: boolean; onChange?: (allowed: boolean) => void; live?: boolean } | null;
+  hangs?: { allowed: boolean; onChange?: (allowed: boolean) => void; live?: boolean } | null;
   /**
    * The Room-wide mentions row, which says whether the room's settings let @channel, @here and @everyone
    * notify it, with a switch if `onChange` is given; none without it.
@@ -77,7 +77,7 @@ export function RoomForm<Person extends User>({
   everyone,
   groups,
   mark,
-  huddles,
+  hangs,
   channelMentions,
   listener,
   saving,
@@ -117,9 +117,9 @@ export function RoomForm<Person extends User>({
         <People everyone={everyone} groups={groups} mark={mark} />
       </fieldset>
 
-      {huddles && (
+      {hangs && (
         <fieldset disabled={saving} className="my-4 min-w-0 rounded-[10px] border bg-surface px-[1ch]">
-          <Huddles {...huddles} />
+          <Hangs {...hangs} />
         </fieldset>
       )}
 
@@ -176,17 +176,17 @@ function People<Person extends User>({ everyone, groups, mark }: Pick<Props<Pers
   );
 }
 
-/** The Huddles row, and under it what the room's settings let its members do, which describes its switch. */
-function Huddles({ allowed, onChange, live }: NonNullable<Props<User>["huddles"]>) {
+/** The Hangs row, and under it what the room's settings let its members do, which describes its switch. */
+function Hangs({ allowed, onChange, live }: NonNullable<Props<User>["hangs"]>) {
   return (
     <>
       <menu className="m-0 px-[1ch] pt-4">
-        <ListRow figure={<Headset className="size-[4ch] shrink-0" />} name="Huddles">
-          {onChange && <Switch checked={allowed} onCheckedChange={onChange} aria-label="Allow huddles in this room" aria-describedby="room_huddles_note" />}
+        <ListRow figure={<Headset className="size-[4ch] shrink-0" />} name="Hangs">
+          {onChange && <Switch checked={allowed} onCheckedChange={onChange} aria-label="Allow hangs in this room" aria-describedby="room_hangs_note" />}
         </ListRow>
       </menu>
-      <p id="room_huddles_note" className="px-[1ch] pt-2 pb-4 text-[0.8em] text-muted-foreground max-md:text-[12px]">
-        {allowed ? HUDDLES_ALLOWED : live ? `${HUDDLES_NOT_ALLOWED} ${HUDDLE_ENDS}` : HUDDLES_NOT_ALLOWED}
+      <p id="room_hangs_note" className="px-[1ch] pt-2 pb-4 text-[0.8em] text-muted-foreground max-md:text-[12px]">
+        {allowed ? HANGS_ALLOWED : live ? `${HANGS_NOT_ALLOWED} ${HANG_ENDS}` : HANGS_NOT_ALLOWED}
       </p>
     </>
   );

@@ -92,6 +92,9 @@ test.describe("Avatars open people's pages", () => {
     await expect(page).toHaveURL(new RegExp(`/users/${grace.session.user.id}$`));
     await expect(heading(page)).toHaveText(`Grace ${tag}`);
 
+    // The mouse moves off the avatar first: left resting there, WebKit opens Grace's card once the room
+    // is back, over the mention clicked next.
+    await page.mouse.move(0, 0);
     await page.goBack();
     await ada.connected();
     await ada.message("Thanks").getByRole("paragraph").getByRole("link", { name: graceTitle }).click();

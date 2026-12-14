@@ -18,9 +18,9 @@ import {
   rememberedDevice,
   watchDevices,
   withOpen,
-} from "@/lib/huddle-devices";
+} from "@/lib/hang-devices";
 import { cn } from "@/lib/utils";
-import { HuddlePicture } from "./huddle-picture";
+import { HangPicture } from "./hang-picture";
 import { SELECT } from "./model-picker";
 import { DIALOG, DIALOG_BACKDROP, DIALOG_CLOSE, DIALOG_TITLE, MAIN_ACTION, OTHER_ACTION } from "./unsaved-changes";
 
@@ -45,7 +45,7 @@ export const NOT_RECORDED = "Your browser couldn't record a clip. Try again, or 
 /**
  * The microphone or camera a clip records, which opens as its recorder does, as the one this browser last
  * chose, and closes with it: undefined while the browser asks the person, and null once there's none to
- * use. `choose` opens another in its place, which this browser remembers, as a huddle's choice is.
+ * use. `choose` opens another in its place, which this browser remembers, as a hang's choice is.
  */
 function useClipDevice(kind: "microphone" | "camera", open: (deviceId: string | null) => Promise<MediaStream | null>) {
   const [stream, setStream] = useState<MediaStream | null>();
@@ -112,7 +112,7 @@ interface SwitchProps {
   children: ReactNode;
 }
 
-/** A round switch over the camera's picture, filled in ink while what it switches is on, as a huddle preview's are. */
+/** A round switch over the camera's picture, filled in ink while what it switches is on, as a hang preview's are. */
 function ClipSwitch({ label, on, disabled, onClick, children }: SwitchProps) {
   return (
     <button
@@ -248,7 +248,7 @@ export function VideoClipDialog({ onRecorded, onClose }: Props) {
           ) : (
             <>
               {camera.stream && !cameraOff ? (
-                <HuddlePicture stream={camera.stream} label="Your camera" mirrored={!facesAway(camera.stream)} />
+                <HangPicture stream={camera.stream} label="Your camera" mirrored={!facesAway(camera.stream)} />
               ) : (
                 <p className="absolute inset-0 grid place-items-center px-6 pb-16 text-center leading-[1.65] text-muted-foreground">
                   {camera.stream === undefined ? ASKING_FOR_CAMERA : camera.stream === null ? NO_CLIP_CAMERA : "Your camera is off."}

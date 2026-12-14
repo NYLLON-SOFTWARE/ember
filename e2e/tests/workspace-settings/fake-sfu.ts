@@ -3,8 +3,8 @@ import { createServer, type IncomingMessage } from "node:http";
 import type { JSHandle, Page } from "@playwright/test";
 import { SFU_APP, SFU_PORT, TURN_KEY, TURN_PORT } from "../../projects/workspace-settings";
 
-// Cloudflare's Realtime SFU for the huddles spec, at the address the second test server's REALTIME_SFU_URL
-// names, as Ember asks it (apps/worker/src/huddles/sfu.ts): it knows one app, `SFU_APP`, starts a session
+// Cloudflare's Realtime SFU for the hangs spec, at the address the second test server's REALTIME_SFU_URL
+// names, as Ember asks it (apps/worker/src/hangs/sfu.ts): it knows one app, `SFU_APP`, starts a session
 // for it when asked with its secret, and refuses as Cloudflare does an app it doesn't know, or a secret
 // that isn't the app's. Cloudflare documents that refusal's error code but not its status, so 401 here
 // is a guess, and Ember reads either.
@@ -12,7 +12,7 @@ import { SFU_APP, SFU_PORT, TURN_KEY, TURN_PORT } from "../../projects/workspace
 // Given a page, it carries what's published as well, voices and cameras alike: each session is a
 // connection of the page's, which answers the offer a browser publishes with, and offers a browser the
 // tracks it pulls, passing on what their publishers send it. Its descriptions name an address of its own, as the SFU's name the SFU's,
-// since a browser in a huddle sends the room none of its own.
+// since a browser in a hang sends the room none of its own.
 //
 // A camera sent in two sizes at once (simulcast) it takes in both, and passes on in the one a session
 // asks for, or changes to: Cloudflare's `simulcast.preferredRid`, as its documentation and its API's
@@ -20,7 +20,7 @@ import { SFU_APP, SFU_PORT, TURN_KEY, TURN_PORT } from "../../projects/workspace
 // told to keep to the sizes it sends, it refuses to change one.
 //
 // It answers for Cloudflare's TURN service as well, which Ember asks beside the SFU
-// (apps/worker/src/huddles/relay.ts): asked as the one TURN key it knows, `TURN_KEY`, with the key's API
+// (apps/worker/src/hangs/relay.ts): asked as the one TURN key it knows, `TURN_KEY`, with the key's API
 // token, it makes the servers a browser's connections go by as Cloudflare answers them, the TURN
 // server's under another name each time. Their addresses are this machine's, at a port where nothing
 // listens, so a browser that goes by them finds no TURN server and reaches the SFU's page as it would

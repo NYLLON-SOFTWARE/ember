@@ -44,7 +44,7 @@ import { vapidKeys } from "./vapid-keys.ts";
 const ROOT = fileURLToPath(new URL("../../..", import.meta.url));
 
 /** Ember's repository, where its releases come from. */
-const EMBER = "https://github.com/NYLLON-SOFTWARE/ember-cloudflare";
+const EMBER = "https://github.com/NYLLON-SOFTWARE/ember";
 /** The workflow that offers a copy Ember's releases (docs/self-hosting.md#updating), and Ember's, kept beside this script. */
 const UPDATE_WORKFLOW = ".github/workflows/update-ember.yml";
 /** And the beta workflow, which brings a copy Ember's newest beta when it's run (docs/self-hosting.md#betas). */
@@ -266,10 +266,16 @@ function githubRepository(): string | null {
   return /^(?:https:\/\/(?:[^@/]*@)?github\.com\/|git@github\.com:)([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/i.exec(origin.stdout.trim())?.[1] ?? null;
 }
 
+/** Ember's canonical and pre-rename repository URLs (lowercase), so existing clones aren't treated as self-hosted copies. */
+const EMBER_REPOSITORIES = new Set([
+  EMBER.toLowerCase(),
+  "https://github.com/nyllon-software/ember-cloudflare",
+]);
+
 /** The repository of the copy of Ember the checkout is, on GitHub, or null where it's on GitHub as nothing but Ember's own. */
 function copyRepository(): string | null {
   const repository = githubRepository();
-  return repository && `https://github.com/${repository}`.toLowerCase() !== EMBER.toLowerCase() ? repository : null;
+  return repository && !EMBER_REPOSITORIES.has(`https://github.com/${repository}`.toLowerCase()) ? repository : null;
 }
 
 /** Whether the checkout has the Update Ember workflow. */

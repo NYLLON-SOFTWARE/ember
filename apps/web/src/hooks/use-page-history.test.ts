@@ -20,14 +20,14 @@ const refuseStorage = () => {
 afterEach(() => vi.restoreAllMocks());
 
 describe("The pages History keeps", () => {
-  it("keeps a room's or DM's address, a thread's, someone's page, Huddles, and a search's without its order", () => {
+  it("keeps a room's or DM's address, a thread's, someone's page, Hangs, and a search's without its order", () => {
     expect(historyAddressOf({ page: "room", roomId: "r1" }, "")).toBe("/rooms/r1");
-    // A permalink keeps its room's, a reply's its thread's, and a huddle's link its room's.
+    // A permalink keeps its room's, a reply's its thread's, and a hang's link its room's.
     expect(historyAddressOf({ page: "room", roomId: "r1", messageId: "m1" }, "")).toBe("/rooms/r1");
     expect(historyAddressOf({ page: "room", roomId: "r1", threadId: "m1", replyId: "m2" }, "")).toBe("/rooms/r1/threads/m1");
-    expect(historyAddressOf({ page: "room", roomId: "r1", huddle: true }, "")).toBe("/rooms/r1");
+    expect(historyAddressOf({ page: "room", roomId: "r1", hang: true }, "")).toBe("/rooms/r1");
     expect(historyAddressOf({ page: "person", userId: "u2" }, "")).toBe("/users/u2");
-    expect(historyAddressOf({ page: "huddles" }, "")).toBe("/huddles");
+    expect(historyAddressOf({ page: "hangs" }, "")).toBe("/hangs");
     expect(historyAddressOf({ page: "threads" }, "")).toBe("/threads");
     expect(historyAddressOf({ page: "search" }, "?q=++release++notes&sort=oldest&cursor=40")).toBe("/searches?q=release+notes");
     expect(historyAddressOf({ page: "search" }, "?q=&in=r1")).toBe("/searches?q=&in=r1");
@@ -51,9 +51,9 @@ describe("History's list", () => {
       { address: "/rooms/r2", at: 2 },
     ]);
     const full = Array.from({ length: HISTORY_KEPT }, (_, i) => ({ address: `/rooms/r${i}`, at: 100 - i }));
-    const added = withVisit(full, "/huddles", 101);
+    const added = withVisit(full, "/hangs", 101);
     expect(added).toHaveLength(HISTORY_KEPT);
-    expect(added[0]).toEqual({ address: "/huddles", at: 101 });
+    expect(added[0]).toEqual({ address: "/hangs", at: 101 });
     expect(added.at(-1)).toEqual({ address: "/rooms/r18", at: 82 });
   });
 
@@ -64,15 +64,15 @@ describe("History's list", () => {
     ];
     const there = [
       { address: "/rooms/r1", at: 3 },
-      { address: "/huddles", at: 0 },
+      { address: "/hangs", at: 0 },
     ];
     expect(mergedVisits(here, there)).toEqual([
       { address: "/rooms/r1", at: 3 },
       { address: "/rooms/r2", at: 2 },
-      { address: "/huddles", at: 0 },
+      { address: "/hangs", at: 0 },
     ]);
     const full = Array.from({ length: HISTORY_KEPT }, (_, i) => ({ address: `/rooms/r${i}`, at: 100 - i }));
-    expect(mergedVisits(full, [{ address: "/huddles", at: 50 }])).toEqual(full);
+    expect(mergedVisits(full, [{ address: "/hangs", at: 50 }])).toEqual(full);
   });
 
   it("keeps each person's apart, in this browser, which every tab adds to", () => {
@@ -83,11 +83,11 @@ describe("History's list", () => {
     expect(result.current).toEqual([{ address: "/rooms/r1", at: 1000 }]);
     expect(JSON.parse(localStorage.getItem("ember:history:u1")!)).toEqual([{ address: "/rooms/r1", at: 1000 }]);
 
-    act(() => recordedInAnotherTab("u1", [{ address: "/huddles", at: 3000 }, { address: "/rooms/r1", at: 1000 }]));
-    expect(result.current.map(({ address }) => address)).toEqual(["/huddles", "/rooms/r1"]);
+    act(() => recordedInAnotherTab("u1", [{ address: "/hangs", at: 3000 }, { address: "/rooms/r1", at: 1000 }]));
+    expect(result.current.map(({ address }) => address)).toEqual(["/hangs", "/rooms/r1"]);
     // A visit here goes over what the other tab listed.
     act(() => recordVisit("u1", "/rooms/r3", 4000));
-    expect(result.current.map(({ address }) => address)).toEqual(["/rooms/r3", "/huddles", "/rooms/r1"]);
+    expect(result.current.map(({ address }) => address)).toEqual(["/rooms/r3", "/hangs", "/rooms/r1"]);
     // Clearing the site's storage clears it.
     localStorage.clear();
     act(() => void window.dispatchEvent(new StorageEvent("storage", { key: null })));
@@ -97,7 +97,7 @@ describe("History's list", () => {
   it("leaves out what it can't read as a visit", () => {
     localStorage.setItem("ember:history:u3", "{not json");
     expect(renderHook(() => usePageHistory("u3")).result.current).toEqual([]);
-    localStorage.setItem("ember:history:u4", JSON.stringify([{ address: "/rooms/r1", at: 1 }, { address: "https://example.com/", at: 2 }, { address: "/huddles" }, "/rooms/r2"]));
+    localStorage.setItem("ember:history:u4", JSON.stringify([{ address: "/rooms/r1", at: 1 }, { address: "https://example.com/", at: 2 }, { address: "/hangs" }, "/rooms/r2"]));
     expect(renderHook(() => usePageHistory("u4")).result.current).toEqual([{ address: "/rooms/r1", at: 1 }]);
   });
 
@@ -105,16 +105,16 @@ describe("History's list", () => {
     const { result } = renderHook(() => usePageHistory("u8"));
     act(() => recordVisit("u8", "/rooms/r1", 1000));
     act(() => recordVisit("u8", "/rooms/r2", 2000));
-    // The other tab had r1 alone when it recorded Huddles, before hearing of r2.
-    act(() => recordedInAnotherTab("u8", [{ address: "/huddles", at: 2500 }, { address: "/rooms/r1", at: 1000 }]));
-    expect(result.current.map(({ address }) => address)).toEqual(["/huddles", "/rooms/r2", "/rooms/r1"]);
+    // The other tab had r1 alone when it recorded Hangs, before hearing of r2.
+    act(() => recordedInAnotherTab("u8", [{ address: "/hangs", at: 2500 }, { address: "/rooms/r1", at: 1000 }]));
+    expect(result.current.map(({ address }) => address)).toEqual(["/hangs", "/rooms/r2", "/rooms/r1"]);
     expect(JSON.parse(localStorage.getItem("ember:history:u8")!)).toEqual(result.current);
     // A list lacking nothing this tab holds, as the other tab's is once it has heard this one's, isn't stored
     // again, so the two don't answer each other back and forth.
     const setItem = vi.spyOn(Storage.prototype, "setItem");
     act(() => void window.dispatchEvent(new StorageEvent("storage", { key: "ember:history:u8", newValue: JSON.stringify(result.current) })));
     expect(setItem).not.toHaveBeenCalled();
-    expect(result.current.map(({ address }) => address)).toEqual(["/huddles", "/rooms/r2", "/rooms/r1"]);
+    expect(result.current.map(({ address }) => address)).toEqual(["/hangs", "/rooms/r2", "/rooms/r1"]);
 
     // A list another tab removes is gone.
     act(() => {
@@ -140,8 +140,8 @@ describe("History's list", () => {
     const shown = renderHook(() => usePageHistory("u7"));
     act(() => recordVisit("u7", "/rooms/r1", 1000));
     shown.unmount();
-    localStorage.setItem("ember:history:u7", JSON.stringify([{ address: "/huddles", at: 2000 }, { address: "/rooms/r1", at: 1000 }]));
-    expect(renderHook(() => usePageHistory("u7")).result.current.map(({ address }) => address)).toEqual(["/huddles", "/rooms/r1"]);
+    localStorage.setItem("ember:history:u7", JSON.stringify([{ address: "/hangs", at: 2000 }, { address: "/rooms/r1", at: 1000 }]));
+    expect(renderHook(() => usePageHistory("u7")).result.current.map(({ address }) => address)).toEqual(["/hangs", "/rooms/r1"]);
   });
 
   it("lists what this tab showed where storage is refused", () => {

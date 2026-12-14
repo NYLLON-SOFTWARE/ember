@@ -203,8 +203,9 @@ describe("Tier 2 Area E: Node Server & Standalone Loader Boundary & Corner Cases
     await healthCheck.body?.cancel();
   });
 
-  it("T2-E4: NodeServer honors CLIENT_IP_HEADER (trimmed first comma-separated IP) for sign-in rate limiting", async () => {
+  it("T2-E4: NodeServer honors CLIENT_IP_HEADER (trimmed client IP before trusted proxy hops) for sign-in rate limiting", async () => {
     const server = await serverTracker.startServer({
+      trustProxy: ["loopback", "10.0.0.0/8"],
       env: {
         CLIENT_IP_HEADER: "X-Forwarded-For",
       },
@@ -239,6 +240,9 @@ describe("Tier 2 Area E: Node Server & Standalone Loader Boundary & Corner Cases
 
     // 11th attempt from the same forwarded IP hits 429 rate limit.
     expect(await attempt(" 198.51.100.7 , 10.0.0.1 ", "")).toBe(429);
+
+    // An address the client prepends itself doesn't open a new bucket.
+    expect(await attempt("6.6.6.6, 198.51.100.7, 10.0.0.1", "")).toBe(429);
 
     // Request with the SAME CF-Connecting-IP but a DIFFERENT forwarded IP gets an independent bucket (401).
     expect(await attempt("198.51.100.8, 10.0.0.1", "")).toBe(401);

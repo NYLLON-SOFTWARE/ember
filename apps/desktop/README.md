@@ -1,7 +1,7 @@
 # Ember for desktop
 
 Ember's app for Mac, Windows and Linux. It opens each Ember server's own web app in windows of its own,
-so an Ember lives in the Dock or taskbar, with menus, huddles, notifications and a count of what's
+so an Ember lives in the Dock or taskbar, with menus, hangs, notifications and a count of what's
 unread, wherever the server is hosted. The
 app holds no Ember of its own: each server serves its pages as it does to a browser, so the app shows
 each server as up to date as the server is.
@@ -46,7 +46,7 @@ removes the one in front, which forgets its address and your sign-in there.
   Memberful's members a code itself asks for it on its own sign-in page, with no link to follow, so
   signing in stays on the server. A server that moves to its custom domain is followed there. A page of
   the server that opens in a new tab opens in a window of its own, which is the server's too.
-- The server's own pages may use the camera, microphone and speakers for huddles, notifications, the
+- The server's own pages may use the camera, microphone and speakers for hangs, notifications, the
   clipboard, full screen and keeping the screen awake, and nothing else. On a Mac, macOS asks once whether Ember
   may use the camera and microphone, and the app says where in System Settings to allow them if not.
 - Downloads ask where to save, starting in your Downloads folder.
@@ -58,7 +58,7 @@ removes the one in front, which forgets its address and your sign-in there.
   as you click the notification that says it's ready. **Check for Updates…** in the Ember menu looks
   now, and turns into **Restart to Update** once a version is ready. Other builds are updated by hand.
 
-Not yet: sharing a screen in a huddle, and links that open the app.
+Not yet: sharing a screen in a hang, and links that open the app.
 
 ## Opening a build that isn't signed
 
@@ -72,8 +72,10 @@ internet does. No other build is signed, so each system warns before it opens on
   when macOS asks again, with your password if it asks for it, and Ember opens, as it does from then on.
   Since macOS 15, Control-clicking Ember and choosing **Open** no longer gets past the warning. Or run
   `xattr -dr com.apple.quarantine /Applications/Ember.app` in Terminal, then open Ember, which also works
-  when macOS says Ember is damaged. An unsigned build keeps your sign-ins unencrypted on your Mac, since
-  macOS would ask for your keychain's password as each new one starts; signed builds encrypt them.
+  when macOS says Ember is damaged. An ad hoc build encrypts your sign-ins too, though macOS may ask for
+  your keychain's password when each new build starts because each build has a new identity.
+  If you used an older ad hoc build, sign out of each Ember site, replace the app, and sign in again
+  to start a fresh session.
 - **Windows:** run the installer, and when SmartScreen says it protected your PC, choose **More info**,
   then **Run anyway**.
 - **Linux:** make the `.AppImage` runnable (`chmod +x Ember-*.AppImage`) and run it, or install the
@@ -91,11 +93,12 @@ pnpm typecheck
 pnpm test             # the unit tests beside the code (src/*.test.ts)
 pnpm test:app         # starts the built app with Playwright and drives it (test/)
 pnpm package          # packages it for the system you're on, into release/
-pnpm check:mac        # on a Mac, checks the package starts and its signature holds; --signed, that it's notarized
+pnpm check:mac        # checks startup, cookie encryption and signatures on a Mac, plus notarization with --signed
 ```
 
-On a Mac without a Developer ID certificate, package it as CI does for a pull request, signed ad hoc
-with sign-ins unencrypted: `pnpm package -c.mac.identity=- -c.mac.hardenedRuntime=false -c.electronFuses.enableCookieEncryption=false`.
+On a Mac without a Developer ID certificate, package it as CI does for a pull request, signed ad hoc:
+`pnpm package -c.mac.identity=- -c.mac.hardenedRuntime=false`. Sign-ins stay encrypted, so macOS may
+ask for the keychain's password when each ad hoc build starts because each build has a new identity.
 Packaging on a Mac needs Xcode 26 or later, whose `actool` compiles the app's Icon Composer icon,
 `build/icon.icon`: where another Xcode is selected, point `DEVELOPER_DIR` at Xcode 26's
 `Contents/Developer`, as CI does.

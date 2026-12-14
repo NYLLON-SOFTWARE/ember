@@ -492,6 +492,7 @@ export interface EmailMessage {
   subject: string;
   text: string;
   html: string;
+  headers?: Record<string, string>;
 }
 
 export interface EmailSender {
@@ -588,6 +589,7 @@ export interface NodeHostEnv {
   EMBER_GUEST_SIGN_IN?: string;
   EMBER_SETUP_NAME_PLACEHOLDER?: string;
   EMBER_SETUP_EMAIL_PLACEHOLDER?: string;
+  REQUIRE_SETUP_CREDENTIAL: true;
   EMBER_SETUP_PASSWORD?: string;
   EMBER_SETUP_TOKEN?: string;
   EMBER_RECOVERY_TOKEN?: string;
@@ -648,6 +650,12 @@ export interface NodeHostOptions {
   workerModule?: WorkerModule;
   databaseUrl?: string;
   searchDatabaseUrl?: string;
+  /**
+   * Optional SQLite path for persisting Durable Object KV and alarms across restarts.
+   * Defaults to `<databaseFilePath>.do-state.db` when `databaseUrl` is a local `file:` URL,
+   * or in-memory when `databaseUrl` is in-memory or `doStatePath` is `null`.
+   */
+  doStatePath?: string | null;
   migrations?: D1Migration[];
   searchMigrations?: D1Migration[];
   autoMigrate?: boolean;
@@ -689,6 +697,8 @@ export interface NodeHost {
   ): Promise<NodeDurableObjectId[]>;
 }
 
+export type TrustProxySetting = boolean | "loopback" | readonly string[];
+
 export interface NodeServerOptions {
   host?: NodeHost;
   hostOptions?: NodeHostOptions;
@@ -696,6 +706,17 @@ export interface NodeServerOptions {
   port?: number;
   assetsDir?: string;
   handleSignals?: boolean;
+  /**
+   * Fixed public origin (e.g. `"https://chat.example.com"`) used for both HTTP requests
+   * and WebSocket upgrades when TLS terminates at a reverse proxy.
+   */
+  publicOrigin?: string;
+  /**
+   * Reverse proxies trusted to supply forwarded client IP and proto/host headers.
+   * Defaults to `false` (always use the TCP socket peer address and ignore client-supplied
+   * IP/forwarded headers).
+   */
+  trustProxy?: TrustProxySetting;
 }
 
 export interface NodeServer {

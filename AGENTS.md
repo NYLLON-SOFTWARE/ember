@@ -22,6 +22,9 @@ Slack-like chat on Cloudflare Workers and Durable Objects. See `docs/development
   run against both backends, so keep them green on both. Deployments update from release to release,
   so never change a released migration, and add to tables rather than take away
   (`docs/development.md#releasing`).
+- Hangs were called huddles. What's stored, what tabs and the Worker say to each other, and the
+  Workspace's methods keep "huddle" (`docs/development.md#hangs-were-huddles`): name new code and
+  text hang, but never rename those.
 - Both backends bind at most 100 values a statement, so never bind a list whose length depends on
   the data. Write one statement per query shape, too: SQLite can't use an index through
   `? IS NULL OR id < ?`. `docs/database.md` compares our schema with Campfire's and lists what's

@@ -62,6 +62,7 @@ describe("Tier 4 Scenario 4: Multi-Client Live Presence, Hibernation, Alarms & G
     const server = await tracker.startServer({
       persistent: true,
       fileStore: "disk",
+      trustProxy: "loopback",
     });
 
     const adaIp = "198.51.100.1";

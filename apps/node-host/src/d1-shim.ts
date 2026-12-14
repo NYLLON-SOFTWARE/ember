@@ -271,17 +271,24 @@ class ShimPreparedStatement implements D1PreparedStatement {
         if (this.#params.length > 0) {
           throw new Error("D1_ERROR: Multi-statement SQL cannot be used with bound parameters");
         }
-        let last!: DetailedSqlResult;
-        for (let i = 0; i < statements.length; i += 1) {
-          const isLast = i === statements.length - 1;
-          last = await this.#executeSingle(statements[i]!, [], isLast ? preferRun : true);
-        }
-        return { detailed: last, duration: performance.now() - start };
+        const results = await this.#executeTogether(statements);
+        return { detailed: results.at(-1)!, duration: performance.now() - start };
       }
     }
 
     const detailed = await this.#executeSingle(this.#query, this.#params, preferRun);
     return { detailed, duration: performance.now() - start };
+  }
+
+  /** `statements` in one transaction, as `batch()` runs them, so a failing one undoes those before it. */
+  async #executeTogether(statements: readonly string[]): Promise<DetailedSqlResult[]> {
+    const unbound = statements.map((query) => ({ query, params: [] }));
+    const ops = getDetailedOpsByDb().get(this.#db);
+    if (ops !== undefined) {
+      return await ops.batchDetailed(unbound);
+    }
+    const results = await this.#db.batch(unbound);
+    return results.map((rows) => rowsToDetailedFallback(rows as Record<string, unknown>[]));
   }
 
   first<T = unknown>(colName: string): Promise<T | null>;

@@ -1,4 +1,4 @@
-import type { BotAnswer, Bots, BotSettings, NewWorkspace, UserId } from "@ember/protocol";
+import type { BotAnswer, Bots, BotSettings, Directory, NewWorkspace, UserId } from "@ember/protocol";
 import { env } from "cloudflare:workers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_BOT_AVATAR } from "../src/default-bot-avatar";
@@ -179,5 +179,42 @@ describe("Add and edit a bot", () => {
 
     const plain = await sent(botForm({ name: "Build Bot" }, null), administrator);
     expect((await botOf(await apiWith({ FILES: undefined }, "/api/account/bots", { method: "POST", ...plain }), 201)).name).toBe("Build Bot");
+  });
+
+  it("stores and broadcasts dark-mode inversion for an uploaded bot avatar, marks @-mentions, preserves it on deletion, and ignores it without an avatar", async () => {
+    const administrator = await setUp();
+    const member = await joinAsGrace();
+    const [{ id: general }] = (await workspaceSql("SELECT id FROM rooms WHERE kind = 'open' ORDER BY name LIMIT 1")) as [{ id: string }];
+
+    // Without an uploaded avatar, avatarInvertDark: true is ignored so the default robot isn't inverted.
+    const plain = await botOf(await addBot(administrator, botForm({ name: "Plain Bot", avatarInvertDark: true }, null)), 201);
+    expect(plain.avatar).toBe(false);
+    expect(plain.avatarInvertDark).toBeUndefined();
+    const ignored = await botOf(await api(`/api/account/bots/${plain.id}`, { method: "PATCH", headers: { Cookie: administrator.cookie }, body: JSON.stringify({ avatarInvertDark: true }) }));
+    expect(ignored.avatarInvertDark).toBeUndefined();
+
+    // With an uploaded avatar and avatarInvertDark: true, it is returned, listed, and emitted in @-mention autocomplete.
+    const github = await botOf(await addBot(administrator, botForm({ name: "GitHub", avatarInvertDark: true })), 201);
+    expect(github).toMatchObject({ avatar: true, avatarInvertDark: true });
+    const { users } = (await (await api("/api/users", { headers: { Cookie: member.cookie } })).json()) as Directory;
+    expect(users.find(({ id }) => id === github.id)?.avatarInvertDark).toBe(true);
+    const autocomplete = await (await api(`/api/autocompletable/users?room_id=${general}&filter=GitHub`, { headers: { Cookie: member.cookie } })).text();
+    expect(autocomplete).toContain('class="avatar avatar--invert-dark"');
+
+    // Toggling avatarInvertDark off and back on broadcasts user.updated each time.
+    const workspace = await openWorkspaceSocket(member);
+    const off = await botOf(await api(`/api/account/bots/${github.id}`, { method: "PATCH", headers: { Cookie: administrator.cookie }, body: JSON.stringify({ avatarInvertDark: false }) }));
+    expect(off.avatarInvertDark).toBeUndefined();
+    const cleared = await workspace.next();
+    expect(cleared).toMatchObject({ type: "user.updated", user: { id: github.id } });
+    expect((cleared as { user: { avatarInvertDark?: true } }).user.avatarInvertDark).toBeUndefined();
+
+    const on = await botOf(await api(`/api/account/bots/${github.id}`, { method: "PATCH", headers: { Cookie: administrator.cookie }, body: JSON.stringify({ avatarInvertDark: true }) }));
+    expect(on.avatarInvertDark).toBe(true);
+    expect(await workspace.next()).toMatchObject({ type: "user.updated", user: { id: github.id, avatarInvertDark: true } });
+
+    // Deleting (deactivating) the bot preserves avatarInvertDark for its past messages.
+    expect((await api(`/api/account/bots/${github.id}`, { method: "DELETE", headers: { Cookie: administrator.cookie } })).status).toBe(204);
+    expect(await workspace.next()).toMatchObject({ type: "user.updated", user: { id: github.id, status: "deactivated", avatarInvertDark: true } });
   });
 });

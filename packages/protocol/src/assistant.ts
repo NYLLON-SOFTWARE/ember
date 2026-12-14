@@ -280,6 +280,7 @@ export interface AssistantChanges extends AnswerLevelChanges {
   instructions?: string;
   promptTemplate?: string | null;
   welcomes?: boolean;
+  avatarInvertDark?: boolean;
 }
 
 /**
@@ -295,6 +296,9 @@ export const LEVELS_REFUSED = "Choose a level the dial has.";
 
 /** Why a change to Welcome new members is refused before anything's saved: it's neither on nor off. */
 export const WELCOMES_REFUSED = "Welcome new members must be true or false.";
+
+/** Why a change to Invert in dark mode is refused before anything's saved: it's neither on nor off. */
+export const ASSISTANT_AVATAR_INVERT_DARK_REFUSED = "Invert in dark mode must be true or false.";
 
 /** Why a change to a model is refused: it isn't one of the models administrators let people pick. */
 export const MODEL_NOT_LISTED = "Choose one of the models an administrator added.";
@@ -312,23 +316,25 @@ export const INSTRUCTIONS_TOO_LONG = `Instructions can be at most ${MAX_INSTRUCT
  * The changes `data` gives, as @ember's page sends them, or why they can't be changes: they change
  * nothing, or give a level a dial doesn't have, a model that can't be one, instructions that aren't text
  * or are longer than Ember takes, what Ember adds around them a template it doesn't take
- * (`parseTemplate`), or Welcome new members neither on nor off. Instructions are saved without the
- * spaces around them, and so are templates.
+ * (`parseTemplate`), or Welcome new members or Invert in dark mode neither on nor off. Instructions are
+ * saved without the spaces around them, and so are templates.
  */
 export function parseAssistantChanges(data: unknown): AssistantChanges | { error: string } {
   const given = objectIn(data);
   const levels = levelChangesIn(given);
   if ("error" in levels) return levels;
-  const { instructions, welcomes } = given;
+  const { instructions, welcomes, avatarInvertDark } = given;
   if (instructions !== undefined && (typeof instructions !== "string" || instructions.trim().length > MAX_INSTRUCTIONS_LENGTH)) return { error: INSTRUCTIONS_TOO_LONG };
   const template = given.promptTemplate === undefined ? undefined : parseTemplate(given.promptTemplate, ASSISTANT_ID);
   if (template && "error" in template) return template;
   if (welcomes !== undefined && typeof welcomes !== "boolean") return { error: WELCOMES_REFUSED };
+  if (avatarInvertDark !== undefined && typeof avatarInvertDark !== "boolean") return { error: ASSISTANT_AVATAR_INVERT_DARK_REFUSED };
   const changes: AssistantChanges = {
     ...levels,
     ...(typeof instructions === "string" && { instructions: instructions.trim() }),
     ...(template && { promptTemplate: template.template }),
     ...(welcomes !== undefined && { welcomes }),
+    ...(avatarInvertDark !== undefined && { avatarInvertDark }),
   };
   if (given.model === undefined) return Object.keys(changes).length > 0 ? changes : { error: LEVELS_REFUSED };
   const model = typeof given.model === "string" ? modelOf(given.model) : null;
@@ -338,10 +344,10 @@ export function parseAssistantChanges(data: unknown): AssistantChanges | { error
 /**
  * Your changes `data` gives, as your profile sends them, or why they can't be changes, as `parseAssistantChanges`
  * says, where a null model leaves yours to administrators. @ember's instructions aren't yours to change,
- * nor what Ember adds around them, nor whether it welcomes the people who join.
+ * nor what Ember adds around them, nor whether it welcomes the people who join, nor its avatar's look.
  */
 export function parseYourAssistantChanges(data: unknown): YourAssistantChanges | { error: string } {
-  const { instructions: _, promptTemplate: __, welcomes: ___, ...given } = objectIn(data);
+  const { instructions: _, promptTemplate: __, welcomes: ___, avatarInvertDark: ____, ...given } = objectIn(data);
   if (given.model !== null) return parseAssistantChanges(given);
   const levels = levelChangesIn(given);
   return "error" in levels ? levels : { ...levels, model: null };
@@ -451,6 +457,8 @@ export interface AssistantSettings {
   avatarUrl: string;
   /** Whether an administrator uploaded @ember's avatar, which Use Ember's flame takes away, though one that can't be resized shows the flame. */
   avatar: boolean;
+  /** Whether @ember's uploaded avatar inverts its colors in dark mode. Left out when it doesn't. */
+  avatarInvertDark?: true;
 }
 
 /**
