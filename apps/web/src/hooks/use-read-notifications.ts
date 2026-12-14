@@ -8,7 +8,7 @@ import { roomPath } from "./use-route";
  * notification centre until it's opened or dismissed, so a room read on another device, or here without
  * opening the notification, would otherwise still look unread there. Null leaves them all while the
  * server's list has yet to come. A thread's notifications stay, as the sidebar doesn't say which are read,
- * and so does an invitation into a huddle, which opens its room as a message does but marks nothing.
+ * and so does an invitation into a hang, which opens its room as a message does but marks nothing.
  *
  * It looks again each time `listsHeard` says a list has come, though the same rooms are read: a phone put
  * away can show a room's push after the room was read on another device, and loads the list as it's
@@ -40,6 +40,6 @@ export async function closeNotificationsOf(readIds: () => RoomId[]): Promise<voi
   const paths = new Set(readIds().map(roomPath));
   for (const notification of shown) {
     const data = notification.data as Partial<PushData> | null;
-    if (typeof data?.path === "string" && paths.has(data.path) && !data.huddle) notification.close();
+    if (typeof data?.path === "string" && paths.has(data.path) && !data.hang) notification.close();
   }
 }

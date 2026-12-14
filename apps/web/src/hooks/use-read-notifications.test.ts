@@ -3,8 +3,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { closeNotificationsOf, useReadNotifications } from "./use-read-notifications";
 
 /** A notification the service worker shows, of the page its push opens, and whether it has been closed. */
-function notification(path: string, { huddle = false } = {}) {
-  const shown = { data: { path, badge: 1, ...(huddle && { huddle: true }) }, closed: false, close: () => void (shown.closed = true) };
+function notification(path: string, { hang = false } = {}) {
+  const shown = { data: { path, badge: 1, ...(hang && { hang: true }) }, closed: false, close: () => void (shown.closed = true) };
   return shown;
 }
 
@@ -35,9 +35,9 @@ describe("Notifications of rooms read", () => {
     expect([general.closed, design.closed, thread.closed, report.closed]).toEqual([true, false, false, false]);
   });
 
-  it("leaves an invitation into a read room's huddle, which reading the room says nothing of", async () => {
+  it("leaves an invitation into a read room's hang, which reading the room says nothing of", async () => {
     const message = notification("/rooms/dm");
-    const invitation = notification("/rooms/dm", { huddle: true });
+    const invitation = notification("/rooms/dm", { hang: true });
     showing([message, invitation]);
     const { rerender } = renderHook(({ read }) => useReadNotifications(read, 1), { initialProps: { read: ["dm"] } });
     await waitFor(() => expect(message.closed).toBe(true));

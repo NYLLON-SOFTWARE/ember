@@ -80,10 +80,10 @@ export function reportPayload(reporterName: string, subjectName: string, subject
 /**
  * The push as the service worker reads it, with the count `badge` sets the app's badge to, in the order
  * and escaping Campfire's `encoded_message` writes it, which `JSON.stringify`'s match. Its icon is the
- * workspace's logo. An invitation into a huddle says so after them, as no push of Campfire's does.
+ * workspace's logo. An invitation into a hang says so after them, as no push of Campfire's does.
  */
 export const encodedPush = ({ title, body, path }: PushPayload, badge: number, invitation = false): string =>
-  JSON.stringify({ title, options: { body, icon: "/account/logo", data: { path, badge, ...(invitation && { huddle: true }) } satisfies PushData } });
+  JSON.stringify({ title, options: { body, icon: "/account/logo", data: { path, badge, ...(invitation && { hang: true }) } satisfies PushData } });
 
 const ELLIPSIS = "…";
 
