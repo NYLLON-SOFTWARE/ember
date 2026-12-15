@@ -19,6 +19,7 @@ import { forgetSession, stillForgetting } from "./site-session.ts";
 import { isShowing, SiteWindows } from "./site-window.ts";
 import { Sites, type Site } from "./sites.ts";
 import { AppTray } from "./tray.ts";
+import { shownVersion } from "./version.ts";
 
 // Ember's desktop app: a window for each Ember site added to it, opening the site's own Ember, as a
 // browser tab would, with what a tab can't have: a place in the Dock or taskbar, its notifications and
@@ -137,7 +138,7 @@ function start(): void {
   app.on("browser-window-focus", showMenu);
   showMenu();
 
-  app.setAboutPanelOptions({ applicationName: "Ember", applicationVersion: app.getVersion(), copyright: "Copyright © 2026 NYLLON LLC" });
+  app.setAboutPanelOptions({ applicationName: "Ember", applicationVersion: shownVersion(app.getVersion()), copyright: "Copyright © 2026 NYLLON LLC" });
   app.on("second-instance", showApp);
   // As a Mac's Dock icon is clicked, or the app opened again.
   app.on("activate", (_event, hasVisibleWindows) => {

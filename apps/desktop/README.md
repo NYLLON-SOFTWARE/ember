@@ -6,8 +6,10 @@ unread, wherever the server is hosted. The
 app holds no Ember of its own: each server serves its pages as it does to a browser, so the app shows
 each server as up to date as the server is.
 
-**It isn't released yet.** Once NYLLON LLC sets them up, its Mac app is downloaded, signed and
-notarized, from Ember's downloads, and updates itself from there ([Publishing the Mac app](#publishing-the-mac-app)).
+**It's in beta.** Its Mac app is downloaded, signed and notarized, from Ember's downloads, and updates
+itself from there ([Publishing the Mac app](#publishing-the-mac-app)). Every version before its full
+release, 1.0.0, calls itself a beta, as "Ember 0.1.0 beta", in its About window and as it updates, while
+its number stays plain, so that the betas and the full release are offered by the same feed.
 Windows' and Linux's aren't signed yet, so there's no download of them, and the builds GitHub Actions
 makes of them are for trying a change. None is released on this repository's Releases page, which is
 Ember's ([Releasing](../../docs/development.md#releasing)).

@@ -116,7 +116,7 @@ describe("AppUpdates", () => {
     expect(item()).toEqual({ label: "Downloading Update…", enabled: false });
     updater.emit("update-downloaded", VERSION);
     expect(item()).toEqual({ label: "Restart to Update", enabled: true });
-    expect(electron.notifications.map(({ options, shown }) => ({ title: options.title, shown }))).toEqual([{ title: "Ember 0.3.0 is ready to install", shown: true }]);
+    expect(electron.notifications.map(({ options, shown }) => ({ title: options.title, shown }))).toEqual([{ title: "Ember 0.3.0 beta is ready to install", shown: true }]);
     expect(electron.boxes).toEqual([]);
   });
 
@@ -142,7 +142,7 @@ describe("AppUpdates", () => {
     expect(updater.checkForUpdates).toHaveBeenCalledTimes(1);
     updater.emit("checking-for-update");
     updater.emit("update-not-available", { version: "0.2.0" });
-    expect(electron.boxes).toMatchObject([{ message: "Ember is up to date", detail: "You have Ember 0.2.0, the latest version." }]);
+    expect(electron.boxes).toMatchObject([{ message: "Ember is up to date", detail: "You have Ember 0.2.0 beta, the latest version." }]);
     // Told once: a look the app takes itself later says nothing.
     updater.emit("update-not-available", { version: "0.2.0" });
     expect(electron.boxes).toHaveLength(1);
@@ -155,8 +155,8 @@ describe("AppUpdates", () => {
     updater.emit("update-downloaded", VERSION);
     await settle();
     expect(electron.boxes).toMatchObject([
-      { message: "Ember 0.3.0 is downloading", buttons: ["OK"] },
-      { message: "Ember 0.3.0 is ready to install", buttons: ["Restart Now", "Later"] },
+      { message: "Ember 0.3.0 beta is downloading", buttons: ["OK"] },
+      { message: "Ember 0.3.0 beta is ready to install", buttons: ["Restart Now", "Later"] },
     ]);
     expect(electron.notifications).toEqual([]);
     expect(updater.quitAndInstall).toHaveBeenCalledTimes(1);
