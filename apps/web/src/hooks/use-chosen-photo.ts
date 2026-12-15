@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ChangeEvent, type RefObject } from "react";
-import { AVATAR_TOO_LARGE, MAX_AVATAR_SIZE } from "@ember/protocol";
+import { AVATAR_TOO_LARGE, isVariable, MAX_AVATAR_SIZE } from "@ember/protocol";
 import type { ChosenPhoto } from "@/lib/api";
 import { avatarVariantOf, botAvatarVariantOf } from "@/lib/previews";
 
@@ -14,6 +14,12 @@ export interface PhotoChoice {
   input: RefObject<HTMLInputElement | null>;
   /** The address the photo shows from while it's chosen, or null for none. */
   preview: string | null;
+  /**
+   * Whether the photo chosen, while one is, will be resized, as far as is known yet, and so shows once
+   * it's saved, and inverts in dark mode where it's asked to: not one of a type Campfire doesn't resize,
+   * such as an SVG, nor, once it has tried, one this browser couldn't make a variant of.
+   */
+  resized: boolean;
   /** Why the photo picked last isn't kept, or null. */
   refusal: string | null;
   /** Takes the photo the file field has picked, or leaves none where it has none. */
@@ -37,6 +43,7 @@ export interface PhotoChoice {
 export function useChosenPhoto(options?: { onDetectDark?: (dark: boolean) => void; onClear?: () => void }): PhotoChoice {
   const input = useRef<HTMLInputElement>(null);
   const [preview, setPreview] = useState<string | null>(null);
+  const [resized, setResized] = useState(false);
   const [refusal, setRefusal] = useState<string | null>(null);
   const chosen = useRef<Promise<SettledPhoto> | null>(null);
   const pick = useRef(0);
@@ -75,16 +82,23 @@ export function useChosenPhoto(options?: { onDetectDark?: (dark: boolean) => voi
     }
     if (onDetectDark.current) {
       chosen.current = botAvatarVariantOf(file).then(({ variant, darkMonochrome }) => {
-        if (pick.current === id) onDetectDark.current?.(darkMonochrome);
+        if (pick.current === id) {
+          setResized(variant !== null);
+          onDetectDark.current?.(darkMonochrome);
+        }
         return { file, variant, darkMonochrome };
       });
     } else {
-      chosen.current = avatarVariantOf(file).then((variant) => ({ file, variant }));
+      chosen.current = avatarVariantOf(file).then((variant) => {
+        if (pick.current === id) setResized(variant !== null);
+        return { file, variant };
+      });
     }
+    setResized(isVariable(file.type));
     setPreview(URL.createObjectURL(file));
   }
 
   const choose = (event: ChangeEvent<HTMLInputElement>) => take(event.target.files?.[0]);
 
-  return { input, preview, refusal, choose, take, refuse, photo: async () => chosen.current };
+  return { input, preview, resized, refusal, choose, take, refuse, photo: async () => chosen.current };
 }

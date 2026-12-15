@@ -457,6 +457,8 @@ export interface AssistantSettings {
   avatarUrl: string;
   /** Whether an administrator uploaded @ember's avatar, which Use Ember's flame takes away, though one that can't be resized shows the flame. */
   avatar: boolean;
+  /** Whether @ember's uploaded avatar was resized, and so shows, and inverts in dark mode where it's asked to, as the flame never does. */
+  avatarResized: boolean;
   /** Whether @ember's uploaded avatar inverts its colors in dark mode. Left out when it doesn't. */
   avatarInvertDark?: true;
 }

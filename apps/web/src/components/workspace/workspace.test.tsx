@@ -2406,6 +2406,7 @@ describe("Agent pages", () => {
     welcomes: true,
     avatarUrl: "/users/ember.abc/avatar?v=20261101120000",
     avatar: false,
+    avatarResized: false,
   };
   const recap: AgentSettings = {
     id: "a1",
@@ -2426,6 +2427,7 @@ describe("Agent pages", () => {
     levels: { thinking: "low", length: "medium" },
     thinkingLevels: [...THINKING_LEVELS],
     avatar: false,
+    avatarResized: false,
     changedBy: { id: ada.id, name: ada.name },
     changedAt: "2026-11-09T12:00:00.000Z",
   };

@@ -22,6 +22,7 @@ const ON: Assistant = {
   welcomes: true,
   avatarUrl: "/users/ember.abc/avatar?v=20261101120000",
   avatar: false,
+  avatarResized: false,
 };
 
 /** An agent called `name`, with `id`, as the AI assistant tab lists it, in every open room, off the web and for everyone to ask unless `agent` says. */

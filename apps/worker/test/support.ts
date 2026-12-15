@@ -63,7 +63,7 @@ export const apiWith = (changes: Partial<Env>, path: string, init: RequestInit<I
  * What Ember AI's settings say of @ember's avatar while it's Ember's flame, as it is until an
  * administrator uploads one: its address, at whichever version.
  */
-export const WITH_THE_FLAME = { avatarUrl: expect.stringMatching(/^\/users\/ember\.[\w-]+\/avatar\?v=\d{14}(?:&|$)/) as string, avatar: false };
+export const WITH_THE_FLAME = { avatarUrl: expect.stringMatching(/^\/users\/ember\.[\w-]+\/avatar\?v=\d{14}(?:&|$)/) as string, avatar: false, avatarResized: false };
 
 /** When the owner of the avatar at `avatarUrl` last changed, as its address says (`?v=`), so a later address has a larger one. */
 export const avatarVersionOf = (avatarUrl: string) => Number(new URL(avatarUrl, origin).searchParams.get("v"));

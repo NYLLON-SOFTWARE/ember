@@ -268,9 +268,9 @@ interface FormProps {
   avatar: string;
   /**
    * The bot as it's saved, whose key and rooms make the addresses it posts at, with the open rooms it's
-   * kept to and whether it has an uploaded avatar, or null for one not yet added.
+   * kept to and whether its uploaded avatar was resized, and so shows, or null for one not yet added.
    */
-  saved: Pick<BotSettings, "name" | "key" | "rooms" | "pickedRooms" | "avatar"> | null;
+  saved: Pick<BotSettings, "name" | "key" | "rooms" | "pickedRooms" | "avatarResized"> | null;
   /** The sidebar's rooms, which Rooms picks from, or null until they're loaded. */
   rooms: SidebarRoom[] | null;
   /** The picture chosen to be its avatar, which saves with the form. */
@@ -310,7 +310,7 @@ function BotForm({ avatar, saved, rooms, photo, fields, onChange, onChoosePhoto,
       <PageHeading title="Chat bot setup">Connect another app or service to your workspace as a bot.</PageHeading>
       <AvatarField
         src={avatar}
-        hasUploaded={saved?.avatar === true}
+        showsUploaded={saved?.avatarResized === true}
         photo={photo}
         invertDark={fields.avatarInvertDark}
         onChoose={onChoosePhoto}
@@ -463,7 +463,8 @@ function Incoming({ saved }: { saved: FormProps["saved"] }) {
 
 interface AvatarFieldProps {
   src: string;
-  hasUploaded: boolean;
+  /** Whether the bot's avatar shows a picture an administrator uploaded, as one that was resized does, but not an SVG, say. */
+  showsUploaded: boolean;
   photo: PhotoChoice;
   invertDark: boolean;
   onChoose: (event: ChangeEvent<HTMLInputElement>) => void;
@@ -477,12 +478,12 @@ interface AvatarFieldProps {
  * Campfire's upload_preview_controller.js shows it. They're the middle columns of three, the last empty and
  * as wide as the first, so the avatar is centered over the form, and both are 36px, or 44px for fingers.
  * Pressing any of it picks a picture, as it's all one label, but not while the form is sent with it. Ember
- * says why a picture over 16 MB isn't kept. When the bot has an uploaded or chosen picture, light and dark
- * previews appear underneath with an Invert in dark mode toggle.
+ * says why a picture over 16 MB isn't kept. When the bot shows a picture uploaded or chosen, one that's
+ * resized, light and dark previews appear underneath with an Invert in dark mode toggle.
  */
-function AvatarField({ src, hasUploaded, photo, invertDark, onChoose, onInvertDark, disabled }: AvatarFieldProps) {
+function AvatarField({ src, showsUploaded, photo, invertDark, onChoose, onInvertDark, disabled }: AvatarFieldProps) {
   const shown = photo.preview ?? src;
-  const hasAvatar = photo.preview !== null || hasUploaded;
+  const invertible = photo.preview !== null ? photo.resized : showsUploaded;
   return (
     <div className="mb-3 grid justify-items-center gap-3">
       <label className="grid cursor-pointer grid-cols-[1fr_auto_1fr] items-center gap-x-[1ch] has-[input:disabled]:cursor-default">
@@ -505,10 +506,10 @@ function AvatarField({ src, hasUploaded, photo, invertDark, onChoose, onInvertDa
           alt="Bot avatar"
           width={48}
           height={48}
-          className={cn("aspect-square size-9 rounded-full object-cover touch:size-11", hasAvatar && invertDark && "dark:invert")}
+          className={cn("aspect-square size-9 rounded-full object-cover touch:size-11", invertible && invertDark && "dark:invert")}
         />
       </label>
-      {hasAvatar && <AvatarDarkPreview src={shown} invertDark={invertDark} onChange={onInvertDark} disabled={disabled} />}
+      {invertible && <AvatarDarkPreview src={shown} invertDark={invertDark} onChange={onInvertDark} disabled={disabled} />}
       {photo.refusal && (
         <p role="alert" className="text-[0.8rem] text-destructive">
           {photo.refusal}

@@ -876,6 +876,18 @@ describe("Press and hold a message", () => {
     expect(optionsOn("Hello")).toHaveAttribute("aria-expanded", "false");
   });
 
+  it("leaves a tap in the editor to it once Edit opened it from the keyboard after a hold", () => {
+    const { editors } = show(message());
+    hold(screen.getByText("Hello"));
+    // Enter on Edit clicks it with no pointer, as ↑ in the composer opens the editor with none.
+    fireEvent.click(within(actionBar()).getByRole("button", { name: "Edit" }));
+    const close = screen.getByRole("button", { name: "Close editor and discard changes" });
+    fireEvent.pointerDown(close, finger);
+    fireEvent.pointerUp(close, finger);
+    fireEvent.click(close, { detail: 1 });
+    expect(editors.close).toHaveBeenCalledWith("m1");
+  });
+
   it("takes no hold from a finger that moves, as it does to scroll, or lifts, as it does to tap, nor from a mouse", () => {
     show(message());
     const text = screen.getByText("Hello");

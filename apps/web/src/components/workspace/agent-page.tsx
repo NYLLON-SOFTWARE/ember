@@ -428,6 +428,8 @@ function AgentForm({ me, saved, setup, rooms, onFailed }: FormProps) {
   const changed = busy === null && (photo.preview !== null || (saved ? removingAvatar || Object.keys(changes ?? {}).length > 0 : touched));
   const openRooms = roomsToPick(rooms, saved?.rooms ?? []);
   const hasAvatar = photo.preview !== null || (saved?.avatar === true && !removingAvatar);
+  // Only a picture that's resized shows as the agent's avatar, so only it has Invert in dark mode.
+  const invertible = photo.preview !== null ? photo.resized : saved?.avatarResized === true && !removingAvatar;
   const avatarSrc = photo.preview ?? (saved && !removingAvatar ? saved.avatarUrl : defaultBotAvatar);
 
   /** Changes `field`'s part of the page, forgetting why it, or the page, was refused, as what's changed may not be. */
@@ -534,7 +536,7 @@ function AgentForm({ me, saved, setup, rooms, onFailed }: FormProps) {
             label="Upload the agent's avatar"
             description="Everyone sees it beside the agent's answers."
             disabled={busy !== null}
-            invertDark={hasAvatar && fields.avatarInvertDark}
+            invertDark={invertible && fields.avatarInvertDark}
             onChoose={(file) => {
               manualInvert.current = false;
               photo.take(file);
@@ -557,7 +559,7 @@ function AgentForm({ me, saved, setup, rooms, onFailed }: FormProps) {
                 : null
             }
           />
-          {hasAvatar && (
+          {invertible && (
             <AvatarDarkPreview
               src={avatarSrc}
               invertDark={fields.avatarInvertDark}

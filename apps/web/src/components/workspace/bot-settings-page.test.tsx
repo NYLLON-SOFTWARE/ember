@@ -30,6 +30,7 @@ const BOT: BotSettings = {
   webhookUrl: "https://ci.example.com/hook",
   pickedRooms: null,
   avatar: false,
+  avatarResized: false,
 };
 
 const room = (id: string, name: string, kind: "open" | "closed" = "open"): SidebarRoom => ({ id, name, kind, icon: null, unread: false, involvement: "mentions" });
@@ -261,7 +262,7 @@ describe("Add and edit a bot", () => {
   });
 
   it("shows light and dark previews for an existing bot with an uploaded avatar so Invert in dark mode can be toggled without re-uploading", async () => {
-    serve({ loaded: () => answer({ ...BOT, avatar: true }) });
+    serve({ loaded: () => answer({ ...BOT, avatar: true, avatarResized: true }) });
     const { user } = showSettings();
     await loaded();
     const box = screen.getByRole("checkbox", { name: "Invert in dark mode" });
@@ -282,7 +283,7 @@ describe("Add and edit a bot", () => {
   });
 
   it("restores the saved dark-mode inversion when an oversized replacement photo is refused", async () => {
-    serve({ loaded: () => answer({ ...BOT, avatar: true }) });
+    serve({ loaded: () => answer({ ...BOT, avatar: true, avatarResized: true }) });
     vi.mocked(botAvatarVariantOf).mockResolvedValueOnce({ variant: new Blob(["variant"], { type: "image/webp" }), darkMonochrome: true });
     const { user } = showSettings();
     await loaded();
@@ -303,6 +304,22 @@ describe("Add and edit a bot", () => {
     await user.click(saveButton());
     await waitFor(() => expect(location.pathname).toBe("/account/bots"));
     expect(sent()).toEqual([[`PATCH /api/account/bots/${BOT.id}`, {}]]);
+  });
+
+  it("offers Invert in dark mode only for a picture that's resized, as one that isn't shows the bot picture", async () => {
+    // An SVG uploaded before, which Ember doesn't resize.
+    serve({ loaded: () => answer({ ...BOT, avatar: true, avatarResized: false }) });
+    const { user } = showSettings();
+    await loaded();
+    expect(screen.queryByRole("checkbox", { name: "Invert in dark mode" })).toBeNull();
+
+    vi.mocked(botAvatarVariantOf).mockResolvedValueOnce({ variant: null, darkMonochrome: false });
+    await user.upload(avatarField(), new File(["<svg/>"], "mark.svg", { type: "image/svg+xml" }));
+    expect(avatar()).toHaveAttribute("src", "blob:robot");
+    expect(screen.queryByRole("checkbox", { name: "Invert in dark mode" })).toBeNull();
+
+    await user.upload(avatarField(), robot());
+    expect(await screen.findByRole("checkbox", { name: "Invert in dark mode" })).toBeInTheDocument();
   });
 
   it("refuses a picture over 16 MB at once, saying so", async () => {

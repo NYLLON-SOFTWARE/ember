@@ -386,7 +386,16 @@ export function Workspace({ me, workspaceName, emailConfigured = true, onEmailCo
 
   // Keep emailConfigured fresh when an administrator enters a Community settings page that doesn't fetch
   // `/api/account` itself (such as Chat bots or Custom styles), or returns to an open Admin tab after email
-  // may have been changed elsewhere.
+  // may have been changed elsewhere. An answer asked for before workspace settings last said whether it's
+  // set up, as it does once it loads and as its Email tab saves, is older than that, and is let go.
+  const emailSaid = useRef(0);
+  const emailConfiguredSaid = useCallback(
+    (configured: boolean) => {
+      emailSaid.current++;
+      onEmailConfiguredChanged?.(configured);
+    },
+    [onEmailConfiguredChanged],
+  );
   const pageShown = usePageShown();
   const [adminView, setAdminView] = useState({
     open: inAdmin,
@@ -405,9 +414,10 @@ export function Workspace({ me, workspaceName, emailConfigured = true, onEmailCo
   useEffect(() => {
     if (!administrator || !inAdmin || adminView.refresh === 0 || !onEmailConfiguredChanged) return;
     let current = true;
+    const said = emailSaid.current;
     fetchWorkspaceSettings().then(
       ({ canAdminister, email }) => {
-        if (current && canAdminister) onEmailConfiguredChanged(email.provider !== null && email.from !== null);
+        if (current && canAdminister && emailSaid.current === said) onEmailConfiguredChanged(email.provider !== null && email.from !== null);
       },
       () => {},
     );
@@ -971,7 +981,7 @@ export function Workspace({ me, workspaceName, emailConfigured = true, onEmailCo
             onSessionChanged={onSessionChanged}
             release={release}
             onCheckForUpdates={checkForUpdates}
-            onEmailConfiguredChanged={onEmailConfiguredChanged}
+            onEmailConfiguredChanged={emailConfiguredSaid}
           />
         ));
       case "custom-styles":

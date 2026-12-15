@@ -217,4 +217,18 @@ describe("Add and edit a bot", () => {
     expect((await api(`/api/account/bots/${github.id}`, { method: "DELETE", headers: { Cookie: administrator.cookie } })).status).toBe(204);
     expect(await workspace.next()).toMatchObject({ type: "user.updated", user: { id: github.id, status: "deactivated", avatarInvertDark: true } });
   });
+
+  it("says an uploaded picture it can't resize, such as an SVG, wasn't resized, which shows the bot picture, and never inverts it in dark mode", async () => {
+    const administrator = await setUp();
+    const mark = new File(['<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10"/></svg>'], "mark.svg", { type: "image/svg+xml" });
+    const bot = await botOf(await addBot(administrator, botForm({ name: "Mark", avatarInvertDark: true }, { file: mark })), 201);
+    expect(bot).toMatchObject({ avatar: true, avatarResized: false });
+    expect(bot.avatarInvertDark).toBeUndefined();
+    expect(await (await avatar(bot.avatarUrl, administrator)).text()).toBe(DEFAULT_BOT_AVATAR);
+
+    const patched = await botOf(await api(`/api/account/bots/${bot.id}`, { method: "PATCH", headers: { Cookie: administrator.cookie }, body: JSON.stringify({ avatarInvertDark: true }) }));
+    expect(patched.avatarInvertDark).toBeUndefined();
+    // The moon, which the browser made a variant of, was resized.
+    expect(await botOf(await changeBot(administrator, bot.id, botForm({})))).toMatchObject({ avatar: true, avatarResized: true });
+  });
 });

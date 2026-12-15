@@ -55,6 +55,11 @@ export interface BotSettings extends Bot {
   pickedRooms: BotRoom[] | null;
   /** Whether an administrator uploaded its avatar. */
   avatar: boolean;
+  /**
+   * Whether its uploaded avatar was resized, which only one of a type Campfire resizes is, and so shows, and
+   * inverts in dark mode where it's asked to: one that wasn't, such as an SVG, shows the bot picture.
+   */
+  avatarResized: boolean;
 }
 
 /** What `GET /api/account/bots` answers: the active bots, by name. */

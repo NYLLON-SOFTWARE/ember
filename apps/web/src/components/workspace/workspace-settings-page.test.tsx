@@ -277,6 +277,7 @@ function serve(settings: WorkspaceSettings, { saved, regenerated, roleChanged, r
           welcomes: assistant?.welcomes ?? true,
           avatarUrl: assistant?.avatarUrl ?? EMBER_FLAME,
           avatar: assistant?.avatar ?? false,
+          avatarResized: assistant?.avatarResized ?? false,
         };
         return Response.json({ assistant, greeting: "Hello, team!" });
       }
@@ -2368,6 +2369,7 @@ describe("Ember AI", () => {
     welcomes: true,
     avatarUrl: EMBER_FLAME,
     avatar: false,
+    avatarResized: false,
   };
 
   const agentsCard = () => screen.queryByRole("region", { name: "Agents" });

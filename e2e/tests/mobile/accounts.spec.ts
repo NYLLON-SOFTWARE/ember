@@ -267,6 +267,7 @@ const BOT: BotSettings = {
   webhookUrl: "https://ci.example.com/hook",
   pickedRooms: null,
   avatar: false,
+  avatarResized: false,
 };
 
 /** Shows `page` `BOT` as the only bot, without adding one to the test server, where it would join every other test's rooms. */
@@ -318,6 +319,7 @@ const ASSISTANT: AssistantSettings = {
   welcomes: true,
   avatarUrl: "/assistant-avatar.svg",
   avatar: false,
+  avatarResized: false,
 };
 
 /**
@@ -344,6 +346,7 @@ const AGENT: AgentSettings = {
   levels: { thinking: "medium", length: "long" },
   thinkingLevels: [...THINKING_LEVELS],
   avatar: true,
+  avatarResized: true,
   changedBy: { id: "0mgk3x2a9b4c5d", name: LONG_NAME },
   changedAt: "2026-11-09T12:00:00.000Z",
 };
