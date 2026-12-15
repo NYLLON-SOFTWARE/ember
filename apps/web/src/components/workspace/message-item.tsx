@@ -394,9 +394,10 @@ export const MessageItem = memo(function MessageItem({ message, me, threaded: fo
       // An upload stays busy until it's failed, so screen readers say why it failed but not every step it takes.
       aria-busy={(pending && !upload?.error) || undefined}
       {...(actionable ? hold.handlers : {})}
-      // The click a phone may end a hold with would shut the actions it opened.
+      // The click a phone may end a hold with would shut the actions it opened. The hold's handlers are off
+      // while the message can't be acted on, as while it's edited, so no click there ends one from before.
       onClickCapture={(event) => {
-        if (!hold.endedBy(event)) return;
+        if (!actionable || !hold.endedBy(event)) return;
         event.preventDefault();
         event.stopPropagation();
       }}

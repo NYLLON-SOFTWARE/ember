@@ -377,6 +377,7 @@ export function EmberSettings({ me, assistant, onSetUp, onStopped, onChanged, on
       <Avatar
         src={pickedAvatar ?? latestAvatarUrl(assistant.avatarUrl, listedAvatarUrl)}
         uploaded={assistant.avatar}
+        resized={assistant.avatarResized}
         invertDark={Boolean(assistant.avatarInvertDark)}
         disabled={busy}
         onChoose={saveAvatar}
@@ -547,12 +548,13 @@ const latestAvatarUrl = (shown: string, listed: string | undefined) => (listed &
 /**
  * @ember's avatar, while Ember AI is on: the picture `src` in a circle with a camera on its corner, which
  * picks a picture to replace it at once, as your avatar on your profile, light and dark previews with an
- * Invert in dark mode checkbox, and Use Ember's flame, which takes away the picture an administrator
- * `uploaded`, where one did.
+ * Invert in dark mode checkbox, where the picture an administrator `uploaded` was `resized`, as only
+ * that one shows, and Use Ember's flame, which takes away the picture uploaded, where one was.
  */
 function Avatar({
   src,
   uploaded,
+  resized,
   invertDark,
   disabled,
   onChoose,
@@ -561,6 +563,7 @@ function Avatar({
 }: {
   src: string;
   uploaded: boolean;
+  resized: boolean;
   invertDark: boolean;
   disabled: boolean;
   onChoose: (file: File) => void;
@@ -575,7 +578,7 @@ function Avatar({
         alt="@ember's avatar"
         label="Upload @ember's avatar"
         size="small"
-        invertDark={uploaded && invertDark}
+        invertDark={resized && invertDark}
         disabled={disabled}
         onChoose={onChoose}
       />
@@ -586,7 +589,7 @@ function Avatar({
             {uploaded ? UPLOADED_AVATAR_EXPLAINED : AVATAR_EXPLAINED}
           </p>
         </div>
-        {uploaded && <AvatarDarkPreview align="start" src={src} invertDark={invertDark} disabled={disabled} onChange={onInvertDark} />}
+        {resized && <AvatarDarkPreview align="start" src={src} invertDark={invertDark} disabled={disabled} onChange={onInvertDark} />}
         {uploaded && (
           <button type="button" disabled={disabled} onClick={onRemove} className={BUTTON}>
             Use Ember's flame

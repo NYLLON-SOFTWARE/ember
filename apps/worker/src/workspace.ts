@@ -602,7 +602,7 @@ const accountOf = (
 type AssistantAccount = Pick<JoinableAccount, "assistant" | "assistantMost" | "assistantInstructions" | "assistantPromptTemplate" | "assistantWelcomes">;
 
 /** Ember AI as the AI assistant tab shows `account`'s to administrators, but for @ember's avatar, or null while it's off. */
-const assistantSettingsOf = ({ assistant, assistantMost, assistantInstructions, assistantPromptTemplate, assistantWelcomes }: AssistantAccount): Omit<AssistantSettings, "avatarUrl" | "avatar"> | null =>
+const assistantSettingsOf = ({ assistant, assistantMost, assistantInstructions, assistantPromptTemplate, assistantWelcomes }: AssistantAccount): Omit<AssistantSettings, "avatarUrl" | "avatar" | "avatarResized"> | null =>
   assistant && {
     accountId: assistant.accountId,
     model: assistant.model,
@@ -2600,7 +2600,13 @@ export class Workspace extends DurableObject<Env> {
     const ember = await this.store.personWithAvatar(ASSISTANT_ID);
     if (!ember) throw new Error("Ember AI is on without @ember");
     const { avatarUrl } = await this.directoryUser(ember);
-    return { ...settings, avatarUrl, avatar: ember.avatar !== null, ...(ember.avatarInvertDark && { avatarInvertDark: true as const }) };
+    return {
+      ...settings,
+      avatarUrl,
+      avatar: ember.avatar !== null,
+      avatarResized: ember.avatar?.variant != null,
+      ...(ember.avatarInvertDark && { avatarInvertDark: true as const }),
+    };
   }
 
   /**
@@ -5157,7 +5163,7 @@ export class Workspace extends DurableObject<Env> {
   /** A bot as its edit page shows it to administrators. */
   private async shownBotSettings({ avatar, webhookUrl, pickedRooms, ...bot }: StoredBotSettings): Promise<BotSettings> {
     const [shown] = await this.shownBots([bot]);
-    return { ...shown!, webhookUrl, pickedRooms, avatar: avatar !== null };
+    return { ...shown!, webhookUrl, pickedRooms, avatar: avatar !== null, avatarResized: avatar?.variant != null };
   }
 
   /**
@@ -5980,7 +5986,7 @@ export class Workspace extends DurableObject<Env> {
   /** An agent as its page shows it to administrators, with its avatar's address. */
   private async shownAgentSettings({ avatar, ...agent }: StoredAgentSettings): Promise<AgentSettings> {
     const [shown] = await directoryOf([agent], this.env.SESSION_SECRET);
-    return { ...shown!, avatar: avatar !== null };
+    return { ...shown!, avatar: avatar !== null, avatarResized: avatar?.variant != null };
   }
 
   /**

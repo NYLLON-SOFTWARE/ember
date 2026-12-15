@@ -71,6 +71,7 @@ const ON: Assistant = {
   welcomes: true,
   avatarUrl: "/users/ember.abc/avatar?v=20261101120000",
   avatar: false,
+  avatarResized: false,
 };
 
 const room = (id: string, name: string, kind: "open" | "closed" = "open"): SidebarRoom => ({ id, name, kind, icon: null, unread: false, involvement: "mentions" });
@@ -99,6 +100,7 @@ const RECAP: AgentSettings = {
   levels: { thinking: "low", length: "medium" },
   thinkingLevels: [...THINKING_LEVELS],
   avatar: false,
+  avatarResized: false,
   changedBy: { id: ada.id, name: "Ada Lovelace" },
   changedAt: "2026-11-09T12:00:00.000Z",
 };
@@ -1063,7 +1065,7 @@ describe("An agent's settings", () => {
   });
 
   it("takes away the avatar an administrator uploaded with Remove avatar, once it's saved", async () => {
-    serve({ loaded: () => answer({ ...RECAP, avatar: true, avatarInvertDark: true }) });
+    serve({ loaded: () => answer({ ...RECAP, avatar: true, avatarResized: true, avatarInvertDark: true }) });
     const { user } = showSettings();
     await loaded();
     expect(screen.getByRole("checkbox", { name: "Invert in dark mode" })).toBeChecked();
@@ -1078,7 +1080,7 @@ describe("An agent's settings", () => {
   });
 
   it("shows light and dark previews for an uploaded agent avatar and saves Invert in dark mode without re-uploading", async () => {
-    serve({ loaded: () => answer({ ...RECAP, avatar: true }) });
+    serve({ loaded: () => answer({ ...RECAP, avatar: true, avatarResized: true }) });
     const { user } = showSettings();
     await loaded();
     const box = screen.getByRole("checkbox", { name: "Invert in dark mode" });
@@ -1108,7 +1110,7 @@ describe("An agent's settings", () => {
   });
 
   it("restores the saved dark-mode inversion when an oversized replacement photo is refused", async () => {
-    serve({ loaded: () => answer({ ...RECAP, avatar: true }) });
+    serve({ loaded: () => answer({ ...RECAP, avatar: true, avatarResized: true }) });
     vi.mocked(botAvatarVariantOf).mockResolvedValueOnce({ variant: new Blob(["variant"], { type: "image/webp" }), darkMonochrome: true });
     const { user } = showSettings();
     await loaded();
@@ -1128,6 +1130,27 @@ describe("An agent's settings", () => {
     await user.click(screen.getByRole("button", { name: "Save changes" }));
     await wentBack();
     expect(sent()).toEqual([]);
+  });
+
+  it("offers Invert in dark mode only for a picture that's resized, as one that isn't shows the bot picture", async () => {
+    // An SVG uploaded before, which Ember doesn't resize.
+    serve({ loaded: () => answer({ ...RECAP, avatar: true, avatarResized: false }) });
+    const { user } = showSettings();
+    await loaded();
+    expect(screen.getByRole("button", { name: "Remove avatar" })).toBeInTheDocument();
+    expect(screen.queryByRole("checkbox", { name: "Invert in dark mode" })).toBeNull();
+
+    vi.mocked(botAvatarVariantOf).mockResolvedValueOnce({ variant: null, darkMonochrome: false });
+    await user.upload(avatarField(), new File(["<svg/>"], "mark.svg", { type: "image/svg+xml" }));
+    expect(screen.getByRole("img", { name: "Recap's avatar" })).toHaveAttribute("src", "blob:robot");
+    expect(screen.queryByRole("checkbox", { name: "Invert in dark mode" })).toBeNull();
+
+    await user.upload(avatarField(), robot());
+    expect(await screen.findByRole("checkbox", { name: "Invert in dark mode" })).toBeInTheDocument();
+    // A picture this browser can't make a variant of isn't resized either.
+    vi.mocked(botAvatarVariantOf).mockResolvedValueOnce({ variant: null, darkMonochrome: false });
+    await user.upload(avatarField(), robot());
+    await waitFor(() => expect(screen.queryByRole("checkbox", { name: "Invert in dark mode" })).toBeNull());
   });
 
   it("asks before the page is left with changes", async () => {

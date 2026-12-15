@@ -104,6 +104,7 @@ const on = (model: string, most: AnswerLevels = TOP_LEVELS, others: string[] = [
   welcomes: true,
   avatarUrl: FLAME,
   avatar: false,
+  avatarResized: false,
 });
 
 type Answer<T = void> = (given: T) => Response | Promise<Response>;
@@ -119,9 +120,9 @@ function serve({
   changed = ({ model, ...levels }) => Response.json({ assistant: on(model ?? "@cf/zai-org/glm-4.7-flash", { ...TOP_LEVELS, ...levels }) }),
   removed = () => Response.json({ assistant: on("@cf/zai-org/glm-4.7-flash") }),
   added = ({ model }) => Response.json({ assistant: on("anthropic/claude-sonnet-5.5", TOP_LEVELS, [model]), greeting: "Hello! I'm here to help." }),
-  pictured = () => Response.json({ assistant: { ...on("anthropic/claude-sonnet-5.5"), avatarUrl: UPLOADED, avatar: true } }),
+  pictured = () => Response.json({ assistant: { ...on("anthropic/claude-sonnet-5.5"), avatarUrl: UPLOADED, avatar: true, avatarResized: true } }),
   unpictured = () => Response.json({ assistant: on("anthropic/claude-sonnet-5.5") }),
-  read = () => Response.json({ assistant: { ...on("anthropic/claude-sonnet-5.5"), avatarUrl: UPLOADED, avatar: true } }),
+  read = () => Response.json({ assistant: { ...on("anthropic/claude-sonnet-5.5"), avatarUrl: UPLOADED, avatar: true, avatarResized: true } }),
   offered = () => Response.json(OFFERED),
 }: {
   stopped?: Answer;
@@ -535,7 +536,7 @@ describe("Avatar", () => {
   const avatar = () => within(card()).getByRole("img", { name: "@ember's avatar" });
   const useTheFlame = () => within(card()).queryByRole("button", { name: "Use Ember's flame" });
   const SONNET = on("anthropic/claude-sonnet-5.5");
-  const PICTURED: Assistant = { ...SONNET, avatarUrl: UPLOADED, avatar: true };
+  const PICTURED: Assistant = { ...SONNET, avatarUrl: UPLOADED, avatar: true, avatarResized: true };
   const moon = () => new File(["moon"], "moon.jpg", { type: "image/jpeg" });
   /** What each picture saved sent, in order. */
   const uploads = () =>
@@ -746,6 +747,13 @@ describe("Avatar", () => {
     expect(avatar()).not.toHaveClass("dark:invert");
     expect(asked()).toContain("PATCH /api/account/assistant");
     expect(reads()).toBe(0);
+  });
+
+  it("offers no Invert in dark mode for an uploaded picture that wasn't resized, which shows the flame", () => {
+    serve();
+    showLiveCard({ ...PICTURED, avatarResized: false }, listed(UPLOADED));
+    expect(useTheFlame()).toBeInTheDocument();
+    expect(within(card()).queryByRole("checkbox", { name: "Invert in dark mode" })).toBeNull();
   });
 
   it("reads Ember AI again when another tab changes @ember's dark-mode avatar inversion", async () => {

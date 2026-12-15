@@ -90,8 +90,8 @@ export interface AvailableAgents {
 /**
  * An agent as its page shows it: as the tab lists it, with its instructions and what Ember adds around
  * them, the format its model took its test question in, how much it thinks and how long it answers, the
- * levels of thinking its model takes, whether an administrator uploaded its avatar, and who last changed
- * it, and when.
+ * levels of thinking its model takes, whether an administrator uploaded its avatar and whether that was
+ * resized, and who last changed it, and when.
  */
 export interface AgentSettings extends Agent {
   instructions: string;
@@ -103,6 +103,11 @@ export interface AgentSettings extends Agent {
   thinkingLevels: ThinkingLevel[] | null;
   /** Whether an administrator uploaded its avatar, which `DELETE /api/account/agents/<id>/avatar` takes away. */
   avatar: boolean;
+  /**
+   * Whether its uploaded avatar was resized, which only one of a type Campfire resizes is, and so shows, and
+   * inverts in dark mode where it's asked to: one that wasn't, such as an SVG, shows the bot picture.
+   */
+  avatarResized: boolean;
   changedBy: User;
   changedAt: string;
 }

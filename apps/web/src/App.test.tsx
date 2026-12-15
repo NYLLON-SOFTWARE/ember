@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -433,6 +433,36 @@ describe("Set up the workspace", () => {
     } finally {
       Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" });
     }
+  });
+
+  it("keeps the email notification cleared when a check Admin asked for before email was saved answers after the save", async () => {
+    history.replaceState(null, "", "/account/bots");
+    const fetch = serve({ signedIn: true, passwordResetCodes: false });
+    const answer = fetch.getMockImplementation()!;
+    // The settings Chat bots reads as Admin opens, which say email isn't set up, as it isn't yet, answer once they're let go.
+    let letGo!: () => void;
+    const goes = new Promise<void>((resolve) => (letGo = resolve));
+    let reads = 0;
+    fetch.mockImplementation(async (input, init) => {
+      const response = await answer(input, init);
+      if (`${init?.method ?? "GET"} ${String(input)}` === "GET /api/account" && reads++ === 0) await goes;
+      return response;
+    });
+    render(<App />);
+    const user = userEvent.setup();
+
+    // Admin's pages load as they're first needed, which a test can wait more than a second for while they're compiled for the first.
+    const notifications = await screen.findByRole("region", { name: "Settings notifications" }, { timeout: 5_000 });
+    await user.click(within(notifications).getByRole("link", { name: "Set up email" }));
+    await user.click(await screen.findByRole("radio", { name: "Resend" }, { timeout: 5_000 }));
+    await user.type(screen.getByLabelText("API key"), "re_123456789_abcdefghijklmnop");
+    await user.type(screen.getByLabelText("From"), "chat@acme.example");
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    await waitFor(() => expect(screen.queryByRole("region", { name: "Settings notifications" })).not.toBeInTheDocument());
+
+    letGo();
+    await act(() => new Promise<void>((resolve) => setTimeout(resolve, 50)));
+    expect(screen.queryByRole("region", { name: "Settings notifications" })).not.toBeInTheDocument();
   });
 
   it("turns hangs on as Ember is set up, with an SFU app's keys, which gives general's header its hang button", async () => {

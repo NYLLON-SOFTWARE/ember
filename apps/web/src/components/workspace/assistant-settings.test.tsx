@@ -18,6 +18,7 @@ const ON: Assistant = {
   welcomes: true,
   avatarUrl: "/users/ember.abc/avatar?v=20261101120000",
   avatar: false,
+  avatarResized: false,
 };
 
 /** Answers turning Ember AI off as `stopped` says. */

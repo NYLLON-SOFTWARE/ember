@@ -33,6 +33,7 @@ import { runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { agentAnsweredUnsearched } from "../src/assistant/agents";
 import type { Db, Statement } from "../src/db";
+import { DEFAULT_BOT_AVATAR } from "../src/default-bot-avatar";
 import type { Workspace } from "../src/workspace";
 import notFoundPage from "../../web/public/404.html";
 import { agentWithKeptModel, api, apiWith, builtPages, cookieOf, createRoom, freshDeploy, openWorkspaceSocket, origin, recordedImage, shown, withoutWelcomes, workspaceSql, workspaceStub, type KeptModel, type Session, type WorkspaceSocket } from "./support";
@@ -387,6 +388,7 @@ describe("AI agents", () => {
         thinkingLevels: [...THINKING_LEVELS],
         webTools: [],
         avatar: false,
+        avatarResized: false,
         changedBy: administrator.user,
         changedAt: expect.any(String) as string,
       } satisfies AgentSettings);
@@ -754,14 +756,14 @@ describe("AI agents", () => {
       form.append("variant", new File([recordedImage("moon-avatar.webp")], "blob", { type: "image/webp" }));
 
       const pictured = await agentOf(await api(`/api/account/agents/${recap.id}`, { method: "PATCH", ...(await sent(form, administrator)) }));
-      expect(pictured).toMatchObject({ avatar: true, description: "Sums up threads" });
+      expect(pictured).toMatchObject({ avatar: true, avatarResized: true, description: "Sums up threads" });
       expect(pictured.avatarUrl).not.toBe(recap.avatarUrl);
       const picture = await api(pictured.avatarUrl, { headers: as(administrator) });
       expect(picture.headers.get("Content-Type")).toBe("image/webp");
       expect(new Uint8Array(await picture.arrayBuffer())).toEqual(recordedImage("moon-avatar.webp"));
 
       const plain = await agentOf(await removeAvatar(administrator, recap.id));
-      expect(plain).toMatchObject({ avatar: false, description: "Sums up threads" });
+      expect(plain).toMatchObject({ avatar: false, avatarResized: false, description: "Sums up threads" });
       expect(plain.avatarUrl).not.toBe(pictured.avatarUrl);
       // Without one, there's nothing to take away.
       expect(await agentOf(await removeAvatar(administrator, recap.id))).toEqual(plain);
@@ -799,6 +801,21 @@ describe("AI agents", () => {
       const removed = await agentOf(await removeAvatar(administrator, recap.id));
       expect(removed.avatar).toBe(false);
       expect(removed.avatarInvertDark).toBeUndefined();
+      expect((await inDirectory(administrator, recap.id))?.avatarInvertDark).toBeUndefined();
+    });
+
+    it("says an uploaded picture it can't resize, such as an SVG, wasn't resized, which shows the bot picture, and never inverts it in dark mode", async () => {
+      const administrator = await setUp();
+      const recap = await made(administrator);
+      const form = new FormData();
+      form.append("user", JSON.stringify({ avatarInvertDark: true }));
+      form.append("avatar", new File(['<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10"/></svg>'], "mark.svg", { type: "image/svg+xml" }));
+      const pictured = await agentOf(await api(`/api/account/agents/${recap.id}`, { method: "PATCH", ...(await sent(form, administrator)) }));
+      expect(pictured).toMatchObject({ avatar: true, avatarResized: false });
+      expect(pictured.avatarInvertDark).toBeUndefined();
+      expect(await (await api(pictured.avatarUrl, { headers: as(administrator) })).text()).toBe(DEFAULT_BOT_AVATAR);
+
+      expect((await agentOf(await changeAgent(administrator, recap.id, { avatarInvertDark: true }))).avatarInvertDark).toBeUndefined();
       expect((await inDirectory(administrator, recap.id))?.avatarInvertDark).toBeUndefined();
     });
   });
