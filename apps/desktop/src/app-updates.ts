@@ -2,6 +2,7 @@ import { app, dialog, Notification, type MenuItemConstructorOptions } from "elec
 import type { AppUpdater } from "electron-updater";
 import fs from "node:fs";
 import path from "node:path";
+import { shownVersion } from "./version.ts";
 
 /** How long after the app starts it first looks for a new version, so as not to slow its start. */
 const FIRST_LOOK = 30_000;
@@ -45,11 +46,11 @@ export class AppUpdates {
     updater.on("checking-for-update", () => this.#set("looking"));
     updater.on("update-not-available", () => {
       this.#set("idle");
-      if (this.#answered()) void tell("Ember is up to date", `You have Ember ${app.getVersion()}, the latest version.`);
+      if (this.#answered()) void tell("Ember is up to date", `You have Ember ${shownVersion(app.getVersion())}, the latest version.`);
     });
     updater.on("update-available", ({ version }) => {
       this.#set("downloading");
-      if (this.#asked) void tell(`Ember ${version} is downloading`, "Ember asks to restart once it's downloaded.");
+      if (this.#asked) void tell(`Ember ${shownVersion(version)} is downloading`, "Ember asks to restart once it's downloaded.");
     });
     updater.on("update-downloaded", ({ version }) => {
       this.#set("ready");
@@ -123,7 +124,7 @@ export class AppUpdates {
   async #askToRestart(version: string): Promise<void> {
     const { response } = await dialog.showMessageBox({
       type: "info",
-      message: `Ember ${version} is ready to install`,
+      message: `Ember ${shownVersion(version)} is ready to install`,
       detail: "Restart Ember to install it now, or it installs as Ember next quits.",
       buttons: ["Restart Now", "Later"],
       defaultId: 0,
@@ -134,7 +135,7 @@ export class AppUpdates {
 
   #notifyReady(version: string): void {
     if (!Notification.isSupported()) return;
-    this.#notification = new Notification({ title: `Ember ${version} is ready to install`, body: "Click to restart Ember and install it, or it installs as Ember next quits." });
+    this.#notification = new Notification({ title: `Ember ${shownVersion(version)} is ready to install`, body: "Click to restart Ember and install it, or it installs as Ember next quits." });
     this.#notification.on("click", () => this.restart());
     this.#notification.show();
   }
