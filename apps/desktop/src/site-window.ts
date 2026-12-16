@@ -25,7 +25,8 @@ const PAGES = { preload: path.join(import.meta.dirname, "preload", "site.cjs"), 
  * On a Mac, a title bar the page draws (title-bar.ts), 40px tall as Ember's top bar is, which Window
  * Controls Overlay tells the page, with the window's buttons halfway down it, over Ember's rail.
  */
-const TITLE_BAR_LEFT_TO_PAGE = process.platform === "darwin" ? { titleBarStyle: "hidden", titleBarOverlay: true, trafficLightPosition: { x: 12, y: 13 } } as const : {};
+const PAGE_DRAWS_TITLE_BAR = process.platform === "darwin";
+const TITLE_BAR_LEFT_TO_PAGE = PAGE_DRAWS_TITLE_BAR ? ({ titleBarStyle: "hidden", titleBarOverlay: true, trafficLightPosition: { x: 12, y: 13 } } as const) : {};
 
 /** Chromium's errors for a certificate it doesn't trust, from -200 to -299. */
 const isCertificateError = (code: number) => code <= -200 && code > -300;
@@ -260,11 +261,11 @@ export class SiteWindows {
       if (URL.parse(url)?.origin === address()) passingThrough = null;
     });
     // The server bar on the site's signed-out pages, as each page is ready and as it moves within itself,
-    // and the title bar the preload draws, should the page draw none, as each is ready.
+    // and, on a Mac, the title bar the preload draws, should the page draw none, as each is ready.
     const showServerBar = (url: string) => contents.send(SERVER_BAR, serverBarOf(url, address()));
     contents.on("dom-ready", () => {
       showServerBar(contents.getURL());
-      contents.send(TITLE_BAR, titleBarOf(contents.getURL(), address()));
+      if (PAGE_DRAWS_TITLE_BAR) contents.send(TITLE_BAR, titleBarOf(contents.getURL(), address()));
     });
     contents.on("did-navigate-in-page", (_event, url, isMainFrame) => {
       if (isMainFrame) showServerBar(url);
