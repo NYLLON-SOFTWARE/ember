@@ -1,11 +1,15 @@
+import { registerAppTool } from "@modelcontextprotocol/ext-apps/server";
 import { fromJsonSchema, type McpServer } from "@modelcontextprotocol/server";
 import { hasWords, HISTORY_PAGE_SIZE, MAX_MESSAGE_HTML_LENGTH, MAX_SEARCH_LENGTH, MESSAGE_TOO_LONG, searchWords, type Message, type Room, type SidebarRoom, type UserId } from "@ember/protocol";
-import type { OutsideScope } from "@ember/protocol/outside";
+import { MCP_APP_RESOURCE_URI, type OutsideAppSession, type OutsideScope } from "@ember/protocol/outside";
+import { directoryOf } from "../avatar-tokens";
 import { markdownHtml, MAX_MARKDOWN_LENGTH } from "../bots/markdown";
 import type { Env } from "../env";
 import { searchIndex } from "../search-index";
 import { matchesOf } from "../searches";
 import { workspace, type OutsideAccess } from "../workspace";
+import { wsOriginOf } from "./app-meta";
+import { signOutsideAppToken } from "./app-tokens";
 
 // What an AI app connected to Ember can ask of it, as the person who connected it: the rooms they're
 // in, a room's messages, a thread's, and a search of them all, and, where they let it, sending a
@@ -174,6 +178,99 @@ async function sendMessage(env: Env, access: OutsideAccess, { room_id: roomId, t
   return { room: shownRoom(room, access.userId), message: shownMessage(sent) };
 }
 
+/** Opens the interactive Ember chat view, returning initial hints and a plain-text unread summary for non-UI hosts. */
+async function openEmber(env: Env, access: OutsideAccess, { room_id: roomId, thread_id: threadId, query }: Record<string, unknown>): Promise<unknown> {
+  if (roomId !== undefined && typeof roomId !== "string") throw new Refused("Give `room_id` as a room's id.");
+  if (threadId !== undefined && typeof threadId !== "string") throw new Refused("Give `thread_id` as a message's id.");
+  if (query !== undefined && typeof query !== "string") throw new Refused("Give `query` as text to search for.");
+  const [conn, rooms] = await Promise.all([workspace(env).outsideAppConnection(access.connectionId), workspace(env).outsideRooms(access)]);
+  if (!conn || conn === "off") throw new Refused("This connection is no longer active.");
+  const targetRoom = roomId !== undefined ? rooms.find((room) => room.id === roomId) : undefined;
+  const unread = rooms.filter((room) => room.unread);
+  const summary =
+    unread.length > 0
+      ? `Opened ${conn.workspaceName} as ${conn.user.name}. ${unread.length} unread ${unread.length === 1 ? "room" : "rooms"}: ${unread.slice(0, 5).map((r) => nameOf(r, access.userId)).join(", ")}.`
+      : `Opened ${conn.workspaceName} as ${conn.user.name} (${rooms.length} ${rooms.length === 1 ? "room" : "rooms"}, all caught up).`;
+  return {
+    workspace: conn.workspaceName,
+    user: conn.user.name,
+    scopes: access.scopes,
+    summary,
+    initial: {
+      ...(targetRoom && { room_id: targetRoom.id }),
+      ...(targetRoom && threadId !== undefined && { thread_id: threadId }),
+      ...(query !== undefined && query.trim() !== "" && { query: query.trim() }),
+    },
+    rooms: rooms.map((room) => listedRoom(room, access.userId)),
+  };
+}
+
+/** App-only tool: mints a short-lived HMAC embed token so the MCP App view can open real-time WebSockets. */
+async function mintAppSession(env: Env, access: OutsideAccess, origin: string): Promise<OutsideAppSession> {
+  const conn = await workspace(env).outsideAppConnection(access.connectionId);
+  if (!conn || conn === "off") throw new Refused("This connection is no longer active.");
+  const [entry] = await workspace(env).directoryEntries([conn.user.id]);
+  const [shown] = entry ? await directoryOf([entry], env.SESSION_SECRET) : [];
+  const { token, expiresAt } = await signOutsideAppToken(env.SESSION_SECRET, {
+    cid: conn.connectionId,
+    uid: conn.user.id,
+    origin,
+    scopes: conn.scopes,
+  });
+  return {
+    token,
+    expiresAt,
+    apiOrigin: origin,
+    wsOrigin: wsOriginOf(origin),
+    scopes: conn.scopes,
+    me: {
+      id: conn.user.id,
+      name: conn.user.name,
+      avatarUrl: shown?.avatarUrl ?? "",
+      role: conn.me.administrator ? "administrator" : "member",
+    },
+    workspaceName: conn.workspaceName,
+  };
+}
+
+/** App-only fallback tool: loads rooms and user summary over MCP postMessage if direct HTTP/WS is blocked. */
+async function appBootstrap(env: Env, access: OutsideAccess): Promise<unknown> {
+  const [conn, sidebar] = await Promise.all([workspace(env).outsideAppConnection(access.connectionId), workspace(env).outsideAppSidebar(access.connectionId)]);
+  if (!conn || conn === "off" || !sidebar || sidebar === "off") throw new Refused("This connection is no longer active.");
+  return { workspaceName: conn.workspaceName, me: conn.me, scopes: conn.scopes, sidebar };
+}
+
+/** App-only fallback tool: reads full rich `Message` objects for a room page (newest, `before`, or `after`). */
+async function appPollRoom(env: Env, access: OutsideAccess, { room_id: roomId, before, after }: Record<string, unknown>): Promise<unknown> {
+  const room = await roomOf(env, access, roomId);
+  if (before !== undefined && typeof before !== "string") throw new Refused("Give `before` as a message's id.");
+  if (after !== undefined && typeof after !== "string") throw new Refused("Give `after` as a message's id.");
+  const cursor = before !== undefined ? { before } : after !== undefined ? { after } : {};
+  const page = await readIn(env, access, room, env.CHAT_ROOM.getByName(room.id).outsidePage(room.id, cursor));
+  if (!page) throw new Refused("The room has no message with the given cursor id.");
+  return { room, messages: page.messages, hasMore: page.hasMore, hasNewer: page.hasNewer };
+}
+
+/** App-only tool: marks a room read when opened in fallback polling mode. */
+async function appMarkRead(env: Env, access: OutsideAccess, { room_id: roomId }: Record<string, unknown>): Promise<unknown> {
+  const room = await roomOf(env, access, roomId);
+  await env.CHAT_ROOM.getByName(room.id).outsideRead(room.id, access.userId);
+  return { ok: true, room_id: room.id };
+}
+
+/** App-only tool (requires write scope): toggles an emoji reaction on a message in fallback polling mode. */
+async function appToggleBoost(env: Env, access: OutsideAccess, { room_id: roomId, message_id: messageId, content }: Record<string, unknown>): Promise<unknown> {
+  if (typeof messageId !== "string" || messageId === "") throw new Refused("Give `message_id` as a message's id.");
+  if (typeof content !== "string" || content.trim() === "" || content.length > 16) throw new Refused("Give `content` as a reaction emoji.");
+  const room = await roomOf(env, access, roomId);
+  const booster = await workspace(env).outsideAppBooster(access, room.id);
+  if (!booster) throw new Refused(NO_ROOM);
+  const toggled = await env.CHAT_ROOM.getByName(room.id).outsideToggleBoost(room.id, booster, messageId, content.trim());
+  if (!toggled) throw new Refused(NO_ROOM);
+  if (typeof toggled === "string") throw new Refused(toggled);
+  return toggled;
+}
+
 interface Tool {
   name: string;
   title: string;
@@ -265,11 +362,134 @@ async function answered(found: Promise<unknown>) {
 }
 
 /** Gives `server` the tools `access` allows its app, each doing what it does as the connection's person. */
-export function registerTools(server: McpServer, env: Env, access: OutsideAccess): void {
+export function registerTools(server: McpServer, env: Env, access: OutsideAccess, origin: string): void {
   for (const { tools, annotations } of access.scopes.flatMap((scope) => TOOLS[scope] ?? [])) {
     for (const { name, title, description, takes, required, run } of tools) {
       const inputSchema = fromJsonSchema({ type: "object" as const, properties: takes, required, additionalProperties: false });
       server.registerTool(name, { title, description, inputSchema, annotations }, (given) => answered(run(env, access, given as Record<string, unknown>)));
     }
+  }
+
+  // Interactive MCP App entry point & app-only helpers require `read` scope so a write-only connection
+  // never gains read UI tools.
+  if (!access.scopes.includes("read")) return;
+
+  const readOnly = { readOnlyHint: true, openWorldHint: false } as const;
+  const mutating = { readOnlyHint: false, destructiveHint: false, openWorldHint: false } as const;
+
+  registerAppTool(
+    server,
+    "open_ember",
+    {
+      title: "Open Ember",
+      description:
+        "Opens Ember's interactive real-time chat view as the connected person so they can browse rooms, read threads, and chat directly beside Claude. All arguments are optional; pass room_id, thread_id, or query to jump straight to a conversation.",
+      inputSchema: fromJsonSchema({
+        type: "object" as const,
+        properties: {
+          room_id: { type: "string", description: "Optional room id to open immediately." },
+          thread_id: { type: "string", description: "Optional parent message id whose thread to open immediately." },
+          query: { type: "string", description: "Optional search query to prefill in Ember's search view." },
+        },
+        required: [],
+        additionalProperties: false,
+      }),
+      annotations: readOnly,
+      _meta: {
+        ui: { resourceUri: MCP_APP_RESOURCE_URI },
+        "openai/ui": { entrypoints: [{ type: "global" }] },
+      },
+    },
+    (given) => answered(openEmber(env, access, (given ?? {}) as Record<string, unknown>)),
+  );
+
+  registerAppTool(
+    server,
+    "ember_app_session",
+    {
+      title: "Ember app session",
+      description: "Mints a short-lived embed session token for Ember's interactive MCP App view.",
+      inputSchema: fromJsonSchema({ type: "object" as const, properties: {}, required: [], additionalProperties: false }),
+      annotations: readOnly,
+      _meta: { ui: { resourceUri: MCP_APP_RESOURCE_URI, visibility: ["app"] } },
+    },
+    () => answered(mintAppSession(env, access, origin)),
+  );
+
+  registerAppTool(
+    server,
+    "ember_app_bootstrap",
+    {
+      title: "Ember app bootstrap",
+      description: "Loads the connected person's Ember sidebar and profile for the interactive view.",
+      inputSchema: fromJsonSchema({ type: "object" as const, properties: {}, required: [], additionalProperties: false }),
+      annotations: readOnly,
+      _meta: { ui: { resourceUri: MCP_APP_RESOURCE_URI, visibility: ["app"] } },
+    },
+    () => answered(appBootstrap(env, access)),
+  );
+
+  registerAppTool(
+    server,
+    "ember_app_poll_room",
+    {
+      title: "Ember app room messages",
+      description: "Loads full message objects for a room page (newest, before, or after cursor) for the interactive view.",
+      inputSchema: fromJsonSchema({
+        type: "object" as const,
+        properties: {
+          room_id: ROOM_ID,
+          before: { type: "string", description: "Load messages older than this message id." },
+          after: { type: "string", description: "Load messages newer than this message id." },
+        },
+        required: ["room_id"],
+        additionalProperties: false,
+      }),
+      annotations: readOnly,
+      _meta: { ui: { resourceUri: MCP_APP_RESOURCE_URI, visibility: ["app"] } },
+    },
+    (given) => answered(appPollRoom(env, access, given as Record<string, unknown>)),
+  );
+
+  registerAppTool(
+    server,
+    "ember_app_mark_read",
+    {
+      title: "Ember app mark room read",
+      description: "Marks a room read for the connected person from the interactive view.",
+      inputSchema: fromJsonSchema({
+        type: "object" as const,
+        properties: { room_id: ROOM_ID },
+        required: ["room_id"],
+        additionalProperties: false,
+      }),
+      annotations: mutating,
+      _meta: { ui: { resourceUri: MCP_APP_RESOURCE_URI, visibility: ["app"] } },
+    },
+    (given) => answered(appMarkRead(env, access, given as Record<string, unknown>)),
+  );
+
+  if (access.scopes.includes("write")) {
+    registerAppTool(
+      server,
+      "ember_app_toggle_boost",
+      {
+        title: "Ember app toggle reaction",
+        description: "Adds or removes an emoji reaction on a message from the interactive view.",
+        inputSchema: fromJsonSchema({
+          type: "object" as const,
+          properties: {
+            room_id: ROOM_ID,
+            message_id: { type: "string", description: "The message id to react to." },
+            content: { type: "string", description: "The reaction emoji." },
+          },
+          required: ["room_id", "message_id", "content"],
+          additionalProperties: false,
+        }),
+        annotations: mutating,
+        _meta: { ui: { resourceUri: MCP_APP_RESOURCE_URI, visibility: ["app"] } },
+      },
+      (given) => answered(appToggleBoost(env, access, given as Record<string, unknown>)),
+    );
   }
 }

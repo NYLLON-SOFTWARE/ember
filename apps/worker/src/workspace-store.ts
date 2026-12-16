@@ -85,7 +85,7 @@ import { SPECIAL_MENTIONS, type SpecialMention } from "@ember/richtext";
 import { statement, type Db, type Statement } from "./db";
 import type { StoredPicture } from "./files/pictures";
 import { INVITATION_TTL_SECONDS, invitationPayload, messagePayload, type PushPayload } from "./push/payload";
-import { ADDRESS_TAG_PREFIX, EVERYONE, OPEN_ROOMS_ONLY, SESSION_TAG_PREFIX, taggedAddress, type Revocation } from "./revocations";
+import { ADDRESS_TAG_PREFIX, EVERYONE, OPEN_ROOMS_ONLY, OUTSIDE_CONNECTION_TAG_PREFIX, SESSION_TAG_PREFIX, taggedAddress, type Revocation } from "./revocations";
 import type { HangChange, PushedMessage, RoomEvent } from "./room-log";
 import { readersOf, type RoomReaders } from "./search-words";
 
@@ -2625,6 +2625,14 @@ const QUEUE_OPEN_ROOMS_ONLY_REVOCATION = `INSERT INTO pending_revocations (room_
 const QUEUE_PERSON_SESSION_REVOCATIONS = `INSERT INTO pending_revocations (room_id, tag, code, due_at)
   SELECT memberships.room_id, ? || sessions.id, ?, ? FROM sessions JOIN memberships ON memberships.user_id = sessions.user_id
   WHERE sessions.user_id = ? RETURNING id`;
+
+/**
+ * Queues revoking the sockets of each of someone's outside AI connections in every room they're in,
+ * answering a row for each connection in each room.
+ */
+const QUEUE_PERSON_OUTSIDE_REVOCATIONS = `INSERT INTO pending_revocations (room_id, tag, code, due_at)
+  SELECT memberships.room_id, ? || outside_connections.id, ?, ? FROM outside_connections JOIN memberships ON memberships.user_id = outside_connections.user_id
+  WHERE outside_connections.user_id = ? RETURNING id`;
 
 /**
  * Queues revoking someone's sockets in every room they're in by their person tag, answering a row for
@@ -5596,9 +5604,10 @@ export class WorkspaceStore {
    * address. Their messages, boosts, DMs, role and avatar stay. Answers whether it queued any.
    */
   async removePerson(userId: UserId, uuid: string, code: CloseCode, dueAt: number, now: string): Promise<boolean> {
-    const [queued] = await this.db.batch([
+    const [queued, outsideQueued] = await this.db.batch([
       // Before they leave the rooms it finds their sockets in.
       statement(QUEUE_PERSON_SESSION_REVOCATIONS, SESSION_TAG_PREFIX, code, dueAt, userId),
+      statement(QUEUE_PERSON_OUTSIDE_REVOCATIONS, OUTSIDE_CONNECTION_TAG_PREFIX, code, dueAt, userId),
       statement(LEAVE_SHARED_ROOMS, userId),
       statement(`DELETE FROM sessions WHERE user_id = ?`, userId),
       ...forgettingSearches(userId),
@@ -5609,7 +5618,7 @@ export class WorkspaceStore {
       statement(`DELETE FROM outside_connections WHERE user_id = ?`, userId),
       statement(DEACTIVATE, `-deactivated-${uuid}@`, now, userId),
     ]);
-    return queued!.length > 0;
+    return queued!.length > 0 || outsideQueued!.length > 0;
   }
 
   /**
@@ -5669,9 +5678,10 @@ export class WorkspaceStore {
    * memberships, role and avatar stay. Answers whether it queued anything.
    */
   async banPerson(userId: UserId, ipAddresses: string[], code: CloseCode, reconnect: CloseCode, dueAt: number, now: string): Promise<boolean> {
-    const [revocations, , reconnections, , , purges] = (await this.db.batch([
-      // Before their sessions go, which it finds their sockets by.
+    const [revocations, outsideRevocations, , reconnections, , , purges] = (await this.db.batch([
+      // Before their sessions and outside connections go, which it finds their sockets by.
       statement(QUEUE_PERSON_SESSION_REVOCATIONS, SESSION_TAG_PREFIX, code, dueAt, userId),
+      statement(QUEUE_PERSON_OUTSIDE_REVOCATIONS, OUTSIDE_CONNECTION_TAG_PREFIX, code, dueAt, userId),
       statement(`INSERT INTO bans (user_id, ip_address, created_at, updated_at) SELECT ?, value, ?, ? FROM json_each(?)`, userId, now, now, JSON.stringify(ipAddresses)),
       statement(QUEUE_ADDRESS_REVOCATIONS, ADDRESS_TAG_PREFIX, reconnect, dueAt, JSON.stringify(ipAddresses), userId),
       statement(`DELETE FROM sessions WHERE user_id = ?`, userId),
@@ -5682,7 +5692,7 @@ export class WorkspaceStore {
       statement(`DELETE FROM outside_spent_tokens WHERE connection_id IN (SELECT id FROM outside_connections WHERE user_id = ?)`, userId),
       statement(`DELETE FROM outside_connections WHERE user_id = ?`, userId),
     ])) as unknown[][];
-    return revocations!.length > 0 || reconnections!.length > 0 || purges!.length > 0;
+    return revocations!.length > 0 || outsideRevocations!.length > 0 || reconnections!.length > 0 || purges!.length > 0;
   }
 
   /**
@@ -5716,16 +5726,17 @@ export class WorkspaceStore {
    * it queued any.
    */
   async suspendPerson(userId: UserId, issuer: string, subject: string, readAt: number, code: CloseCode, dueAt: number, now: string): Promise<boolean> {
-    const [queued] = await this.db.batch([
+    const [queued, outsideQueued] = await this.db.batch([
       // Before their sessions go, which it finds their sockets by.
       statement(QUEUE_PERSON_SESSION_REVOCATIONS, SESSION_TAG_PREFIX, code, dueAt, userId),
+      statement(QUEUE_PERSON_OUTSIDE_REVOCATIONS, OUTSIDE_CONNECTION_TAG_PREFIX, code, dueAt, userId),
       statement(`DELETE FROM sessions WHERE user_id = ?`, userId),
       statement(`DELETE FROM push_subscriptions WHERE user_id = ?`, userId),
       statement(`DELETE FROM password_resets WHERE user_id = ?`, userId),
       statement(`UPDATE users SET status = ${SUSPENDED}, updated_at = ? WHERE id = ? AND status = ${ACTIVE}`, now, userId),
       statement(STAMP_MEMBERSHIPS, issuer, JSON.stringify([subject]), readAt, 1),
     ]);
-    return queued!.length > 0;
+    return queued!.length > 0 || outsideQueued!.length > 0;
   }
 
   /**

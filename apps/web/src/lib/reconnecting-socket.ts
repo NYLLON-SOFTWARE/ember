@@ -30,6 +30,8 @@ export type SocketStatus = "connecting" | "reconnecting";
 export interface ReconnectingSocketOptions {
   /** Where to connect, asked again for each attempt. */
   url: () => string;
+  /** Optional WebSocket subprotocol(s), asked again for each attempt (e.g. MCP App embed tokens). */
+  protocols?: () => string | string[] | undefined;
   /** Each frame from the server, as its text. */
   onMessage: (data: string) => void;
   /** As each attempt to connect begins, or once one is waited on. */
@@ -193,8 +195,9 @@ export function reconnectingSocket<Frame = ClientFrame>(options: ReconnectingSoc
     admitted = false;
     options.onConnecting?.(ws === null ? "connecting" : "reconnecting");
     const url = options.url();
-    const taken = takeAhead(url);
-    const socket = taken?.socket ?? new WebSocket(url);
+    const protocols = options.protocols?.();
+    const taken = protocols === undefined ? takeAhead(url) : null;
+    const socket = taken?.socket ?? (protocols !== undefined ? new WebSocket(url, protocols) : new WebSocket(url));
     ws = socket;
     let openedAt: number | undefined;
     connectTimer = setTimeout(() => dropped(socket, backoff()), CONNECT_TIMEOUT_MS);

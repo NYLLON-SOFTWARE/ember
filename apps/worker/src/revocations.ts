@@ -18,6 +18,18 @@ export const SESSION_TAG_PREFIX = "s:";
 /** The tag on the sockets a session opens, besides its person's id, so revoking the session can find them. */
 export const sessionTag = (sessionId: string) => `${SESSION_TAG_PREFIX}${sessionId}`;
 
+/** What the tag on an outside AI connection's sockets starts with. */
+export const OUTSIDE_CONNECTION_TAG_PREFIX = "o:";
+
+/** The tag on the sockets an outside AI connection opens, so disconnecting or revoking it can find them. */
+export const outsideConnectionTag = (connectionId: string) => `${OUTSIDE_CONNECTION_TAG_PREFIX}${connectionId}`;
+
+/**
+ * The tag on every socket an outside AI connection opens, so turning outside AI off closes them all at once.
+ * No person's id, session's tag, or IP address tag can be it.
+ */
+export const OUTSIDE_AI_TAG = "*outside";
+
 /** What the tag on the sockets from an IP address starts with. */
 export const ADDRESS_TAG_PREFIX = "ip:";
 
@@ -42,7 +54,7 @@ export const EVERYONE = "*";
 /**
  * The tag a revocation names once a room open to everyone is made private, for the AI apps that reach
  * only open rooms (`outside/tools`), as they send as someone still in it: the room turns away what the
- * Workspace let them send before. No socket carries it, and no person's id or session's tag can be it.
+ * Workspace let them send before, and closes any open-rooms-only MCP App sockets there.
  */
 export const OPEN_ROOMS_ONLY = "*open";
 

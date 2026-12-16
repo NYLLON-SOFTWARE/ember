@@ -1,4 +1,4 @@
-import { ASSISTANT_ID, avatarSvg } from "@ember/protocol";
+import { ASSISTANT_ID, avatarSvg, type UserId } from "@ember/protocol";
 import { credentialsOf } from "./auth";
 import { avatarTokenUser } from "./avatar-tokens";
 import { jsonBodyOf } from "./bodies";
@@ -38,6 +38,21 @@ export function avatarTokenOf(pathname: string): string | null {
   }
 }
 
+/** Who owns an avatar, as `showAvatar` and `/api/outside-app/avatars/:token` render it. */
+export interface AvatarOwner {
+  name: string;
+  bot: boolean;
+  avatar: StoredPicture | null;
+}
+
+/** Renders `owner`'s avatar: uploaded variant from R2, Ember's flame for @ember, default bot picture, or initials SVG. */
+export async function avatarResponse(request: Request, env: Env, userId: UserId, owner: AvatarOwner): Promise<Response> {
+  const uploaded = owner.avatar?.variant ? await variant(request, env, owner.avatar) : null;
+  if (uploaded) return uploaded;
+  if (userId === ASSISTANT_ID) return flame(request, env);
+  return owner.bot ? image(request, DEFAULT_BOT_AVATAR, true) : image(request, avatarSvg(userId, owner.name), false);
+}
+
 /**
  * `GET /users/<token>/avatar`: someone's avatar, for people signed in, whatever the person's status.
  * Signed out, the browser is sent to sign in, before the token is looked at; a token this Worker
@@ -52,10 +67,7 @@ export async function showAvatar(request: Request, env: Env, token: string): Pro
   const owner = await workspace(env).avatarOwner(credentials, userId);
   if (owner === null) return signInFirst(request);
   if (owner === "not found") return empty(404);
-  const uploaded = owner.avatar?.variant ? await variant(request, env, owner.avatar) : null;
-  if (uploaded) return uploaded;
-  if (userId === ASSISTANT_ID) return flame(request, env);
-  return owner.bot ? image(request, DEFAULT_BOT_AVATAR, true) : image(request, avatarSvg(userId, owner.name), false);
+  return avatarResponse(request, env, userId, owner);
 }
 
 /** @ember's picture: Ember's flame, from the built app's files. */

@@ -662,10 +662,13 @@ describe("What a connected AI app reads", () => {
 
   it("offers tools that read, each marked as only reading", async () => {
     const { token } = await reading();
-    const { tools } = (await asked(token, "tools/list")).result as { tools: Array<{ name: string; annotations: unknown; inputSchema: { required?: string[] } }> };
-    expect(tools.map(({ name }) => name)).toEqual(["list_rooms", "read_room", "read_thread", "search_messages"]);
-    for (const { annotations } of tools) expect(annotations).toEqual({ readOnlyHint: true, openWorldHint: false });
-    expect(tools.map(({ inputSchema }) => inputSchema.required ?? [])).toEqual([[], ["room_id"], ["room_id", "message_id"], ["words"]]);
+    const { tools } = (await asked(token, "tools/list")).result as {
+      tools: Array<{ name: string; annotations: unknown; inputSchema: { required?: string[] }; _meta?: { ui?: { visibility?: string[] } } }>;
+    };
+    const modelTools = tools.filter((t) => !t._meta?.ui?.visibility?.includes("app"));
+    expect(modelTools.map(({ name }) => name)).toEqual(["list_rooms", "read_room", "read_thread", "search_messages", "open_ember"]);
+    for (const { annotations } of modelTools) expect(annotations).toEqual({ readOnlyHint: true, openWorldHint: false });
+    expect(modelTools.map(({ inputSchema }) => inputSchema.required ?? [])).toEqual([[], ["room_id"], ["room_id", "message_id"], ["words"], []]);
   });
 
   it("reads a room's messages a page at a time, oldest first, and a thread's", async () => {
@@ -816,7 +819,14 @@ describe("What a connected AI app sends", () => {
     // She leaves sending out, and nothing else can be: reading is what connecting is.
     const reading = await connected(member, { scope: "read write" }, ["write", "read", "admin"]);
     expect(reading.tokens.scope).toBe("read");
-    expect((await toolsOf(reading.tokens.access_token)).map(({ name }) => name)).toEqual(["list_rooms", "read_room", "read_thread", "search_messages"]);
+    const readingTools = (await toolsOf(reading.tokens.access_token)) as Array<{ name: string; _meta?: { ui?: { visibility?: string[] } } }>;
+    expect(readingTools.filter((t) => !t._meta?.ui?.visibility?.includes("app")).map(({ name }) => name)).toEqual([
+      "list_rooms",
+      "read_room",
+      "read_thread",
+      "search_messages",
+      "open_ember",
+    ]);
     const { status, result, error } = await asked(reading.tokens.access_token, "tools/call", { name: "send_message", arguments: { room_id: "any", text: "Hello" } });
     expect(status).toBe(200);
     expect(error !== undefined || result?.isError === true).toBe(true);

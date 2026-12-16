@@ -15,7 +15,10 @@ class FakeSocket {
   onmessage: ((event: MessageEvent) => void) | null = null;
   onclose: ((event: CloseEvent) => void) | null = null;
 
-  constructor(readonly url: string) {
+  constructor(
+    readonly url: string,
+    readonly protocols?: string | string[],
+  ) {
     FakeSocket.all.push(this);
   }
 
@@ -419,5 +422,18 @@ describe("Open a room", () => {
     connect();
     closeTaken();
     expect(socket().closedWith).toBeUndefined();
+  });
+
+  it("passes fresh WebSocket subprotocols from protocols() on each connect and reconnect", () => {
+    let token = "tok-1";
+    const { live } = connect({ protocols: () => ["ember-app", `token.${token}`] });
+    expect(socket().protocols).toEqual(["ember-app", "token.tok-1"]);
+    socket().open();
+    live.connected();
+
+    token = "tok-2";
+    socket().drop(4001);
+    wait(500);
+    expect(socket().protocols).toEqual(["ember-app", "token.tok-2"]);
   });
 });
