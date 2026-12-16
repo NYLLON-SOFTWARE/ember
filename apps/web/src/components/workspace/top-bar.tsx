@@ -27,11 +27,13 @@ interface Props {
  * column, the search field across the page's, and Ask @ember at its end while Ember AI is on. It's left
  * out (`no-top-bar:`) at 900px and below, where the drawer starts with the search field, and on a phone
  * in landscape, where the rail keeps Search, and fingers have their own way back, as they do at any
- * width, where Back and Forward are left out.
+ * width, where Back and Forward are left out. In the desktop app's Mac windows it's their title bar too,
+ * with the window's buttons over the rail's column, which drags the window but by its own buttons, and
+ * where it's left out the workspace shows the title bar alone (title-bar.tsx).
  */
 export function TopBar({ me, workspaceName, rooms, field, ember, onAskEmber }: Props) {
   return (
-    <header data-on-frame className="grid h-top-bar shrink-0 grid-cols-[calc(var(--spacing-rail)+env(safe-area-inset-left))_var(--spacing-sidebar)_minmax(0,1fr)] items-center border-b bg-surface no-top-bar:hidden">
+    <header data-on-frame className="grid h-top-bar shrink-0 grid-cols-[calc(var(--spacing-rail)+env(safe-area-inset-left))_var(--spacing-sidebar)_minmax(0,1fr)] items-center border-b bg-surface no-top-bar:hidden [app-region:drag] [&_button]:[app-region:no-drag]">
       <div className="col-start-2 flex justify-end gap-1 pr-3">
         <HistoryButtons className="touch:hidden" />
         <HistoryMenu me={me} rooms={rooms} className={HISTORY_BUTTON} />

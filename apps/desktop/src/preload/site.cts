@@ -1,16 +1,19 @@
 // What a site's pages may ask of the app (site-bridge.ts): showing a notification, the count on the app's
 // icon, and opening each notification the person clicks. The app takes them only from the site's own
 // pages, not from a site a window passes through as someone signs in. And the server bar the app has it
-// draw on the site's signed-out pages (server-bar.ts). Electron's sandbox runs preloads as CommonJS.
+// draw on the site's signed-out pages (server-bar.ts), and the title bar on a page that doesn't draw its
+// own (title-bar.ts). Electron's sandbox runs preloads as CommonJS.
 import electron = require("electron");
 import type { SiteBridge } from "../site-bridge.ts";
+import type { TitleBar } from "../title-bar.ts";
 
-// As in site-bridge.ts and server-bar.ts, which a sandboxed preload can't import.
+// As in site-bridge.ts, server-bar.ts and title-bar.ts, which a sandboxed preload can't import.
 const NOTIFY = "site:notify";
 const SET_BADGE = "site:set-badge";
 const OPEN = "site:open";
 const SERVER_BAR = "site:server-bar";
 const SHOW_ADD_SITE = "site:show-add-site";
+const TITLE_BAR = "site:title-bar";
 
 /** What the page opens a clicked notification's page with. */
 const openers = new Set<(path: string) => void>();
@@ -162,4 +165,68 @@ function drawServerBar(host: string): { host: string; remove(): void } {
       room.remove();
     },
   };
+}
+
+/** What a page that draws its own title bar says, as Ember's do (apps/web/index.html). */
+const DRAWS_TITLE_BAR = 'meta[name="desktop-title-bar"][content="page"]';
+
+/**
+ * The title bar the preload draws, as tall as the window leaves its title bar to the page, which is
+ * nothing but on a Mac, and in full screen there: a handle beside the window's buttons, or a bar across
+ * the window's top in the system's colors for a title bar.
+ */
+const TITLE_BAR_STYLE = `
+:host {
+  position: fixed;
+  inset: 0 0 auto;
+  z-index: 2147483647;
+  display: block;
+  box-sizing: border-box;
+  height: env(titlebar-area-height, 0px);
+  app-region: drag;
+}
+:host([data-title-bar="handle"]) {
+  right: auto;
+  width: env(titlebar-area-x, 0px);
+}
+:host([data-title-bar="bar"]) {
+  border-bottom: 1px solid #d6d6d6;
+  background: #ececec;
+}
+@media (prefers-color-scheme: dark) {
+  :host([data-title-bar="bar"]) {
+    border-color: #000000;
+    background: #2c2c2c;
+  }
+}
+@media print {
+  :host {
+    display: none;
+  }
+}`;
+
+/** Room for the bar across the window's top, which moves the page down below it. */
+const ROOM_FOR_TITLE_BAR = "html { box-sizing: border-box !important; padding-top: env(titlebar-area-height, 0px) !important; }";
+
+electron.ipcRenderer.on(TITLE_BAR, (_event, titleBar: TitleBar) => {
+  if (document.querySelector(DRAWS_TITLE_BAR) === null) drawTitleBar(titleBar);
+});
+
+/**
+ * Draws `titleBar` over the page, in a shadow root of its own, which the page's styles leave alone, and
+ * makes room for a bar, with style sheets made in script, which a page's Content Security Policy, as the
+ * app's own pages and a sign-in's have, lets through where it would stop a `<style>`.
+ */
+function drawTitleBar(titleBar: TitleBar): void {
+  const drawn = document.createElement("ember-title-bar");
+  drawn.dataset.titleBar = titleBar;
+  drawn.attachShadow({ mode: "open" }).adoptedStyleSheets = [styleSheetOf(TITLE_BAR_STYLE)];
+  if (titleBar === "bar") document.adoptedStyleSheets = [...document.adoptedStyleSheets, styleSheetOf(ROOM_FOR_TITLE_BAR)];
+  document.body.append(drawn);
+}
+
+function styleSheetOf(css: string): CSSStyleSheet {
+  const sheet = new CSSStyleSheet();
+  sheet.replaceSync(css);
+  return sheet;
 }

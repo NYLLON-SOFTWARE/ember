@@ -42,7 +42,7 @@ export function Lightbox({ src, alt = "", downloadUrl = src ?? undefined, filena
       ref={dialog}
       aria-label="Image Viewer (Press escape to close)"
       onClose={onClose}
-      className="inset-0 m-auto h-dvh max-h-none w-dvw max-w-none overflow-hidden bg-lightbox pt-[max(1rem,env(safe-area-inset-top))] pr-[max(1ch,env(safe-area-inset-right))] pb-[max(1rem,env(safe-area-inset-bottom))] pl-[max(1ch,env(safe-area-inset-left))] backdrop:backdrop-blur-[66px] open:grid open:grid-cols-1 open:grid-rows-1 open:place-items-center"
+      className="inset-0 m-auto h-dvh max-h-none w-dvw max-w-none overflow-hidden bg-lightbox pt-[max(1rem,env(safe-area-inset-top),var(--spacing-title-bar))] pr-[max(1ch,env(safe-area-inset-right))] pb-[max(1rem,env(safe-area-inset-bottom))] pl-[max(1ch,env(safe-area-inset-left))] backdrop:backdrop-blur-[66px] open:grid open:grid-cols-1 open:grid-rows-1 open:place-items-center"
     >
       {src && <img src={src} alt={alt} className="max-h-full max-w-full [grid-area:1/1]" />}
       <button type="button" onClick={() => dialog.current?.close()} className={cn(BUTTON, "self-start justify-self-end")}>

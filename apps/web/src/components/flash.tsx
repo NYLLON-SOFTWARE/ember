@@ -68,7 +68,7 @@ function Flash({ message: { kind, text }, workspace, onDone }: { message: FlashM
       className={cn(
         "pointer-events-none fixed top-[calc(var(--spacing-header)+12px)] left-1/2 max-md:top-[calc(56px+env(safe-area-inset-top)+12px)] z-30 flex w-max max-w-[calc(100dvw-24px)] -translate-x-1/2 justify-center",
         workspace &&
-          "md:top-[calc(var(--spacing-top-bar)+var(--spacing-header)+12px)] md:left-[calc((100%+env(safe-area-inset-left)+var(--spacing-rail)+var(--spacing-sidebar))/2)] md:max-w-[calc(100dvw-env(safe-area-inset-left)-var(--spacing-rail)-var(--spacing-sidebar)-24px)]",
+          "max-md:top-[calc(var(--spacing-top-bar)+56px+env(safe-area-inset-top)+12px)] md:top-[calc(var(--spacing-top-bar)+var(--spacing-header)+12px)] md:left-[calc((100%+env(safe-area-inset-left)+var(--spacing-rail)+var(--spacing-sidebar))/2)] md:max-w-[calc(100dvw-env(safe-area-inset-left)-var(--spacing-rail)-var(--spacing-sidebar)-24px)]",
       )}
     >
       <div

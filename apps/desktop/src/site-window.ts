@@ -9,6 +9,7 @@ import { checkSite, signsInAt } from "./site-check.ts";
 import { fetchFollowing, redirectOf } from "./site-fetch.ts";
 import { sessionOf } from "./site-session.ts";
 import type { Bounds, Site, Sites } from "./sites.ts";
+import { TITLE_BAR, titleBarOf } from "./title-bar.ts";
 
 /** How large a site's window opens the first time, and how small it can be made. */
 const FIRST_SIZE = { width: 1280, height: 860 };
@@ -19,6 +20,12 @@ const SMALLEST = { minWidth: 400, minHeight: 500 };
  * without Node, but for what the preload lets the site's own pages ask of the app (site-bridge.ts).
  */
 const PAGES = { preload: path.join(import.meta.dirname, "preload", "site.cjs"), sandbox: true, contextIsolation: true, nodeIntegration: false };
+
+/**
+ * On a Mac, a title bar the page draws (title-bar.ts), 40px tall as Ember's top bar is, which Window
+ * Controls Overlay tells the page, with the window's buttons halfway down it, over Ember's rail.
+ */
+const TITLE_BAR_LEFT_TO_PAGE = process.platform === "darwin" ? { titleBarStyle: "hidden", titleBarOverlay: true, trafficLightPosition: { x: 12, y: 13 } } as const : {};
 
 /** Chromium's errors for a certificate it doesn't trust, from -200 to -299. */
 const isCertificateError = (code: number) => code <= -200 && code > -300;
@@ -122,6 +129,7 @@ export class SiteWindows {
       ...FIRST_SIZE,
       ...onScreen(site.bounds),
       ...SMALLEST,
+      ...TITLE_BAR_LEFT_TO_PAGE,
       title: site.name,
       show: false,
       // Its page says it's out of sight, as Ember asks to tell whether someone's there, only where
@@ -251,9 +259,13 @@ export class SiteWindows {
     contents.on("did-navigate", (_event, url) => {
       if (URL.parse(url)?.origin === address()) passingThrough = null;
     });
-    // The server bar on the site's signed-out pages, as each page is ready and as it moves within itself.
+    // The server bar on the site's signed-out pages, as each page is ready and as it moves within itself,
+    // and the title bar the preload draws, should the page draw none, as each is ready.
     const showServerBar = (url: string) => contents.send(SERVER_BAR, serverBarOf(url, address()));
-    contents.on("dom-ready", () => showServerBar(contents.getURL()));
+    contents.on("dom-ready", () => {
+      showServerBar(contents.getURL());
+      contents.send(TITLE_BAR, titleBarOf(contents.getURL(), address()));
+    });
     contents.on("did-navigate-in-page", (_event, url, isMainFrame) => {
       if (isMainFrame) showServerBar(url);
     });

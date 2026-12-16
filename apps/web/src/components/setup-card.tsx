@@ -1,5 +1,6 @@
 import { useEffect, useRef, type ReactNode } from "react";
 import { MainContent, SkipLink } from "@/components/main-content";
+import { TitleBar } from "@/components/title-bar";
 
 // First run's card, which the steps of setting Ember up share: the form that makes its administrator and
 // what stands in for it (setup-page.tsx), then the questions about email (setup-email.tsx) and hangs (setup-hangs.tsx).
@@ -9,7 +10,7 @@ export const SETUP_TITLE = "Set up Ember";
 /** A button of the card's footer, 44px tall for fingers as the app's are. */
 export const STEP_BUTTON = "h-10 gap-2 rounded-[0.7rem] text-base font-medium touch:h-11";
 /** basecoat's `.ui-skip-link` (theme.css): with no header to show it under, it shows at the top left, clear of a notch. */
-const SKIP_LINK = "focus:top-[calc(0.5rem+env(safe-area-inset-top))] focus:left-[max(0.5rem,env(safe-area-inset-left))] focus:rounded-lg focus:border-0 focus:bg-card focus:px-4 focus:py-3 focus:outline-2 focus:outline-offset-0 focus:outline-ring";
+const SKIP_LINK = "focus:top-[calc(0.5rem+max(env(safe-area-inset-top),var(--spacing-title-bar)))] focus:left-[max(0.5rem,env(safe-area-inset-left))] focus:rounded-lg focus:border-0 focus:bg-card focus:px-4 focus:py-3 focus:outline-2 focus:outline-offset-0 focus:outline-ring";
 
 interface Props {
   title?: string;
@@ -30,6 +31,7 @@ export function SetupCard({ title = SETUP_TITLE, subtitle, problem = null, start
   return (
     <>
       <SkipLink className={SKIP_LINK} />
+      <TitleBar />
       <MainContent
         data-ember-preserve-selection
         data-frame
