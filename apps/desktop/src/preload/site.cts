@@ -217,13 +217,15 @@ const TITLE_BAR_STYLE = `
 const ROOM_FOR_TITLE_BAR = "html { box-sizing: border-box !important; padding-top: env(titlebar-area-height, 0px) !important; }";
 
 /**
- * Room for the handle where it's a bar, below which an older Ember's page, which is as tall as the
- * window, fits, and its drawer, dialogs and notices, fixed to the body, which a transform makes theirs.
+ * Room for the handle where it's a bar, below which an older Ember's page fits: the body, the window's
+ * height less the bar's, holds its drawer, dialogs and notices and the server bar, fixed to it, as a
+ * transform makes them, while its app scrolls within it.
  */
 const ROOM_FOR_HANDLE = `@media ${NARROW} {
   ${ROOM_FOR_TITLE_BAR}
-  body { height: calc(100dvh - env(titlebar-area-height, 0px)) !important; transform: translate(0) !important; }
-  #root, [data-frame] { height: 100% !important; }
+  body { height: calc(100dvh - env(titlebar-area-height, 0px)) !important; overflow: hidden !important; transform: translate(0) !important; }
+  #root { height: 100% !important; overflow: auto !important; }
+  [data-frame] { height: 100% !important; }
 }`;
 
 electron.ipcRenderer.on(TITLE_BAR, (_event, titleBar: TitleBar) => {
