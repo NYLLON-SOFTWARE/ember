@@ -211,13 +211,24 @@ jobs:
           APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
           APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
           FEED: ${{ steps.check.outputs.feed }}
+          # Where the environment has NYLLON LLC's PostHog project's key, which is public, the signed app sends
+          # it error reports (apps/desktop/README.md#error-reports). No other build has it.
+          POSTHOG_KEY: ${{ vars.POSTHOG_KEY }}
         run: |
           export APPLE_API_KEY="$RUNNER_TEMP/AuthKey_$APPLE_API_KEY_ID.p8"
           trap 'rm -f "$APPLE_API_KEY"' EXIT
           printf '%s\n' "$APPLE_API_KEY_TEXT" > "$APPLE_API_KEY"
           feed=()
           if [ -n "$FEED" ]; then feed=(-c.publish.provider=generic "-c.publish.url=$FEED" -c.publish.useMultipleRangeRequest=false); fi
-          pnpm package -c.mac.forceCodeSigning=true "${feed[@]}"
+          reports=()
+          if [ -n "$POSTHOG_KEY" ]; then
+            if ! [[ "$POSTHOG_KEY" =~ ^phc_[A-Za-z0-9]+$ ]]; then
+              echo "::error::POSTHOG_KEY should be a PostHog project API key, starting phc_."
+              exit 1
+            fi
+            reports=("-c.extraMetadata.posthogKey=$POSTHOG_KEY")
+          fi
+          pnpm package -c.mac.forceCodeSigning=true "${feed[@]}" "${reports[@]}"
       - name: Check it's signed, notarized and starts
         env:
           FEED: ${{ steps.check.outputs.feed }}

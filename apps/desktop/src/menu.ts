@@ -15,9 +15,16 @@ const isMac = process.platform === "darwin";
 /**
  * The app's menus: a desktop app's own, for a browser's Reload, zoom, Back and Forward, and Servers, which
  * lists `sites` with ⌘1 to ⌘9, or Ctrl, `shown` being the one whose window is in front. `updates` is the
- * item for updating the app, where it updates itself, in the app's menu on a Mac and in Help elsewhere.
+ * item for updating the app, where it updates itself, in the app's menu on a Mac and in Help elsewhere, and
+ * `errorReports` the one that turns error reports on and off, where it sends them, last in Help.
  */
-export function applicationMenu(sites: readonly Site[], shown: Site | undefined, actions: MenuActions, updates?: MenuItemConstructorOptions): Menu {
+export function applicationMenu(
+  sites: readonly Site[],
+  shown: Site | undefined,
+  actions: MenuActions,
+  updates?: MenuItemConstructorOptions,
+  errorReports?: MenuItemConstructorOptions,
+): Menu {
   const template: MenuItemConstructorOptions[] = [
     ...(isMac ? [appMenu(updates)] : []),
     { label: "File", submenu: [{ role: "close" }, ...(isMac ? [] : [{ type: "separator" as const }, { role: "quit" as const }])] },
@@ -61,7 +68,11 @@ export function applicationMenu(sites: readonly Site[], shown: Site | undefined,
     { role: "windowMenu" },
     {
       role: "help",
-      submenu: [{ label: "Ember Desktop Help", click: () => void shell.openExternal(HELP) }, ...(updates && !isMac ? [{ type: "separator" as const }, updates] : [])],
+      submenu: [
+        { label: "Ember Desktop Help", click: () => void shell.openExternal(HELP) },
+        ...(updates && !isMac ? [{ type: "separator" as const }, updates] : []),
+        ...(errorReports ? [{ type: "separator" as const }, errorReports] : []),
+      ],
     },
   ];
   return Menu.buildFromTemplate(template);
