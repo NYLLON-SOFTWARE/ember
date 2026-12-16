@@ -23,6 +23,7 @@ import { OutsideConnectPage } from "@/components/outside-connect-page";
 import { PasswordResetPage } from "@/components/password-reset-page";
 import { SetupPage } from "@/components/setup-page";
 import { SignInPage } from "@/components/sign-in-page";
+import { TitleBar } from "@/components/title-bar";
 import { TransferPage } from "@/components/transfer-page";
 import { WelcomePage } from "@/components/welcome-page";
 import { ACCOUNT_DELETED } from "@/components/workspace/delete-account";
@@ -232,8 +233,15 @@ export function App() {
     [],
   );
 
-  // Not flashing yet, so a flash the last page left shows on this one once it's known.
-  if (workspace === undefined) return <main aria-busy="true" data-frame className="relative min-h-dvh bg-surface" />;
+  // Not flashing yet, so a flash the last page left shows on this one once it's known. Its title bar
+  // moves the desktop app's window while Ember can't yet be reached.
+  if (workspace === undefined)
+    return (
+      <>
+        <TitleBar />
+        <main aria-busy="true" data-frame className="relative min-h-dvh bg-surface" />
+      </>
+    );
   // A sign-in link signs in whoever opens it, even someone signed in as someone else.
   const showsWorkspace = workspace.setup === "complete" && me !== null && !atSignIn && !atPasswordReset && !atTransfer && !atOutsideConnect && !atWelcome;
   const page = () => {

@@ -15,6 +15,9 @@
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="mobile-web-app-capable" content="yes" />
     <link rel="manifest" href="/webmanifest.json" />
+    <!-- Tells Ember's desktop app that the page draws its windows' title bar itself, where a Mac window
+         leaves it to the page (src/components/title-bar.tsx), as the app draws it on pages that don't. -->
+    <meta name="desktop-title-bar" content="page" />
     <!-- Ember's icon: the SVG draws it light or dark as the system is, in browsers that follow that, and
          the PNG is for those that can't read an SVG icon. -->
     <link rel="icon" type="image/png" sizes="48x48" href="/logos/app-icon-48.png" />

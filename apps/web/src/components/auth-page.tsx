@@ -2,6 +2,7 @@ import type { ComponentProps, ReactNode } from "react";
 import type { Bootstrap } from "@ember/protocol";
 import { AccountLogo } from "@/components/account-logo";
 import { MainContent, SkipLink } from "@/components/main-content";
+import { TitleBar } from "@/components/title-bar";
 import { Version } from "@/components/version";
 import { cn } from "@/lib/utils";
 
@@ -19,6 +20,7 @@ export function AuthPage({ workspace, children }: { workspace: SignedOutWorkspac
   return (
     <>
       <SkipLink />
+      <TitleBar />
       <MainContent data-frame className="relative min-h-dvh bg-surface pt-header pr-[env(safe-area-inset-right)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] max-md:pt-[calc(56px+env(safe-area-inset-top))]">
         {children}
         <Version version={workspace.version} data-on-frame className="my-8 text-center" />

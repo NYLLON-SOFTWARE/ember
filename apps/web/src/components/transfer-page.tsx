@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { TitleBar } from "@/components/title-bar";
 import { ApiError, signInWithLink } from "@/lib/api";
 import { loadPage } from "@/lib/page";
 import { takeReturnPath } from "@/lib/return-path";
@@ -56,5 +57,10 @@ function LinkSignIn() {
     };
   }, [transferId]);
 
-  return <main aria-busy={!refused} className="min-h-dvh bg-surface" />;
+  return (
+    <>
+      <TitleBar />
+      <main aria-busy={!refused} className="min-h-dvh bg-surface" />
+    </>
+  );
 }

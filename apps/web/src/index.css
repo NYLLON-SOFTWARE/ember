@@ -428,11 +428,16 @@
 /*
  * The sidebar's width, which `narrow:` takes from 280px to 230px, where the drawer keeps 280px, and the
  * top bar's height, 40px as Slack's is, which `touch:` takes to 52px, for buttons as big as fingers, and
- * which is nothing where `no-top-bar:` leaves the bar out.
+ * which is the title bar's where `no-top-bar:` leaves the bar out: nothing, but in the desktop app.
+ *
+ * The title bar's height is that of the strip along the window's top that the desktop app's Mac windows
+ * leave to the page, with their buttons at its start (apps/desktop/src/site-window.ts): 40px, the top
+ * bar's, where Window Controls Overlay says so, and nothing anywhere else, full screen included.
  */
 :root {
   --sidebar-width: 280px;
   --top-bar-height: 40px;
+  --title-bar-height: env(titlebar-area-height, 0px);
   @variant narrow {
     --sidebar-width: 230px;
   }
@@ -440,7 +445,7 @@
     --top-bar-height: 52px;
   }
   @variant no-top-bar {
-    --top-bar-height: 0px;
+    --top-bar-height: var(--title-bar-height);
   }
 }
 
@@ -603,8 +608,9 @@
   --color-preview-light-foreground: var(--preview-light-foreground);
   --color-preview-dark: var(--preview-dark);
   --color-preview-dark-foreground: var(--preview-dark-foreground);
-  /* Workspace geometry, after Slack's: 40px top bar (52px `touch:`, none `no-top-bar:`), 70px rail, 280px sidebar (230px `narrow:`), 60px header. */
+  /* Workspace geometry, after Slack's: 40px top bar (52px `touch:`, the title bar's `no-top-bar:`), 70px rail, 280px sidebar (230px `narrow:`), 60px header. */
   --spacing-top-bar: var(--top-bar-height);
+  --spacing-title-bar: var(--title-bar-height);
   --spacing-rail: 70px;
   --spacing-sidebar: var(--sidebar-width);
   --spacing-header: 60px;
@@ -627,6 +633,10 @@
   }
   :where(h1, h2, h3) {
     letter-spacing: -0.025em;
+  }
+  /* What opens over the page takes the pointer over the desktop app's title bar, which drags the window elsewhere (title-bar.tsx). */
+  :where(dialog, [role="dialog"], [role="alertdialog"], [data-radix-popper-content-wrapper]) {
+    app-region: no-drag;
   }
   /* Every control focuses with a 2px ink outline. */
   :where(a, button, summary, input, textarea, select, [tabindex]):focus-visible {

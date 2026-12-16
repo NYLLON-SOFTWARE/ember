@@ -4,6 +4,7 @@ import { ALL_HANG_SOUNDS, CAMERAS_OFF, SCREENS_OFF } from "@ember/protocol/hangs
 import { useFlash } from "@/components/flash";
 import { Xmark } from "@/components/icons/iconoir";
 import { MainContent, SkipLink } from "@/components/main-content";
+import { FrameTitleBar } from "@/components/title-bar";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetClose, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/sheet";
 import { useAccount, useCamerasAllowed, useHangVideo, useScreensAllowed } from "@/hooks/use-account";
@@ -1129,6 +1130,7 @@ export function Workspace({ me, workspaceName, emailConfigured = true, onEmailCo
               if (ember) leave(() => startDirectWith(ember));
             }}
           />
+          <FrameTitleBar />
           <PageGrid
             className={cn(
               "relative grid min-h-0 flex-1 grid-cols-[calc(var(--spacing-rail)+env(safe-area-inset-left))_var(--spacing-sidebar)_minmax(0,1fr)] grid-rows-[var(--spacing-header)_minmax(0,1fr)] overflow-clip max-md:grid-cols-[minmax(0,1fr)] max-md:grid-rows-[calc(56px+env(safe-area-inset-top))_minmax(0,1fr)]",
@@ -1171,7 +1173,8 @@ export function Workspace({ me, workspaceName, emailConfigured = true, onEmailCo
             >
               <SheetTitle className="sr-only">{settings ? "Navigation" : "Conversations"}</SheetTitle>
               <SheetDescription className="sr-only">{settings ? "Ember’s pages" : "Rooms and direct messages"}</SheetDescription>
-              <div ref={drawerRail} className="pt-[env(safe-area-inset-top)]">
+              {/* Clear of a notch, and of the desktop app's window buttons, which the drawer opens under. */}
+              <div ref={drawerRail} className="pt-[max(env(safe-area-inset-top),var(--spacing-title-bar))]">
                 {rail}
               </div>
               {/* The drawer leaves at least 16px of the room showing. */}
