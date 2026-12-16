@@ -1,0 +1,9 @@
+node_modules
+results
+test
+client
+.env
+.env.*
+*.db
+*.db-wal
+*.db-shm

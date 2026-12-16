@@ -1,0 +1,20 @@
+# The Phase 0 Vercel probe is a throwaway project of its own, outside Ember's workspace, so that
+# installing Ember, Workers Builds and Deploy to Cloudflare never touch its dependencies.
+
+minimumReleaseAgeExclude:
+  - '@vercel/cli-support@68.6.0'
+  - '@vercel/next@35.0.1'
+  - '@vercel/static-build@33.0.1'
+  - '@vercel/vc-native-darwin-arm64@68.6.0'
+  - '@vercel/vc-native-darwin-x64@68.6.0'
+  - '@vercel/vc-native-linux-arm64-musl@68.6.0'
+  - '@vercel/vc-native-linux-arm64@68.6.0'
+  - '@vercel/vc-native-linux-x64-musl@68.6.0'
+  - '@vercel/vc-native-linux-x64@68.6.0'
+  - '@vercel/vc-native-win32-arm64@68.6.0'
+  - '@vercel/vc-native-win32-x64@68.6.0'
+  - vercel@68.6.0
+
+
+allowBuilds:
+  esbuild: true
