@@ -171,9 +171,15 @@ function drawServerBar(host: string): { host: string; remove(): void } {
 const DRAWS_TITLE_BAR = 'meta[name="desktop-title-bar"][content="page"]';
 
 /**
+ * Where an older Ember server's workspace leaves out its top bar (`no-top-bar:` in apps/web's
+ * index.css), putting its drawer's button in the window's top corner, under a handle there.
+ */
+const NARROW = "(width < 56.3125rem)";
+
+/**
  * The title bar the preload draws, as tall as the window leaves its title bar to the page, which is
  * nothing but on a Mac, and in full screen there: a handle beside the window's buttons, or a bar across
- * the window's top in the system's colors for a title bar.
+ * the window's top in the system's colors for a title bar, as the handle becomes in a narrow window.
  */
 const TITLE_BAR_STYLE = `
 :host {
@@ -184,19 +190,21 @@ const TITLE_BAR_STYLE = `
   box-sizing: border-box;
   height: env(titlebar-area-height, 0px);
   app-region: drag;
-}
-:host([data-title-bar="handle"]) {
-  right: auto;
-  width: env(titlebar-area-x, 0px);
-}
-:host([data-title-bar="bar"]) {
   border-bottom: 1px solid #d6d6d6;
   background: #ececec;
 }
 @media (prefers-color-scheme: dark) {
-  :host([data-title-bar="bar"]) {
+  :host {
     border-color: #000000;
     background: #2c2c2c;
+  }
+}
+@media not ${NARROW} {
+  :host([data-title-bar="handle"]) {
+    right: auto;
+    width: env(titlebar-area-x, 0px);
+    border: 0;
+    background: none;
   }
 }
 @media print {
@@ -207,6 +215,16 @@ const TITLE_BAR_STYLE = `
 
 /** Room for the bar across the window's top, which moves the page down below it. */
 const ROOM_FOR_TITLE_BAR = "html { box-sizing: border-box !important; padding-top: env(titlebar-area-height, 0px) !important; }";
+
+/**
+ * Room for the handle where it's a bar, below which an older Ember's page, which is as tall as the
+ * window, fits, and its drawer, dialogs and notices, fixed to the body, which a transform makes theirs.
+ */
+const ROOM_FOR_HANDLE = `@media ${NARROW} {
+  ${ROOM_FOR_TITLE_BAR}
+  body { height: calc(100dvh - env(titlebar-area-height, 0px)) !important; transform: translate(0) !important; }
+  #root, [data-frame] { height: 100% !important; }
+}`;
 
 electron.ipcRenderer.on(TITLE_BAR, (_event, titleBar: TitleBar) => {
   if (document.querySelector(DRAWS_TITLE_BAR) === null) drawTitleBar(titleBar);
@@ -221,8 +239,10 @@ function drawTitleBar(titleBar: TitleBar): void {
   const drawn = document.createElement("ember-title-bar");
   drawn.dataset.titleBar = titleBar;
   drawn.attachShadow({ mode: "open" }).adoptedStyleSheets = [styleSheetOf(TITLE_BAR_STYLE)];
-  if (titleBar === "bar") document.adoptedStyleSheets = [...document.adoptedStyleSheets, styleSheetOf(ROOM_FOR_TITLE_BAR)];
-  document.body.append(drawn);
+  const room = titleBar === "bar" ? ROOM_FOR_TITLE_BAR : ROOM_FOR_HANDLE;
+  document.adoptedStyleSheets = [...document.adoptedStyleSheets, styleSheetOf(room)];
+  // Beside the body, so that the body's transform leaves it fixed to the window.
+  document.documentElement.append(drawn);
 }
 
 function styleSheetOf(css: string): CSSStyleSheet {
