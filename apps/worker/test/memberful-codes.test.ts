@@ -560,7 +560,9 @@ describe("Sign in with a code Ember emails a Memberful member", () => {
       await joinWithLink();
       await change(administrator, { settings: { memberfulJoin: true, memberfulSignIn: true } });
       fakeMemberful();
+      const warnings = vi.spyOn(console, "warn").mockImplementation(() => {});
       await expectTaken(await signInWith("katherine@example.com", await codeFor("katherine@example.com")));
+      expect(warnings).toHaveBeenCalledWith(expect.stringContaining("as its account never proved it theirs"));
     });
 
     it("forgets that someone proved their address once they change it, even back", async () => {
@@ -578,7 +580,10 @@ describe("Sign in with a code Ember emails a Memberful member", () => {
     it("never connects an administrator's account by their address, asking for their password, as they connect Memberful from their profile", async () => {
       const administrator = await setUp();
       fakeMemberful([katherine, { ...dorothy, email: ada.emailAddress }]);
+      const warnings = vi.spyOn(console, "warn").mockImplementation(() => {});
       await expectTaken(await signInWith(ada.emailAddress, await codeFor(ada.emailAddress)));
+      // The log says why, which the answer doesn't.
+      expect(warnings).toHaveBeenCalledWith("Signing in with Memberful refused: someone here has the address, and it wasn't linked to them, as an administrator has it");
       const member = await joinWithInvitation(administrator);
       const promoted = await api(`/api/account/users/${member.user.id}`, { method: "PATCH", headers: as(administrator), body: JSON.stringify({ role: "administrator" }) });
       expect(promoted.status, await promoted.clone().text()).toBe(200);

@@ -550,6 +550,15 @@ export interface SavedMemberfulCode {
  */
 export type SavedMemberfulConnectionCode = SavedMemberfulCode & Connecting;
 
+/** Why an account elsewhere wasn't linked to whoever here has its email address (`whyEmailUnlinked`), as the log says. */
+export type EmailUnlinked =
+  | "several people have it"
+  | "an administrator has it"
+  | "its account can't have one connected"
+  | "its account is connected to another there"
+  | "its account never proved it theirs"
+  | "nothing kept it from linking";
+
 /** What trying a code to connect a Memberful account answers: its digest, the site it was emailed for, and the password it goes with. */
 export interface TriedMemberfulConnectionCode {
   codeDigest: string;
@@ -1375,6 +1384,16 @@ const LINK_VERIFIED_EMAIL = `INSERT INTO identities (issuer, subject, user_id, c
     AND (SELECT count(*) FROM users AS same WHERE lower(same.email_address) = lower(?7)) = 1
     AND NOT EXISTS (SELECT 1 FROM identities WHERE identities.user_id = users.id AND identities.issuer = ?1)
   RETURNING user_id`;
+
+/**
+ * What keeps `LINK_VERIFIED_EMAIL` from linking an account at issuer ?2 to whoever has the address ?1,
+ * whatever its case, for the log: how many people have it, and of the first, whether they're an
+ * administrator, proved the address theirs, can have an account connected, and have one there already.
+ */
+const UNLINKABLE_EMAIL = `SELECT count(*) AS people, max(users.role = ${ADMINISTRATOR}) AS administrator,
+    max(users.email_verified_at IS NOT NULL) AS verified, max(${CONNECTABLE}) AS connectable,
+    max(EXISTS (SELECT 1 FROM identities WHERE identities.user_id = users.id AND identities.issuer = ?2)) AS connected
+  FROM users WHERE lower(users.email_address) = lower(?1)`;
 
 /** Keeps what the account at issuer ?1 with subject ?2 says of itself now, its name ?3 and email address ?4, recording when, ?5, if either has changed. */
 const REFRESH_IDENTITY = `UPDATE identities SET name = ?3, email_address = ?4, updated_at = ?5
@@ -5224,6 +5243,21 @@ export class WorkspaceStore {
   async linkedSite(): Promise<string | null> {
     const [linked] = await this.db.all<{ issuer: string }>(`SELECT issuer FROM identities WHERE via = 'memberful' LIMIT 1`);
     return linked?.issuer ?? null;
+  }
+
+  /**
+   * Why an account at `issuer` wasn't linked by `emailAddress` to whoever here has it (`linkVerifiedEmail`),
+   * for the log, or null if nobody has it.
+   */
+  async whyEmailUnlinked(emailAddress: string, issuer: string): Promise<EmailUnlinked | null> {
+    const [row] = await this.db.all<{ people: number; administrator: number; verified: number; connectable: number; connected: number }>(UNLINKABLE_EMAIL, emailAddress, issuer);
+    if (!row || row.people === 0) return null;
+    if (row.people > 1) return "several people have it";
+    if (row.administrator) return "an administrator has it";
+    if (!row.connectable) return "its account can't have one connected";
+    if (row.connected) return "its account is connected to another there";
+    if (!row.verified) return "its account never proved it theirs";
+    return "nothing kept it from linking";
   }
 
   /** Whether anyone has exactly this email address, whatever their status. */

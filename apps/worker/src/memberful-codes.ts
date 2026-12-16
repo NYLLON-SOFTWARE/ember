@@ -86,6 +86,7 @@ export async function askForMemberfulCode(request: Request, env: Env): Promise<R
     turnstile === null,
     urlOf(request).origin,
   );
+  if (outcome !== "asked") console.warn(`Asking for a Memberful code refused: ${outcome}`);
   if (outcome === "unsendable") return formAnswer({ error: CANT_EMAIL_CODES }, 503);
   if (outcome === "off") return formAnswer({ error: MEMBERFUL_CODES_OFF }, 403);
   if (outcome === "limited") return formAnswer({ error: PASSWORD_RESETS_LIMITED }, 429);
@@ -112,6 +113,8 @@ export async function signInWithMemberfulCode(request: Request, env: Env): Promi
   const token = newSessionToken();
   const [codeDigest, digest] = await Promise.all([memberfulCodeDigest(given.code, env), tokenDigest(token, env.SESSION_SECRET)]);
   const outcome = await workspace(env).signInWithMemberfulCode(client.ip ?? "unknown", given.emailAddress.trim(), codeDigest, api, digest, client);
+  if (typeof outcome === "string" && outcome !== "joined") console.warn(`Signing in with a Memberful code refused: ${outcome}`);
+  else console.log(outcome === "joined" ? "Someone new joined with a Memberful code" : "Signed in with a Memberful code");
   if (outcome === "limited") return formAnswer({ error: SIGN_IN_LIMITED }, 429);
   if (outcome === "wrong") return formAnswer({ error: PASSWORD_RESET_CODE_WRONG, field: "code" }, 422);
   if (outcome === "nobody") return formAnswer({ error: MEMBERFUL_CODE_NO_MEMBER, field: "emailAddress" }, 422);
