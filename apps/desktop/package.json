@@ -2,7 +2,7 @@
   "name": "ember-desktop",
   "productName": "Ember",
   "desktopName": "ember.desktop",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "description": "Ember's desktop app for Mac, Windows and Linux, which opens each Ember site's own web app",
   "author": "NYLLON LLC",
