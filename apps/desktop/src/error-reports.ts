@@ -1,4 +1,4 @@
-import { app, type MenuItemConstructorOptions, type WebContents } from "electron";
+import { app, dialog, type MenuItemConstructorOptions, type WebContents } from "electron";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -84,8 +84,16 @@ export class ErrorReports {
   /** Turns reports on or off, as the item in Help does, keeping it for the next time the app opens. */
   turn(on: boolean): void {
     if (on === this.on) return;
-    this.#keep({ id: this.#kept.id, ...(on ? {} : { off: true }) });
+    const kept = this.#keep({ id: this.#kept.id, ...(on ? {} : { off: true }) });
     for (const listener of this.#listeners) listener();
+    if (!kept) {
+      void dialog.showMessageBox({
+        type: "warning",
+        message: "Ember couldn't save this setting",
+        detail: `Error reports are ${on ? "on" : "off"} until Ember quits, but go back to how they were when it next opens.`,
+        buttons: ["OK"],
+      });
+    }
   }
 
   /** Calls `listener` whenever reports are turned on or off. */
@@ -153,14 +161,17 @@ export class ErrorReports {
     });
   }
 
-  #keep(kept: Kept): void {
+  /** Keeps `kept`, for this run, and in the file for the next, answering whether the file has it. */
+  #keep(kept: Kept): boolean {
     this.#kept = kept;
     try {
       fs.mkdirSync(path.dirname(this.#file), { recursive: true });
       fs.writeFileSync(`${this.#file}.tmp`, JSON.stringify(kept));
       fs.renameSync(`${this.#file}.tmp`, this.#file);
+      return true;
     } catch (error) {
       console.error("Could not keep the error reports' setting", error);
+      return false;
     }
   }
 }
@@ -225,13 +236,23 @@ function fileNameOf(file: string): string {
 
 /** `message` without what could say where it happened or whom to: addresses, email addresses, hosts, IP addresses and the home folder. */
 export function scrubbed(message: string): string {
-  return message
+  // Only the first line: electron-updater's go on to list a response's headers, its cookies among them.
+  const [firstLine = ""] = message.split("\n", 1);
+  return firstLine
     .replaceAll(os.homedir(), "~")
+    .replace(/\b(cookie|set-cookie|authorization|token|secret|password|api[_-]?key)(\s*[:=]\s*)(?:(?:bearer|basic)\s+)?[^\s,;]+/gi, "$1$2<redacted>")
     .replace(/\b[a-z][a-z0-9+.-]*:\/\/[^\s'"<>)]+/gi, "<address>")
     .replace(/[^\s'"<>@]+@[^\s'"<>@]+/g, "<email address>")
     .replace(/\b\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?\b/g, "<ip address>")
+    .replace(IPV6, (found) => (found.includes("::") || found.split(":").length >= 8 ? "<ip address>" : found))
     .replace(/\b(?:[a-z0-9-]+\.)+(?:[a-z]{2,63})(?::\d+)?\b/gi, (host) => (/\.(?:[cm]?[jt]sx?|json|html|css|node|asar)$/i.test(host) ? host : "<host>"));
 }
+
+/**
+ * What might be an IPv6 address, bracketed with a port or not: hex groups and colons, at least three, which
+ * `scrubbed` takes for one where it has `::` or all eight groups, rather than a time such as 10:30:00.
+ */
+const IPV6 = /(?<![\w:])\[?(?:[0-9a-f]{0,4}:){2,7}[0-9a-f]{0,4}(?:%\w+)?\]?(?::\d+)?(?![\w:])/gi;
 
 /** The system's name as PostHog names it. */
 function platformName(): string {

@@ -11,7 +11,7 @@ const electron = await vi.hoisted(async () => {
   return { app };
 });
 
-vi.mock("electron", () => ({ app: electron.app }));
+vi.mock("electron", () => ({ app: electron.app, dialog: { showMessageBox: vi.fn(async () => ({ response: 0 })) } }));
 
 const { ErrorReports, errorReportsKey, exceptionOf, framesOf, scrubbed } = await import("./error-reports.ts");
 
@@ -89,6 +89,17 @@ describe("ErrorReports", () => {
     expect(sent).toHaveLength(1);
   });
 
+  it("warns that turning them off won't last where the setting can't be saved", async () => {
+    const { dialog } = await import("electron");
+    const reports = new ErrorReports(file, KEY, send);
+    fs.rmSync(folder, { recursive: true, force: true });
+    fs.writeFileSync(folder, "");
+    reports.turn(false);
+    expect(reports.on).toBe(false);
+    expect(dialog.showMessageBox).toHaveBeenCalledWith(expect.objectContaining({ type: "warning", message: "Ember couldn't save this setting" }));
+    fs.rmSync(folder);
+  });
+
   it("sends the same failure once an hour, and no more than 25 in a run", () => {
     vi.useFakeTimers();
     const reports = new ErrorReports(file, KEY, send);
@@ -131,6 +142,20 @@ describe("scrubbed", () => {
     expect(scrubbed("connect ECONNREFUSED 203.0.113.7:443")).toBe("connect ECONNREFUSED <ip address>");
     expect(scrubbed("no account for ada@example.com")).toBe("no account for <email address>");
     expect(scrubbed(`ENOENT: ${path.join(os.homedir(), "Library", "x.json")}`)).toBe(`ENOENT: ${path.join("~", "Library", "x.json")}`);
+  });
+
+  it("leaves out IPv6 addresses, bracketed with a port or not, but not times", () => {
+    expect(scrubbed("connect ECONNREFUSED 2001:db8::1")).toBe("connect ECONNREFUSED <ip address>");
+    expect(scrubbed("connect ECONNREFUSED ::1:443")).toBe("connect ECONNREFUSED <ip address>");
+    expect(scrubbed("connect ECONNREFUSED [2001:db8::1]:443")).toBe("connect ECONNREFUSED <ip address>");
+    expect(scrubbed("at fe80:0:0:0:200:f8ff:fe21:67cf")).toBe("at <ip address>");
+    expect(scrubbed("timed out at 10:30:00")).toBe("timed out at 10:30:00");
+  });
+
+  it("keeps only the first line, without the headers electron-updater lists after it, and redacts credentials", () => {
+    const message = 'HttpError: 403 Forbidden\n"method: GET url: https://update.nyllon.com/ember/mac/latest-mac.yml"\nHeaders: {\n  "set-cookie": "session=SECRET"\n}';
+    expect(scrubbed(message)).toBe("HttpError: 403 Forbidden");
+    expect(scrubbed("refused: Authorization: Bearer abc123, token=xyz")).toBe("refused: Authorization: <redacted>, token=<redacted>");
   });
 
   it("keeps the app's own file names", () => {
