@@ -102,12 +102,16 @@ input {
   font: inherit;
 }
 
+/*
+ * A focused input shows it with its border alone, without a ring around it. The ring is there, but
+ * transparent, for high contrast modes, which give every border the same color and the ring one of theirs.
+ */
 input:focus {
   border-color: var(--muted-foreground);
-  outline: none;
+  outline: 2px solid transparent;
+  outline-offset: 3px;
 }
 
-input:focus-visible,
 button:focus-visible {
   outline: 2px solid var(--foreground);
   outline-offset: 3px;
