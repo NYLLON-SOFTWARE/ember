@@ -102,12 +102,12 @@ input {
   font: inherit;
 }
 
+/* A focused input shows it with its border alone, without a ring around it. */
 input:focus {
   border-color: var(--muted-foreground);
   outline: none;
 }
 
-input:focus-visible,
 button:focus-visible {
   outline: 2px solid var(--foreground);
   outline-offset: 3px;
