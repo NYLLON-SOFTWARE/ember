@@ -193,7 +193,10 @@ async function signedInWithMemberful(request: Request, env: Env): Promise<Respon
   if (user === "connected") return backTo(request, kept.returnPath, MEMBERFUL_CONNECTED);
   // Someone new chooses how people here see them first.
   if (user === "joined") return redirect(new URL(welcomePath(kept.returnPath), request.url).href, sessionCookie(request, token));
-  if (typeof user === "string") return back(user);
+  if (typeof user === "string") {
+    console.warn(`${connecting === null ? "Signing in" : "Connecting an account"} with Memberful refused: ${user}`);
+    return back(user);
+  }
   return redirect(new URL(kept.returnPath, request.url).href, sessionCookie(request, token));
 }
 

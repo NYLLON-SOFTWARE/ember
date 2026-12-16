@@ -1061,6 +1061,15 @@ function send(ws: WebSocket, frame: WorkspaceServerFrame): void {
 const meOf = ({ user, administrator, theme }: StoredSession): Me => ({ ...user, administrator, ...(theme && { theme }) });
 
 /** Logs why @ember couldn't welcome someone who joined, which leaves their joining as it is. */
+/** How the log names each way of signing in elsewhere. */
+const WAY_NAMES: Record<SignInElsewhere, string> = { memberful: "Memberful", sso: "single sign-on" };
+
+/** Logs why a Memberful code signed nobody in, before the sign-in sees it, and answers `outcome`. */
+function codeRefused<Outcome extends MemberfulCodeOutcome>(why: string, outcome: Outcome): Outcome {
+  console.warn(`Signing in with a Memberful code refused: ${why}`);
+  return outcome;
+}
+
 const welcomeFailed = (error: unknown) => console.error("Could not have @ember welcome someone who joined", error);
 
 /** Whether someone or a bot named `name` takes @ember's name by being renamed `rename`, which they can't, unless it was theirs already (`isReservedName`). */
@@ -3364,7 +3373,10 @@ export class Workspace extends DurableObject<Env> {
       // it would sign them in to a password reset, and keep its owner from joining with it. Someone here
       // with it still signs in with their password, as with one it verified.
       const unverified = member.emailVerified === false && member.emailAddress !== null;
-      if (unverified && (await this.store.hasEmailAddress(member.emailAddress!))) return "taken";
+      if (unverified && (await this.store.hasEmailAddress(member.emailAddress!))) {
+        console.warn(`Signing in with ${WAY_NAMES[via]} refused: someone here has the address, which the account there doesn't say it verified`);
+        return "taken";
+      }
       const person = { ...session.user, username: await this.firstFreeUsername(name, free), emailAddress: unverified ? null : member.emailAddress };
       let welcomed: DirectRoom[];
       try {
@@ -3372,7 +3384,11 @@ export class Workspace extends DurableObject<Env> {
         const welcomes = await this.welcomes();
         welcomed = await this.store.createLinkedMember(person, linkedAccountOf(issuer, member), via, readAt, welcomes, session.id, tokenDigest, client, now, kept, await this.joinLinesEverywhere());
       } catch (error) {
-        if (member.emailAddress !== null && (await this.store.hasEmailAddress(member.emailAddress))) return "taken";
+        if (member.emailAddress !== null && (await this.store.hasEmailAddress(member.emailAddress))) {
+          const why = (await this.whyLinkingSkipped(via, member)) ?? (await this.store.whyEmailUnlinked(member.emailAddress, issuer)) ?? "nobody has it whatever its case";
+          console.warn(`Signing in with ${WAY_NAMES[via]} refused: someone here has the address, and it wasn't linked to them, as ${why}`);
+          return "taken";
+        }
         throw error;
       }
       // For the join lines it queued.
@@ -3399,6 +3415,13 @@ export class Workspace extends DurableObject<Env> {
       const username = number === 1 ? start : `${start}${number}`;
       if (!taken.has(username) && !isReservedName(username) && free(username)) return username;
     }
+    return null;
+  }
+
+  /** Why signing in with `via` didn't try to link `member` by their email address (`linkVerifiedEmail`), for the log, or null if it tried. */
+  private async whyLinkingSkipped(via: SignInElsewhere, member: MemberElsewhere): Promise<string | null> {
+    if (!member.emailVerified) return `${WAY_NAMES[via]} didn't say the address was verified, so linking by it wasn't tried`;
+    if (via === "sso" && !(await this.ssoProvider())?.linksVerifiedEmails) return "the Single sign-on card doesn't link accounts by verified addresses, so linking by it wasn't tried";
     return null;
   }
 
@@ -4037,7 +4060,7 @@ export class Workspace extends DurableObject<Env> {
     if (limited && !this.memberfulCodeAsks.attempt(ip)) return "limited";
     const email = memberfulCodeEmail(emailAddress, account.name, code.code, emailBrandingOf(account, origin));
     const keep = (kept: SavedMemberfulCode) => this.store.saveMemberfulCode(kept);
-    this.emailInTurn(emailAddress, () => this.emailMemberfulCode(emailAddress, email, code.digest, api, sending, keep), "Could not email a code to sign in with Memberful");
+    this.emailInTurn(emailAddress, () => this.emailMemberfulCode(emailAddress, email, code.digest, api, sending, keep, "to sign in with"), "Could not email a code to sign in with Memberful");
     return "asked";
   }
 
@@ -4055,18 +4078,29 @@ export class Workspace extends DurableObject<Env> {
     api: MemberfulApi,
     sending: { sender: Sender; from: Mailbox },
     keep: (code: SavedMemberfulCode) => Promise<void>,
+    purpose: "to sign in with" | "to connect an account with",
   ): Promise<void> {
     // Counting is left until Memberful finds a member, so an address nobody there has writes nothing.
-    if ((await this.store.emailRequestsOf(emailAddress, new Date(Date.now() - EMAIL_ASK_WINDOW_MS).toISOString())) >= EMAILS_PER_ADDRESS) return;
+    if ((await this.store.emailRequestsOf(emailAddress, new Date(Date.now() - EMAIL_ASK_WINDOW_MS).toISOString())) >= EMAILS_PER_ADDRESS) {
+      return console.warn(`Emailed no Memberful code ${purpose}: the address has been emailed ${EMAILS_PER_ADDRESS} times this hour`);
+    }
     const member = await this.memberfulMemberWith(api, emailAddress);
-    if (member === null || member === "nobody") return;
+    if (member === null) return console.warn(`Emailed no Memberful code ${purpose}: Memberful couldn't be asked who has the address`);
+    if (member === "nobody") return console.log(`Emailed no Memberful code ${purpose}: no member of the Memberful site has the address`);
     const now = Date.now();
     const { count, countedSince } = await this.store.countEmailRequest(emailAddress, new Date(now).toISOString(), new Date(now - EMAIL_ASK_WINDOW_MS).toISOString());
     // The count is of the emails sent, or being sent, so that one the provider refuses frees a place.
-    if (count > EMAILS_PER_ADDRESS) return this.store.uncountEmailRequest(emailAddress, countedSince);
-    if ((await sendEmail(sending.sender, sending.from, email)) !== null) return this.store.uncountEmailRequest(emailAddress, countedSince);
+    if (count > EMAILS_PER_ADDRESS) {
+      console.warn(`Emailed no Memberful code ${purpose}: the address has been emailed ${EMAILS_PER_ADDRESS} times this hour`);
+      return this.store.uncountEmailRequest(emailAddress, countedSince);
+    }
+    if ((await sendEmail(sending.sender, sending.from, email)) !== null) {
+      console.warn(`Emailed no Memberful code ${purpose}: the email provider refused it`);
+      return this.store.uncountEmailRequest(emailAddress, countedSince);
+    }
     const [createdAt, expiresAt] = [new Date(now).toISOString(), new Date(now + MEMBERFUL_CODE_MS).toISOString()];
     await keep({ emailAddress, codeDigest, site: api.site, createdAt, expiresAt });
+    console.log(`Emailed a Memberful code ${purpose}`);
   }
 
   /**
@@ -4083,14 +4117,15 @@ export class Workspace extends DurableObject<Env> {
   async signInWithMemberfulCode(ip: string, emailAddress: string, codeDigest: string, api: MemberfulApi, tokenDigest: string, client: Client): Promise<MemberfulCodeOutcome> {
     if (!this.signInAttempts.attempt(ip)) return "limited";
     const kept = await this.store.tryMemberfulCode(emailAddress, new Date().toISOString());
-    if (kept === null || !(await isToken(codeDigest, kept.codeDigest))) return "wrong";
-    if (kept.site !== api.site) return "failed";
+    if (kept === null) return codeRefused("no code is waiting for the address, or it expired or was tried too often", "wrong");
+    if (!(await isToken(codeDigest, kept.codeDigest))) return codeRefused("the code isn't the one emailed", "wrong");
+    if (kept.site !== api.site) return codeRefused("the code was emailed for another Memberful site", "failed");
     // What Memberful says of the member is as of now, as signing in on its page reads it once it began.
     const readAt = Date.now();
     const member = await this.memberfulMemberWith(api, emailAddress);
-    if (member === null) return "unchecked";
-    if (!(await this.store.spendMemberfulCode(emailAddress, codeDigest, new Date().toISOString()))) return "wrong";
-    if (member === "nobody") return "nobody";
+    if (member === null) return codeRefused("Memberful couldn't be asked who has the address", "unchecked");
+    if (!(await this.store.spendMemberfulCode(emailAddress, codeDigest, new Date().toISOString()))) return codeRefused("the code was spent meanwhile", "wrong");
+    if (member === "nobody") return codeRefused("no member of the Memberful site has the address now", "nobody");
     // The code proves the address is theirs, which Memberful's word alone doesn't.
     return this.signInElsewhere("memberful", api.site, { ...member, emailVerified: true }, readAt, tokenDigest, client, NOTHING_KEPT);
   }
@@ -4119,7 +4154,7 @@ export class Workspace extends DurableObject<Env> {
     const email = memberfulConnectionCodeEmail(emailAddress, account.name, code.code, emailBrandingOf(account, origin));
     // Kept for them only while their password is the one that checked out, as a connection started on Memberful's page is.
     const keep = (kept: SavedMemberfulCode) => this.store.saveMemberfulConnectionCode({ ...kept, ...connecting });
-    this.emailInTurn(emailAddress, () => this.emailMemberfulCode(emailAddress, email, code.digest, api, sending, keep), "Could not email a code to connect Memberful");
+    this.emailInTurn(emailAddress, () => this.emailMemberfulCode(emailAddress, email, code.digest, api, sending, keep, "to connect an account with"), "Could not email a code to connect Memberful");
     return "asked";
   }
 
