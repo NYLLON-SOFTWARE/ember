@@ -3385,8 +3385,8 @@ export class Workspace extends DurableObject<Env> {
         welcomed = await this.store.createLinkedMember(person, linkedAccountOf(issuer, member), via, readAt, welcomes, session.id, tokenDigest, client, now, kept, await this.joinLinesEverywhere());
       } catch (error) {
         if (member.emailAddress !== null && (await this.store.hasEmailAddress(member.emailAddress))) {
-          const why = await this.store.whyEmailUnlinked(member.emailAddress, issuer);
-          console.warn(`Signing in with ${WAY_NAMES[via]} refused: someone here has the address, and it wasn't linked to them, as ${why ?? "nobody has it whatever its case"}`);
+          const why = (await this.whyLinkingSkipped(via, member)) ?? (await this.store.whyEmailUnlinked(member.emailAddress, issuer)) ?? "nobody has it whatever its case";
+          console.warn(`Signing in with ${WAY_NAMES[via]} refused: someone here has the address, and it wasn't linked to them, as ${why}`);
           return "taken";
         }
         throw error;
@@ -3415,6 +3415,13 @@ export class Workspace extends DurableObject<Env> {
       const username = number === 1 ? start : `${start}${number}`;
       if (!taken.has(username) && !isReservedName(username) && free(username)) return username;
     }
+    return null;
+  }
+
+  /** Why signing in with `via` didn't try to link `member` by their email address (`linkVerifiedEmail`), for the log, or null if it tried. */
+  private async whyLinkingSkipped(via: SignInElsewhere, member: MemberElsewhere): Promise<string | null> {
+    if (!member.emailVerified) return `${WAY_NAMES[via]} didn't say the address was verified, so linking by it wasn't tried`;
+    if (via === "sso" && !(await this.ssoProvider())?.linksVerifiedEmails) return "the Single sign-on card doesn't link accounts by verified addresses, so linking by it wasn't tried";
     return null;
   }
 
@@ -4053,7 +4060,7 @@ export class Workspace extends DurableObject<Env> {
     if (limited && !this.memberfulCodeAsks.attempt(ip)) return "limited";
     const email = memberfulCodeEmail(emailAddress, account.name, code.code, emailBrandingOf(account, origin));
     const keep = (kept: SavedMemberfulCode) => this.store.saveMemberfulCode(kept);
-    this.emailInTurn(emailAddress, () => this.emailMemberfulCode(emailAddress, email, code.digest, api, sending, keep), "Could not email a code to sign in with Memberful");
+    this.emailInTurn(emailAddress, () => this.emailMemberfulCode(emailAddress, email, code.digest, api, sending, keep, "to sign in with"), "Could not email a code to sign in with Memberful");
     return "asked";
   }
 
@@ -4071,28 +4078,29 @@ export class Workspace extends DurableObject<Env> {
     api: MemberfulApi,
     sending: { sender: Sender; from: Mailbox },
     keep: (code: SavedMemberfulCode) => Promise<void>,
+    purpose: "to sign in with" | "to connect an account with",
   ): Promise<void> {
     // Counting is left until Memberful finds a member, so an address nobody there has writes nothing.
     if ((await this.store.emailRequestsOf(emailAddress, new Date(Date.now() - EMAIL_ASK_WINDOW_MS).toISOString())) >= EMAILS_PER_ADDRESS) {
-      return console.warn(`Emailed no Memberful code: the address has been emailed ${EMAILS_PER_ADDRESS} times this hour`);
+      return console.warn(`Emailed no Memberful code ${purpose}: the address has been emailed ${EMAILS_PER_ADDRESS} times this hour`);
     }
     const member = await this.memberfulMemberWith(api, emailAddress);
-    if (member === null) return console.warn("Emailed no Memberful code: Memberful couldn't be asked who has the address");
-    if (member === "nobody") return console.log("Emailed no Memberful code: no member of the Memberful site has the address");
+    if (member === null) return console.warn(`Emailed no Memberful code ${purpose}: Memberful couldn't be asked who has the address`);
+    if (member === "nobody") return console.log(`Emailed no Memberful code ${purpose}: no member of the Memberful site has the address`);
     const now = Date.now();
     const { count, countedSince } = await this.store.countEmailRequest(emailAddress, new Date(now).toISOString(), new Date(now - EMAIL_ASK_WINDOW_MS).toISOString());
     // The count is of the emails sent, or being sent, so that one the provider refuses frees a place.
     if (count > EMAILS_PER_ADDRESS) {
-      console.warn(`Emailed no Memberful code: the address has been emailed ${EMAILS_PER_ADDRESS} times this hour`);
+      console.warn(`Emailed no Memberful code ${purpose}: the address has been emailed ${EMAILS_PER_ADDRESS} times this hour`);
       return this.store.uncountEmailRequest(emailAddress, countedSince);
     }
     if ((await sendEmail(sending.sender, sending.from, email)) !== null) {
-      console.warn("Emailed no Memberful code: the email provider refused it");
+      console.warn(`Emailed no Memberful code ${purpose}: the email provider refused it`);
       return this.store.uncountEmailRequest(emailAddress, countedSince);
     }
     const [createdAt, expiresAt] = [new Date(now).toISOString(), new Date(now + MEMBERFUL_CODE_MS).toISOString()];
     await keep({ emailAddress, codeDigest, site: api.site, createdAt, expiresAt });
-    console.log("Emailed a Memberful code to sign in with");
+    console.log(`Emailed a Memberful code ${purpose}`);
   }
 
   /**
@@ -4146,7 +4154,7 @@ export class Workspace extends DurableObject<Env> {
     const email = memberfulConnectionCodeEmail(emailAddress, account.name, code.code, emailBrandingOf(account, origin));
     // Kept for them only while their password is the one that checked out, as a connection started on Memberful's page is.
     const keep = (kept: SavedMemberfulCode) => this.store.saveMemberfulConnectionCode({ ...kept, ...connecting });
-    this.emailInTurn(emailAddress, () => this.emailMemberfulCode(emailAddress, email, code.digest, api, sending, keep), "Could not email a code to connect Memberful");
+    this.emailInTurn(emailAddress, () => this.emailMemberfulCode(emailAddress, email, code.digest, api, sending, keep, "to connect an account with"), "Could not email a code to connect Memberful");
     return "asked";
   }
 
