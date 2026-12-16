@@ -190,12 +190,13 @@ const TITLE_BAR_STYLE = `
   box-sizing: border-box;
   height: env(titlebar-area-height, 0px);
   app-region: drag;
-  border-bottom: 1px solid #d6d6d6;
+  /* A line drawn inside the bar, which a bar of no height, as in full screen, leaves out. */
+  box-shadow: inset 0 -1px #d6d6d6;
   background: #ececec;
 }
 @media (prefers-color-scheme: dark) {
   :host {
-    border-color: #000000;
+    box-shadow: inset 0 -1px #000000;
     background: #2c2c2c;
   }
 }
@@ -203,7 +204,7 @@ const TITLE_BAR_STYLE = `
   :host([data-title-bar="handle"]) {
     right: auto;
     width: env(titlebar-area-x, 0px);
-    border: 0;
+    box-shadow: none;
     background: none;
   }
 }
