@@ -46,7 +46,8 @@ themselves or turn off in a room. Link a room with #: anyone who isn't in a priv
 and "private room" in place of its name. Quote a message, react with any emoji or a few words of your
 own, and edit or delete what you wrote. You see who's here and who's typing, as it happens. Rest the
 pointer on someone's name or picture, or tap it on a phone, for a Slack-inspired card that says who
-they are and links their website, with buttons to message them or start a hang.
+they are and links their website, with buttons to message them or start a hang. Download a transcript
+of a room or DM you're in, or of every conversation you're in, as Markdown or JSON.
 
 ![Ember's Launch room under its top bar: the sidebar in sections, a deploy bot's card, reactions, and a thread open beside the room](docs/screenshots/hero.png)
 
