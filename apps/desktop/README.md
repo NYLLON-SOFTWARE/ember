@@ -66,6 +66,22 @@ removes the one in front, which forgets its address and your sign-in there.
 
 Not yet: sharing a screen in a hang, and links that open the app.
 
+## Error reports
+
+The Mac app from Ember's downloads sends NYLLON LLC reports of what goes wrong in it, through PostHog, so
+that it can be fixed: errors the app doesn't catch, crashes of the processes that show pages, and pages
+and updates that fail to load, each with the app's version, the system's and the error's stack within
+the app. A report says what went wrong, never where: no server's address, page, email address, IP
+address or message goes with it, nor the name of your home folder, and each copy of the app is known
+only by a random id of its own. Errors in a server's own pages aren't reported, as those are the
+server's. **Help → Send Error Reports** turns them off, and on again. No other build sends any.
+
+To give the app the PostHog project to send them to, add its **Project API key**, which starts `phc_`
+and is public, as the variable `POSTHOG_KEY` in the `desktop-signing` environment
+([Signing the Mac app](#signing-the-mac-app)). The app sends to PostHog's US cloud. Each Mac app signed
+from then on sends reports, `$exception` events whose `source` says where they came from, which
+PostHog's **Error tracking** lists.
+
 ## Opening a build that isn't signed
 
 A Mac app signed and notarized in an approved run from the Actions tab
@@ -132,8 +148,9 @@ many conversations are unread, through `preload/site.cts` and `site-bridge.ts`, 
 pages (`server-bar.ts`); `site-notifications.ts` shows the notifications, `app-badge.ts`
 counts the unread on the app's icon (drawn by `badge-image.ts` on Windows), `tray.ts` keeps the
 tray's icon, `app-icon.ts` gives the windows the app's icon in the system's appearance on Windows
-and Linux, and `app-updates.ts` keeps the app up to date where it was packaged with a feed to update
-from, as the Mac app published to Ember's downloads is. Electron's security checklist holds throughout: every window is sandboxed with context
+and Linux, `app-updates.ts` keeps the app up to date where it was packaged with a feed to update
+from, as the Mac app published to Ember's downloads is, and `error-reports.ts` sends error reports where it was
+packaged with a PostHog project's key ([Error reports](#error-reports)). Electron's security checklist holds throughout: every window is sandboxed with context
 isolation and no Node, and only two kinds of page have a preload: Add Site's, which exposes one
 function, and the sites' windows', whose bridge, and the server bar's button, the app heeds only from
 the site's own pages, and the button only as someone clicks it.

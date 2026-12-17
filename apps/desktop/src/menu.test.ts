@@ -55,6 +55,15 @@ describe("applicationMenu", () => {
     expect(itemsOf(menus.find(({ role }) => role === "help"))).toEqual(["Ember Desktop Help", "separator", "Check for Updates…"]);
   });
 
+  it.each(["darwin", "win32"] as const)("puts the item for error reports last in Help on %s, where the app sends them", async (platform) => {
+    Object.defineProperty(process, "platform", { ...PLATFORM, value: platform });
+    vi.resetModules();
+    const { applicationMenu } = await import("./menu.ts");
+    applicationMenu([], undefined, { addSite: () => {}, showSite: () => {}, removeSite: () => {} }, UPDATES, { label: "Send Error Reports" });
+    const help = itemsOf(electron.template.find(({ role }) => role === "help"));
+    expect(help.slice(-2)).toEqual(["separator", "Send Error Reports"]);
+  });
+
   it("leaves Help as it is on Windows and Linux where the app doesn't update itself", async () => {
     const menus = await menusOn("linux");
     expect(itemsOf(menus.find(({ role }) => role === "help"))).toEqual(["Ember Desktop Help"]);

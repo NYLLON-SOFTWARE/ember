@@ -8,6 +8,7 @@ import { AppBadge } from "./app-badge.ts";
 import { followAppearance } from "./app-icon.ts";
 import { registerPagesScheme } from "./app-pages.ts";
 import { AppUpdates, updatesItself } from "./app-updates.ts";
+import { ErrorReports, errorReportsKey } from "./error-reports.ts";
 import { applicationMenu } from "./menu.ts";
 import { SHOW_ADD_SITE } from "./server-bar.ts";
 import { siteAddressOf } from "./site-address.ts";
@@ -34,6 +35,11 @@ if (process.platform === "win32") app.setAppUserModelId(app.isPackaged ? "com.ny
 
 registerPagesScheme();
 
+// From the start, so that they hear of what goes wrong as the app starts too.
+const reportsKey = errorReportsKey();
+const errorReports = reportsKey === null ? null : new ErrorReports(path.join(app.getPath("userData"), "error-reports.json"), reportsKey);
+errorReports?.listen();
+
 // One copy of the app runs at a time: opening it again brings the one running to the front.
 if (app.requestSingleInstanceLock()) void app.whenReady().then(start);
 else app.quit();
@@ -49,6 +55,7 @@ function start(): void {
   });
   const badge = new AppBadge();
   const updates = updatesItself() ? new AppUpdates(electronUpdater.autoUpdater) : null;
+  if (updates && errorReports) electronUpdater.autoUpdater.on("error", (error) => errorReports.report(error, "update"));
   // A Mac's app keeps running in the Dock instead.
   const tray = process.platform === "darwin" ? null : new AppTray({ showApp, showSite: (site) => windows.show(site), addSite: () => addSiteWindow.show() });
 
@@ -126,11 +133,12 @@ function start(): void {
 
   const showMenu = () => {
     const actions = { addSite: () => addSiteWindow.show(), showSite: (site: Site) => windows.show(site), removeSite: (site: Site) => void removeSite(site) };
-    Menu.setApplicationMenu(applicationMenu(sites.list(), windows.siteOf(BrowserWindow.getFocusedWindow()), actions, updates?.menuItem()));
+    Menu.setApplicationMenu(applicationMenu(sites.list(), windows.siteOf(BrowserWindow.getFocusedWindow()), actions, updates?.menuItem(), errorReports?.menuItem()));
   };
   sites.onChange(showMenu);
   windows.onChange(showMenu);
   updates?.onChange(showMenu);
+  errorReports?.onChange(showMenu);
   if (tray) {
     tray.list(sites.list());
     sites.onChange(() => tray.list(sites.list()));
