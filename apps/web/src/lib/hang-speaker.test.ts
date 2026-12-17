@@ -384,6 +384,24 @@ describe("Another speaker chosen for a hang", () => {
     speaker.stopAll();
   });
 
+  it("stays on reconnected headphones when the list from unplugging them comes back last", async () => {
+    choosesSpeakers();
+    const changeTo = lists("default", "headphones");
+    let listUnplugged = () => {};
+    vi.mocked(navigator.mediaDevices.enumerateDevices).mockImplementationOnce(
+      () => new Promise<MediaDeviceInfo[]>((resolve) => (listUnplugged = () => resolve([]))),
+    );
+    const speaker = hangSpeaker("headphones");
+    const voice = audio();
+    speaker.play(voice);
+
+    await changeTo("default");
+    await changeTo("default", "headphones");
+    listUnplugged();
+    await settled();
+    expect(voice.sinkId).toBe("headphones");
+  });
+
   it("is the one played through when it's chosen while the browser says whether the one before is there still", async () => {
     const setSinkId = choosesSpeakers();
     const changeTo = lists("default", "headphones", "monitor");
