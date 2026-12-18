@@ -17,16 +17,24 @@ export function keepScreenAwake(): () => void {
   /** What the browser last handed over for a screen it keeps awake, which says once the browser has let it go. */
   let kept: WakeLockSentinel | null = null;
   let asking = false;
+  let shownAgain = false;
   let over = false;
 
   const ask = async () => {
-    if (asking || (kept && !kept.released) || document.visibilityState !== "visible") return;
+    if (document.visibilityState !== "visible" || (kept && !kept.released)) return;
+    if (asking) {
+      shownAgain = true;
+      return;
+    }
     asking = true;
+    shownAgain = false;
     const got = await wakeLock.request("screen").catch(() => null);
     asking = false;
     // The hang ended while the browser was asked.
     if (over) return void got?.release();
     kept = got;
+    // The browser can refuse a hidden page's request after the page has already come back.
+    if (shownAgain && (!got || got.released)) void ask();
   };
   void ask();
   document.addEventListener("visibilitychange", ask);

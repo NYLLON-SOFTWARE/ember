@@ -28,6 +28,16 @@ function browser(touch = true) {
   return { request, locks };
 }
 
+function pendingLock() {
+  let answer = (_lock: FakeLock) => {};
+  let refuse = () => {};
+  const pending = new Promise<FakeLock>((resolve, reject) => {
+    answer = resolve;
+    refuse = () => reject(new DOMException("Hidden", "NotAllowedError"));
+  });
+  return { pending, answer, refuse };
+}
+
 const visibility = (state: DocumentVisibilityState) => {
   vi.spyOn(document, "visibilityState", "get").mockReturnValue(state);
   document.dispatchEvent(new Event("visibilitychange"));
@@ -126,10 +136,49 @@ describe("Keeping a phone's screen awake", () => {
     expect(locks[0]!.release).toHaveBeenCalledTimes(1);
   });
 
+  it.each(["refused", "already released"])("asks again after a quick return if the first lock was %s", async (outcome) => {
+    const { request } = browser();
+    const first = pendingLock();
+    const replacement = new FakeLock();
+    const retry = pendingLock();
+    request.mockReturnValueOnce(first.pending).mockReturnValueOnce(retry.pending);
+    const stop = keepAwake();
+    visibility("hidden");
+    visibility("visible");
+    expect(request).toHaveBeenCalledTimes(1);
+
+    if (outcome === "refused") {
+      first.refuse();
+    } else {
+      const lock = new FakeLock();
+      lock.letGo();
+      first.answer(lock);
+    }
+    await Promise.allSettled([first.pending]);
+    expect(request).toHaveBeenCalledTimes(2);
+    retry.answer(replacement);
+    await Promise.all([retry.pending]);
+    stop();
+    expect(replacement.release).toHaveBeenCalledTimes(1);
+  });
+
+  it("doesn't ask again if the hang ends before the browser refuses the first request", async () => {
+    const { request } = browser();
+    const first = pendingLock();
+    request.mockReturnValueOnce(first.pending);
+    const stop = keepAwake();
+    visibility("hidden");
+    visibility("visible");
+    stop();
+    first.refuse();
+    await Promise.allSettled([first.pending]);
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+
   it("asks once while the browser has yet to answer", async () => {
     const { request } = browser();
-    let answer = (_lock: FakeLock) => {};
-    request.mockImplementationOnce(() => new Promise<FakeLock>((resolve) => (answer = resolve)));
+    const { pending, answer } = pendingLock();
+    request.mockReturnValueOnce(pending);
     const stop = keepAwake();
     visibility("visible");
     visibility("visible");
@@ -137,20 +186,20 @@ describe("Keeping a phone's screen awake", () => {
 
     const lock = new FakeLock();
     answer(lock);
-    await answered();
+    await Promise.all([pending]);
     stop();
     expect(lock.release).toHaveBeenCalledTimes(1);
   });
 
   it("lets go of a screen the browser keeps awake only once it's been told to let it go", async () => {
     const { request } = browser();
-    let answer = (_lock: FakeLock) => {};
-    request.mockImplementationOnce(() => new Promise<FakeLock>((resolve) => (answer = resolve)));
+    const { pending, answer } = pendingLock();
+    request.mockReturnValueOnce(pending);
     keepAwake()();
 
     const lock = new FakeLock();
     answer(lock);
-    await answered();
+    await Promise.all([pending]);
     expect(lock.release).toHaveBeenCalledTimes(1);
   });
 
