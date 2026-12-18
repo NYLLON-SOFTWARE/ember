@@ -721,10 +721,6 @@ describe("createNodeHost", () => {
       },
     )) as NodeResponseLike;
     const clientWs = upgradeRes.webSocket!;
-    let wsClosed = false;
-    clientWs.addEventListener("close", () => {
-      wsClosed = true;
-    });
     const roomWs = acceptInProcessWs(clientWs);
     await roomWs.nextJson((m) => m["type"] === "welcome");
 
@@ -743,11 +739,13 @@ describe("createNodeHost", () => {
       await state.storage.setAlarm(Date.now() + 60_000);
     });
 
+    const closed = new Promise<void>((resolve) => {
+      clientWs.addEventListener("close", () => resolve(), { once: true });
+    });
     await host.reset();
-    // Allow queued microtask close event on clientWs to flush.
-    await sleep(20);
+    await closed;
 
-    expect(wsClosed || clientWs.readyState >= 2).toBe(true);
+    expect(clientWs.readyState).toBe(clientWs.CLOSED);
     expect((await files.list()).objects).toEqual([]);
     expect(email.sent).toEqual([]);
 
