@@ -20,6 +20,7 @@ const fileOf = (share: ReturnType<typeof vi.fn>, call: number) => (share.mock.ca
 
 afterEach(() => {
   delete (navigator as Partial<Navigator>).share;
+  delete (navigator as Partial<Navigator>).canShare;
   vi.unstubAllGlobals();
   vi.useRealTimers();
 });
@@ -29,6 +30,7 @@ describe("Download and share files", () => {
     const share = vi.fn().mockRejectedValueOnce(tooLate()).mockResolvedValue(undefined);
     const fetch = vi.fn().mockResolvedValue(moon());
     stub(share, fetch);
+    Object.defineProperty(navigator, "canShare", { value: () => true, configurable: true });
 
     expect(await shareFile(MOON)).toBe("ready");
     expect(await shareFile(MOON)).toBe("opened");
@@ -63,6 +65,17 @@ describe("Download and share files", () => {
 
     expect(await shareFile(MOON)).toBe("failed");
     expect(await shareFile(MOON)).toBe("failed");
+    expect(share).not.toHaveBeenCalled();
+  });
+
+  it("doesn't ask for another click when the browser can't share the file", async () => {
+    const share = vi.fn().mockRejectedValue(tooLate());
+    const canShare = vi.fn().mockReturnValue(false);
+    stub(share, vi.fn().mockResolvedValue(moon()));
+    Object.defineProperty(navigator, "canShare", { value: canShare, configurable: true });
+
+    expect(await shareFile(MOON, "Moon")).toBe("failed");
+    expect(canShare).toHaveBeenCalledWith({ title: "Moon", text: "", files: [expect.any(File)] });
     expect(share).not.toHaveBeenCalled();
   });
 
