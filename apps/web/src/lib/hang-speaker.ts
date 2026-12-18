@@ -64,12 +64,14 @@ export function hangSpeaker(speakerId: string): HangSpeaker {
     await playAllThrough(before.speaker);
     return false;
   };
+  let deviceChange = 0;
   const followSpeaker = async () => {
+    const request = ++deviceChange;
     const followed = chosen;
     if (!followed) return;
     const listed = await listsSpeaker(followed);
-    // Another chosen meanwhile is the one to play through.
-    if (chosen === followed) void playAllThrough(listed ? followed : "");
+    // The list from unplugging a speaker can arrive after the one from plugging it back in.
+    if (request === deviceChange && chosen === followed) void playAllThrough(listed ? followed : "");
   };
   const stopWatching = watchDevices(() => void followSpeaker());
   /**
