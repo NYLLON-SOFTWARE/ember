@@ -29,7 +29,9 @@ export async function shareFile(url: string, title = ""): Promise<Shared> {
   const file = kept ?? (await download(url));
   if (!file) return "failed";
   try {
-    await navigator.share({ title, text: "", files: [file] });
+    const data = { title, text: "", files: [file] };
+    if (navigator.canShare?.(data) === false) return "failed";
+    await navigator.share(data);
   } catch (error) {
     if (!(error instanceof DOMException)) return "failed";
     if (error.name === "AbortError") return "opened";
