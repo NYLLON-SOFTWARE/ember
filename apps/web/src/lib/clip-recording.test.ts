@@ -67,6 +67,14 @@ describe("clip recording", () => {
     }
   });
 
+  it.each(["00", "13"])("rejects month %s instead of shifting the clip into another year", (month) => {
+    expect(videoClipRecordedAt(`Video clip 2026-${month}-07 at 6.45.12 PM.mp4`)).toBeNull();
+  });
+
+  it.each(["0.45.12 PM", "24.00.00", "18.60.00", "6.45.60 AM"])("keeps only the date for an impossible time like %s", (time) => {
+    expect(videoClipRecordedAt(`Video clip 2026-11-23 at ${time}.mp4`)).toEqual({ at: new Date(2026, 10, 23), timed: false });
+  });
+
   it("makes a recording a file of its type without its codecs, writing a WebM's length into it, and leaving an MP4 as it is", async () => {
     const at = new Date(2026, 10, 7, 18, 5, 9);
     const webm = await recordedClip("video", new Blob([Uint8Array.from([...WEBM_START, ...WEBM_REST])], { type: "video/webm;codecs=vp9,opus" }), 2500, at);

@@ -51,7 +51,7 @@ export const isAudioClipName = (name: string) => /^Audio clip \d{4}-\d\d-\d\d at
 const VIDEO_CLIP_NAME = /^Video clip (\d{4})-(\d\d)-(\d\d) at (.+)\.(mp4|ogg|webm)$/;
 
 /** A time of day as `clipName` writes one in numbers, with dots for colons, as 6.45.12 PM or 18.45.12. */
-const CLIP_TIME = /^(\d{1,2})\.(\d\d)\.\d\d(?: ?([ap])\.? ?m\.?)?$/i;
+const CLIP_TIME = /^(\d{1,2})\.([0-5]\d)\.[0-5]\d(?: ?([ap])\.? ?m\.?)?$/i;
 
 /**
  * When the video clip named `name` was recorded, by the clock of the browser that recorded it, as `clipName`
@@ -63,11 +63,11 @@ export function videoClipRecordedAt(name: string): { at: Date; timed: boolean } 
   if (!clip) return null;
   const [, year, month, day, time] = clip;
   const at = new Date(Number(year), Number(month) - 1, Number(day));
-  if (at.getDate() !== Number(day)) return null;
+  if (at.getFullYear() !== Number(year) || at.getMonth() !== Number(month) - 1 || at.getDate() !== Number(day)) return null;
   const [, hours, minutes, half] = CLIP_TIME.exec(time!) ?? [];
-  const hour = half ? (Number(hours) % 12) + (half.toLowerCase() === "p" ? 12 : 0) : Number(hours);
-  if (hours === undefined || hour > 23 || Number(minutes) > 59 || (half !== undefined && Number(hours) > 12)) return { at, timed: false };
-  at.setHours(hour, Number(minutes));
+  const hour = Number(hours);
+  if (hours === undefined || (half ? hour < 1 || hour > 12 : hour > 23)) return { at, timed: false };
+  at.setHours(half ? (hour % 12) + (half.toLowerCase() === "p" ? 12 : 0) : hour, Number(minutes));
   return { at, timed: true };
 }
 
