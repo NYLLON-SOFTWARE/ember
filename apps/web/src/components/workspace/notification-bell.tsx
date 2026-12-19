@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useRef, useState, type ComponentProps, type MouseEvent } from "react";
 import type { Involvement } from "@ember/protocol";
 import { Bell, BellOff, Xmark } from "@/components/icons/iconoir";
+import { Button } from "@/components/ui/button";
 import { usePush } from "@/hooks/use-push";
 import { isSignedOut } from "@/lib/api";
 import { INVOLVEMENT_LABELS } from "@/lib/involvement";
-import type { PushNotice } from "@/lib/push";
+import { pushAllowed, type PushNotice } from "@/lib/push";
 import { cn } from "@/lib/utils";
 import { InvolvementButton } from "./involvement-button";
 import { NotificationHelp } from "./notification-help";
@@ -131,6 +132,48 @@ function useFeedback() {
   return { feedback, show };
 }
 
+const DIALOG = "m-auto w-[50ch] max-w-[calc(100dvw-2rem)] rounded-[1em] border bg-background p-4 text-foreground shadow-[0_8px_24px_var(--color-menu-shadow)] [--inline-space:1rem] backdrop:bg-(image:--setup-backdrop) backdrop:opacity-75";
+const OFFERED = "ember:notifications-offered";
+
+export function NotificationOffer({ vapidPublicKey }: { vapidPublicKey: string | null }) {
+  const { on, turnOn } = usePush();
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [shown, setShown] = useState<Shown | null>(null);
+
+  useEffect(() => {
+    if (on || !vapidPublicKey || !matchMedia("(display-mode: standalone)").matches) return;
+    if (!pushAllowed() || Notification.permission !== "default") return;
+    try {
+      if (localStorage.getItem(OFFERED)) return;
+      localStorage.setItem(OFFERED, "1");
+    } catch {
+      // Skip the offer if we can't remember it next time.
+      return;
+    }
+    dialog.current?.showModal();
+  }, [on, vapidPublicKey]);
+
+  const enable = async () => {
+    dialog.current?.close();
+    const notice = await turnOn();
+    if (notice) setShown({ notice, count: 1 });
+  };
+
+  if (shown) return <NotificationSetup shown={shown} />;
+  return (
+    <dialog ref={dialog} aria-label="Enable notifications" className={DIALOG}>
+      <div className="flex flex-col items-center gap-4 text-center">
+        <Bell className="size-10" />
+        <p className="text-balance">Get alerts for new messages{"setAppBadge" in navigator && " and an unread count on the app icon"}.</p>
+        <div className="flex flex-wrap justify-center gap-2">
+          <Button variant="ghost" onClick={() => dialog.current?.close()}>Not now</Button>
+          <Button onClick={enable}>Enable notifications</Button>
+        </div>
+      </div>
+    </dialog>
+  );
+}
+
 /**
  * The Notification setup dialog, which says why notifications aren't on, with the help for this browser
  * when the notice calls for it. It's Campfire's `.dialog`, over its gradient, with buttons styled as the
@@ -152,7 +195,7 @@ function NotificationSetup({ shown }: { shown: Shown | null }) {
     <dialog
       ref={dialog}
       aria-label="Notification setup"
-      className="m-auto w-[50ch] max-w-[calc(100dvw-2rem)] rounded-[1em] border bg-background p-4 text-foreground shadow-[0_8px_24px_var(--color-menu-shadow)] [--inline-space:1rem] backdrop:bg-(image:--setup-backdrop) backdrop:opacity-75"
+      className={DIALOG}
     >
       <div className="flex flex-col text-center">
         <span className="mx-auto">
