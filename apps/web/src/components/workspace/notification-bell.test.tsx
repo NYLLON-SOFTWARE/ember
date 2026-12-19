@@ -7,9 +7,10 @@ import { PushProvider } from "@/hooks/use-push";
 import { isPushOn, savePushAgain, subscribeToPushEnding, turnOnPush, type PushNotice } from "@/lib/push";
 import { inTheDesktopApp } from "@/test-desktop-app";
 import { CHROME_MAC } from "@/test-platforms";
-import { FEEDBACK_MS, INVOLVEMENT_NOT_SAVED, NotificationBell } from "./notification-bell";
+import { FEEDBACK_MS, INVOLVEMENT_NOT_SAVED, NotificationBell, NotificationOffer } from "./notification-bell";
 
 vi.mock("@/lib/push", () => ({
+  pushAllowed: vi.fn(() => true),
   isPushOn: vi.fn(async () => false),
   savePushAgain: vi.fn(async () => {}),
   turnOnPush: vi.fn(async () => null),
@@ -256,5 +257,50 @@ describe("Custom domain", () => {
     render(bellWhile(location.host));
     await screen.findByRole("checkbox", { name: "Notifying about @ mentions" });
     expect(savePushAgain).toHaveBeenCalledOnce();
+  });
+});
+
+describe("Offering notifications after install", () => {
+  function openApp(key: string | null = KEY, permission = "default", installed = true) {
+    vi.stubGlobal("matchMedia", (query: string) => ({ matches: installed && query === "(display-mode: standalone)", addEventListener() {}, removeEventListener() {} }));
+    vi.stubGlobal("Notification", { permission });
+    return render(
+      <PushProvider vapidPublicKey={key} platform={CHROME_MAC}>
+        <NotificationOffer vapidPublicKey={key} />
+      </PushProvider>,
+    );
+  }
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    localStorage.clear();
+  });
+
+  it("waits for a click and remembers Not now across launches", () => {
+    const first = openApp();
+    fireEvent.click(screen.getByRole("button", { name: "Not now" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(turnOnPush).not.toHaveBeenCalled();
+    first.unmount();
+    openApp();
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("asks from the click and shows the same help as the bell on failure", async () => {
+    vi.mocked(turnOnPush).mockResolvedValueOnce(BLOCKED);
+    openApp();
+    expect(turnOnPush).not.toHaveBeenCalled();
+    fireEvent.click(enableButton());
+    expect(turnOnPush).toHaveBeenCalledWith(KEY);
+    expect(await screen.findByText(BLOCKED.title)).toBeVisible();
+  });
+
+  it("skips browser tabs, unconfigured servers and permissions already decided", () => {
+    openApp(KEY, "default", false).unmount();
+    openApp(null).unmount();
+    openApp(KEY, "granted").unmount();
+    openApp(KEY, "denied").unmount();
+    openApp();
+    expect(enableButton()).toBeVisible();
   });
 });

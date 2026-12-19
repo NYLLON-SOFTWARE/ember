@@ -27,6 +27,7 @@ import { TitleBar } from "@/components/title-bar";
 import { TransferPage } from "@/components/transfer-page";
 import { WelcomePage } from "@/components/welcome-page";
 import { ACCOUNT_DELETED } from "@/components/workspace/delete-account";
+import { NotificationOffer } from "@/components/workspace/notification-bell";
 import { Workspace, loadPageAhead } from "@/components/workspace/workspace";
 import { AccountContext } from "@/hooks/use-account";
 import { useAccountLogo } from "@/hooks/use-account-logo";
@@ -263,6 +264,7 @@ export function App() {
     if (showsWorkspace)
       return (
         <PushProvider key={me.id} vapidPublicKey={workspace.vapidPublicKey} platform={workspace.platform}>
+          <NotificationOffer vapidPublicKey={workspace.vapidPublicKey} />
           <Workspace
             me={me}
             workspaceName={workspace.account.name}
